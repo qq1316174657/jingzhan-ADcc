@@ -191,7 +191,7 @@ public class MainActivity extends Activity {
                 CookieManager cm = CookieManager.getInstance();
                 cm.flush();
                 LinkedHashMap<String, String> map = new LinkedHashMap<String, String>();
-                String[] paths = new String[]{"", "/", "/api", "/api/user", "/api/v1", "/v2", "/user", "/console", "/panel", "/keys", "/tokens", "/auth", "/oauth", "/oauth2", "/dashboard", "/checkin", "/sub2"};
+                String[] paths = new String[]{"", "/", "/api", "/api/user", "/api/user/auth", "/api/user/auth/refresh", "/api/v1", "/api/auth", "/api/auth/session", "/api/auth/refresh", "/v2", "/user", "/console", "/panel", "/keys", "/tokens", "/auth", "/auth/status", "/auth/refresh", "/oauth", "/oauth2", "/dashboard", "/checkin", "/sub2", "/studio", "/account"};
                 for (String p : paths) {
                     parseCookieStringIntoMap(cm.getCookie(normOrigin + p), map);
                 }
@@ -263,7 +263,7 @@ public class MainActivity extends Activity {
     private static void clearWebViewCookiesForOrigin(String origin) {
         String norm = MirrorNativeKit.originOfUrl(origin);
         if (norm.length() == 0) return;
-        String[] subPaths = new String[]{"", "/api", "/api/user", "/api/v1", "/v2", "/user", "/auth", "/oauth", "/oauth2", "/console", "/panel", "/keys", "/tokens", "/login", "/dashboard", "/checkin", "/sub2", "/v1"};
+        String[] subPaths = new String[]{"", "/api", "/api/user", "/api/user/auth", "/api/user/auth/refresh", "/api/v1", "/api/auth", "/api/auth/session", "/api/auth/refresh", "/v2", "/user", "/auth", "/auth/status", "/auth/refresh", "/oauth", "/oauth2", "/console", "/panel", "/keys", "/tokens", "/login", "/sign-in", "/dashboard", "/checkin", "/sub2", "/v1", "/studio", "/account"};
         for (String sp : subPaths) {
             clearCookiesForUrlStatic(norm + sp);
         }
@@ -342,6 +342,8 @@ public class MainActivity extends Activity {
                 String savedJson = MirrorNativeKit.decryptPrefValue(ctx, encSaved);
                 boolean hasSaved = savedJson != null && savedJson.length() > 2;
                 String liveNow = cm.getCookie(normOrigin);
+                if (liveNow == null || liveNow.length() == 0) liveNow = cm.getCookie(normOrigin + "/api/user/auth/refresh");
+                if (liveNow == null || liveNow.length() == 0) liveNow = cm.getCookie(normOrigin + "/auth/status");
                 if (targetAcctKey.equals(curActive) && (!hasSaved || (liveNow != null && liveNow.length() > 0))) {
                     return;
                 }
@@ -456,15 +458,20 @@ public class MainActivity extends Activity {
                 }
                 if (raw == null || raw.length() <= 2) return null;
                 JSONObject obj = new JSONObject(raw);
-                StringBuilder sb = new StringBuilder();
+                LinkedHashMap<String, String> merged = new LinkedHashMap<String, String>();
                 Iterator<String> it = obj.keys();
                 while (it.hasNext()) {
                     String k = it.next();
                     String v = obj.optString(k, "");
-                    if (k != null && k.length() > 0) {
-                        if (sb.length() > 0) sb.append("; ");
-                        sb.append(k).append("=").append(v);
-                    }
+                    if (k != null && k.length() > 0) merged.put(k, v);
+                }
+                if (curActive != null && acctKey.equals(curActive)) {
+                    parseCookieStringIntoMap(CookieManager.getInstance().getCookie(url), merged);
+                }
+                StringBuilder sb = new StringBuilder();
+                for (Map.Entry<String, String> me : merged.entrySet()) {
+                    if (sb.length() > 0) sb.append("; ");
+                    sb.append(me.getKey()).append("=").append(me.getValue());
                 }
                 return sb.length() > 0 ? sb.toString() : null;
             } catch (Exception ignored) {
@@ -2582,6 +2589,27 @@ public class MainActivity extends Activity {
                                         : CookieManager.getInstance().getCookie(curUrl);
                                 if (cookie != null && cookie.length() > 0) {
                                     conn.setRequestProperty("Cookie", cookie);
+                                    if (!"GET".equals(curMethod) && !"HEAD".equals(curMethod) && conn.getRequestProperty("X-CSRF-Token") == null) {
+                                        String[] cParts = cookie.split(";");
+                                        for (String cp : cParts) {
+                                            String tr = cp.trim();
+                                            if (tr.startsWith("chatgpt2api_csrf=")) {
+                                                try {
+                                                    String csrfV = java.net.URLDecoder.decode(tr.substring(17), "UTF-8");
+                                                    if (csrfV.length() > 0) conn.setRequestProperty("X-CSRF-Token", csrfV);
+                                                } catch (Exception ignored) {}
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (withSession && sameOriginHop && !"GET".equals(curMethod) && !"HEAD".equals(curMethod)) {
+                                if (conn.getRequestProperty("Origin") == null) {
+                                    conn.setRequestProperty("Origin", origOrigin);
+                                }
+                                if (conn.getRequestProperty("Referer") == null) {
+                                    conn.setRequestProperty("Referer", origOrigin + "/");
                                 }
                             }
                             if (webUa != null && conn.getRequestProperty("User-Agent") == null) {
@@ -2847,7 +2875,26 @@ public class MainActivity extends Activity {
         // ================= v4.0.17 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4019;
+            return 4020;
+        }
+
+        @JavascriptInterface
+        public boolean hasOriginCookies(final String origin, final String acctKey) {
+            try {
+                String norm = originOfUrl(origin);
+                if (norm.length() == 0) return false;
+                if (acctKey != null && acctKey.length() > 0) {
+                    String h = getAcctCookieHeader(norm + "/", acctKey);
+                    if (h != null && h.length() > 0) return true;
+                }
+                CookieManager cm = CookieManager.getInstance();
+                String[] ps = new String[]{"", "/api/user/auth/refresh", "/auth/status"};
+                for (String p : ps) {
+                    String c = cm.getCookie(norm + p);
+                    if (c != null && c.length() > 0) return true;
+                }
+            } catch (Exception ignored) {}
+            return false;
         }
 
         @JavascriptInterface
@@ -3521,7 +3568,7 @@ public class MainActivity extends Activity {
                 return Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
             }
         } catch (Exception ignored) {}
-        return 4019L;
+        return 4020L;
     }
 
     @SuppressWarnings("deprecation")

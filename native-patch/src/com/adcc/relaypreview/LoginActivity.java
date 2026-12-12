@@ -189,6 +189,23 @@ public class LoginActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void authCheck(final String nonce, final String checkedUrl, final boolean ok) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (finished || probeStarted || !"login".equals(mode)) return;
+                    if (nonce == null || !sessionNonce.equals(nonce)) return;
+                    if (webView == null) return;
+                    String now = webView.getUrl();
+                    if (ok && checkedUrl != null && checkedUrl.equals(now) && sameOrigin(now) && !isLoginFlowPath(now)) {
+                        captureAndFinish();
+                    } else {
+                        pendingFinishUrl = null;
+                    }
+                }
+            });
+        }
     }
 
     public class PickSink {
@@ -1157,12 +1174,51 @@ public class LoginActivity extends Activity {
             p = ((path == null ? "" : path) + " " + (frag == null ? "" : frag)).toLowerCase(java.util.Locale.US);
         } catch (Exception ignored) {}
         return p.contains("/login") || p.contains("/sign-in") || p.contains("/signin")
-                || p.contains("/register") || p.contains("/oauth") || p.contains("/auth/");
+                || p.contains("/sign-up") || p.contains("/signup")
+                || p.contains("/register") || p.contains("/oauth") || p.contains("/auth/")
+                || p.contains("/callback") || p.contains("/sso");
     }
+
+    private boolean isBareHomePath(String u) {
+        if (u == null) return false;
+        try {
+            Uri parsed = Uri.parse(u);
+            String path = parsed.getPath();
+            String frag = parsed.getFragment();
+            boolean rootPath = (path == null || path.length() == 0 || "/".equals(path));
+            boolean rootFrag = (frag == null || frag.length() == 0 || "/".equals(frag));
+            return rootPath && rootFrag;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static final String QUICK_AUTH_CHECK_JS =
+            "(function(__NONCE__,__URL__){var SINK=window.MuseProbeSink;var sent=false;"
+            + "function done(ok){if(sent)return;sent=true;if(SINK){try{SINK.authCheck(__NONCE__,__URL__,!!ok);}catch(e){}}}"
+            + "function sg(st,k){try{return st.getItem(k)||'';}catch(e){return '';}}"
+            + "function pj(t){try{return JSON.parse(t);}catch(e){return null;}}"
+            + "try{var tok=sg(localStorage,'auth_token')||sg(localStorage,'access_token')||sg(sessionStorage,'chatgpt2api.web-user.bearer.v1')||sg(sessionStorage,'auth_token')||sg(sessionStorage,'access_token');"
+            + "if(tok&&tok.length>=10){done(true);return;}"
+            + "var uo=pj(sg(localStorage,'auth_user')||sg(localStorage,'user'));"
+            + "if(uo&&typeof uo==='object'&&uo.id&&String(uo.id)!=='-1'){done(true);return;}}catch(e){}"
+            + "function chk(p,m){return fetch(p,{method:m||'GET',credentials:'include'}).then(function(r){if(!(r.status>=200&&r.status<300))return false;return r.text().then(function(t){var j=pj(t);if(!j||typeof j!=='object')return false;"
+            + "if(p==='/auth/status')return j.authenticated===true;"
+            + "if(p==='/api/auth/session')return !!(j.user&&(j.user.id||j.user.email||j.user.name));"
+            + "if(p==='/api/user/auth/refresh')return j.success===true&&!!(j.data&&j.data.access_token);"
+            + "if(j.success===false)return false;"
+            + "if(typeof j.code==='number'&&j.code!==0&&j.code!==200)return false;"
+            + "return !!(j.id||j.username||j.email||(j.data&&(j.data.id||j.data.username||j.data.email||j.data.quota!==undefined||j.data.balance!==undefined)));});}).catch(function(){return false;});}"
+            + "Promise.all([chk('/auth/status','GET'),chk('/api/user/self','GET'),chk('/api/user/auth/refresh','POST'),chk('/api/v1/auth/me','GET'),chk('/api/user/profile','GET'),chk('/api/auth/session','GET')])"
+            + ".then(function(arr){done(arr.some(Boolean));}).catch(function(){done(false);});"
+            + "setTimeout(function(){done(false);},4500);})";
 
     /** Login mode only: landing on a settled non-login page of the station
      *  host = login done. "Settled" = the same URL is still current 1.5 s
-     *  later, so SPA post-login exchanges/redirects get to complete first. */
+     *  later, so SPA post-login exchanges/redirects get to complete first.
+     *  v4.0.20: if landed on bare homepage "/", verify actual auth state
+     *  before closing (prevents premature close when /login redirects to
+     *  a public home page like wududu.edu.kg). */
     private void maybeAutoFinish(final String u) {
         if (finished || !"login".equals(mode) || !startWasLogin || u == null) return;
         if (!sameOrigin(u) || isLoginFlowPath(u)) { pendingFinishUrl = null; return; }
@@ -1173,7 +1229,16 @@ public class LoginActivity extends Activity {
                 if (finished || webView == null) return;
                 String now = webView.getUrl();
                 if (u.equals(now) && sameOrigin(now) && !isLoginFlowPath(now)) {
-                    captureAndFinish();
+                    if (isBareHomePath(now)) {
+                        try {
+                            webView.evaluateJavascript(
+                                    QUICK_AUTH_CHECK_JS + "(" + JSONObject.quote(sessionNonce) + "," + JSONObject.quote(now) + ")", null);
+                        } catch (Exception e) {
+                            pendingFinishUrl = null;
+                        }
+                    } else {
+                        captureAndFinish();
+                    }
                 } else {
                     pendingFinishUrl = null;
                 }
@@ -1238,15 +1303,15 @@ public class LoginActivity extends Activity {
             }
         };
         handler.postDelayed(fallback, 900);
-        String js = "(function(){try{function ls(k){try{return localStorage.getItem(k)||'';}catch(e){return '';}}"
-                + "var S={token:ls('auth_token'),refresh:ls('refresh_token'),userRaw:'',userId:'',bearer:'',snap:{}};"
+        String js = "(function(){try{function ls(k){try{return localStorage.getItem(k)||'';}catch(e){return '';}}function ss(k){try{return sessionStorage.getItem(k)||'';}catch(e){return '';}}"
+                + "var S={token:ls('auth_token')||ss('chatgpt2api.web-user.bearer.v1')||ss('auth_token'),refresh:ls('refresh_token')||ss('refresh_token'),userRaw:'',userId:'',bearer:'',snap:{}};"
                 + "var tot=0;try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(!k)continue;var v=ls(k);"
                 + "if(tot+k.length+v.length<120000){S.snap[k]=v;tot+=k.length+v.length;}"
                 + "var o=null;try{o=JSON.parse(v);}catch(e){}"
                 + "if(o&&typeof o==='object'){if(!S.userId&&o.id!==undefined&&o.id!==null&&o.id!==''&&String(o.id)!=='-1'&&(k==='auth_user'||k==='user'||o.username!==undefined||o.email!==undefined||o.quota!==undefined||o.balance!==undefined)){S.userId=String(o.id);S.userRaw=v;}"
                 + "var tk=o.token||o.access_token||'';if(tk&&!S.bearer)S.bearer=String(tk);}}}catch(e){}"
-                + "if(!S.userRaw)S.userRaw=ls('auth_user')||ls('user');"
-                + "S.bearer=S.token||ls('access_token')||ls('token')||S.bearer||'';"
+                + "if(!S.userRaw)S.userRaw=ls('auth_user')||ls('user')||ss('auth_user')||ss('user');"
+                + "S.bearer=S.token||ls('access_token')||ls('token')||ss('access_token')||ss('token')||S.bearer||'';"
                 + "return JSON.stringify(S);}catch(e){return '';}})()";
         try {
             webView.evaluateJavascript(js, new ValueCallback<String>() {
@@ -1393,9 +1458,9 @@ public class LoginActivity extends Activity {
             return;
         }
         String js = "(function(){try{return JSON.stringify({"
-                + "token:localStorage.getItem('auth_token')||'',"
-                + "refresh:localStorage.getItem('refresh_token')||'',"
-                + "user:localStorage.getItem('auth_user')||''})}catch(e){return ''}})()";
+                + "token:localStorage.getItem('auth_token')||sessionStorage.getItem('chatgpt2api.web-user.bearer.v1')||sessionStorage.getItem('auth_token')||localStorage.getItem('access_token')||sessionStorage.getItem('access_token')||'',"
+                + "refresh:localStorage.getItem('refresh_token')||sessionStorage.getItem('refresh_token')||'',"
+                + "user:localStorage.getItem('auth_user')||localStorage.getItem('user')||sessionStorage.getItem('auth_user')||''})}catch(e){return ''}})()";
         try {
             webView.evaluateJavascript(js, new ValueCallback<String>() {
                 @Override
@@ -1431,45 +1496,68 @@ public class LoginActivity extends Activity {
        keep the two in sync. */
     // ==PROBE-JS-BEGIN==
     private static final String PROBE_JS =
-            "(function(__NONCE__){var SINK=window.MuseProbeSink;var reported=false;function report(o){if(reported)return;r"
-            + "eported=true;if(SINK){try{SINK.report(__NONCE__,JSON.stringify(o));}catch(e){}}}function ls(k){try{return loca"
-            + "lStorage.getItem(k)||'';}catch(e){return '';}}function isUserObj(o,k){if(!o||typeof o!=='object')return false;"
-            + "if(k==='auth_user'||k==='user')return true;return !!(o.username!==undefined||o.email!==undefined||o.role!==undefined"
-            + "||o.quota!==undefined||o.balance!==undefined||o.aff_code!==undefined||o.display_name!==undefined);}function scan(){var S={token:ls('auth_token'),refresh:"
-            + "ls('refresh_token'),userRaw:'',userId:'',bearer:''};var keys=['auth_user','user'];try{for(var i=0;i<"
-            + "localStorage.length;i++){var k=localStorage.key(i);if(k&&keys.indexOf(k)<0)keys.push(k);}}catch(e){}"
-            + "for(var j=0;j<keys.length;j++){var v=ls(keys[j]);if(!v)continue;var o=null;try{o=JSON.parse(v);}catc"
-            + "h(e){}if(o&&typeof o==='object'){if(!S.userId&&isUserObj(o,keys[j])&&o.id!==undefined&&o.id!==null&&o.id!==''&&String(o.id"
-            + ")!=='-1'){S.userId=String(o.id);S.userRaw=v;}var tk=o.token||o.access_token||'';if(tk&&!S.bearer)S.b"
-            + "earer=String(tk);}}if(!S.userRaw)S.userRaw=ls('auth_user')||ls('user');S.bearer=S.token||ls('access_"
-            + "token')||ls('token')||S.bearer||'';return S;}var t0=new Date();t0.setHours(0,0,0,0);var dayStart=Mat"
-            + "h.floor(t0.getTime()/1000),nowS=Math.floor(Date.now()/1000);var paths=['/api/status','/api/user/self"
-            + "','/api/log/self/stat?type=2&start_timestamp='+dayStart+'&end_timestamp='+nowS,'/api/v1/auth/me','/a"
-            + "pi/v1/usage/dashboard/stats'];function isData(p){return p.indexOf('/api/user/self')===0||p.indexOf('"
-            + "/api/log/self/stat')===0||p.indexOf('/api/v1/')===0;}function pn(p){var i=p.indexOf('?');return i>=0"
-            + "?p.slice(0,i):p;}function attempt(p,tok,uid){var h={};if(tok)h.Authorization='Bearer '+tok;if(uid){h["
-            + "'New-Api-User']=uid;h['Veloera-User']=uid;}return fetch(p,{method:'GET',headers:h,credentials:'include'}).then(function(r){"
-            + "return r.text().then(function(t){return{path:pn(p),full:p,status:r.status,body:(r.status>=200&&r.sta"
-            + "tus<300)?t.slice(0,20000):'',auth:tok?'bearer':'cookie',uid:uid?1:0};});}).catch(function(e){return{"
-            + "path:pn(p),full:p,status:0,body:'',auth:tok?'bearer':'cookie',uid:uid?1:0};});}function runAll(){ret"
-            + "urn Promise.all(paths.map(function(p){return attempt(p,'','');}));}function runData(tok,uid){return "
-            + "Promise.all(paths.filter(isData).map(function(p){return attempt(p,tok,uid);}));}function dataOk(hits"
-            + "){return hits.some(function(x){return isData(x.path)&&x.status>=200&&x.status<300;});}function merge"
-            + "(base,over){var map={};base.forEach(function(x){map[x.path]=x;});over.forEach(function(x){var old=ma"
-            + "p[x.path];if(!old||(x.status>=200&&x.status<300)||!(old.status>=200&&old.status<300))map[x.path]=x;}"
-            + ");return paths.map(function(p){return map[pn(p)];}).filter(function(x){return !!x;});}function finis"
-            + "h(S,hits,round){var via='';hits.forEach(function(x){if(isData(x.path)&&x.status>=200&&x.status<300){"
-            + "if(x.auth==='bearer')via='bearer';else if(!via)via='cookie';}});report({token:S.token,refresh:S.refr"
-            + "esh,user:S.userRaw,userId:S.userId,bearer:S.bearer,via:via,round:round,hits:hits});}var S1=scan();ru"
-            + "nAll().then(function(h1){if(dataOk(h1)){finish(S1,h1,1);return;}setTimeout(function(){var S2=scan();"
-            + "runData('',S2.userId).then(function(h2){var merged=merge(h1,h2);if(dataOk(merged)||!S2.bearer){finis"
-            + "h(S2,merged,2);return;}var failed=merged.filter(function(x){return isData(x.path)&&(x.status===401||"
-            + "x.status===403);});Promise.all(failed.map(function(x){return attempt(x.full,S2.bearer,S2.userId);}))"
-            + ".then(function(h3){finish(S2,merge(merged,h3),2);}).catch(function(e){finish(S2,merged,2);});}).catc"
-            + "h(function(e){finish(S2,h1,2);});},1500);}).catch(function(e){var Sx=scan();report({token:Sx.token,r"
-            + "efresh:Sx.refresh,user:Sx.userRaw,userId:Sx.userId,bearer:Sx.bearer,via:'',round:0,hits:[]});});setT"
-            + "imeout(function(){var Sx=scan();report({token:Sx.token,refresh:Sx.refresh,user:Sx.userRaw,userId:Sx."
-            + "userId,bearer:Sx.bearer,via:'',round:0,hits:[]});},9000);})";
+            "(function(__NONCE__){var SINK=window.MuseProbeSink;var reported=false;"
+            + "function report(o){if(reported)return;reported=true;if(SINK){try{SINK.report(__NONCE__,JSON.stringify(o));}catch(e){}}}"
+            + "function sg(st,k){try{return st.getItem(k)||'';}catch(e){return '';}}"
+            + "function ls(k){return sg(localStorage,k);}"
+            + "function ss(k){return sg(sessionStorage,k);}"
+            + "function pj(t){try{return JSON.parse(t);}catch(e){return null;}}"
+            + "function isUserObj(o,k){if(!o||typeof o!=='object')return false;"
+            + "if(k==='auth_user'||k==='user')return true;"
+            + "return !!(o.username!==undefined||o.email!==undefined||o.role!==undefined||o.quota!==undefined||o.balance!==undefined||o.balance_points!==undefined||o.aff_code!==undefined||o.display_name!==undefined);}"
+            + "function scanStore(st,S){var keys=['auth_user','user'];try{for(var i=0;i<st.length;i++){var k=st.key(i);if(k&&keys.indexOf(k)<0)keys.push(k);}}catch(e){}"
+            + "for(var j=0;j<keys.length;j++){var k2=keys[j],v=sg(st,k2);if(!v)continue;"
+            + "if(!S.bearer&&(k2==='chatgpt2api.web-user.bearer.v1'||/(?:^|[._-])(access_?token|auth_?token|bearer|jwt)$/i.test(k2))&&v.length>=10&&v.charAt(0)!=='{'&&v.charAt(0)!=='['){S.bearer=v;}"
+            + "var o=pj(v);if(o&&typeof o==='object'){if(!S.userId&&isUserObj(o,k2)&&o.id!==undefined&&o.id!==null&&o.id!==''&&String(o.id)!=='-1'){S.userId=String(o.id);S.userRaw=v;}"
+            + "var tk=o.token||o.access_token||'';if(tk&&!S.bearer)S.bearer=String(tk);}}}"
+            + "function scan(){var S={token:ls('auth_token')||ss('chatgpt2api.web-user.bearer.v1')||ss('auth_token'),refresh:ls('refresh_token')||ss('refresh_token'),userRaw:'',userId:'',bearer:''};"
+            + "scanStore(localStorage,S);scanStore(sessionStorage,S);"
+            + "if(!S.userRaw)S.userRaw=ls('auth_user')||ls('user')||ss('auth_user')||ss('user');"
+            + "S.bearer=S.token||ls('access_token')||ls('token')||ss('access_token')||ss('token')||S.bearer||'';"
+            + "return S;}"
+            + "var t0=new Date();t0.setHours(0,0,0,0);var dayStart=Math.floor(t0.getTime()/1000),nowS=Math.floor(Date.now()/1000);"
+            + "var paths=['/api/status','/api/user/self','/api/log/self/stat?type=2&start_timestamp='+dayStart+'&end_timestamp='+nowS,'/api/v1/auth/me','/api/v1/usage/dashboard/stats','/auth/status','/api/user/profile','/api/user/check-in','/api/auth/session','/api/auth/me','/api/me'];"
+            + "function isData(p){return p!=='/api/status';}"
+            + "function pn(p){var i=p.indexOf('?');return i>=0?p.slice(0,i):p;}"
+            + "function hitDataOk(x){if(!x||!isData(x.path)||!(x.status>=200&&x.status<300)||!x.body)return false;"
+            + "var j=pj(x.body);if(!j||typeof j!=='object')return false;"
+            + "if(x.path==='/auth/status')return j.authenticated===true;"
+            + "if(x.path==='/api/auth/session')return !!(j.user&&(j.user.id||j.user.email||j.user.name));"
+            + "if(j.success===false)return false;"
+            + "if(typeof j.code==='number'&&j.code!==0&&j.code!==200)return false;"
+            + "return true;}"
+            + "function attempt(p,tok,uid){var h={};if(tok)h.Authorization='Bearer '+tok;if(uid){h['New-Api-User']=uid;h['Veloera-User']=uid;}"
+            + "return fetch(p,{method:'GET',headers:h,credentials:'include'}).then(function(r){"
+            + "return r.text().then(function(t){return{path:pn(p),full:p,status:r.status,body:(r.status>=200&&r.status<300)?t.slice(0,20000):'',auth:tok?'bearer':'cookie',uid:uid?1:0};});"
+            + "}).catch(function(e){return{path:pn(p),full:p,status:0,body:'',auth:tok?'bearer':'cookie',uid:uid?1:0};});}"
+            + "function tryNewApiRefresh(uid){var h={};if(uid){h['New-Api-User']=uid;h['Veloera-User']=uid;}"
+            + "return fetch('/api/user/auth/refresh',{method:'POST',headers:h,credentials:'include'}).then(function(r){"
+            + "if(!(r.status>=200&&r.status<300))return null;"
+            + "return r.text().then(function(t){var j=pj(t);var b=(j&&j.data&&typeof j.data==='object')?j.data:j;"
+            + "if(b&&typeof b.access_token==='string'&&b.access_token.length>=10){return{access_token:b.access_token,access_expires_at:b.access_expires_at||0,sid:(b.session&&b.session.sid)?String(b.session.sid):'',user:(b.user&&typeof b.user==='object')?b.user:null};}return null;});"
+            + "}).catch(function(){return null;});}"
+            + "function runAll(tok,uid){return Promise.all(paths.map(function(p){return attempt(p,tok,uid);}));}"
+            + "function runData(tok,uid){return Promise.all(paths.filter(isData).map(function(p){return attempt(p,tok,uid);}));}"
+            + "function dataOk(hits){return hits.some(hitDataOk);}"
+            + "function merge(base,over){var map={};base.forEach(function(x){map[x.path]=x;});over.forEach(function(x){var old=map[x.path];if(!old||hitDataOk(x)||(!hitDataOk(old)&&x.status>=200&&x.status<300))map[x.path]=x;});return paths.map(function(p){return map[pn(p)];}).filter(function(x){return !!x;});}"
+            + "var refBundle=null;"
+            + "function finish(S,hits,round){var via='';hits.forEach(function(x){if(hitDataOk(x)){if(x.auth==='bearer')via='bearer';else if(!via)via='cookie';}});"
+            + "var hasCk=false;try{hasCk=!!(document.cookie&&document.cookie.trim().length>0);}catch(e){}"
+            + "report({token:S.token,refresh:S.refresh,user:S.userRaw,userId:S.userId,bearer:S.bearer,via:via,round:round,hasCookie:hasCk,url:String(location.href||''),refreshed:refBundle,hits:hits});}"
+            + "function afterR1(S,h1){if(dataOk(h1)){finish(S,h1,1);return;}"
+            + "var selfHit=h1.filter(function(x){return x.path==='/api/user/self';})[0];"
+            + "var needRef=!!(selfHit&&(selfHit.status===401||selfHit.status===403));"
+            + "var refP=needRef?tryNewApiRefresh(S.userId):Promise.resolve(null);"
+            + "refP.then(function(rb){if(rb&&rb.access_token){refBundle=rb;var rUid=(rb.user&&rb.user.id)?String(rb.user.id):S.userId;if(rUid&&!S.userId)S.userId=rUid;if(rb.user&&!S.userRaw){try{S.userRaw=JSON.stringify(rb.user);}catch(e){}}"
+            + "return Promise.all([attempt('/api/user/self',rb.access_token,rUid),attempt('/api/log/self/stat?type=2&start_timestamp='+dayStart+'&end_timestamp='+nowS,rb.access_token,rUid)]).then(function(hRef){var mRef=merge(h1,hRef);finish(S,mRef,1);});}"
+            + "setTimeout(function(){var S2=scan();runData(S2.bearer||'',S2.userId).then(function(h2){var merged=merge(h1,h2);if(dataOk(merged)){finish(S2,merged,2);return;}"
+            + "tryNewApiRefresh(S2.userId).then(function(rb2){if(rb2&&rb2.access_token){refBundle=rb2;var rUid2=(rb2.user&&rb2.user.id)?String(rb2.user.id):S2.userId;if(rUid2&&!S2.userId)S2.userId=rUid2;if(rb2.user&&!S2.userRaw){try{S2.userRaw=JSON.stringify(rb2.user);}catch(e){}}"
+            + "return Promise.all([attempt('/api/user/self',rb2.access_token,rUid2),attempt('/api/log/self/stat?type=2&start_timestamp='+dayStart+'&end_timestamp='+nowS,rb2.access_token,rUid2)]).then(function(hRef2){finish(S2,merge(merged,hRef2),2);});}"
+            + "if(!S2.bearer){finish(S2,merged,2);return;}"
+            + "var failed=merged.filter(function(x){return isData(x.path)&&(x.status===401||x.status===403);});"
+            + "Promise.all(failed.map(function(x){return attempt(x.full,S2.bearer,S2.userId);})).then(function(h3){finish(S2,merge(merged,h3),2);}).catch(function(){finish(S2,merged,2);});});}).catch(function(){finish(S2,h1,2);});},1300);});}"
+            + "var S1=scan();runAll(S1.bearer||'',S1.userId).then(function(h1){afterR1(S1,h1);}).catch(function(){var Sx=scan();finish(Sx,[],0);});"
+            + "setTimeout(function(){var Sx=scan();finish(Sx,[],0);},9000);})";
     // ==PROBE-JS-END==
 
     private void cancelAndFinish() {

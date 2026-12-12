@@ -2751,6 +2751,11 @@
           <div class="f-cred-hint">适用于 AgentRouter 等需要重新登录 GitHub 才发放每日额度的中转站</div>
         </div>
         <div class="f-row">
+          <div class="f-label lab">首登 / 访问即领型签到</div>
+          <label class="switch-row"><input type="checkbox" id="ckCfgVisit"><span class="sw-tx">每日首次登录或打开控制台即自动发放额度</span></label>
+          <div class="f-cred-hint">适用于 freegg 等登录/首访即自动到账的站点；检测到当日余额上涨或完成首访后自动记为已签，不再误报未进账</div>
+        </div>
+        <div class="f-row">
           <div class="f-label lab">安全验证型签到</div>
           <label class="switch-row"><input type="checkbox" id="ckCfgVisible"><span class="sw-tx">签到时打开页面等待安全验证自动通过</span></label>
           <div class="f-cred-hint">适用于需要展开安全验证框、等几秒自动通过的站点（自动识别后也会记住）</div>
@@ -3201,7 +3206,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.0.19</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.0.20</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -3292,8 +3297,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.0.19';
-  var APP_VERSION_CODE = 4019;
+  var APP_VERSION = 'v4.0.20';
+  var APP_VERSION_CODE = 4020;
   var _uidSeq = 0;
   function genUniqueId(prefix) {
     _uidSeq = (_uidSeq + 1) % 1000000;
@@ -3634,13 +3639,14 @@
     'note', 'seed', 'hasCred', 'hasPw', 'reloginBlock', 'reloginBlockText',
     'reloginBlockDay', 'reloginBlockAt', 'sub2NoRefresh', 'kcStamp', 'appCleanupPending',
     'testModel', 'chainStale', 'tokenError', 'sessionError', 'lastFail',
-    'lastOkTransport', '_srvMs', '_srvRecvMs', '_srvFbDay', '_statusAt'
+    'lastOkTransport', '_srvMs', '_srvRecvMs', '_srvFbDay', '_statusAt', 'balAnchor'
   ];
   var SHARED_FIELDS = [
     'adapterResolved', 'transportResolved', 'checkinStyle', 'veloera', 'veloeraCk',
     'quotaPerUnit', 'quotaDay', 'dispType', 'usdRate', 'customSymbol', 'customRate',
     'voCurrency', 'probeShape', 'probeDialect', 'probePath', 'probeUa', 'lastOkModel',
-    'ckFound', 'ckTriedAt', 'ckAbsentDay', 'ckApi', 'ckNeedVisible', 'ckBtnAnchor'
+    'ckFound', 'ckTriedAt', 'ckAbsentDay', 'ckApi', 'ckNeedVisible', 'ckBtnAnchor',
+    'visitCk', 'genStyle'
   ];
   function credKeyOf(st, acct) {
     if (!st) return 'cred_unknown';
@@ -4274,7 +4280,7 @@
       {
         id: 'freegg', defName: 'freegg', name: 'freegg',
         siteUrl: 'https://freegg.app', type: 'newapi', apiBase: null,
-        webLogin: true, checkinPath: '/keys',
+        webLogin: true, checkinPath: '/dashboard/overview', visitCk: true,
         dataKind: 'demo', checkin: 'done', note: null,
         seed: {
           balance: 762.18, today: 5.45, total: 102.37, requests: 431,
@@ -4415,7 +4421,7 @@
       /* 三家 New API 预置站：签到与会话读数都依赖登录态，webLogin 必须为 true，
          否则 doCheckin 入口即拦截、签到成死锁（v2.2.1 修复，种子同口径） */
       if (st.id === 'casa') { st.checkinPath = '/redeem'; st.webLogin = true; }
-      if (st.id === 'freegg') { st.checkinPath = '/keys'; st.webLogin = true; }
+      if (st.id === 'freegg') { st.checkinPath = '/dashboard/overview'; st.webLogin = true; }
       if (st.id === 'agentrouter') { st.checkinPath = '/login'; st.webLogin = true; }
     });
     if (JSON.stringify(stations) !== _migSnapBefore) saveStations();
@@ -4531,6 +4537,7 @@
     var t = st && st.dispType;
     if (t === 'CNY' && st.usdRate > 0) return { sym: '¥', rate: st.usdRate, tokens: false };
     if (t === 'TOKENS') return { sym: '', rate: 1, tokens: true };
+    if (t === 'POINTS') return { sym: '', rate: 1, tokens: false, points: true };
     if (t === 'CUSTOM' && st.customSymbol) {
       var safeSym = String(st.customSymbol).replace(/[<>"'&`\\]/g, '').trim().slice(0, 6);
       if (safeSym) return { sym: safeSym, rate: st.customRate > 0 ? st.customRate : 1, tokens: false };
@@ -4548,12 +4555,14 @@
     if (usdVal == null) return null;
     var c = dispCur(st), dv = dispVal(st, usdVal);
     if (c.tokens) return String(Math.round(dv)) + ' tokens';
+    if (c.points) return fmtNum(dv, Math.abs(dv - Math.round(dv)) < 0.005 ? 0 : 2, '', ' 积分');
     return fmtNum(dv, dec == null ? 2 : dec, c.sym, '');
   }
   function fmtMoneyDelta(st, delta) {
     var c = dispCur(st), dv = dispVal(st, Math.abs(delta));
     var sign = delta >= 0 ? '+' : '−';
     if (c.tokens) return sign + Math.round(dv) + ' tokens';
+    if (c.points) return sign + fmtNum(dv, Math.abs(dv - Math.round(dv)) < 0.005 ? 0 : 2, '', ' 积分');
     return sign + fmtNum(dv, 2, c.sym, '');
   }
   /* 余额数字元素的计数动画属性：data-count 必须是展示数值、
@@ -4561,6 +4570,7 @@
   function balAttrs(st, usdVal) {
     var c = dispCur(st), dv = dispVal(st, usdVal);
     if (c.tokens) return ' data-count="' + dv + '" data-dec="0" data-suffix=" tokens"';
+    if (c.points) return ' data-count="' + dv + '" data-dec="' + (Math.abs(dv - Math.round(dv)) < 0.005 ? 0 : 2) + '" data-suffix=" 积分"';
     return ' data-count="' + dv + '" data-dec="2" data-prefix="' + esc(c.sym) + '"';
   }
   /* /api/status 一次读取合并落缓存：换算率（通道四）＋展示货币
@@ -5759,7 +5769,7 @@ function recordCkIncome(st, usdAmt, src, overrideDay) {
     month: month,
     usd: Number(usdAmt),
     dispText: fmtMoneyDelta(st, usdAmt),
-    tokens: !!c.tokens,
+    tokens: !!(c.tokens || c.points),
     at: Date.now(),
     src: src || 'checkin'
   };
@@ -6526,7 +6536,7 @@ function buildTools() {
   var todoN = agg.todo;
   var testedN = 0, okConnN = 0, badConnN = 0, pwN = 0, customCkN = 0, mdlStN = 0, mdlTotalN = 0;
   stations.forEach(function (st) {
-    if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk) customCkN++;
+    if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.visitCk) customCkN++;
     if (st.models && st.models.length) { mdlStN++; mdlTotalN += st.models.length; }
     ensureAccounts(st).forEach(function (a) {
       if (a.hasPw) pwN++;
@@ -6844,9 +6854,10 @@ function buildDetailInner(st) {
       : (ckAnc0 && ckAnc0.kw ? ('词「' + ckAnc0.kw.slice(0, 10) + '」' + (ckStepN ? ('(' + ckStepN + '步)') : ''))
         : (ckStepN ? (ckStepN + '步菜单') : '')));
   var ckCfgLabel = isReloginCk(st) ? '重登 GitHub 签到'
-    : (st.ckApi && st.ckApi.url ? '已录接口 · 直调'
-      : (pickedBtnTag ? ('已设 · ' + pickedBtnTag)
-        : (st.ckPage ? ('已设 · ' + st.ckPage) : '自动发现')));
+    : (isVisitCk(st) ? '首登/访问即领'
+      : (st.ckApi && st.ckApi.url ? '已录接口 · 直调'
+        : (pickedBtnTag ? ('已设 · ' + pickedBtnTag)
+          : (st.ckPage ? ('已设 · ' + st.ckPage) : '自动发现'))));
   var ckCfgCls = pickedBtnTag ? ' ok' : '';
   if (ckDiag && ckDiag.at) {
     if (ckDiag.ok) {
@@ -7622,24 +7633,37 @@ function refreshUiSync() {
     var rk = acctKeyOf(st);
     var deadUntil = _newApiRefreshDeadAt[rk];
     if (deadUntil && Date.now() < deadUntil) return 'unauthorized';
-    var headers = {};
+    var headers = { 'Origin': base, 'Referer': base + '/' };
     /* v2.2.4：换令牌请求同样带用户 ID 头（要头的那类站中间件对全组接口一视同仁） */
     var uid0 = cred.userId || cred.webUserId;
     if (uid0) { headers['New-Api-User'] = String(uid0); if (st && st.veloera) headers['Veloera-User'] = String(uid0); }
     if (cred.webSid) headers['X-Auth-Session'] = cred.webSid;
     var res = await fetch1(base + '/api/user/auth/refresh', { method: 'POST', headers: headers });
+    if (res && res.status === 403 && res.text && res.text.indexOf('AUTH_ORIGIN_FORBIDDEN') >= 0 && hasWebFetch()) {
+      var wfReq = { method: 'POST', headers: headers, acctKey: rk };
+      if (hasSameOriginPeer(st)) {
+        res = await withOriginWebLock(base, async function () {
+          switchNativeAcctSession(st);
+          await syncAcctWebStorage(st, cred, { skipLock: true });
+          return await webFetch(base + '/api/user/auth/refresh', wfReq);
+        });
+      } else {
+        res = await webFetch(base + '/api/user/auth/refresh', wfReq);
+      }
+    }
     if (res.status === 409 && res.text && res.text.indexOf('AUTH_REFRESH_RACE') >= 0) {
       await new Promise(function (r) { setTimeout(r, 300); });
       res = await fetch1(base + '/api/user/auth/refresh', { method: 'POST', headers: headers });
     }
     if (res.status === 409 && res.text && res.text.indexOf('AUTH_SESSION_MISMATCH') >= 0 && cred.webSid) {
       delete cred.webSid;
-      var headers2 = {};
+      var headers2 = { 'Origin': base, 'Referer': base + '/' };
       attachNewApiUser(headers2, st, uid0);
       res = await fetch1(base + '/api/user/auth/refresh', { method: 'POST', headers: headers2 });
     }
     if (res.status === 404) { cred.webNoRefresh = true; setCred(st, cred); return false; }
     if ((res.status === 401 || res.status === 403) && !wafShielded(res)) {
+      if (res.status === 403 && res.text && res.text.indexOf('AUTH_ORIGIN_FORBIDDEN') >= 0) return false;
       _newApiRefreshDeadAt[rk] = Date.now() + 60000;
       var dirtyAuth = false;
       if (cred.webAccessToken) { delete cred.webAccessToken; dirtyAuth = true; }
@@ -8341,6 +8365,200 @@ function refreshUiSync() {
     else markCheckinWired(st);
     saveStations();
   }
+  /* ================= v4.0.20 通用网页 / chatgpt2api 适配器 =================
+     解决非 NewAPI/Sub2/VoAPI 站点（如 image.a-j.app 等 chatgpt2api 站、
+     NextAuth/自定义门户/纯 Cookie 网页站）登录后无法识别登录态的问题：
+     ① /auth/status + /api/user/profile + /api/user/check-in（chatgpt2api 家族）；
+     ② 通用 JSON 鉴权/资料端点（/api/user/profile、/api/auth/session、/api/auth/me、/api/me）；
+     ③ 纯 Cookie/会话网页站兜底（已持同源 Cookie/Bearer 且首页未跳登录页）。 */
+  function hasNativeOriginCookies(st) {
+    try {
+      if (window.MuseBridge && typeof MuseBridge.hasOriginCookies === 'function') {
+        return !!MuseBridge.hasOriginCookies(siteOrigin(st), acctKeyOf(st));
+      }
+    } catch (e) {}
+    return false;
+  }
+  async function genericCkStats(st, cred) {
+    var fetcher = stationFetcher(st, { skipCheckinMark: true });
+    var headers = {};
+    if (cred && cred.webToken) headers['Authorization'] = 'Bearer ' + cred.webToken;
+    var res = await fetcher(siteOrigin(st) + '/api/user/check-in', { headers: headers, timeoutMs: 6500 });
+    if (!res || res.status === 404 || res.status === 405) return { absent: true };
+    if (wafShielded(res)) return { error: true };
+    if (res.status === 401 || res.status === 403) return { needLogin: true };
+    var j = parseJsonSafe(res.text);
+    if (!j || typeof j !== 'object') return { absent: true };
+    var d = (j.data && typeof j.data === 'object') ? j.data : j;
+    if (typeof d.checked_in !== 'boolean' && typeof d.can_claim !== 'boolean') return { absent: true };
+    return {
+      claimed: d.checked_in === true,
+      canClaim: d.can_claim === true,
+      rewardPoints: numOrNull(d.reward_points),
+      balancePoints: numOrNull(d.balance_points)
+    };
+  }
+  async function fetchGenericWeb(st, cred, opts) {
+    var skipCkMark = !!(opts && opts.skipCheckinMark);
+    var base = siteOrigin(st);
+    var fetcher = stationFetcher(st, { skipCheckinMark: skipCkMark });
+    var headers = {};
+    if (cred && cred.webToken) headers['Authorization'] = 'Bearer ' + cred.webToken;
+    var strongNeedLogin = null;
+    /* 1) chatgpt2api 协议：GET /auth/status -> { schema_version:1, authenticated, subject } */
+    var rAuth = await fetcher(base + '/auth/status', { headers: headers, timeoutMs: 7000 });
+    var jAuth = (rAuth && rAuth.ok) ? parseJsonSafe(rAuth.text) : null;
+    if (jAuth && typeof jAuth === 'object' && typeof jAuth.authenticated === 'boolean') {
+      if (!jAuth.authenticated) {
+        throw loginFail('/auth/status', { status: 401 });
+      }
+      st.genStyle = 'chatgpt2api';
+      var subj = (jAuth.subject && typeof jAuth.subject === 'object') ? jAuth.subject : null;
+      if (subj) {
+        if (subj.id && !cred.webUserId) cred.webUserId = String(subj.id);
+        if (subj.name && !cred.webUserName) cred.webUserName = String(subj.name);
+        try { cred.webUserRaw = JSON.stringify(subj); } catch (eS) {}
+      }
+      var pReq = fetcher(base + '/api/user/profile', { headers: headers, timeoutMs: 7000 }).catch(function () { return null; });
+      var cReq = fetcher(base + '/api/user/check-in', { headers: headers, timeoutMs: 7000 }).catch(function () { return null; });
+      var both = await Promise.all([pReq, cReq]);
+      var pRes = both[0], cRes = both[1];
+      var pj = (pRes && pRes.ok) ? parseJsonSafe(pRes.text) : null;
+      var cj = (cRes && cRes.ok) ? parseJsonSafe(cRes.text) : null;
+      var pts = null;
+      if (pj && typeof pj === 'object') {
+        var pd = (pj.data && typeof pj.data === 'object') ? pj.data : pj;
+        if (pd.id) cred.webUserId = String(pd.id);
+        if (pd.username || pd.display_name) cred.webUserName = String(pd.username || pd.display_name);
+        if (pd.email) cred.webUserEmail = String(pd.email);
+        try { cred.webUserRaw = JSON.stringify(pd); } catch (eP) {}
+        pts = numOrNull(pd.balance_points != null ? pd.balance_points : (pd.points != null ? pd.points : pd.balance));
+      }
+      if (cj && typeof cj === 'object') {
+        var cd = (cj.data && typeof cj.data === 'object') ? cj.data : cj;
+        if (pts == null) pts = numOrNull(cd.balance_points);
+        if (!skipCkMark) {
+          if (cd.checked_in === true) markCheckinDone(st);
+          else if (cd.can_claim === true || typeof cd.checked_in === 'boolean') markCheckinWired(st);
+        }
+      }
+      if (pts != null && (!st.dispType || st.dispType === 'USD' || st.dispType === 'POINTS')) {
+        st.dispType = 'POINTS';
+      }
+      setCred(st, cred);
+      return {
+        balance: pts, totalCost: null, requests: null, todayCost: null,
+        sess: null, cumMissing: true
+      };
+    }
+    if (rAuth && !wafShielded(rAuth) && (rAuth.status === 401 || rAuth.status === 403)) {
+      strongNeedLogin = loginFail('/auth/status', rAuth);
+    }
+    /* 2) 通用 JSON 鉴权/资料端点（NextAuth / 自定义站） */
+    var genPaths = ['/api/user/profile', '/api/auth/session', '/api/auth/me', '/api/me'];
+    for (var gi = 0; gi < genPaths.length; gi++) {
+      var gp = genPaths[gi];
+      var gr = await fetcher(base + gp, { headers: headers, timeoutMs: 6500 });
+      if (!gr || gr.status === 404 || gr.status === 405) continue;
+      if (wafShielded(gr)) continue;
+      if (gr.status === 401 || gr.status === 403) {
+        if (!strongNeedLogin) strongNeedLogin = loginFail(gp, gr);
+        continue;
+      }
+      var gj = gr.ok ? parseJsonSafe(gr.text) : null;
+      if (!gj || typeof gj !== 'object' || gj.success === false) continue;
+      if (typeof gj.code === 'number' && gj.code !== 0 && gj.code !== 200) continue;
+      var uObj = (gp === '/api/auth/session')
+        ? ((gj.user && typeof gj.user === 'object') ? gj.user : null)
+        : ((gj.data && typeof gj.data === 'object') ? gj.data : ((gj.user && typeof gj.user === 'object') ? gj.user : gj));
+      if (!uObj || typeof uObj !== 'object') continue;
+      var hasId = !!(uObj.id || uObj.uid || uObj.user_id || uObj.username || uObj.email || uObj.name || uObj.display_name || uObj.authenticated === true);
+      var balPts = numOrNull(uObj.balance_points != null ? uObj.balance_points : (uObj.points != null ? uObj.points : uObj.credits));
+      var balUsd = numOrNull(uObj.balance != null ? uObj.balance : uObj.credit);
+      if (!hasId && balPts == null && balUsd == null) continue;
+      st.genStyle = 'profile';
+      if (uObj.id || uObj.uid || uObj.user_id) cred.webUserId = String(uObj.id || uObj.uid || uObj.user_id);
+      if (uObj.email) cred.webUserEmail = String(uObj.email);
+      if (uObj.username || uObj.name || uObj.display_name) cred.webUserName = String(uObj.username || uObj.name || uObj.display_name);
+      try { cred.webUserRaw = JSON.stringify(uObj); } catch (eU) {}
+      if (balPts != null && balUsd == null && (!st.dispType || st.dispType === 'USD' || st.dispType === 'POINTS')) {
+        st.dispType = 'POINTS';
+      }
+      if (!skipCkMark) noteCheckinFromUser(st, uObj);
+      setCred(st, cred);
+      return {
+        balance: balUsd != null ? balUsd : balPts,
+        totalCost: null, requests: null, todayCost: null,
+        sess: null, cumMissing: true
+      };
+    }
+    if (strongNeedLogin) throw strongNeedLogin;
+    /* 3) 纯 Cookie / 会话网页站兜底（无已知标准 JSON 接口时，只要确有会话凭据且首页不跳登录页即认已登录） */
+    var hasProof = !!(cred && (cred.webToken || cred.webHasCookie || cred.webUserId || cred.webUserRaw || hasNativeOriginCookies(st)));
+    if (hasProof) {
+      var probeU = base + (st.ckPage && st.ckPage.charAt(0) === '/' ? st.ckPage : '/');
+      var pr = await fetcher(probeU, { headers: headers, timeoutMs: 8000 });
+      if (pr && !wafShielded(pr) && (pr.status === 401 || pr.status === 403)) {
+        throw loginFail('/', pr);
+      }
+      if (pr && pr.ok) {
+        var finU = String(pr.url || '');
+        var bouncedLogin = /\/(?:login|sign-in|signin)(?:[/?#]|$)/i.test(finU);
+        if (bouncedLogin) throw loginFail('/', { status: 401 });
+        st.genStyle = 'webonly';
+        return {
+          balance: null, totalCost: null, requests: null, todayCost: null,
+          sess: null, cumMissing: true, webOnly: true
+        };
+      }
+    }
+    throw loginFail('/auth/status', { status: 404 });
+  }
+  async function ckGenericWeb(st, cred, before, opts) {
+    var force = !!(opts && opts.force);
+    var base = siteOrigin(st);
+    if (st.genStyle === 'chatgpt2api') {
+      var gs = await genericCkStats(st, cred);
+      if (gs.needLogin) return { kind: 'expired', text: '登录已失效', action: 'login' };
+      if (!gs.absent && !gs.error) {
+        if (!force && gs.claimed) {
+          markCheckinDone(st); saveStations();
+          return { kind: 'already', text: '今日已领（无新进账）' };
+        }
+        var headers = { 'Content-Type': 'application/json', 'Origin': base, 'Referer': base + '/checkin' };
+        if (cred && cred.webToken) headers['Authorization'] = 'Bearer ' + cred.webToken;
+        var p = await ckApiFetch(st, stationFetcher(st, { skipCheckinMark: true }), base + '/api/user/check-in', {
+          method: 'POST', headers: headers, body: '{}'
+        });
+        if (p && !wafShielded(p) && p.status === 401) {
+          return { kind: 'expired', text: '登录已失效', action: 'login' };
+        }
+        var pj = (p && p.ok) ? parseJsonSafe(p.text) : null;
+        var pd = (pj && pj.data && typeof pj.data === 'object') ? pj.data : pj;
+        if (p && p.ok && pd && (pd.checked_in === true || pd.balance_points != null)) {
+          var v = await verifyBalanceCredited(st, before, { wait1: 350, wait2: 1400, wait3: 2200 });
+          if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
+          if (v.credited) {
+            recordCkIncome(st, v.delta, 'chatgpt2api');
+            markCheckinDone(st); saveStations();
+            return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
+          }
+          var rw = numOrNull(pd.reward_points);
+          if (rw != null && rw > 0) recordCkIncome(st, rw, 'chatgpt2api');
+          markCheckinDone(st); saveStations();
+          return { kind: 'done', amtSrc: rw ? 'api' : 'confirmed',
+            text: rw ? ('签到成功 ' + fmtMoneyDelta(st, rw)) : '签到已确认' };
+        }
+      }
+      var prAj = await ckPageAct(st, st.ckPage ? sub2CkPageUrl(st) : (base + '/checkin'), before, opts);
+      if (prAj) return prAj;
+      return { kind: 'manual', text: '需本人打开签到页完成', action: 'openpage' };
+    }
+    var prG = await ckPageAct(st, await ckPageUrlResolved(st), before, opts);
+    if (prG) return prG;
+    return { kind: 'manual', text: '需本人打开页面签到', action: 'openpage' };
+  }
+
   /* 个人页兜底：登录后读 /profile 渲染文本，只提取明确标注的账户余额 */
   async function fetchProfileBalance(st, headers, fetcher) {
     var url = siteOrigin(st) + '/profile';
@@ -10208,9 +10426,10 @@ function renderKeysList() {
     /* v2.5.1 判型顺序（家族调研落地小结）：New API 组 → Sub2 组 →
        VoAPI（无可靠未登录信号，只能排最后、登录后探形状确认）；
        已判型的站仍直达命中组（voapi 已判型时排首位走直达） */
-    var order = hint === 'sub2' ? ['sub2', 'newapi', 'voapi']
-      : hint === 'voapi' ? ['voapi', 'newapi', 'sub2']
-      : ['newapi', 'sub2', 'voapi'];
+    var order = hint === 'sub2' ? ['sub2', 'newapi', 'voapi', 'generic']
+      : hint === 'voapi' ? ['voapi', 'newapi', 'sub2', 'generic']
+      : hint === 'generic' ? ['generic', 'newapi', 'sub2', 'voapi']
+      : ['newapi', 'sub2', 'voapi', 'generic'];
     var firstErr = null, loginErr = null;
     for (var i = 0; i < order.length; i++) {
       var g = order[i];
@@ -10218,7 +10437,8 @@ function renderKeysList() {
         var live = (g === 'newapi')
           ? await fetchNewApi(st, cred, true, opts)
           : (g === 'sub2') ? await fetchSub2(st, cred, opts)
-          : await fetchVoapi(st, cred, opts);
+          : (g === 'voapi') ? await fetchVoapi(st, cred, opts)
+          : await fetchGenericWeb(st, cred, opts);
         if (st.adapterResolved !== g) st.adapterResolved = g;
         return live;
       } catch (e) {
@@ -10408,6 +10628,13 @@ function renderKeysList() {
        Sub2/VoAPI 不走 status 口径（Sub2 恒 USD、VoAPI 读其
        currency 字段），不发这枪 */
     if (statusP) { try { await statusP; } catch (e) {} }
+    if (okData && st.live && st.live.balance != null) {
+      var cW = getCred(st) || {};
+      noteDailyBalanceWitness(st, st.live.balance, {
+        fromAuthenticatedRefresh: !!(st.webLogin && (cW.sessionOk || cW.webToken || cW.webAccessToken)),
+        skipCheckinMark: !!(opts && opts.skipCheckinMark)
+      });
+    }
     st.hasCred = computeHasCred(st);
     saveStations();
     /* v2.3.8：手动兜底后动态跟随——任何一路回读（普通刷新、签到页/
@@ -10619,16 +10846,54 @@ function renderKeysList() {
        响应」作代理判据——快照可能是逛站时留下的旧值，有新鲜响应时
        不许让旧值盖过现行状态。 */
     var probe = res.probe || null;
+    if (probe && probe.refreshed && typeof probe.refreshed === 'object') {
+      var rb = probe.refreshed;
+      if (typeof rb.access_token === 'string' && rb.access_token.length >= 10) {
+        cred.webAccessToken = rb.access_token;
+        var expR = Number(rb.access_expires_at) || 0;
+        cred.webAccessExp = expR > 1e12 ? expR : (expR > 0 ? expR * 1000 : Date.now() + 10 * 60 * 1000);
+        if (rb.sid) cred.webSid = String(rb.sid);
+        if (rb.user && typeof rb.user === 'object') {
+          mergeUserByStation[acctKeyOf(st)] = rb.user;
+          var idnRb = extractUserIdentity(rb.user, null);
+          if (idnRb.uid) cred.webUserId = idnRb.uid;
+          if (idnRb.email) cred.webUserEmail = idnRb.email;
+          if (idnRb.username) cred.webUserName = idnRb.username;
+          if (idnRb.raw) cred.webUserRaw = idnRb.raw;
+        }
+      }
+    }
+    if (probe && probe.hasCookie) cred.webHasCookie = true;
     var freshUser = null;
     if (probe && Array.isArray(probe.hits)) {
       probe.hits.forEach(function (h) {
-        if (freshUser || !h || typeof h.body !== 'string' || !h.body) return;
-        if (h.path !== '/api/user/self' && h.path !== '/api/v1/auth/me') return;
+        if (!h || typeof h.body !== 'string' || !h.body) return;
         if (!(h.status >= 200 && h.status < 300)) return;
+        if (h.path === '/api/user/check-in') {
+          if (!deferState) {
+            try {
+              var ckJ = JSON.parse(h.body);
+              var ckD = (ckJ && ckJ.data && typeof ckJ.data === 'object') ? ckJ.data : ckJ;
+              if (ckD && ckD.checked_in === true) markCheckinDone(st);
+              else if (ckD && ckD.can_claim === true) markCheckinWired(st);
+            } catch (eC) {}
+          }
+          return;
+        }
+        if (freshUser) return;
+        if (h.path !== '/api/user/self' && h.path !== '/api/v1/auth/me' && h.path !== '/auth/status' && h.path !== '/api/user/profile' && h.path !== '/api/auth/session' && h.path !== '/api/auth/me' && h.path !== '/api/me') return;
         try {
           var bj = JSON.parse(h.body);
+          if (h.path === '/auth/status') {
+            if (bj && bj.authenticated === true && bj.subject && typeof bj.subject === 'object') freshUser = bj.subject;
+            return;
+          }
+          if (h.path === '/api/auth/session') {
+            if (bj && bj.user && typeof bj.user === 'object') freshUser = bj.user;
+            return;
+          }
           var bu = (bj && bj.data && typeof bj.data === 'object') ? bj.data : bj;
-          if (bu && typeof bu === 'object') freshUser = bu;
+          if (bu && typeof bu === 'object' && bu.success !== false) freshUser = bu;
         } catch (e) {}
       });
     }
@@ -10915,6 +11180,51 @@ function renderKeysList() {
     if (pos) out.pos = pos;
     return out;
   }
+  function isVisitCk(st) {
+    if (!st) return false;
+    if (st.visitCk === false) return false;
+    if (st.visitCk === true) return true;
+    if (st.id === 'freegg') return true;
+    var h = hostOf(st.siteUrl || st.webUrl || '').toLowerCase();
+    return h === 'freegg.app' || h.endsWith('.freegg.app');
+  }
+  function noteDailyBalanceWitness(st, newBal, opts) {
+    if (!st || newBal == null || !isFinite(Number(newBal))) return null;
+    var val = Number(newBal);
+    var day = stationTodayStr(st);
+    var a = (st.balAnchor && typeof st.balAnchor === 'object') ? st.balAnchor : null;
+    if (!a || a.day !== day) {
+      var prevClose = (a && a.lastBal != null && isFinite(Number(a.lastBal))) ? Number(a.lastBal) : null;
+      var prevDay = (a && a.day) ? a.day : null;
+      var delta0 = (prevClose != null && val > prevClose + 0.0001) ? Number((val - prevClose).toFixed(6)) : 0;
+      a = {
+        day: day,
+        openBal: val,
+        lastBal: val,
+        prevDay: prevDay,
+        prevCloseBal: prevClose,
+        creditedDelta: delta0,
+        creditedAt: delta0 > 0 ? Date.now() : 0
+      };
+      st.balAnchor = a;
+    } else {
+      if (a.lastBal != null && isFinite(Number(a.lastBal)) && val > Number(a.lastBal) + 0.0001) {
+        var inc = Number((val - Number(a.lastBal)).toFixed(6));
+        a.creditedDelta = Number(((Number(a.creditedDelta) || 0) + inc).toFixed(6));
+        a.creditedAt = Date.now();
+      }
+      a.lastBal = val;
+    }
+    if (opts && opts.fromAuthenticatedRefresh && !opts.skipCheckinMark && isVisitCk(st)) {
+      if (a.creditedDelta > 0.0001) {
+        recordCkIncome(st, a.creditedDelta, 'visit');
+        markCheckinDone(st);
+      } else if (!checkinToday(st)) {
+        markCheckinDone(st);
+      }
+    }
+    return a;
+  }
   function hasCustomCheckinPage(st) {
     if (!st) return false;
     var customPage = !!(st.ckPage && !(st.id === 'omniai' && st.ckPage === '/checkin/'));
@@ -11165,6 +11475,22 @@ function renderKeysList() {
       }
       return { ok: true, kind: 'ok', mode: 'relogin', text: '可正常触发 · 自动退出重登 GitHub 签到', at: Date.now() };
     }
+    var wantVisitCk = (overrideCfg && overrideCfg.visitCk !== undefined) ? !!overrideCfg.visitCk : isVisitCk(st);
+    if (wantVisitCk) {
+      var vTarget = (overrideCfg && overrideCfg.url) ? overrideCfg.url : (st.ckPage ? sub2CkPageUrl(st) : (siteOrigin(st) + (st.checkinPath || '/dashboard/overview')));
+      try {
+        var fr = await sessionFetch(vTarget, { timeoutMs: 6500, acctKey: acctKeyOf(st) });
+        if (wafShielded(fr)) {
+          return { ok: false, kind: 'challenge', mode: 'visit', text: '受阻 · 人机盾拦截访问页', at: Date.now() };
+        }
+        if (fr && (fr.status === 401 || fr.status === 403)) {
+          return { ok: false, kind: 'expired', mode: 'visit', text: '无法触发 · 登录已失效', at: Date.now() };
+        }
+        return { ok: true, kind: 'ok', mode: 'visit', text: '可正常触发 · 首登/首访自动到账', at: Date.now() };
+      } catch (e) {
+        return { ok: false, kind: 'fail', mode: 'visit', text: '无法触发 · 访问页网络异常', at: Date.now() };
+      }
+    }
     var hasCustomPage = !!(overrideCfg && (overrideCfg.url || overrideCfg.sel || overrideCfg.text || (overrideCfg.steps && overrideCfg.steps.length) || normalizeCkAnchor(overrideCfg.anchor)))
       || hasCustomCheckinPage(st);
     var wantVisible = (overrideCfg && overrideCfg.visible !== undefined) ? !!overrideCfg.visible : !!st.ckNeedVisible;
@@ -11192,23 +11518,16 @@ function renderKeysList() {
       }
       return { ok: true, kind: 'ok', mode: 'api', text: '可正常触发 · 已配直调接口（不发 POST）', at: Date.now() };
     }
-    if (st.id === 'freegg') {
-      try {
-        var fr = await sessionFetch(siteOrigin(st) + '/keys', { timeoutMs: 6500, acctKey: acctKeyOf(st) });
-        if (wafShielded(fr)) {
-          return { ok: false, kind: 'challenge', mode: 'visit', text: '受阻 · 人机盾拦截 /keys', at: Date.now() };
-        }
-        if (fr && (fr.status === 401 || fr.status === 403)) {
-          return { ok: false, kind: 'expired', mode: 'visit', text: '无法触发 · 登录已失效', at: Date.now() };
-        }
-        return { ok: true, kind: 'ok', mode: 'visit', text: '可正常触发 · 访问 /keys 签到', at: Date.now() };
-      } catch (e) {
-        return { ok: false, kind: 'fail', mode: 'visit', text: '无法触发 · 访问 /keys 网络异常', at: Date.now() };
-      }
-    }
     /* 标准 API 家族只读探测，API 不可用时自动干跑页面兜底 */
     try {
-      if (st.adapterResolved === 'voapi') {
+      if (st.adapterResolved === 'generic' && st.genStyle === 'chatgpt2api') {
+        var gs0 = await genericCkStats(st, cred);
+        if (gs0.needLogin) return { ok: false, kind: 'expired', mode: 'api', text: '无法触发 · 登录已失效', at: Date.now() };
+        if (!gs0.absent && !gs0.error) {
+          if (!triggerOnly) { if (gs0.claimed) markCheckinDone(st); else markCheckinWired(st); }
+          return { ok: true, kind: 'ok', mode: 'api', text: '可正常签到 · 接口直连', at: Date.now() };
+        }
+      } else if (st.adapterResolved === 'voapi') {
         var vs = await voapiCkStats(st, cred);
         if (vs.needLogin) return { ok: false, kind: 'expired', mode: 'api', text: '无法触发 · 登录已失效', at: Date.now() };
         if (!vs.absent && !vs.error) {
@@ -11305,13 +11624,14 @@ function renderKeysList() {
       if (normalizeCkAnchor(st.ckBtnAnchor)) advN++;
       if (st.ckApi && st.ckApi.url) advN++;
       if (isReloginCk(st)) advN++;
+      if (isVisitCk(st)) advN++;
       if (st.ckNeedVisible) advN++;
     }
     var advBadge = document.getElementById('ckCfgAdvBadge');
     if (advBadge) advBadge.textContent = advN ? ('已配置 ' + advN + ' 项') : '路径 · 按钮 · 锚点 · 接口 · 模式';
     var rstRow = document.getElementById('ckCfgResetRow');
     if (rstRow) {
-      var hasCustom = !!(st && (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.ckNeedVisible));
+      var hasCustom = !!(st && (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.visitCk !== undefined || st.ckNeedVisible));
       rstRow.style.display = hasCustom ? '' : 'none';
     }
   }
@@ -11349,6 +11669,8 @@ function renderKeysList() {
     if (apiEl) apiEl.value = (st.ckApi && st.ckApi.url) ? st.ckApi.url : '';
     var rlCb = document.getElementById('ckCfgRelogin');
     if (rlCb) rlCb.checked = isReloginCk(st);
+    var vsCb = document.getElementById('ckCfgVisit');
+    if (vsCb) vsCb.checked = isVisitCk(st);
     var visCb = document.getElementById('ckCfgVisible');
     if (visCb) visCb.checked = !!st.ckNeedVisible;
     var hint = document.getElementById('ckCfgBtnHint');
@@ -11414,11 +11736,13 @@ function renderKeysList() {
     }
     var rlCbT = document.getElementById('ckCfgRelogin');
     var ovRelogin = rlCbT ? !!rlCbT.checked : isReloginCk(st);
+    var vsCbT = document.getElementById('ckCfgVisit');
+    var ovVisitCk = vsCbT ? !!vsCbT.checked : isVisitCk(st);
     var visCbT = document.getElementById('ckCfgVisible');
     var ovVisible = visCbT ? !!visCbT.checked : !!st.ckNeedVisible;
     var savedApiU = (st.ckApi && st.ckApi.url) || '';
-    var overrideCfg = (ovUrl || ovSel || ovTxt || ovSteps.length || rawStepsT !== ckCfgStepsOrigStr || rawKwT !== savedKw || ovAnchor || ovApi !== savedApiU || ovRelogin !== isReloginCk(st) || ovVisible !== !!st.ckNeedVisible)
-      ? { url: ovUrl || '', sel: ovSel, text: ovTxt, steps: ovSteps, anchor: ovAnchor, api: ovApi, relogin: ovRelogin, visible: ovVisible } : null;
+    var overrideCfg = (ovUrl || ovSel || ovTxt || ovSteps.length || rawStepsT !== ckCfgStepsOrigStr || rawKwT !== savedKw || ovAnchor || ovApi !== savedApiU || ovRelogin !== isReloginCk(st) || ovVisitCk !== isVisitCk(st) || ovVisible !== !!st.ckNeedVisible)
+      ? { url: ovUrl || '', sel: ovSel, text: ovTxt, steps: ovSteps, anchor: ovAnchor, api: ovApi, relogin: ovRelogin, visitCk: ovVisitCk, visible: ovVisible } : null;
     renderCkCfgTestBox(null, ovRelogin ? '正在检测重登型签到配置…' : '正在只读检测页面与签到按钮（不执行实际签到）…');
     try {
       var diag = await testCheckinTriggerOne(st, overrideCfg);
@@ -11487,6 +11811,8 @@ function renderKeysList() {
     }
     var rlCb2 = document.getElementById('ckCfgRelogin');
     if (rlCb2) st.reloginCk = !!rlCb2.checked;
+    var vsCb2 = document.getElementById('ckCfgVisit');
+    if (vsCb2) st.visitCk = !!vsCb2.checked;
     var visCb2 = document.getElementById('ckCfgVisible');
     if (visCb2) st.ckNeedVisible = !!visCb2.checked;
     delete st.ckTriggerDiag;
@@ -11494,7 +11820,7 @@ function renderKeysList() {
     closeCkCfg();
     if (!syncDetailInPlace(st.id)) renderAll(st.id);
     syncToolsBodyInPlace();
-    if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.ckNeedVisible) {
+    if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.visitCk || st.ckNeedVisible) {
       autoVerifyCkTrigger(st, false);
     } else {
       tipMsg('已保存签到页设置');
@@ -11503,7 +11829,7 @@ function renderKeysList() {
   function resetCkCfg() {
     var st = ckCfgId ? byId(ckCfgId) : null;
     if (!st) return;
-    delete st.ckPage; delete st.ckBtnText; delete st.ckBtnSelector; delete st.ckSteps; delete st.ckBtnAnchor; delete st.ckApi; delete st.ckTriggerDiag; delete st.ckNeedVisible; if (st.id !== 'agentrouter') delete st.reloginCk;
+    delete st.ckPage; delete st.ckBtnText; delete st.ckBtnSelector; delete st.ckSteps; delete st.ckBtnAnchor; delete st.ckApi; delete st.ckTriggerDiag; delete st.ckNeedVisible; if (st.id !== 'agentrouter') delete st.reloginCk; delete st.visitCk;
     ckCfgStepsOrigStr = '';
     var stepsEl3 = document.getElementById('ckCfgSteps'); if (stepsEl3) stepsEl3.value = '';
     var stepsHint3 = document.getElementById('ckCfgStepsHint');
@@ -11513,6 +11839,7 @@ function renderKeysList() {
     if (ancHint3) { ancHint3.textContent = '可视化定位时自动采集屏幕位置与周围文字锚点'; ancHint3.style.color = ''; }
     var apiEl3 = document.getElementById('ckCfgApi'); if (apiEl3) apiEl3.value = '';
     var rlCb3 = document.getElementById('ckCfgRelogin'); if (rlCb3) rlCb3.checked = isReloginCk(st);
+    var vsCb3 = document.getElementById('ckCfgVisit'); if (vsCb3) vsCb3.checked = isVisitCk(st);
     var visCb3 = document.getElementById('ckCfgVisible'); if (visCb3) visCb3.checked = false;
     st.ckFound = null; st.ckTriedAt = null;
     saveStations();
@@ -11725,12 +12052,12 @@ function renderKeysList() {
     try {
       try { await refreshStation(vstC, { fast: true, skipCheckinMark: true, forceBalance: true }); } catch (e0) {}
       var before = readLiveBal(vstC);
-      if (vstC.id === 'freegg') {
-        tipMsg('正在完成今日签到并核验余额进账…');
-        var fRes = await ckFreegg(vstC, before);
+      if (isVisitCk(vstC)) {
+        tipMsg('正在完成首登/首访签到并核验余额…');
+        var fRes = await ckVisitGrant(vstC, before);
         if (byId(id)) commitAcctRunner(vstC);
         syncStationBgUi(id);
-        tipMsg((fRes && fRes.text ? fRes.text : '未检测到余额进账') + ' · ' + acctDisplayName(st, actA));
+        tipMsg((fRes && fRes.text ? fRes.text : '首访签到完成') + ' · ' + acctDisplayName(st, actA));
         return;
       }
       if (isReloginCk(vstC)) {
@@ -12715,6 +13042,7 @@ function renderKeysList() {
     /* v2.5.4 F1：顺位对调——用户教的 ckPage 第一，发现缓存
        ckFound 第二（旧版反序且 ckFound 无清除点＝死锁） */
     if (st.ckPage || st.webUrl) return sub2CkPageUrl(st);
+    if (st.genStyle === 'chatgpt2api') return siteOrigin(st) + '/checkin';
     if (st.ckFound && st.ckFound.kind === 'page' && st.ckFound.url) return st.ckFound.url;
     if (!st.ckTriedAt || Date.now() - st.ckTriedAt > 24 * 3600 * 1000) {
       var f = await discoverCheckin(st);
@@ -13051,18 +13379,41 @@ function renderKeysList() {
     return ckNewApiPageFallback(st, 'POST /api/check_in · ' + ((pj && pj.msg) || '接口异常'), before, opts);
   }
 
-  /* ---------- freegg 访问型 ---------- */
-  async function ckFreegg(st, before) {
-    try { await sessionFetch(siteOrigin(st) + '/keys', { acctKey: acctKeyOf(st) }); } catch (e) {}
-    var v = await verifyBalanceCredited(st, before, { wait1: 400, wait2: 1500, wait3: 2200 });
+  /* ---------- 通用「首登 / 首访即领」型签到（v4.0.20 替代原 freegg 硬编码） ---------- */
+  async function ckVisitGrant(st, before) {
+    var org = siteOrigin(st);
+    var ak = acctKeyOf(st);
+    var today = stationTodayStr(st);
+    var anc0 = (st.balAnchor && st.balAnchor.day === today) ? st.balAnchor : null;
+    if (anc0 && anc0.creditedDelta > 0.0001) {
+      recordCkIncome(st, anc0.creditedDelta, 'visit');
+      markCheckinDone(st); saveStations();
+      return { kind: 'already', text: '今日首登已到账 ' + fmtMoneyDelta(st, anc0.creditedDelta) };
+    }
+    var visitUrls = [];
+    if (st.ckPage) visitUrls.push(sub2CkPageUrl(st));
+    var defP = (st.checkinPath && st.checkinPath.charAt(0) === '/') ? st.checkinPath : '/dashboard/overview';
+    if (visitUrls.indexOf(org + defP) < 0) visitUrls.push(org + defP);
+    if (visitUrls.indexOf(org + '/keys') < 0) visitUrls.push(org + '/keys');
+    for (var vi = 0; vi < visitUrls.length; vi++) {
+      try { await sessionFetch(visitUrls[vi], { acctKey: ak, timeoutMs: 6500 }); } catch (e) {}
+    }
+    var v = await verifyBalanceCredited(st, before, { wait1: 400, wait2: 1400, wait3: 2000 });
     if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
     if (v.credited) {
-      recordCkIncome(st, v.delta, 'freegg');
+      recordCkIncome(st, v.delta, 'visit');
       markCheckinDone(st); saveStations();
       return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
     }
+    var anc1 = (st.balAnchor && st.balAnchor.day === today) ? st.balAnchor : null;
+    if (anc1 && anc1.creditedDelta > 0.0001) {
+      recordCkIncome(st, anc1.creditedDelta, 'visit');
+      markCheckinDone(st); saveStations();
+      return { kind: 'already', text: '今日首登已到账 ' + fmtMoneyDelta(st, anc1.creditedDelta) };
+    }
     if (v.rr === 'ok') {
-      return { kind: 'fail', text: '未检测到余额进账 · 签到未生效', action: 'openpage' };
+      markCheckinDone(st); saveStations();
+      return { kind: 'already', text: '今日首登/首访已到账（无新进账）' };
     }
     return { kind: 'fail', text: '签到未确认 · 刷新未通', action: 'openpage' };
   }
@@ -13505,7 +13856,7 @@ function renderKeysList() {
     cred = getCred(st) || {};
     var before = readLiveBal(st);
     var hasUserCustomPage = hasCustomCheckinPage(st);
-    var customPageFirst = !!(hasWebAct() && (st.ckApi || hasUserCustomPage || st.ckNeedVisible));
+    var customPageFirst = !!(hasWebAct() && !isVisitCk(st) && (st.ckApi || hasUserCustomPage || st.ckNeedVisible));
     try {
       var ckRes;
       if (customPageFirst) {
@@ -13525,7 +13876,8 @@ function renderKeysList() {
         }
         if (!ckRes) ckRes = { kind: 'manual', text: '需本人打开页面签到', action: 'openpage' };
       }
-      else if (st.id === 'freegg') ckRes = await ckFreegg(st, before);
+      else if (isVisitCk(st)) ckRes = await ckVisitGrant(st, before);
+      else if (st.adapterResolved === 'generic') ckRes = await ckGenericWeb(st, cred, before, opts);
       else if (st.adapterResolved === 'voapi') ckRes = await ckVoapi(st, cred, before, opts);
       else {
         var isSub2 = st.type === 'webview' || st.adapterResolved === 'sub2';
@@ -13545,7 +13897,8 @@ function renderKeysList() {
             var retryUrl = st.ckPage ? sub2CkPageUrl(st) : await ckPageUrlResolved(st);
             return retryApi || (await ckPageAct(st, retryUrl, before2, opts)) || ckRes;
           }
-          if (st.id === 'freegg') return await ckFreegg(st, before2);
+          if (isVisitCk(st)) return await ckVisitGrant(st, before2);
+          if (st.adapterResolved === 'generic') return await ckGenericWeb(st, cred2, before2, opts);
           if (st.adapterResolved === 'voapi') return await ckVoapi(st, cred2, before2, opts);
           var isSub2b = st.type === 'webview' || st.adapterResolved === 'sub2';
           if (isSub2b) return await ckSub2(st, cred2, before2, opts);
@@ -13629,7 +13982,7 @@ function renderKeysList() {
       return { kind: 'nologin' };
     }
     /* 已自定义签到页/按钮且今日未签：走真页只读探针同步核验状态与可触发性 */
-    if (!checkinToday(st) && hasWebAct() && hasCustomCheckinPage(st)) {
+    if (!checkinToday(st) && hasWebAct() && !isVisitCk(st) && hasCustomCheckinPage(st)) {
       var prUrl0 = st.ckPage ? sub2CkPageUrl(st) : await ckPageUrlResolved(st);
       var pr0 = await dryProbeCheckinPage(st, prUrl0, st.ckBtnSelector || '', st.ckBtnText || '', st.ckSteps || [], st.ckBtnAnchor || null);
       if (st.ckNeedVisible && pr0 && pr0.kind === 'challenge') {
@@ -13646,12 +13999,26 @@ function renderKeysList() {
       markCheckinWired(st);
       return { kind: 'todo' };
     }
-    if (st.id === 'freegg') {
+    if (isVisitCk(st)) {
       if (checkinToday(st)) return { kind: 'done' };
       markCheckinWired(st);
       return { kind: 'todo' };
     }
     try {
+      if (st.adapterResolved === 'generic') {
+        if (st.genStyle === 'chatgpt2api') {
+          var gsP = await genericCkStats(st, cred);
+          if (gsP.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
+          if (!gsP.absent && !gsP.error) {
+            if (gsP.claimed) { markCheckinDone(st); return { kind: 'done' }; }
+            markCheckinWired(st);
+            return { kind: 'todo' };
+          }
+        }
+        if (checkinToday(st)) return { kind: 'done' };
+        markCheckinWired(st);
+        return { kind: 'todo' };
+      }
       if (st.adapterResolved === 'voapi') {
         var vs = await voapiCkStats(st, cred);
         if (vs.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
@@ -17341,6 +17708,7 @@ function handleNativeBack() {
     var origin = (st && st.webUrl && originOf(st.webUrl)) || siteOrigin(st);
     var fam = stationFamily(st);
     var host = hostOf(st && (st.webUrl || st.siteUrl) || '');
+    if (st && st.genStyle === 'chatgpt2api') return origin + '/account';
     if (fam === 'sub2' || fam === 'voapi' || st.id === 'freegg' || host === 'freegg.app') return origin + '/keys';
     return origin + '/console/token';
   }
@@ -20275,7 +20643,7 @@ function goHome() { if (current !== 0) goPage(0); }
           ckBtnText: st.ckBtnText || null, ckBtnSelector: st.ckBtnSelector || null,
           ckSteps: hasCkSteps(st) ? normalizeCkSteps(st.ckSteps) : null,
           ckBtnAnchor: normalizeCkAnchor(st.ckBtnAnchor) || null,
-          ckApi: st.ckApi || null, reloginCk: !!st.reloginCk, ckNeedVisible: !!st.ckNeedVisible,
+          ckApi: st.ckApi || null, reloginCk: !!st.reloginCk, visitCk: st.visitCk === true ? true : (st.visitCk === false ? false : null), ckNeedVisible: !!st.ckNeedVisible,
           proxy: st.proxy || null, addedAt: st.addedAt || Date.now(),
           activeAcctLabel: (activeAcctOf(st) && activeAcctOf(st).label) || '主号',
           accounts: ensureAccounts(st).map(function (a) {
@@ -20615,6 +20983,7 @@ function goHome() { if (current !== 0) goPage(0); }
         if (cleanImpAnc && !normalizeCkAnchor(exist.ckBtnAnchor)) exist.ckBtnAnchor = cleanImpAnc;
         if (cleanCkApi && !exist.ckApi) exist.ckApi = cleanCkApi;
         if (item.reloginCk) exist.reloginCk = true;
+        if (typeof item.visitCk === 'boolean' && exist.visitCk === undefined) exist.visitCk = item.visitCk;
         if (item.ckNeedVisible) exist.ckNeedVisible = true;
         if (cleanProxy && !exist.proxy) exist.proxy = cleanProxy;
         if (Array.isArray(item.accounts) && item.accounts.length) {
@@ -20652,7 +21021,7 @@ function goHome() { if (current !== 0) goPage(0); }
           ckSteps: (function () { var s = normalizeCkSteps(item.ckSteps); return s.length ? s : null; })(),
           ckBtnAnchor: normalizeCkAnchor(item.ckBtnAnchor) || null,
           ckApi: cleanCkApi,
-          reloginCk: !!item.reloginCk, ckNeedVisible: !!item.ckNeedVisible,
+          reloginCk: !!item.reloginCk, visitCk: typeof item.visitCk === 'boolean' ? item.visitCk : undefined, ckNeedVisible: !!item.ckNeedVisible,
           proxy: cleanProxy, dataKind: 'none', checkin: 'pending', note: null,
           seed: null, extraRows: null, addedAt: Number(item.addedAt) || Date.now(),
           state: 'idle', live: null, models: null, quotaPerUnit: null
