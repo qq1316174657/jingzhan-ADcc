@@ -2458,6 +2458,65 @@
   #ckHubList .mo-ops { flex: 0 0 auto; margin-left: auto; }
   html.dark .action-item.pressing { background: var(--card2); }
   .switch-row.compact { min-height: 44px; }
+  /* ===== v4.0.22 总览与工具页一屏精简瘦身样式（严格复用 :root 设计 Token） ===== */
+  #overviewWrap, #toolsBody { scrollbar-width: none; padding-bottom: calc(104px + var(--safe-b)); }
+  #overviewWrap::-webkit-scrollbar, #toolsBody::-webkit-scrollbar { display: none; }
+  .topbar.scrolled::before { opacity: 0; }
+  #ovTopbar.scrolled, #toolsTopbar.scrolled { background: var(--glass-bar-bg) !important; -webkit-backdrop-filter: blur(14px) saturate(160%) !important; backdrop-filter: blur(14px) saturate(160%) !important; border-bottom-color: var(--hair) !important; }
+  html.fx-simple #ovTopbar.scrolled, html.fx-simple #toolsTopbar.scrolled { background: var(--bg) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+  .ov-head-row, .tools-head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 0 10px; min-height: 40px; }
+  .ov-head-left { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; }
+  .ov-title { font-size: 23px; font-weight: 700; letter-spacing: -.02em; color: var(--ink); line-height: 1.2; flex-shrink: 0; }
+  .ov-topbar-sub { font-size: 12px; color: var(--dim); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .topbar-right-compact { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .ov-compact-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px; margin: 0 0 11px; border-radius: 14px; background: var(--card); border: 1px solid var(--hair); box-shadow: 0 2px 10px rgba(24, 26, 42, .04); contain: layout style; }
+  html.dark .ov-compact-strip { box-shadow: 0 4px 14px rgba(0, 0, 0, .28); }
+  .ov-cs-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .ov-cs-stat { display: flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+  .ov-cs-k { font-size: 11.5px; color: var(--dim); }
+  .ov-cs-v { font-size: 15px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .ov-cs-v.blue { color: var(--blue); }
+  .ov-cs-den { font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .ov-cs-bar { width: 38px; height: 4px; border-radius: 99px; background: var(--track); overflow: hidden; flex-shrink: 0; }
+  .ov-cs-bar > i { display: block; height: 100%; width: 100%; background: var(--prog-grad); transform-origin: left center; border-radius: 99px; }
+  .ov-cs-chips { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .ov-cs-chip { border: 0; border-radius: 99px; padding: 3px 9px; font-size: 11.5px; font-weight: 600; line-height: 1.35; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; background: var(--tagbg); color: var(--sub); font-family: inherit; }
+  .ov-cs-chip.warn { background: var(--amber-bg); color: var(--amber); }
+  .ov-cs-chip.err { background: var(--red-bg); color: var(--red); }
+  .tools-ver-pill { border: 1px solid var(--hair); background: var(--card); color: var(--sub); border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer; font-family: inherit; display: inline-flex; align-items: center; gap: 4px; }
+  .tools-ver-pill.has-new { background: var(--livebg); color: var(--green); border-color: transparent; }
+  .tools-meta-strip.slim { margin-top: 0; margin-bottom: 10px; }
+  .tools-meta-strip.slim .doc-meta-cell { padding: 10px 12px; }
+  .tools-sec-head { margin: 10px 0 6px; }
+  .tools-sec-head .doc-h2 { font-size: 13px; font-weight: 600; color: var(--dim); letter-spacing: .02em; }
+  .tool-grid-2x2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; contain: layout style; }
+  .tool-tile { position: relative; display: flex; align-items: center; gap: 9px; padding: 10px 30px 10px 11px; border-radius: 15px; background: var(--card); border: 1px solid var(--hair); box-shadow: 0 2px 10px rgba(24, 26, 42, .04); cursor: pointer; min-height: 58px; text-align: left; transition: transform .14s ease, background-color .15s ease; }
+  html.dark .tool-tile { box-shadow: 0 4px 14px rgba(0, 0, 0, .28); }
+  .tool-tile:active { transform: scale(.975); }
+  .tool-tile .tool-ico { width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0; }
+  .tool-tile .tool-txt { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+  .tool-tile .tool-name { font-size: 13.5px; font-weight: 650; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tool-tile .tool-desc { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tool-tile .tool-badge { position: absolute; top: 6px; right: 24px; font-size: 10px; padding: 1px 5px; min-width: 16px; text-align: center; }
+  .tool-tile .tool-chev-btn { position: absolute; top: 50%; transform: translateY(-50%); right: 4px; width: 22px; height: 26px; font-size: 16px; border-radius: 8px; color: var(--dim); }
+  .tool-pair-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 9px 0 8px; }
+  .tool-pair-card { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-radius: 14px; background: var(--card); border: 1px solid var(--hair); box-shadow: 0 2px 10px rgba(24, 26, 42, .04); cursor: pointer; text-align: left; transition: transform .14s ease; }
+  html.dark .tool-pair-card { box-shadow: 0 4px 14px rgba(0, 0, 0, .28); }
+  .tool-pair-card:active { transform: scale(.975); }
+  .tool-pair-txt { min-width: 0; flex: 1; }
+  .tool-pair-title { font-size: 13.5px; font-weight: 650; color: var(--ink); }
+  .tool-pair-sub { font-size: 11px; color: var(--dim); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tool-pair-chev { font-size: 17px; color: var(--dim); line-height: 1; flex-shrink: 0; }
+  .tool-ver-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px; border-radius: 14px; background: var(--card); border: 1px solid var(--hair); cursor: pointer; margin-bottom: 4px; }
+  .tool-ver-row:active { transform: scale(.985); }
+  .tool-ver-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .tool-ver-tag { font-size: 12px; font-weight: 600; color: var(--sub); background: var(--tagbg); padding: 2px 7px; border-radius: 7px; flex-shrink: 0; }
+  .tool-ver-sub { font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sheet2 .tool-group { margin: 0; border: none; box-shadow: none; background: transparent; }
+  .sheet2 .tool-group .auto-row, .sheet2 .tool-group .tool-row { padding-left: 2px; padding-right: 2px; }
+  #updateBackdrop { z-index: 200 !important; }
+  #updateSheet { z-index: 210 !important; }
+  #updateSheet.priority-alert { box-shadow: var(--modal-shadow), 0 0 0 1.5px var(--blue); }
 </style>
 </head>
 <body>
@@ -3200,13 +3259,13 @@
 </div>
 
 <!-- ===== v4.0.16：应用内更新中心与直装弹层（内置默认 GitHub 仓库，零配置直装） ===== -->
-<div id="updateBackdrop" class="backdrop2" onclick="closeUpdateSheet()"></div>
+<div id="updateBackdrop" class="backdrop2" onclick="onUpdateBackdropTap()"></div>
 <div id="updateSheet" class="sheet2" role="dialog" aria-label="检查更新与应用内安装">
-  <div class="pop-head"><div class="rename-title">检查更新</div><button class="mo-close" onclick="closeUpdateSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-head"><div class="rename-title" id="updSheetTitle">检查更新</div><button class="mo-close" onclick="closeUpdateSheet()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.0.20</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.0.22</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -3245,7 +3304,86 @@
   </div>
   <div class="pop-foot">
     <div class="rename-actions">
-      <button class="btn btn-ghost" onclick="closeUpdateSheet()">关闭</button>
+      <button class="btn btn-ghost" id="updSkipVerBtn" style="display:none" onclick="skipCurrentUpdateVersion()">跳过此版本</button>
+      <button class="btn btn-ghost" id="updCloseBtn" onclick="closeUpdateSheet()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.22：外观与安全偏好抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<div id="prefBackdrop" class="backdrop2" onclick="closePrefSheet()"></div>
+<div id="prefSheet" class="sheet2" role="dialog" aria-label="外观与安全设置">
+  <div class="pop-head"><div class="rename-title">外观与安全</div><button class="mo-close" onclick="closePrefSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="tool-group">
+      <div id="themeRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">主题配色</div>
+        <div class="ar-state" id="themeRowState">跟随系统</div></div>
+        <div class="theme-seg" id="themeSeg">
+          <div class="pill-seg-thumb"></div>
+          <button type="button" class="theme-btn" data-val="auto" onclick="setThemeMode('auto')">跟随</button>
+          <button type="button" class="theme-btn" data-val="light" onclick="setThemeMode('light')">日间</button>
+          <button type="button" class="theme-btn" data-val="dark" onclick="setThemeMode('dark')">夜间</button>
+        </div></div>
+      <div id="fxRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">动效与玻璃</div>
+        <div class="ar-state" id="fxRowState">超Q弹 · 物理弹簧与玻璃</div></div>
+        <div class="theme-seg" id="fxSeg">
+          <div class="pill-seg-thumb"></div>
+          <button type="button" class="theme-btn" data-val="jelly" onclick="setFxMode('jelly')">超Q弹</button>
+          <button type="button" class="theme-btn" data-val="soft" onclick="setFxMode('soft')">Q弹</button>
+          <button type="button" class="theme-btn" data-val="simple" onclick="setFxMode('simple')">关闭</button>
+        </div></div>
+      <div id="hapticRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">触感震动反馈</div>
+        <div class="ar-state" id="hapticRowState">已开启 · 按压/切换/到账细微震动</div></div>
+        <label class="ar-sw"><input type="checkbox" id="hapticToggle" onchange="toggleHaptics(this.checked)"></label></div>
+      <div id="lockRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">应用锁</div>
+        <div class="ar-state" id="lockRowState">指纹/面容 · 未开启</div></div>
+        <div class="theme-seg" id="lockSeg">
+          <div class="pill-seg-thumb"></div>
+          <button type="button" class="theme-btn" data-val="off" onclick="setAppLockMode('off')">关</button>
+          <button type="button" class="theme-btn" data-val="sensitive" onclick="setAppLockMode('sensitive')">敏感</button>
+          <button type="button" class="theme-btn" data-val="launch" onclick="setAppLockMode('launch')">启动</button>
+        </div></div>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-primary" onclick="closePrefSheet()">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.22：数据与高级工具抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<div id="dataAdvBackdrop" class="backdrop2" onclick="closeDataAdvSheet()"></div>
+<div id="dataAdvSheet" class="sheet2" role="dialog" aria-label="数据与高级工具">
+  <div class="pop-head"><div class="rename-title">数据与高级</div><button class="mo-close" onclick="closeDataAdvSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="tool-group">
+      <div class="tool-row" role="button" tabindex="0" id="customCkHubBtn" onclick="closeDataAdvSheet();openCkHub()">
+        <span class="tool-txt"><span class="tool-name">自定义签到页与按钮</span>
+        <span class="tool-desc" id="dataAdvCkDesc">手动指定签到位置与微识字关键词</span></span>
+        <span class="tool-badge blue" id="dataAdvCkBadge" style="display:none"></span>
+        <span class="tool-chev-btn">›</span></div>
+      <div class="tool-row" role="button" tabindex="0" id="backupCfgBtn" onclick="closeDataAdvSheet();openBackupSheet()">
+        <span class="tool-txt"><span class="tool-name">备份与恢复</span>
+        <span class="tool-desc">导出至下载目录 · 支持 AES-256 口令加密与密码打包</span></span>
+        <span class="tool-chev-btn">›</span></div>
+      <div class="tool-row" role="button" tabindex="0" id="webdavRowBtn" onclick="closeDataAdvSheet();openWebDavSheet()">
+        <span class="tool-txt"><span class="tool-name">WebDAV 云同步</span>
+        <span class="tool-desc" id="webdavRowDesc">未配置</span></span>
+        <span class="tool-chev-btn">›</span></div>
+      <div class="tool-row" role="button" tabindex="0" id="diagLogBtn" onclick="closeDataAdvSheet();openDiagOverlay()">
+        <span class="tool-txt"><span class="tool-name">脱敏诊断日志</span>
+        <span class="tool-desc">排查 401 掉线、人机盾与签到失败（自动打码凭据）</span></span>
+        <span class="tool-chev-btn">›</span></div>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closeDataAdvSheet()">关闭</button>
     </div>
   </div>
 </div>
@@ -3297,8 +3435,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.0.20';
-  var APP_VERSION_CODE = 4020;
+  var APP_VERSION = 'v4.0.22';
+  var APP_VERSION_CODE = 4022;
   var _uidSeq = 0;
   function genUniqueId(prefix) {
     _uidSeq = (_uidSeq + 1) % 1000000;
@@ -3646,7 +3784,7 @@
     'quotaPerUnit', 'quotaDay', 'dispType', 'usdRate', 'customSymbol', 'customRate',
     'voCurrency', 'probeShape', 'probeDialect', 'probePath', 'probeUa', 'lastOkModel',
     'ckFound', 'ckTriedAt', 'ckAbsentDay', 'ckApi', 'ckNeedVisible', 'ckBtnAnchor',
-    'visitCk', 'genStyle'
+    'visitCk', 'genStyle', 'loginPath'
   ];
   function credKeyOf(st, acct) {
     if (!st) return 'cred_unknown';
@@ -4591,6 +4729,17 @@
     }
     var cr = Number(d.custom_currency_exchange_rate);
     if (cr > 0) st.customRate = cr;
+    if (d.version && /^v?1\./i.test(String(d.version).trim()) && !st.loginPath) {
+      st.loginPath = '/sign-in';
+    }
+  }
+  function stationLoginUrl(st) {
+    var org = siteOrigin(st);
+    if (!org) return '';
+    if (st && st.loginPath && st.loginPath.charAt(0) === '/') return org + st.loginPath;
+    var h = hostOf(st && (st.siteUrl || st.webUrl) || '').toLowerCase();
+    if (h === 'freegg.app' || h === 'wududu.edu.kg') return org + '/sign-in';
+    return org + '/login';
   }
   function fmtTime(ts) {
     var d = new Date(ts);
@@ -5085,7 +5234,7 @@ function syncPillThumb(container, animate) {
 }
 function syncAllToolThumbs(animate) {
   Array.prototype.forEach.call(
-    document.querySelectorAll('#toolsBody .theme-seg, #toolsBody .auto-mode-bar'),
+    document.querySelectorAll('#toolsBody .theme-seg, #toolsBody .auto-mode-bar, #prefSheet .theme-seg'),
     function (box) { syncPillThumb(box, animate); }
   );
 }
@@ -5209,12 +5358,64 @@ function syncCkTriggerViews(id) {
   if (activeTab === 'tools') syncToolsBodyInPlace(); else _toolsDirty = true;
   if (document.getElementById('ckHubOverlay').classList.contains('open')) renderCkHub();
 }
+function syncPrefSheetUi() {
+  var tSt = document.getElementById('themeRowState');
+  if (tSt) tSt.textContent = themeMode === 'light' ? '日间 · 晴昼紫橘' : (themeMode === 'dark' ? '夜间 · 极光青粉' : '跟随系统');
+  var tSeg = document.getElementById('themeSeg');
+  if (tSeg) Array.prototype.forEach.call(tSeg.querySelectorAll('.theme-btn'), function (b) { b.classList.toggle('on', b.getAttribute('data-val') === themeMode); });
+  var fSt = document.getElementById('fxRowState');
+  if (fSt) fSt.textContent = fxMode === 'simple' ? '已关闭 · 极速省电' : (fxMode === 'soft' ? 'Q弹 · 轻快回弹与玻璃' : '超Q弹 · 物理弹簧与玻璃');
+  var fSeg = document.getElementById('fxSeg');
+  if (fSeg) Array.prototype.forEach.call(fSeg.querySelectorAll('.theme-btn'), function (b) { b.classList.toggle('on', b.getAttribute('data-val') === fxMode); });
+  var hSt = document.getElementById('hapticRowState');
+  if (hSt) hSt.textContent = hapticEnabled ? '已开启 · 按压/切换/到账细微震动' : '已关闭';
+  var cbHap = document.getElementById('hapticToggle');
+  if (cbHap) cbHap.checked = !!hapticEnabled;
+  var lSt = document.getElementById('lockRowState');
+  if (lSt) lSt.textContent = lockMode === 'launch' ? '指纹/面容 · 启动时验证' : (lockMode === 'sensitive' ? '指纹/面容 · 敏感操作验证' : '指纹/面容 · 未开启');
+  var lkSeg = document.getElementById('lockSeg');
+  if (lkSeg) Array.prototype.forEach.call(lkSeg.querySelectorAll('.theme-btn'), function (b) { b.classList.toggle('on', b.getAttribute('data-val') === lockMode); });
+}
+function openPrefSheet() {
+  syncPrefSheetUi();
+  openSheet2('pref');
+  setTimeout(function () { syncAllToolThumbs(false); }, 40);
+}
+function closePrefSheet() {
+  closeSheet2('pref');
+  syncToolsBodyInPlace();
+}
+function syncDataAdvSheetUi() {
+  var customCkN = 0;
+  stations.forEach(function (st) {
+    if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.visitCk) customCkN++;
+  });
+  var ckD = document.getElementById('dataAdvCkDesc');
+  if (ckD) ckD.textContent = customCkN ? ('已自定义 ' + customCkN + ' 家 · 点此集中管理与触发检测') : '手动指定签到位置与微识字关键词';
+  var ckB = document.getElementById('dataAdvCkBadge');
+  if (ckB) { ckB.style.display = customCkN ? '' : 'none'; ckB.textContent = String(customCkN); }
+  var wd = document.getElementById('webdavRowDesc');
+  if (wd) wd.textContent = webDavSummaryText();
+}
+function openDataAdvSheet() {
+  syncDataAdvSheetUi();
+  openSheet2('dataAdv');
+}
+function closeDataAdvSheet() { closeSheet2('dataAdv'); }
+function toolsPrefSummaryText() {
+  var t = themeMode === 'light' ? '日间' : (themeMode === 'dark' ? '夜间' : '自动');
+  var f = fxMode === 'simple' ? '省电' : (fxMode === 'soft' ? 'Q弹' : '超Q弹');
+  var l = lockMode === 'off' ? '' : (lockMode === 'launch' ? ' · 启动锁' : ' · 敏感锁');
+  return t + ' · ' + f + l;
+}
 function syncToolsBodyInPlace(animBars) {
+  syncPrefSheetUi();
+  syncDataAdvSheetUi();
   var tb = document.getElementById('toolsBody');
   if (!tb) return;
   if (isMotionBusy()) { _toolsDirty = true; return; }
   _toolsDirty = false;
-  if (!tb.querySelector('#themeRow') || !tb.querySelector('#toolsLeftFill')) {
+  if (!tb.querySelector('#toolsLeftFill') || !tb.querySelector('#toolsPrefSummary')) {
     var savedTop0 = tb.scrollTop;
     tb.innerHTML = buildTools();
     tb.scrollTop = savedTop0;
@@ -5226,7 +5427,7 @@ function syncToolsBodyInPlace(animBars) {
   tmp.innerHTML = buildTools();
   syncToolsLeftCardInPlace(false);
   syncCkStatInline();
-  ['checkinAllBtn', 'connTestBtn', 'fetchModelsBtn', 'fetchKeysBtn', 'customCkHubBtn'].forEach(function (bid) {
+  ['checkinAllBtn', 'connTestBtn', 'fetchModelsBtn', 'fetchKeysBtn'].forEach(function (bid) {
     var bo = tb.querySelector('#' + bid), bn = tmp.querySelector('#' + bid);
     if (!bo || !bn) return;
     var nmO = bo.querySelector('.tool-name'), nmN = bn.querySelector('.tool-name');
@@ -5250,16 +5451,13 @@ function syncToolsBodyInPlace(animBars) {
     }
   });
   var autoMap = [
-    ['#themeRow .ar-state', '#themeRow .ar-state'],
-    ['#fxRow .ar-state', '#fxRow .ar-state'],
     ['#autoRefState', '#autoRefState'],
     ['#autoReloginState', '#autoReloginState'],
     ['#autoCkState', '#autoCkState'],
-    ['#webdavRowDesc', '#webdavRowDesc'],
     ['#bgSyncRowDesc', '#bgSyncRowDesc'],
-    ['#appUpdateDesc', '#appUpdateDesc'],
-    ['#hapticRow .ar-state', '#hapticRow .ar-state'],
-    ['#lockRowState', '#lockRowState']
+    ['#toolsPrefSummary', '#toolsPrefSummary'],
+    ['#toolsDataSummary', '#toolsDataSummary'],
+    ['#appUpdateDesc', '#appUpdateDesc']
   ];
   autoMap.forEach(function (pair) {
     var o = tb.querySelector(pair[0]), n = tmp.querySelector(pair[1]);
@@ -5273,24 +5471,22 @@ function syncToolsBodyInPlace(animBars) {
   var cbRef = tb.querySelector('#autoRefToggle'); if (cbRef) cbRef.checked = !!autoRef.enabled;
   var cbRl = tb.querySelector('#autoReloginToggle'); if (cbRl) cbRl.checked = !!autoReloginCfg.enabled;
   var cbCk = tb.querySelector('#autoCkToggle'); if (cbCk) cbCk.checked = !!autoCkCfg.enabled;
-  var cbHap = tb.querySelector('#hapticToggle'); if (cbHap) cbHap.checked = !!hapticEnabled;
-  var lkSeg = tb.querySelector('#lockSeg');
-  if (lkSeg) {
-    Array.prototype.forEach.call(lkSeg.querySelectorAll('.theme-btn'), function (b) {
-      b.classList.toggle('on', b.getAttribute('data-val') === lockMode);
-    });
-  }
   var tInp = tb.querySelector('.auto-time-input'); if (tInp && tInp.value !== autoCkCfg.time) tInp.value = autoCkCfg.time;
-  var qAccO = tb.querySelector('#toolsQuickExtraAcc'); if (qAccO) qAccO.classList.toggle('open', !!toolsQuickExpanded);
-  var qHintO = tb.querySelector('#toolsQuickHint'); if (qHintO) qHintO.textContent = toolsQuickExpanded ? '8/8 项' : (TOOLS_QUICK_CAP + '/8 项');
-  var qBtnO = tb.querySelector('#toolsQuickFoldBtn');
-  if (qBtnO) {
-    var qLbl = qBtnO.querySelector('span:first-child'), qAr = qBtnO.querySelector('.ov-fold-ar');
-    if (qLbl) qLbl.textContent = toolsQuickExpanded ? '收起更多操作' : ('展开其余 ' + (8 - TOOLS_QUICK_CAP) + ' 项');
-    if (qAr) qAr.classList.toggle('up', !!toolsQuickExpanded);
-  }
   var accO = tb.querySelector('#autoCkAcc'); if (accO) accO.classList.toggle('open', !!autoCkCfg.enabled);
   var tAccO = tb.querySelector('#autoCkTimeAcc'); if (tAccO) tAccO.classList.toggle('open', !!autoCkCfg.enabled && autoCkCfg.mode === 'schedule');
+  var updRowO = tb.querySelector('#appUpdateRow'), updRowN = tmp.querySelector('#appUpdateRow');
+  if (updRowO && updRowN) {
+    var ubO = updRowO.querySelector('.tool-badge'), ubN = updRowN.querySelector('.tool-badge');
+    if (ubN && !ubO) {
+      var uChev = updRowO.querySelector('.tool-pair-chev');
+      var uNb = ubN.cloneNode(true);
+      if (uChev) updRowO.insertBefore(uNb, uChev); else updRowO.appendChild(uNb);
+    } else if (ubN && ubO && ubO.textContent !== ubN.textContent) {
+      ubO.textContent = ubN.textContent;
+    } else if (!ubN && ubO) {
+      ubO.remove();
+    }
+  }
   var dckO = tb.querySelector('#dailyCkRow'), dckN = tmp.querySelector('#dailyCkRow');
   if (dckN && dckO) {
     if (dckO.innerHTML !== dckN.innerHTML) dckO.innerHTML = dckN.innerHTML;
@@ -5659,16 +5855,13 @@ function buildOverview() {
     : '';
 
   var leadText = lastUpd
-    ? ('更新于 ' + fmtTime(lastUpd) + (todoAcctN ? (' · ' + todoAcctN + ' 项待签') : ''))
-    : (conn ? ('已接入 ' + conn + ' 家站点') : '点下方「添加」新增站点');
+    ? ('更新于 ' + fmtTime(lastUpd))
+    : (conn ? ('已接入 ' + conn + ' 家') : '点右上角「添加」新增站点');
 
   var connRatio = totalN ? Math.min(1, conn / totalN) : 0;
-  var healthHtml = '<span class="meta-chip"><i class="meta-dot ok"></i>正常 ' + (testedConnN > 0 ? okConnN : conn) + '</span>' +
-    (totalAccts > totalN ? '<span class="meta-chip">共 ' + totalAccts + ' 账号</span>' : '') +
-    (todoAcctN ? '<span class="meta-chip"><i class="meta-dot warn"></i>待签 ' + todoAcctN + '</span>' : '') +
-    (warnN ? '<span class="meta-chip"><i class="meta-dot err"></i>异常 ' + warnN + '</span>' : '');
-  var rightSubHtml = '<span class="meta-chip">今日已签 ' + doneCkN + '/' + (ckEligibleN || totalN) + '</span>' +
-    '<span class="meta-chip">' + (lastUpd ? ('同步 ' + fmtTime(lastUpd)) : (autoRef.enabled ? '每 5 分钟刷新' : '手动刷新')) + '</span>';
+  var stripChipsHtml = (todoAcctN ? ('<button type="button" class="ov-cs-chip warn" onclick="setFilter(\'todo\')">待签 ' + todoAcctN + '</button>') : '') +
+    (warnN ? ('<button type="button" class="ov-cs-chip err" onclick="setFilter(\'warn\')">异常 ' + warnN + '</button>') : '') +
+    (!todoAcctN && !warnN ? ('<span class="ov-cs-chip">共 ' + (totalAccts > totalN ? (totalAccts + ' 账号') : (totalN + ' 站')) + '</span>') : '');
 
   return '<section class="page overview-page active" id="page-0" data-name="总览">' +
     '<header class="topbar" id="ovTopbar">' +
@@ -5684,32 +5877,23 @@ function buildOverview() {
           '<div class="prog-track"><div class="prog-fill active" id="ovProgFill"></div></div>' +
         '</div></div>' +
       '</div>' +
-      '<div class="doc-hero">' +
-                '<h1 class="doc-h1">镜站</h1>' +
-        '<p class="doc-lead">' + esc(leadText) + '</p>' +
-      '</div>' +
-      '<div class="overview doc-meta-strip">' +
-        '<div class="ov-stat doc-meta-cell">' +
-          '<div class="doc-meta-k">站点接入</div>' +
-          '<div class="doc-meta-v-row"><div class="num blue doc-meta-v blue" id="ovConnNum" data-count="' + conn + '">' + conn + '</div><span class="meta-den" id="ovConnDen">/ ' + totalN + '</span></div>' +
-          '<div class="meta-bar"><i id="ovConnFill" style="transform:scaleX(' + connRatio.toFixed(3) + ')"></i></div>' +
-          '<div class="meta-sub" id="ovConnSub">' + healthHtml + '</div>' +
+      '<div class="ov-head-row">' +
+        '<div class="ov-head-left">' +
+          '<h1 class="ov-title">镜站</h1>' +
+          '<span class="ov-topbar-sub" id="ovTopSub">' + esc(leadText) + '</span>' +
         '</div>' +
-        '<div class="ov-stat doc-meta-cell">' +
-          '<div class="doc-meta-k">累计请求</div>' +
-          '<div class="doc-meta-v-row"><div class="num doc-meta-v" id="ovReqNum" data-count="' + req + '">' + req + '</div><span class="meta-den">次</span></div>' +
-          '<div class="meta-sub meta-sub-align" id="ovReqSub">' + rightSubHtml + '</div>' +
-        '</div>' +
-      '</div>' +
-      '<div class="doc-sec-head">' +
-        '<div class="doc-sec-left">' +
-          '<h2 class="doc-h2">站点列表</h2>' +
-          '<span class="doc-sec-meta" id="listHint">' + shown.length + '/' + matched.length + ' 家</span>' +
-        '</div>' +
-        '<div class="tb-pill-row">' +
+        '<div class="topbar-right-compact">' +
           '<button class="tb-pill ov-manage" id="organizeBtn" onclick="toggleManage()">' + EDIT_SVG + '<span>整理</span></button>' +
           '<button class="tb-pill accent ov-add" onclick="openAdd()" aria-label="添加中转站">' + PLUS_SVG + '<span>添加</span></button>' +
         '</div>' +
+      '</div>' +
+      '<div class="ov-compact-strip" id="ovCompactStrip">' +
+        '<div class="ov-cs-left">' +
+          '<div class="ov-cs-stat"><span class="ov-cs-k">接入</span><span class="ov-cs-v blue" id="ovConnNum" data-count="' + conn + '">' + conn + '</span><span class="ov-cs-den" id="ovConnDen">/' + totalN + '</span></div>' +
+          '<div class="ov-cs-bar"><i id="ovConnFill" style="transform:scaleX(' + connRatio.toFixed(3) + ')"></i></div>' +
+          '<div class="ov-cs-stat"><span class="ov-cs-k">已签</span><span class="ov-cs-v" id="ovCkDone">' + doneCkN + '/' + (ckEligibleN || totalN) + '</span></div>' +
+        '</div>' +
+        '<div class="ov-cs-chips" id="ovCkStripChips">' + stripChipsHtml + '</div>' +
       '</div>' +
       '<div class="filter-bar">' +
         '<div class="seg-wrap" id="segWrap"><div class="seg-thumb" id="segThumb"></div>' +
@@ -6582,10 +6766,14 @@ function buildTools() {
   var statSubHtml = metaSubRowHtml(statInfoHtml, 'openCkHub()', '查看各站签到触发明细');
 
   var lmCard = computeToolsLeftCardModel();
-  return '<div class="doc-hero compact">' +
-      '<h1 class="doc-h1">运维工具</h1>' +
+  var dataAdvSummary = customCkN ? ('自定义签到 ' + customCkN + ' 家 · 备份/日志') : '签到定位 · 备份 · 云同步 · 日志';
+  var hasNewUpd = !!(appUpdateState.hasNew && appUpdateState.latestTag);
+  return '<div class="tools-head-row">' +
+      '<h1 class="ov-title">运维工具</h1>' +
+      '<button type="button" class="tools-ver-pill' + (hasNewUpd ? ' has-new' : '') + '" id="toolsVerPill" onclick="openUpdateSheet()">' +
+        (hasNewUpd ? ('新版 ' + esc(appUpdateState.latestTag)) : APP_VERSION) + '</button>' +
     '</div>' +
-    '<div class="doc-meta-strip tools-meta-strip" id="toolsMetaStrip">' +
+    '<div class="doc-meta-strip tools-meta-strip slim" id="toolsMetaStrip">' +
       '<div class="doc-meta-cell clickable' + (lmCard.running ? ' lat-running' : '') + '" id="toolsLeftCard" onclick="onToolsLeftCardTap()" role="button" aria-label="' + esc(lmCard.aria) + '">' +
         '<div class="meta-k-row">' +
           '<div class="doc-meta-k" id="toolsLeftTitle">' + esc(lmCard.title) + lmCard.dotsHtml + '</div>' +
@@ -6607,88 +6795,32 @@ function buildTools() {
         '<div class="meta-sub" id="ckStatSubRow">' + statSubHtml + '</div>' +
       '</div>' +
     '</div>' +
-    '<div class="doc-sec-head"><div class="doc-sec-left"><h2 class="doc-h2">快捷操作</h2><span class="doc-sec-meta" id="toolsQuickHint">' + (toolsQuickExpanded ? '8/8 项' : (TOOLS_QUICK_CAP + '/8 项')) + '</span></div></div>' +
-    '<div class="tool-group">' +
-      '<div class="tool-row" role="button" tabindex="0" id="checkinAllBtn" onclick="openCkModeSheet()">' +
+    '<div class="tool-grid-2x2">' +
+      '<div class="tool-tile" role="button" tabindex="0" id="checkinAllBtn" onclick="openCkModeSheet()">' +
         '<span class="tool-ico ok">' + CK_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name rf-tx">' + (ckBatch.running ? '签到中 · 点按查看' : '一键签到') + '</span>' +
-        '<span class="tool-desc rf-hint">' + (ckBatch.running ? '正在执行 · 进弹窗可秒停' : (todoN ? todoN + ' 项待签到' : '批量每日签到')) + '</span></span>' +
+        '<span class="tool-txt"><span class="tool-name rf-tx">' + (ckBatch.running ? '签到中…' : '一键签到') + '</span>' +
+        '<span class="tool-desc rf-hint">' + (ckBatch.running ? '点按查看进度' : (todoN ? todoN + ' 项待签到' : '批量每日签到')) + '</span></span>' +
         ((todoN && !ckBatch.running) ? '<span class="tool-badge">' + todoN + '</span>' : '') +
         '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openCkResultView()" aria-label="查看签到状态清单">›</button></div>' +
-      '<div class="tool-row" role="button" tabindex="0" id="connTestBtn" onclick="connBatch.running?openConnOverlay():testConnectivity()">' +
+      '<div class="tool-tile" role="button" tabindex="0" id="connTestBtn" onclick="connBatch.running?openConnOverlay():testConnectivity()">' +
         '<span class="tool-ico">' + CN_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name rf-tx">' + (connBatch.running ? '检测连通中…' : '检测连通') + '</span>' +
+        '<span class="tool-txt"><span class="tool-name rf-tx">' + (connBatch.running ? '检测中…' : '检测连通') + '</span>' +
         '<span class="tool-desc rf-hint">' + esc(connDesc) + '</span></span>' +
         '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openConnResultView()" aria-label="查看连通检测结果">›</button></div>' +
-      '<div class="tool-row" role="button" tabindex="0" id="fetchModelsBtn" onclick="modelsBatch.running?openModelsBatchOverlay():fetchAllModels()">' +
+      '<div class="tool-tile" role="button" tabindex="0" id="fetchModelsBtn" onclick="modelsBatch.running?openModelsBatchOverlay():fetchAllModels()">' +
         '<span class="tool-ico">' + MDL_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name rf-tx">' + ((typeof modelsBatch !== 'undefined' && modelsBatch.running) ? '拉取模型中…' : '一键拉取模型') + '</span>' +
-        '<span class="tool-desc rf-hint">' + (mdlStN ? ('已拉取 ' + mdlStN + '/' + stations.length + ' 家 · 共 ' + mdlTotalN + ' 个模型') : '并发拉取各站可用模型目录') + '</span></span>' +
+        '<span class="tool-txt"><span class="tool-name rf-tx">' + ((typeof modelsBatch !== 'undefined' && modelsBatch.running) ? '拉取中…' : '拉取模型') + '</span>' +
+        '<span class="tool-desc rf-hint">' + (mdlStN ? (mdlStN + ' 家 · ' + mdlTotalN + ' 个') : '批量拉取模型') + '</span></span>' +
         (mdlTotalN ? '<span class="tool-badge blue">' + mdlTotalN + '</span>' : '') +
         '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openModelsBatchView()" aria-label="查看已拉取模型清单">›</button></div>' +
-      '<div class="tool-row" role="button" tabindex="0" id="fetchKeysBtn" onclick="keyBatch.running?openKeysOverlay():fetchAllKeys()">' +
+      '<div class="tool-tile" role="button" tabindex="0" id="fetchKeysBtn" onclick="keyBatch.running?openKeysOverlay():fetchAllKeys()">' +
         '<span class="tool-ico warn">' + FK_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name rf-tx">' + (keyBatch.running ? '获取密钥中…' : '一键获取密钥') + '</span>' +
+        '<span class="tool-txt"><span class="tool-name rf-tx">' + (keyBatch.running ? '获取中…' : '获取密钥') + '</span>' +
         '<span class="tool-desc rf-hint">读取站内已有密钥</span></span>' +
         '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openKeysResultView()" aria-label="查看密钥状态汇总">›</button></div>' +
-      '<div class="acc-wrap' + (toolsQuickExpanded ? ' open' : '') + '" id="toolsQuickExtraAcc"><div class="acc-inner" id="toolsQuickExtra">' +
-        '<div class="tool-row" role="button" tabindex="0" id="customCkHubBtn" onclick="openCkHub()">' +
-          '<span class="tool-ico">' + EDIT_SVG + '</span>' +
-          '<span class="tool-txt"><span class="tool-name">自定义签到页与按钮</span>' +
-          '<span class="tool-desc">' + (customCkN ? ('已设 ' + customCkN + ' 家') : '手动指定签到位置') + '</span></span>' +
-          (customCkN ? '<span class="tool-badge blue">' + customCkN + '</span>' : '') +
-          '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openCkHub()" aria-label="打开自定义签到页管理">›</button></div>' +
-        '<div class="tool-row" role="button" tabindex="0" id="backupCfgBtn" onclick="openBackupSheet()">' +
-          '<span class="tool-ico">' + BACKUP_SVG + '</span>' +
-          '<span class="tool-txt"><span class="tool-name">备份与恢复</span>' +
-          '<span class="tool-desc">导出至下载目录 · 支持 AES-256 口令加密与密码打包</span></span>' +
-          '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openBackupSheet()" aria-label="打开备份与恢复">›</button></div>' +
-        '<div class="tool-row" role="button" tabindex="0" id="webdavRowBtn" onclick="openWebDavSheet()">' +
-          '<span class="tool-ico">' + CLOUD_SVG + '</span>' +
-          '<span class="tool-txt"><span class="tool-name">WebDAV 云同步</span>' +
-          '<span class="tool-desc" id="webdavRowDesc">' + esc(webDavSummaryText()) + '</span></span>' +
-          '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openWebDavSheet()" aria-label="打开 WebDAV 云同步">›</button></div>' +
-        '<div class="tool-row" role="button" tabindex="0" id="diagLogBtn" onclick="openDiagOverlay()">' +
-          '<span class="tool-ico warn">' + DIAG_SVG + '</span>' +
-          '<span class="tool-txt"><span class="tool-name">脱敏诊断日志</span>' +
-          '<span class="tool-desc">排查 401 掉线、人机盾与签到失败（自动打码凭据）</span></span>' +
-          '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openDiagOverlay()" aria-label="查看脱敏诊断日志">›</button></div>' +
-      '</div></div>' +
-      '<button type="button" class="ov-fold-row" id="toolsQuickFoldBtn" onclick="toggleToolsQuickFold()">' +
-        '<span>' + (toolsQuickExpanded ? '收起更多操作' : ('展开其余 ' + (8 - TOOLS_QUICK_CAP) + ' 项')) + '</span>' +
-        '<span class="ov-fold-ar' + (toolsQuickExpanded ? ' up' : '') + '">›</span></button>' +
     '</div>' +
-    '<div class="doc-sec-head"><h2 class="doc-h2">自动化与外观</h2></div>' +
+    '<div class="doc-sec-head tools-sec-head"><h2 class="doc-h2">自动化</h2></div>' +
     '<div class="tool-group">' +
-      '<div id="themeRow" class="auto-row"><div class="ar-main">' +
-        '<div class="ar-tx">主题配色</div>' +
-        '<div class="ar-state">' + (themeMode === 'light' ? '日间 · 晴昼紫橘' : (themeMode === 'dark' ? '夜间 · 极光青粉' : '跟随系统')) + '</div></div>' +
-        '<div class="theme-seg" id="themeSeg">' +
-          '<div class="pill-seg-thumb"></div>' +
-          '<button type="button" class="theme-btn' + (themeMode === 'auto' ? ' on' : '') + '" data-val="auto" onclick="setThemeMode(\'auto\')">跟随</button>' +
-          '<button type="button" class="theme-btn' + (themeMode === 'light' ? ' on' : '') + '" data-val="light" onclick="setThemeMode(\'light\')">日间</button>' +
-          '<button type="button" class="theme-btn' + (themeMode === 'dark' ? ' on' : '') + '" data-val="dark" onclick="setThemeMode(\'dark\')">夜间</button>' +
-        '</div></div>' +
-      '<div id="fxRow" class="auto-row"><div class="ar-main">' +
-        '<div class="ar-tx">动效与玻璃</div>' +
-        '<div class="ar-state">' + (fxMode === 'simple' ? '已关闭 · 极速省电' : (fxMode === 'soft' ? 'Q弹 · 轻快回弹与玻璃' : '超Q弹 · 物理弹簧与玻璃')) + '</div></div>' +
-        '<div class="theme-seg" id="fxSeg">' +
-          '<div class="pill-seg-thumb"></div>' +
-          '<button type="button" class="theme-btn' + (fxMode === 'jelly' ? ' on' : '') + '" data-val="jelly" onclick="setFxMode(\'jelly\')">超Q弹</button>' +
-          '<button type="button" class="theme-btn' + (fxMode === 'soft' ? ' on' : '') + '" data-val="soft" onclick="setFxMode(\'soft\')">Q弹</button>' +
-          '<button type="button" class="theme-btn' + (fxMode === 'simple' ? ' on' : '') + '" data-val="simple" onclick="setFxMode(\'simple\')">关闭</button>' +
-        '</div></div>' +
-      '<div id="autoRefRow" class="auto-row"><div class="ar-main">' +
-        '<div class="ar-tx">自动刷新 · 5 分钟</div>' +
-        '<div class="ar-state" id="autoRefState">' + autoRefStateText() + '</div></div>' +
-        '<label class="ar-sw"><input type="checkbox" id="autoRefToggle" onchange="toggleAutoRefresh(this.checked)"' +
-        (autoRef.enabled ? ' checked' : '') + '></label></div>' +
-      '<div id="autoReloginRow" class="auto-row"><div class="ar-main">' +
-        '<div class="ar-tx">掉线自动登录</div>' +
-        '<div class="ar-state" id="autoReloginState">' + esc(relogDesc) + '</div></div>' +
-        '<button type="button" class="auto-mini-btn" id="reloginCheckBtn" onclick="runAutoReloginManual()"' + (reloginManualBusy ? ' disabled' : '') + '>' + (reloginManualBusy ? '检测中…' : '检测') + '</button>' +
-        '<label class="ar-sw"><input type="checkbox" id="autoReloginToggle" onchange="toggleAutoRelogin(this.checked)"' +
-        (autoReloginCfg.enabled ? ' checked' : '') + '></label></div>' +
       '<div id="autoCkRow" class="auto-row"><div class="ar-main">' +
         '<div class="ar-tx">自动签到</div>' +
         '<div class="ar-state" id="autoCkState">' + esc(autoCkDesc) + '</div></div>' +
@@ -6696,33 +6828,38 @@ function buildTools() {
         (autoCkCfg.enabled ? ' checked' : '') + '></label></div>' +
       autoCkSubHtml +
       dailyCkRowHtml() +
+      '<div id="autoReloginRow" class="auto-row"><div class="ar-main">' +
+        '<div class="ar-tx">掉线自动登录</div>' +
+        '<div class="ar-state" id="autoReloginState">' + esc(relogDesc) + '</div></div>' +
+        '<button type="button" class="auto-mini-btn" id="reloginCheckBtn" onclick="runAutoReloginManual()"' + (reloginManualBusy ? ' disabled' : '') + '>' + (reloginManualBusy ? '检测中…' : '检测') + '</button>' +
+        '<label class="ar-sw"><input type="checkbox" id="autoReloginToggle" onchange="toggleAutoRelogin(this.checked)"' +
+        (autoReloginCfg.enabled ? ' checked' : '') + '></label></div>' +
+      '<div id="autoRefRow" class="auto-row"><div class="ar-main">' +
+        '<div class="ar-tx">自动刷新 · 5 分钟</div>' +
+        '<div class="ar-state" id="autoRefState">' + autoRefStateText() + '</div></div>' +
+        '<label class="ar-sw"><input type="checkbox" id="autoRefToggle" onchange="toggleAutoRefresh(this.checked)"' +
+        (autoRef.enabled ? ' checked' : '') + '></label></div>' +
       '<div id="bgSyncRow" class="tool-row" role="button" tabindex="0" onclick="openBgSyncSheet()">' +
         '<span class="tool-ico ok">' + BELL_SVG + '</span>' +
         '<span class="tool-txt"><span class="tool-name">后台定时、小组件与提醒</span>' +
         '<span class="tool-desc" id="bgSyncRowDesc">' + esc(bgScheduleSummaryText()) + '</span></span>' +
         '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openBgSyncSheet()" aria-label="设置后台定时与通知">›</button></div>' +
-      '<div id="hapticRow" class="auto-row"><div class="ar-main">' +
-        '<div class="ar-tx">触感震动反馈</div>' +
-        '<div class="ar-state">' + (hapticEnabled ? '已开启 · 按压/切换/到账细微震动' : '已关闭') + '</div></div>' +
-        '<label class="ar-sw"><input type="checkbox" id="hapticToggle" onchange="toggleHaptics(this.checked)"' +
-        (hapticEnabled ? ' checked' : '') + '></label></div>' +
-      '<div id="lockRow" class="auto-row"><div class="ar-main">' +
-        '<div class="ar-tx">应用锁</div>' +
-        '<div class="ar-state" id="lockRowState">' + (lockMode === 'launch' ? '指纹/面容 · 启动时验证' : (lockMode === 'sensitive' ? '指纹/面容 · 敏感操作验证' : '指纹/面容 · 未开启')) + '</div></div>' +
-        '<div class="theme-seg" id="lockSeg">' +
-          '<div class="pill-seg-thumb"></div>' +
-          '<button type="button" class="theme-btn' + (lockMode === 'off' ? ' on' : '') + '" data-val="off" onclick="setAppLockMode(\'off\')">关</button>' +
-          '<button type="button" class="theme-btn' + (lockMode === 'sensitive' ? ' on' : '') + '" data-val="sensitive" onclick="setAppLockMode(\'sensitive\')">敏感</button>' +
-          '<button type="button" class="theme-btn' + (lockMode === 'launch' ? ' on' : '') + '" data-val="launch" onclick="setAppLockMode(\'launch\')">启动</button>' +
-        '</div></div>' +
-      '<div id="appUpdateRow" class="tool-row" role="button" tabindex="0" onclick="openUpdateSheet()">' +
-        '<span class="tool-ico">' + CLOUD_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name">检查更新与应用内安装</span>' +
-        '<span class="tool-desc" id="appUpdateDesc">' + esc(appUpdateSummaryText()) + '</span></span>' +
-        (appUpdateState.hasNew && appUpdateState.latestTag ? ('<span class="tool-badge ok">新版 ' + esc(appUpdateState.latestTag) + '</span>') : '') +
-        '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openUpdateSheet()" aria-label="检查更新">›</button></div>' +
     '</div>' +
-    '<div class="doc-footnote ver">镜站 <strong>' + APP_VERSION + '</strong></div>';
+    '<div class="tool-pair-row">' +
+      '<div class="tool-pair-card" role="button" tabindex="0" onclick="openPrefSheet()">' +
+        '<div class="tool-pair-txt"><div class="tool-pair-title">外观与安全</div><div class="tool-pair-sub" id="toolsPrefSummary">' + esc(toolsPrefSummaryText()) + '</div></div>' +
+        '<span class="tool-pair-chev">›</span></div>' +
+      '<div class="tool-pair-card" role="button" tabindex="0" onclick="openDataAdvSheet()">' +
+        '<div class="tool-pair-txt"><div class="tool-pair-title">数据与高级</div><div class="tool-pair-sub" id="toolsDataSummary">' + esc(dataAdvSummary) + '</div></div>' +
+        '<span class="tool-pair-chev">›</span></div>' +
+    '</div>' +
+    '<div id="appUpdateRow" class="tool-ver-row" role="button" tabindex="0" onclick="openUpdateSheet()">' +
+      '<div class="tool-ver-left">' +
+        '<span class="tool-ver-tag">镜站 ' + APP_VERSION + '</span>' +
+        '<span class="tool-ver-sub" id="appUpdateDesc">' + esc(appUpdateSummaryText()) + '</span>' +
+      '</div>' +
+      (appUpdateState.hasNew && appUpdateState.latestTag ? ('<span class="tool-badge ok">新版 ' + esc(appUpdateState.latestTag) + '</span>') : '') +
+      '<span class="tool-pair-chev">›</span></div>';
 }
 
 function kvCell(val, dec, prefix, label, en, suffix) {
@@ -7463,18 +7600,18 @@ function renderAll(keepId, forceHome) {
 }
 
 function syncOverviewMetaInPlace(pg, newPg) {
+  var subO = pg.querySelector('#ovTopSub'), subN = newPg.querySelector('#ovTopSub');
+  if (subO && subN && subO.textContent !== subN.textContent) subO.textContent = subN.textContent;
   var cNumO = pg.querySelector('#ovConnNum'), cNumN = newPg.querySelector('#ovConnNum');
   if (cNumO && cNumN) { cNumO.setAttribute('data-count', cNumN.getAttribute('data-count')); cNumO.textContent = cNumN.textContent; }
   var cDenO = pg.querySelector('#ovConnDen'), cDenN = newPg.querySelector('#ovConnDen');
   if (cDenO && cDenN && cDenO.textContent !== cDenN.textContent) cDenO.textContent = cDenN.textContent;
   var cFillO = pg.querySelector('#ovConnFill'), cFillN = newPg.querySelector('#ovConnFill');
   if (cFillO && cFillN) updateBarInPlace(cFillO, cFillN.style.transform);
-  var cSubO = pg.querySelector('#ovConnSub'), cSubN = newPg.querySelector('#ovConnSub');
-  if (cSubO && cSubN && cSubO.innerHTML !== cSubN.innerHTML) cSubO.innerHTML = cSubN.innerHTML;
-  var rNumO = pg.querySelector('#ovReqNum'), rNumN = newPg.querySelector('#ovReqNum');
-  if (rNumO && rNumN) { rNumO.setAttribute('data-count', rNumN.getAttribute('data-count')); rNumO.textContent = rNumN.textContent; }
-  var rSubO = pg.querySelector('#ovReqSub'), rSubN = newPg.querySelector('#ovReqSub');
-  if (rSubO && rSubN && rSubO.innerHTML !== rSubN.innerHTML) rSubO.innerHTML = rSubN.innerHTML;
+  var ckDO = pg.querySelector('#ovCkDone'), ckDN = newPg.querySelector('#ovCkDone');
+  if (ckDO && ckDN && ckDO.textContent !== ckDN.textContent) ckDO.textContent = ckDN.textContent;
+  var chO = pg.querySelector('#ovCkStripChips'), chN = newPg.querySelector('#ovCkStripChips');
+  if (chO && chN && chO.innerHTML !== chN.innerHTML) chO.innerHTML = chN.innerHTML;
 }
 function syncOverviewInPlace(allowInBackground) {
   var pg = document.getElementById('page-0');
@@ -10990,7 +11127,7 @@ function renderKeysList() {
         if (!byId(id)) return { status: 'gone' };
       }
       tipMsg('正在打开登录页…');
-      var res = await openWebNative(siteOrigin(st) + '/login', 'login', acctDisplayName(st, actA) + ' · 登录', null, acctKeyOf(st, actA));
+      var res = await openWebNative(stationLoginUrl(st), 'login', acctDisplayName(st, actA) + ' · 登录', null, acctKeyOf(st, actA));
       if (res && res.browser) return { status: 'browser' };
       if (!byId(id)) return { status: 'gone' };
       if (!(res && res.ok)) return { status: 'cancel' };
@@ -12087,10 +12224,10 @@ function renderKeysList() {
           } else {
             clearOriginCookies(vstC);
             if (hasWebLs()) {
-              try { await Promise.race([webWriteLsNative(siteOrigin(vstC) + '/login', { __clearAll: '1' }), sleepMs(3500)]); } catch (eCl) {}
+              try { await Promise.race([webWriteLsNative(stationLoginUrl(vstC), { __clearAll: '1' }), sleepMs(3500)]); } catch (eCl) {}
             }
           }
-          return await openWebNative(siteOrigin(vstC) + '/login', 'login', acctDisplayName(st, actA) + ' · 重新登录', null, acctKeyOf(st, actA));
+          return await openWebNative(stationLoginUrl(vstC), 'login', acctDisplayName(st, actA) + ' · 重新登录', null, acctKeyOf(st, actA));
         });
         if (!byId(id)) return;
         if (lres && lres.ok) {
@@ -12177,7 +12314,7 @@ function renderKeysList() {
     if (!isPeer || !hasAcctVault) {
       clearOriginCookies(st);
       if (hasWebLs()) {
-        try { webWriteLsNative(siteOrigin(st) + '/login', { __clearAll: '1' }); } catch (e) {}
+        try { webWriteLsNative(stationLoginUrl(st), { __clearAll: '1' }); } catch (e) {}
       }
     } else if (hasWebLs()) {
       withOriginWebLock(siteOrigin(st), function () { return clearSharedWebStorageOnly(st); });
@@ -15820,7 +15957,7 @@ function renderConnList() {
         prepareBlankNativeAcctSession(st);
         await clearSharedWebStorageOnly(st);
       }
-      var res = await webLoginNative(siteOrigin(st) + '/login');
+      var res = await webLoginNative(stationLoginUrl(st));
       if (res && res.stage === 'done') {
         var cred = Object.assign({}, getCred(st) || {});
         var hitsArr = Array.isArray(res.hits) ? res.hits : [];
@@ -15997,7 +16134,7 @@ function renderConnList() {
         prepareBlankNativeAcctSession(st);
         await clearSharedWebStorageOnly(st);
       }
-      var res = await webLoginPwNative(siteOrigin(st) + '/login', pwVaultKey(st));
+      var res = await webLoginPwNative(stationLoginUrl(st), pwVaultKey(st));
       if (res && res.stage === 'done') {
         var cred = Object.assign({}, getCred(st) || {});
         var hitsArr = Array.isArray(res.hits) ? res.hits : [];
@@ -16981,6 +17118,14 @@ function closeModels() {
     update: {
       isOpen: function () { return document.getElementById('updateSheet').classList.contains('open'); },
       close: function () { closeUpdateSheet(); }
+    },
+    pref: {
+      isOpen: function () { return document.getElementById('prefSheet').classList.contains('open'); },
+      close: function () { closePrefSheet(); }
+    },
+    dataAdv: {
+      isOpen: function () { return document.getElementById('dataAdvSheet').classList.contains('open'); },
+      close: function () { closeDataAdvSheet(); }
     },
     diag: {
       isOpen: function () { return document.getElementById('diagOverlay').classList.contains('open'); },
@@ -18490,7 +18635,7 @@ function handleNativeBack() {
     var pg = pageEls[0];
     if (!pg) return;
     if (reduceMotion.matches || fxMode === 'simple') return;
-    var blocks = pg.querySelectorAll('.doc-hero, .doc-meta-strip, .doc-list-group');
+    var blocks = pg.querySelectorAll('.ov-head-row, .ov-compact-strip, .doc-hero, .doc-meta-strip, .doc-list-group');
     for (var i = 0; i < blocks.length; i++) {
       (function (el, dly) {
         el.style.animationDelay = dly + 'ms';
@@ -19402,8 +19547,9 @@ function goHome() { if (current !== 0) goPage(0); }
         if (_deferredBootAfterUnlock) {
           _deferredBootAfterUnlock = false;
           maybeRunAutoDailyWebDav();
-      maybeAutoCheckAppUpdate();
+          maybeAutoCheckAppUpdate();
         }
+        setTimeout(flushPendingUpdatePrompt, 180);
         if (_pendingLockedShortcut) {
           var act = _pendingLockedShortcut;
           _pendingLockedShortcut = '';
@@ -19924,19 +20070,78 @@ function goHome() { if (current !== 0) goPage(0); }
       cBtn.disabled = !!(appUpdateState.checking || appUpdateState.downloading);
       cBtn.textContent = appUpdateState.checking ? '检查中…' : '重新检查';
     }
+    var skBtn = document.getElementById('updSkipVerBtn');
+    if (skBtn) {
+      var showSkip = !appUpdateState.downloading && !!(appUpdateState.hasNew && appUpdateState.latestTag);
+      skBtn.style.display = showSkip ? '' : 'none';
+    }
+    var clBtn = document.getElementById('updCloseBtn');
+    if (clBtn) {
+      clBtn.textContent = (updatePromptMode && appUpdateState.hasNew && !appUpdateState.downloading) ? '稍后' : '关闭';
+    }
+    var ttl = document.getElementById('updSheetTitle');
+    if (ttl) {
+      ttl.textContent = (updatePromptMode && appUpdateState.hasNew && appUpdateState.latestTag)
+        ? ('发现新版本 ' + appUpdateState.latestTag)
+        : '检查更新';
+    }
+    var sh = document.getElementById('updateSheet');
+    if (sh) sh.classList.toggle('priority-alert', !!(updatePromptMode && appUpdateState.hasNew));
   }
-  function openUpdateSheet() {
+  var updatePromptMode = false;
+  var pendingUpdatePromptTag = '';
+  function openUpdateSheet(isPriorityPrompt) {
+    updatePromptMode = !!isPriorityPrompt;
     refreshCachedApkInfo();
     var mEl = document.getElementById('updMirrorInput'); if (mEl) mEl.value = appUpdateCfg.mirror || '';
     var aEl = document.getElementById('updAutoCheck'); if (aEl) aEl.checked = appUpdateCfg.autoCheck !== false;
-    setUpdStatusNote('', '');
+    if (!isPriorityPrompt) setUpdStatusNote('', '');
     renderUpdateSheetState();
     openSheet2('update');
-    if (appUpdateCfg.repo && !appUpdateState.latestTag && !appUpdateState.checking && !appUpdateState.downloading) {
+    if (!isPriorityPrompt && appUpdateCfg.repo && !appUpdateState.latestTag && !appUpdateState.checking && !appUpdateState.downloading) {
       checkAppUpdateNow(true);
     }
   }
-  function closeUpdateSheet() { closeSheet2('update'); }
+  function onUpdateBackdropTap() {
+    if (updatePromptMode && appUpdateState.hasNew) return;
+    closeUpdateSheet();
+  }
+  function closeUpdateSheet() {
+    updatePromptMode = false;
+    var sh = document.getElementById('updateSheet');
+    if (sh) sh.classList.remove('priority-alert');
+    closeSheet2('update');
+  }
+  function skipCurrentUpdateVersion() {
+    var tag = appUpdateState.latestTag || '';
+    if (tag) {
+      appUpdateCfg.skippedTag = tag;
+      saveAppUpdateCfg();
+    }
+    pendingUpdatePromptTag = '';
+    closeUpdateSheet();
+    syncToolsBodyInPlace();
+    if (tag) tipMsg('已跳过 ' + tag + ' · 可随时在工具页检查更新', 2600);
+  }
+  function triggerPriorityUpdatePrompt() {
+    if (!appUpdateState.hasNew || !appUpdateState.latestTag) return;
+    if (appUpdateCfg.skippedTag && appUpdateCfg.skippedTag === appUpdateState.latestTag) return;
+    if (isAppLockedNow()) {
+      pendingUpdatePromptTag = appUpdateState.latestTag;
+      return;
+    }
+    pendingUpdatePromptTag = '';
+    doHaptic('tap');
+    setUpdStatusNote(appUpdateState.apkUrl
+      ? ('检测到新版本 ' + appUpdateState.latestTag + '，推荐立即更新或选择跳过此版本')
+      : ('检测到新版本 ' + appUpdateState.latestTag + '（暂未附带安装包）'), appUpdateState.apkUrl ? 'ok' : 'warn');
+    openUpdateSheet(true);
+  }
+  function flushPendingUpdatePrompt() {
+    if (pendingUpdatePromptTag && !isAppLockedNow() && appUpdateState.hasNew && appUpdateState.latestTag === pendingUpdatePromptTag) {
+      triggerPriorityUpdatePrompt();
+    }
+  }
   function saveUpdateSettingsAndCheck(toggleOnly) {
     var rawMirror = (document.getElementById('updMirrorInput') && document.getElementById('updMirrorInput').value.trim()) || '';
     if (rawMirror && !/^https:\/\//i.test(rawMirror)) {
@@ -19986,19 +20191,49 @@ function goHome() { if (current !== 0) goPage(0); }
         headers: { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
         timeoutMs: 12000
       });
-      if (!res || !res.ok) {
+      var j = (res && res.ok) ? parseJsonSafe(res.text) : null;
+      if (!j || !j.tag_name) {
+        /* GitHub API 限流 (403/429) 兜底：通过公开网页 releases/latest 重定向解析最新 tag 与安装包 */
+        var webRes = await bridgeFetch('https://github.com/' + repo + '/releases/latest', {
+          method: 'GET',
+          headers: { 'Accept': 'text/html' },
+          timeoutMs: 12000
+        });
+        var finalU = (webRes && webRes.url) ? String(webRes.url) : '';
+        var tm = finalU.match(/\/releases\/tag\/([^/?#]+)/i);
+        if (!tm && webRes && webRes.text) {
+          tm = String(webRes.text).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+[^"'<\s]*)/i);
+        }
+        if (tm && tm[1]) {
+          var fbTag = decodeURIComponent(tm[1]).trim();
+          var fbApkName = 'jingzhan-' + fbTag + '-full-native.apk';
+          var fbApkUrl = 'https://github.com/' + repo + '/releases/download/' + encodeURIComponent(fbTag) + '/' + fbApkName;
+          var fbSha = '';
+          try {
+            var shaRes = await bridgeFetch(fbApkUrl + '.sha256', { method: 'GET', timeoutMs: 8000 });
+            if (shaRes && shaRes.ok && shaRes.text) {
+              var sm = String(shaRes.text).match(/\b([a-f0-9]{64})\b/i);
+              if (sm) fbSha = sm[1].toLowerCase();
+            }
+          } catch (eSha) {}
+          j = {
+            tag_name: fbTag,
+            name: fbTag,
+            body: fbSha ? ('SHA-256: ' + fbSha) : '',
+            html_url: 'https://github.com/' + repo + '/releases/tag/' + encodeURIComponent(fbTag),
+            assets: [{ name: fbApkName, browser_download_url: fbApkUrl, size: 0 }]
+          };
+        }
+      }
+      if (!j || !j.tag_name) {
         var msg = (res && res.status === 404)
           ? '未找到公开 Release（请确认仓库为 Public 且已发布 Release）'
           : ('检查更新失败' + (res && res.status ? (' · HTTP ' + res.status) : ' · 请检查网络或代理'));
         if (!silent) setUpdStatusNote(msg, 'warn');
         return;
       }
-      var j = parseJsonSafe(res.text);
-      if (!j || !j.tag_name) {
-        if (!silent) setUpdStatusNote('远端返回格式异常', 'warn');
-        return;
-      }
       appUpdateCfg.lastCheckDay = todayStr();
+      appUpdateCfg.lastCheckAt = Date.now();
       saveAppUpdateCfg();
       var tag = String(j.tag_name).trim();
       var assets = Array.isArray(j.assets) ? j.assets : [];
@@ -20024,11 +20259,14 @@ function goHome() { if (current !== 0) goPage(0); }
       syncToolsBodyInPlace();
       if (appUpdateState.hasNew) {
         if (!silent) {
+          if (!document.getElementById('updateSheet').classList.contains('open')) {
+            openUpdateSheet(true);
+          }
           setUpdStatusNote(appUpdateState.apkUrl
-            ? ('✓ 发现新版本 ' + tag + '，点击上方按钮可直接下载并安装')
+            ? ('✓ 发现新版本 ' + tag + '，可选择立即更新或跳过此版本')
             : ('发现新版本 ' + tag + '，但该 Release 未附带 .apk 安装包'), appUpdateState.apkUrl ? 'ok' : 'warn');
         } else {
-          tipMsg('发现镜站新版本 ' + tag + ' · 可到工具页一键更新', 3600);
+          triggerPriorityUpdatePrompt();
         }
       } else if (!silent) {
         setUpdStatusNote('✓ 当前 ' + APP_VERSION + ' 已是最新版本', 'ok');
@@ -20042,13 +20280,13 @@ function goHome() { if (current !== 0) goPage(0); }
   }
   function maybeAutoCheckAppUpdate() {
     if (!appUpdateCfg.autoCheck || !appUpdateCfg.repo) return;
-    if (appUpdateCfg.lastCheckDay === todayStr()) return;
-    if (isAppLockedNow()) return;
+    var staleCheck = (appUpdateCfg.lastCheckDay !== todayStr()) || (Date.now() - (Number(appUpdateCfg.lastCheckAt) || 0) > 6 * 3600 * 1000);
+    if (!staleCheck) return;
     setTimeout(function () {
-      if (!isAppLockedNow() && appUpdateCfg.repo && appUpdateCfg.lastCheckDay !== todayStr()) {
+      if (appUpdateCfg.repo && appUpdateCfg.autoCheck !== false) {
         checkAppUpdateNow(true);
       }
-    }, 8000);
+    }, 3500);
   }
   function startApkDownloadFlow(rawUrl, expectedSha256) {
     if (!window.MuseBridge || typeof MuseBridge.downloadAndInstallApk !== 'function') {

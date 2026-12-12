@@ -683,9 +683,9 @@ public final class MirrorNativeKit {
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.0.20");
-            o.put("versionCode", 4020);
-            o.put("apiLevel", 4020);
+            o.put("versionName", "4.0.22");
+            o.put("versionCode", 4022);
+            o.put("apiLevel", 4022);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -1401,8 +1401,30 @@ public final class MirrorNativeKit {
                     }
                     if (!hasSibling) {
                         try {
-                            String cm = CookieManager.getInstance().getCookie(normOrig);
-                            if (cm != null && cm.length() > 0) return cm;
+                            CookieManager cmInst = CookieManager.getInstance();
+                            java.util.LinkedHashMap<String, String> cMap = new java.util.LinkedHashMap<String, String>();
+                            String[] cPaths = new String[]{"", "/api/user/auth", "/api/user/auth/refresh", "/auth/status"};
+                            for (String cp : cPaths) {
+                                String cs = cmInst.getCookie(normOrig + cp);
+                                if (cs != null && cs.length() > 0) {
+                                    for (String p : cs.split(";")) {
+                                        String tr = p.trim();
+                                        int eq = tr.indexOf('=');
+                                        if (eq > 0) {
+                                            String ckName = tr.substring(0, eq).trim();
+                                            if (ckName.length() > 0) cMap.put(ckName, tr.substring(eq + 1).trim());
+                                        }
+                                    }
+                                }
+                            }
+                            if (!cMap.isEmpty()) {
+                                StringBuilder csb = new StringBuilder();
+                                for (Map.Entry<String, String> ce : cMap.entrySet()) {
+                                    if (csb.length() > 0) csb.append("; ");
+                                    csb.append(ce.getKey()).append("=").append(ce.getValue());
+                                }
+                                return csb.toString();
+                            }
                         } catch (Throwable ignored) {}
                     }
                 }
@@ -1457,6 +1479,25 @@ public final class MirrorNativeKit {
                     while (it.hasNext()) {
                         String k = it.next();
                         conn.setRequestProperty(k, headers.optString(k, ""));
+                    }
+                }
+                if (!"GET".equals(curMethod) && !"HEAD".equals(curMethod) && origOrigin.length() > 0) {
+                    if (conn.getRequestProperty("Origin") == null) conn.setRequestProperty("Origin", origOrigin);
+                    if (conn.getRequestProperty("Referer") == null) conn.setRequestProperty("Referer", origOrigin + "/");
+                    if (conn.getRequestProperty("X-CSRF-Token") == null) {
+                        String ckHdr = conn.getRequestProperty("Cookie");
+                        if (ckHdr != null && ckHdr.contains("chatgpt2api_csrf=")) {
+                            for (String cp : ckHdr.split(";")) {
+                                String tr = cp.trim();
+                                if (tr.startsWith("chatgpt2api_csrf=")) {
+                                    try {
+                                        String csrfV = java.net.URLDecoder.decode(tr.substring(17), "UTF-8");
+                                        if (csrfV.length() > 0) conn.setRequestProperty("X-CSRF-Token", csrfV);
+                                    } catch (Exception ignored) {}
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
                 if (curBody != null && curBody.length() > 0 && !"GET".equals(curMethod) && !"HEAD".equals(curMethod)) {
@@ -1536,6 +1577,8 @@ public final class MirrorNativeKit {
         if (cred.optBoolean("webNoRefresh", false)) return false;
         try {
             JSONObject hd = new JSONObject();
+            hd.put("Origin", siteOrig);
+            hd.put("Referer", siteOrig + "/");
             if (ck != null && ck.length() > 0) hd.put("Cookie", ck);
             if (uid != null && uid.length() > 0) {
                 hd.put("New-Api-User", uid);
@@ -1701,6 +1744,46 @@ public final class MirrorNativeKit {
                     }
                 }
                 if (code == 0 || code >= 500 || !r.optBoolean("ok")) out.netError = true;
+            } else if ("generic".equals(fam)) {
+                if (tok.length() > 0) hd.put("Authorization", "Bearer " + tok);
+                String gStyle = st.optString("genStyle", "");
+                if ("chatgpt2api".equals(gStyle) || gStyle.length() == 0) {
+                    JSONObject rAuth = simpleHttp(ctx, siteOrig + "/auth/status", "GET", hd, null);
+                    int aCode = rAuth.optInt("status", 0);
+                    String aTxt = rAuth.optString("text", "");
+                    if (isWafShielded(aCode, aTxt)) { out.wafBlocked = true; return out; }
+                    if (rAuth.optBoolean("ok")) {
+                        JSONObject aj = new JSONObject(aTxt);
+                        if (aj.has("authenticated")) {
+                            if (!aj.optBoolean("authenticated", false)) { out.expired = true; return out; }
+                            JSONObject rProf = simpleHttp(ctx, siteOrig + "/api/user/profile", "GET", hd, null);
+                            if (rProf.optBoolean("ok")) {
+                                JSONObject pj = new JSONObject(rProf.optString("text", "{}"));
+                                JSONObject pd = pj.optJSONObject("data") != null ? pj.optJSONObject("data") : pj;
+                                if (pd != null && pd.has("balance_points") && !pd.isNull("balance_points")) {
+                                    out.balance = pd.optDouble("balance_points", 0.0);
+                                    return out;
+                                }
+                            }
+                            return out;
+                        }
+                    }
+                    if (aCode == 401 || aCode == 403) { out.expired = true; return out; }
+                }
+                JSONObject rP = simpleHttp(ctx, siteOrig + "/api/user/profile", "GET", hd, null);
+                int pCode = rP.optInt("status", 0);
+                String pTxt = rP.optString("text", "");
+                if (isWafShielded(pCode, pTxt)) { out.wafBlocked = true; return out; }
+                if (pCode == 401 || pCode == 403) { out.expired = true; return out; }
+                if (rP.optBoolean("ok")) {
+                    JSONObject pj = new JSONObject(pTxt);
+                    JSONObject pd = pj.optJSONObject("data") != null ? pj.optJSONObject("data") : pj;
+                    if (pd != null) {
+                        if (pd.has("balance") && !pd.isNull("balance")) out.balance = pd.optDouble("balance", 0.0);
+                        else if (pd.has("balance_points") && !pd.isNull("balance_points")) out.balance = pd.optDouble("balance_points", 0.0);
+                    }
+                }
+                return out;
             } else if ("voapi".equals(fam)) {
                 if (tok.length() == 0) { out.expired = true; return out; }
                 hd.put("Authorization", "Bearer " + tok);
@@ -1836,6 +1919,12 @@ public final class MirrorNativeKit {
         if (siteOrig.length() == 0 && apiOrig.length() == 0) return "manual";
         String fam = st.optString("adapterResolved", "");
         if (fam.length() == 0) fam = "webview".equals(st.optString("type", "")) ? "sub2" : "newapi";
+        boolean isVisit = st.optBoolean("visitCk", false);
+        if (!st.has("visitCk")) {
+            String sid = st.optString("id", "");
+            String host = hostOfUrl(st.optString("siteUrl", "")).toLowerCase(Locale.US);
+            if ("freegg".equals(sid) || "freegg.app".equals(host) || host.endsWith(".freegg.app")) isVisit = true;
+        }
         try {
             JSONObject hd = new JSONObject();
             String tok = cred.optString("webToken", "");
@@ -1844,6 +1933,37 @@ public final class MirrorNativeKit {
             String uid = cred.optString("userId", cred.optString("webUserId", ""));
             String ck = readCookieHeaderForAcct(ctx, siteOrig, acctKey, allowCmFallback);
             if (ck != null && ck.length() > 0) hd.put("Cookie", ck);
+            if (isVisit && siteOrig.length() > 0) {
+                String vPath = st.optString("ckPage", "");
+                if (vPath.length() == 0) vPath = st.optString("checkinPath", "/dashboard/overview");
+                String vUrl = vPath.startsWith("http") ? vPath : (siteOrig + (vPath.startsWith("/") ? vPath : "/" + vPath));
+                simpleHttp(ctx, vUrl, "GET", hd, null);
+                BgBalResult vb = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
+                if (vb.expired) return "expired";
+                if (vb.wafBlocked || vb.netError) return "manual";
+                return "done";
+            }
+            if ("generic".equals(fam)) {
+                if (!"chatgpt2api".equals(st.optString("genStyle", ""))) return "manual";
+                if (tok.length() > 0) hd.put("Authorization", "Bearer " + tok);
+                JSONObject rSt = simpleHttp(ctx, siteOrig + "/api/user/check-in", "GET", hd, null);
+                if (rSt.optInt("status", 0) == 401) return "expired";
+                if (rSt.optBoolean("ok")) {
+                    JSONObject sj = new JSONObject(rSt.optString("text", "{}"));
+                    JSONObject sd = sj.optJSONObject("data") != null ? sj.optJSONObject("data") : sj;
+                    if (sd != null && sd.optBoolean("checked_in", false)) return "already";
+                }
+                hd.put("Content-Type", "application/json");
+                JSONObject rCl = simpleHttp(ctx, siteOrig + "/api/user/check-in", "POST", hd, "{}");
+                int cCode = rCl.optInt("status", 0);
+                if (cCode == 401) return "expired";
+                if (rCl.optBoolean("ok")) {
+                    JSONObject cj = new JSONObject(rCl.optString("text", "{}"));
+                    JSONObject cd = cj.optJSONObject("data") != null ? cj.optJSONObject("data") : cj;
+                    if (cd != null && (cd.optBoolean("checked_in", false) || cd.has("balance_points"))) return "done";
+                }
+                return "manual";
+            }
             if ("sub2".equals(fam) || "voapi".equals(fam)) {
                 if (tok.length() > 0) hd.put("Authorization", "Bearer " + tok);
             } else {
