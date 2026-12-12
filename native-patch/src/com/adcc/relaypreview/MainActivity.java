@@ -2879,7 +2879,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.17 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4023;
+            return 4024;
         }
 
         @JavascriptInterface
@@ -2904,6 +2904,18 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getDeviceDiagInfo() {
             return MirrorNativeKit.getDeviceDiagInfoJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public float getSystemFontScale() {
+            try {
+                float fs = getResources().getConfiguration().fontScale;
+                if (fs < 0.85f) fs = 0.85f;
+                if (fs > 1.35f) fs = 1.35f;
+                return fs;
+            } catch (Exception ignored) {
+                return 1.0f;
+            }
         }
 
         @JavascriptInterface
@@ -3572,7 +3584,7 @@ public class MainActivity extends Activity {
                 return Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
             }
         } catch (Exception ignored) {}
-        return 4023L;
+        return 4024L;
     }
 
     @SuppressWarnings("deprecation")
@@ -4324,6 +4336,9 @@ public class MainActivity extends Activity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
+        /* v4.0.24：锁定 WebView 内置 textZoom=100%，防止与前端 --ui-scale/--font-scale 叠乘；
+           用户开启「跟随系统字号」时由 MuseBridge.getSystemFontScale() 精准同步。 */
+        settings.setTextZoom(100);
         /* v2.3.8：关掉主 WebView 自带的 overscroll 拉伸/光晕——纵向回弹
            由页面自研橡皮筋接管（design-final.html 的 .wrap 回弹层，
            SPRING_PAGE 弹簧归位），两套效果同开会出双影。只改主界面；
