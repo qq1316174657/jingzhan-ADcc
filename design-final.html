@@ -2508,7 +2508,7 @@
   #ckHubList .mo-ops { flex: 0 0 auto; margin-left: auto; }
   html.dark .action-item.pressing { background: var(--card2); }
   .switch-row.compact { min-height: 2.75rem; }
-  /* ===== v4.0.24 总览与工具页一屏精简瘦身样式（严格复用 :root 设计 Token） ===== */
+  /* ===== v4.0.25 总览与工具页一屏精简瘦身样式（严格复用 :root 设计 Token） ===== */
   #overviewWrap, #toolsBody { scrollbar-width: none; padding-bottom: calc(6.5rem + var(--safe-b)); }
   #overviewWrap::-webkit-scrollbar, #toolsBody::-webkit-scrollbar { display: none; }
   .topbar.scrolled::before { opacity: 0; }
@@ -2519,7 +2519,7 @@
   .ov-title { font-size: calc(1.4375rem * var(--font-scale, 1)); font-weight: 700; letter-spacing: -.02em; color: var(--ink); line-height: 1.2; flex-shrink: 0; }
   .ov-topbar-sub { font-size: calc(0.75rem * var(--font-scale, 1)); color: var(--dim); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .topbar-right-compact { display: flex; align-items: center; gap: 0.375rem; flex-shrink: 0; }
-  /* ===== v4.0.24 总览实时核心仪表卡 + 动态行动条 ===== */
+  /* ===== v4.0.25 总览实时核心仪表卡 + 动态行动条 ===== */
   @keyframes ovPulseRing { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.78); } }
   .ov-live-hero { position: relative; border-radius: 1.125rem; padding: 0.875rem 0.9375rem 0.8125rem; margin: 0 0 0.5625rem; background: linear-gradient(145deg, var(--card) 0%, var(--card2) 100%); border: 1px solid var(--hair); box-shadow: 0 6px 22px rgba(45, 50, 120, .07), 0 1px 3px rgba(24, 26, 42, .04); overflow: hidden; contain: layout style; }
   html.dark .ov-live-hero { background: linear-gradient(145deg, rgba(28, 37, 56, .95) 0%, rgba(19, 25, 38, .96) 100%); border-color: rgba(0, 229, 176, .16); box-shadow: 0 10px 28px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .06); }
@@ -2598,7 +2598,7 @@
   #updateSheet { z-index: 210 !important; }
   #updateSheet.priority-alert { box-shadow: var(--modal-shadow), 0 0 0 1.5px var(--blue); }
 
-  /* ================= v4.0.24：全量 rem 弹性 DPI 缩放 + 独立字号控制 + 多尺寸屏幕自适应 ================= */
+  /* ================= v4.0.25：全量 rem 弹性 DPI 缩放 + 独立字号控制 + 多尺寸屏幕自适应 ================= */
   :root {
     --ui-scale: 1;
     --font-scale: 1;
@@ -2698,14 +2698,98 @@
   .disp-range-edge.r { text-align: right; }
   .disp-range {
     flex: 1; -webkit-appearance: none; appearance: none;
-    height: 0.3125rem; border-radius: 999px; background: var(--track); outline: none;
-    accent-color: var(--blue);
+    height: 2.75rem; padding: 0; margin: -0.625rem 0;
+    background: linear-gradient(var(--track), var(--track)) center / 100% 0.3125rem no-repeat;
+    border-radius: 999px; outline: none;
+    accent-color: var(--blue); touch-action: pan-x; cursor: pointer;
   }
   .disp-range::-webkit-slider-thumb {
     -webkit-appearance: none; appearance: none;
-    width: 1.25rem; height: 1.25rem; border-radius: 50%;
+    width: 1.5rem; height: 1.5rem; border-radius: 50%;
     background: var(--blue); border: 2px solid var(--card);
-    box-shadow: 0 2px 6px rgba(24, 26, 42, .24); cursor: pointer;
+    box-shadow: 0 2px 8px rgba(24, 26, 42, .26); cursor: pointer;
+    transition: transform .16s var(--spring);
+  }
+  .disp-range:active::-webkit-slider-thumb { transform: scale(1.14); }
+
+  /* ================= v4.0.25：手机端 44dp+ 舒适触控热区 & 零阻塞 60/120fps 流畅度加固（动效 100% 保留） ================= */
+  button, [role="button"], input, select, textarea, label,
+  .mini, .mg-row, .tool-tile, .tool-pair-card, .tool-ver-row,
+  .ov-lh-cell, .ov-ticker, .acct-pill, .tab-item, .chip, .link-row, .action-item {
+    touch-action: manipulation;
+  }
+  .drag-handle { touch-action: none !important; }
+  .disp-range { touch-action: pan-x !important; }
+
+  /* 视觉保持纤细精致，通过无形 ::after 扩展至 ≥44dp 舒适触控区（防误触且不撑大排版） */
+  .tb-pill { position: relative; min-height: 2.125rem; }
+  .tb-pill::after { content: ""; position: absolute; inset: -0.375rem -0.25rem; }
+  .tb-pill.icon-only { min-width: 2.25rem; min-height: 2.25rem; }
+  .tb-pill.icon-only::after { inset: -0.3125rem; }
+  .ov-lh-pulse { position: relative; min-height: 1.875rem; }
+  .ov-lh-pulse::after { content: ""; position: absolute; inset: -0.4375rem -0.3125rem; }
+  .ov-lh-cell { min-height: 4.25rem; }
+  .ov-ticker { min-height: 2.75rem; }
+  .ov-fold-row { min-height: 2.75rem; }
+  .ov-manage-bar .sort-pill { position: relative; min-height: 2.5rem; }
+  .ov-manage-bar .sort-pill::after { content: ""; position: absolute; inset: -0.25rem 0; }
+  .mg-edit-btn { min-height: 1.9375rem; padding: 0 0.75rem; }
+  .mg-edit-btn::after { inset: -0.4375rem -0.25rem; }
+  .mg-chip-btn, .mg-act-cancel, .mg-act-save {
+    position: relative; min-height: 2.125rem; padding-left: 0.75rem; padding-right: 0.75rem;
+  }
+  .mg-chip-btn::after, .mg-act-cancel::after, .mg-act-save::after {
+    content: ""; position: absolute; inset: -0.375rem -0.1875rem;
+  }
+  .mini-del-ico { width: 1.625rem; height: 1.625rem; }
+  .mini-del-ico::after { inset: -0.625rem; }
+  .drag-handle { width: 2.375rem; height: 2.625rem; margin-right: -0.25rem; }
+  .drag-handle::after { inset: -0.375rem; }
+  .disp-preset-btn { position: relative; min-height: 2.25rem; }
+  .disp-preset-btn::after { content: ""; position: absolute; inset: -0.25rem -0.0625rem; }
+  .disp-reset-btn { position: relative; min-height: 2rem; }
+  .disp-reset-btn::after { content: ""; position: absolute; inset: -0.375rem; }
+  .mo-close { width: 2.25rem; height: 2.25rem; }
+  .mo-close::after { inset: -0.5rem; }
+  .nav-btn { min-height: 2.75rem; min-width: 2.75rem; }
+  .acct-pill.add-pill { position: relative; min-width: 2.375rem; height: 2.375rem; }
+  .acct-pill.add-pill::after { content: ""; position: absolute; inset: -0.3125rem; }
+  .switch-row, .switch-row.compact, .switch-row.compact-center { min-height: 2.75rem; }
+  .switch-row input[type="checkbox"] { width: 1.375rem; height: 1.375rem; flex-shrink: 0; }
+  .ckhub-bar .btn, .diag-filter-bar .mini-act { position: relative; min-height: 2.375rem; }
+  .ckhub-bar .btn::after, .diag-filter-bar .mini-act::after { content: ""; position: absolute; inset: -0.25rem -0.125rem; }
+  .tool-ver-row { min-height: 2.75rem; }
+  .tool-tile { min-height: 3.75rem; min-width: 0; overflow: hidden; }
+  .tool-pair-card { min-height: 3.625rem; min-width: 0; overflow: hidden; }
+  .seg-btn { min-height: 2.125rem; }
+  .seg-btn::after { inset: -0.375rem 0; }
+  .theme-btn { min-height: 2rem; }
+  .theme-btn::after { inset: -0.375rem -0.125rem; }
+  .disp-preset-btn.pressing, .disp-reset-btn.pressing,
+  .mg-edit-btn.pressing, .mg-chip-btn.pressing, .mg-act-cancel.pressing, .mg-act-save.pressing,
+  .ov-lh-cell.pressing, .ov-lh-pulse.pressing, .ov-ticker.pressing,
+  .tool-tile.pressing, .tool-pair-card.pressing, .tool-ver-row.pressing {
+    transform: scale3d(.965, .965, 1);
+  }
+
+  /* 关闭态隐藏弹窗零 GPU 离屏模糊负担（打开时完整保留毛玻璃与弹簧动效） */
+  .sheet2:not(.open), .backdrop2:not(.open), .overlay:not(.open) {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  /* 独立卡片布局隔离，局部状态/余额/进度条更新不触发全页重排 */
+  .ov-live-hero, .ov-ticker, .tool-tile, .tool-pair-card,
+  .tool-ver-row, .mg-row-wrap, .disp-preview-card {
+    contain: layout style;
+  }
+  .mini, .mo-item, .diag-row, .model-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 4.25rem;
+  }
+  @supports not (content-visibility: auto) {
+    .mini, .mo-item, .diag-row, .model-row {
+      contain: layout style paint;
+    }
   }
 </style>
 </head>
@@ -3455,7 +3539,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.0.24</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.0.25</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -3500,7 +3584,7 @@
   </div>
 </div>
 
-<!-- ===== v4.0.24：外观与安全偏好抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<!-- ===== v4.0.25：外观与安全偏好抽屉（从工具页收纳，保持主屏清爽） ===== -->
 <div id="prefBackdrop" class="backdrop2" onclick="closePrefSheet()"></div>
 <div id="prefSheet" class="sheet2" role="dialog" aria-label="外观与安全设置">
   <div class="pop-head"><div class="rename-title">外观与安全</div><button class="mo-close" onclick="closePrefSheet()" aria-label="关闭">✕</button></div>
@@ -3600,7 +3684,7 @@
   </div>
 </div>
 
-<!-- ===== v4.0.24：数据与高级工具抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<!-- ===== v4.0.25：数据与高级工具抽屉（从工具页收纳，保持主屏清爽） ===== -->
 <div id="dataAdvBackdrop" class="backdrop2" onclick="closeDataAdvSheet()"></div>
 <div id="dataAdvSheet" class="sheet2" role="dialog" aria-label="数据与高级工具">
   <div class="pop-head"><div class="rename-title">数据与高级</div><button class="mo-close" onclick="closeDataAdvSheet()" aria-label="关闭">✕</button></div>
@@ -3679,8 +3763,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.0.24';
-  var APP_VERSION_CODE = 4024;
+  var APP_VERSION = 'v4.0.25';
+  var APP_VERSION_CODE = 4025;
   var _uidSeq = 0;
   function genUniqueId(prefix) {
     _uidSeq = (_uidSeq + 1) % 1000000;
@@ -7781,6 +7865,7 @@ function toggleManage() {
   manageMode = !manageMode;
   if (!manageMode) editingManageId = null;
   document.body.classList.toggle('manage-open', manageMode);
+  if (typeof setDragSortListeners === 'function') setDragSortListeners(manageMode);
   if (manageMode) {
     layerPush('manage');
     renderManageHost(true);
@@ -7914,27 +7999,47 @@ function enterManage() { if (!manageMode) toggleManage(); }
     }
     setTimeout(function () { dragSortActive = false; }, 60);
   }
-  document.addEventListener('touchstart', function (e) {
+  var _dsBound = false;
+  function onDsTouchStart(e) {
     if (e.touches.length !== 1) return;
     if (e.target && e.target.closest && e.target.closest('#stationListBox .drag-handle')) {
       if (startSort(e, e.touches[0].clientY) && e.cancelable) e.preventDefault();
     }
-  }, { passive: false });
-  document.addEventListener('touchmove', function (e) {
+  }
+  function onDsTouchMove(e) {
     if (!ds || e.touches.length !== 1) return;
     if (e.cancelable) e.preventDefault();
     moveSort(e.touches[0].clientY);
-  }, { passive: false });
-  document.addEventListener('touchend', endSort, { passive: true });
-  document.addEventListener('touchcancel', endSort, { passive: true });
-  document.addEventListener('mousedown', function (e) {
+  }
+  function onDsMouseDown(e) {
     if (e.button !== 0) return;
     if (e.target && e.target.closest && e.target.closest('#stationListBox .drag-handle')) {
       if (startSort(e, e.clientY)) e.preventDefault();
     }
-  });
-  document.addEventListener('mousemove', function (e) { if (ds) moveSort(e.clientY); });
-  document.addEventListener('mouseup', endSort);
+  }
+  function onDsMouseMove(e) { if (ds) moveSort(e.clientY); }
+  window.setDragSortListeners = function (on) {
+    if (on && !_dsBound) {
+      _dsBound = true;
+      document.addEventListener('touchstart', onDsTouchStart, { passive: false });
+      document.addEventListener('touchmove', onDsTouchMove, { passive: false });
+      document.addEventListener('touchend', endSort, { passive: true });
+      document.addEventListener('touchcancel', endSort, { passive: true });
+      document.addEventListener('mousedown', onDsMouseDown);
+      document.addEventListener('mousemove', onDsMouseMove);
+      document.addEventListener('mouseup', endSort);
+    } else if (!on && _dsBound) {
+      _dsBound = false;
+      endSort();
+      document.removeEventListener('touchstart', onDsTouchStart, { passive: false });
+      document.removeEventListener('touchmove', onDsTouchMove, { passive: false });
+      document.removeEventListener('touchend', endSort, { passive: true });
+      document.removeEventListener('touchcancel', endSort, { passive: true });
+      document.removeEventListener('mousedown', onDsMouseDown);
+      document.removeEventListener('mousemove', onDsMouseMove);
+      document.removeEventListener('mouseup', endSort);
+    }
+  };
 })();
 
 /* ================= 渲染与原地同步（单实例详情 + 零闪烁 + 数字滚入动画） ================= */
@@ -18046,31 +18151,57 @@ function handleNativeBack() {
   function menuLogout() { var id = menuStationId; closeDetailMenu(); doLogout(id); }
   function menuDelete() { var id = menuStationId; closeDetailMenu(); askDelete(id); }
 
-  /* ---------- v3.2：详情滚动 → 顶栏紧凑余额浮现 ----------
-     滚动容器是详情页 .wrap（捕获阶段委托监听，页面重建不丢绑）：
-     滚过 90px 后顶栏加 .show-bal，紧凑余额行展开；回顶收起。 */
-  document.addEventListener('scroll', function (e) {
-    var t = e.target;
-    if (!t || !t.classList) return;
-    if (t.id === 'toolsBody') {
-      var tb = document.getElementById('toolsTopbar');
-      if (tb) tb.classList.toggle('scrolled', t.scrollTop > 38);
-      return;
-    }
-    if (!t.classList.contains('wrap')) return;
-    if (t.id === 'overviewWrap') {
-      var ob = document.getElementById('ovTopbar');
-      if (ob) ob.classList.toggle('scrolled', t.scrollTop > 44);
-      return;
-    }
-    if (t.id === 'detailWrap') {
-      var db = document.getElementById('detailTopbar');
-      if (db) {
-        db.classList.toggle('scrolled', t.scrollTop > 8);
-        db.classList.toggle('show-bal', t.scrollTop > 90);
+  /* ---------- v3.2 / v4.0.25：rAF 节流 + passive 滚动联动（零主线程阻塞，仅状态翻转时触碰 DOM） ---------- */
+  (function bindScrollChromeSync() {
+    var pendingTarget = null;
+    var scrRaf = null;
+    var stFlags = { tb: null, ov: null, dt: null, dtBal: null };
+    function flushScrollChrome() {
+      scrRaf = null;
+      var t = pendingTarget;
+      pendingTarget = null;
+      if (!t || !t.classList) return;
+      if (t.id === 'toolsBody') {
+        var tbOn = t.scrollTop > 38;
+        if (tbOn !== stFlags.tb) {
+          stFlags.tb = tbOn;
+          var tb = document.getElementById('toolsTopbar');
+          if (tb) tb.classList.toggle('scrolled', tbOn);
+        }
+        return;
+      }
+      if (!t.classList.contains('wrap')) return;
+      if (t.id === 'overviewWrap') {
+        var ovOn = t.scrollTop > 44;
+        if (ovOn !== stFlags.ov) {
+          stFlags.ov = ovOn;
+          var ob = document.getElementById('ovTopbar');
+          if (ob) ob.classList.toggle('scrolled', ovOn);
+        }
+        return;
+      }
+      if (t.id === 'detailWrap') {
+        var dtOn = t.scrollTop > 8;
+        var balOn = t.scrollTop > 90;
+        if (dtOn !== stFlags.dt || balOn !== stFlags.dtBal) {
+          stFlags.dt = dtOn;
+          stFlags.dtBal = balOn;
+          var db = document.getElementById('detailTopbar');
+          if (db) {
+            db.classList.toggle('scrolled', dtOn);
+            db.classList.toggle('show-bal', balOn);
+          }
+        }
       }
     }
-  }, true);
+    document.addEventListener('scroll', function (e) {
+      var t = e.target;
+      if (!t || !t.id) return;
+      if (t.id !== 'overviewWrap' && t.id !== 'toolsBody' && t.id !== 'detailWrap') return;
+      pendingTarget = t;
+      if (!scrRaf) scrRaf = requestAnimationFrame(flushScrollChrome);
+    }, { capture: true, passive: true });
+  })();
 
   /* ---------- 添加 / 编辑站点表单 ---------- */
   var editingId = null;
@@ -19086,7 +19217,6 @@ function handleNativeBack() {
     try { return el.animate(frames, opts); } catch (e) { return null; }
   }
   var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  window.addEventListener('resize', function () { syncSegThumb(false); syncAllToolThumbs(false); });
 
   /* ---------- 昼夜独立双色系：支持 跟随系统 / 日间 / 夜间 ---------- */
   var nativeDark = null;
@@ -19181,7 +19311,7 @@ function handleNativeBack() {
   }
   applyFxMode();
 
-  /* ================= v4.0.24：页面 DPI（全量 rem 显示缩放）+ 独立字号控制 + 多屏自适应 ================= */
+  /* ================= v4.0.25：页面 DPI（全量 rem 显示缩放）+ 独立字号控制 + 多屏自适应 ================= */
   var DISP_SCALE_LS = 'relayDisplayScale';
   var displayScaleCfg = { dpiMode: 'auto', dpiPct: 100, fontMode: 'custom', fontPct: 100 };
   (function loadDisplayScale() {
@@ -19276,6 +19406,19 @@ function handleNativeBack() {
       });
     }
   }
+  var _dispSaveT = null;
+  var _dispSliderRaf = null;
+  function saveDisplayScaleDebounced() {
+    clearTimeout(_dispSaveT);
+    _dispSaveT = setTimeout(function () { _dispSaveT = null; saveDisplayScale(); }, 200);
+  }
+  function scheduleDisplaySliderApply() {
+    if (_dispSliderRaf) return;
+    _dispSliderRaf = requestAnimationFrame(function () {
+      _dispSliderRaf = null;
+      applyDisplayScale();
+    });
+  }
   function setDpiPreset(v) {
     doHaptic('tap');
     if (v === 'auto') {
@@ -19284,14 +19427,15 @@ function handleNativeBack() {
       displayScaleCfg.dpiMode = 'custom';
       displayScaleCfg.dpiPct = Math.max(80, Math.min(120, Math.round(Number(v) || 100)));
     }
+    clearTimeout(_dispSaveT);
     saveDisplayScale();
     applyDisplayScale();
   }
   function setDpiSlider(v) {
     displayScaleCfg.dpiMode = 'custom';
     displayScaleCfg.dpiPct = Math.max(80, Math.min(120, Math.round(Number(v) || 100)));
-    saveDisplayScale();
-    applyDisplayScale();
+    saveDisplayScaleDebounced();
+    scheduleDisplaySliderApply();
   }
   function setFontPreset(v) {
     doHaptic('tap');
@@ -19301,14 +19445,15 @@ function handleNativeBack() {
       displayScaleCfg.fontMode = 'custom';
       displayScaleCfg.fontPct = Math.max(85, Math.min(125, Math.round(Number(v) || 100)));
     }
+    clearTimeout(_dispSaveT);
     saveDisplayScale();
     applyDisplayScale();
   }
   function setFontSlider(v) {
     displayScaleCfg.fontMode = 'custom';
     displayScaleCfg.fontPct = Math.max(85, Math.min(125, Math.round(Number(v) || 100)));
-    saveDisplayScale();
-    applyDisplayScale();
+    saveDisplayScaleDebounced();
+    scheduleDisplaySliderApply();
   }
   function resetDisplayScale() {
     doHaptic('tap');
@@ -19510,7 +19655,8 @@ function goHome() { if (current !== 0) goPage(0); }
   var PRESS_SEL = '.tool-chev-btn, .meta-chev-btn, .prog-stop-btn, .btn, .mini, .dock-btn, .tb-pill, .sort-pill, .acct-pill, .tool-row, .chip, .ck-act, ' +
     '.mo-close, .model-row, .link-row, .alert-banner, .action-item, .nav-btn, .mini-act, .kkey-del, .kkey-copy, .key-copy-btn, .ledger-box, .ledger-acct-row, ' +
     '.ov-fold-row, .auto-mini-btn, .ckstat-trigger, .doc-meta-cell.clickable, .theme-btn, .tab-item, .seg-btn, .auto-mode-btn, .acct-item, ' +
-    '.mini-del-ico, #restoreBtn';
+    '.mini-del-ico, #restoreBtn, .ov-lh-cell, .ov-lh-pulse, .ov-ticker, .mg-edit-btn, .mg-chip-btn, .mg-act-cancel, .mg-act-save, ' +
+    '.disp-preset-btn, .disp-reset-btn, .tool-tile, .tool-pair-card, .tool-ver-row';
   var pressEl = null, pressX = 0, pressY = 0, pressAt = 0;
   var MIN_PRESS_MS = 105;
   var tabSwiping = false;
@@ -19553,7 +19699,7 @@ function goHome() { if (current !== 0) goPage(0); }
       pressAt = Date.now();
       t.classList.remove('tab-bounce');
       t.classList.add('pressing');
-      if (t.matches('.btn, .dock-btn, .tb-pill, .acct-pill, .seg-btn, .theme-btn, .auto-mode-btn, .tab-item, .key-copy-btn')) {
+      if (t.matches('.btn, .dock-btn, .tb-pill, .acct-pill, .seg-btn, .theme-btn, .auto-mode-btn, .tab-item, .key-copy-btn, .disp-preset-btn, .mg-edit-btn, .mg-chip-btn, .mg-act-save, .sort-pill, .ov-lh-pulse')) {
         doHaptic('tick');
       }
       if (t.classList.contains('tab-item') && fxMode !== 'simple') {
@@ -19561,13 +19707,13 @@ function goHome() { if (current !== 0) goPage(0); }
         if (bar) { bar.classList.remove('bar-jelly'); bar.classList.add('bar-pressing'); }
       }
     }
-  }, true);
+  }, { capture: true, passive: true });
   document.addEventListener('pointermove', function (e) {
     if (!pressEl) return;
     if (Math.abs(e.clientX - pressX) > 8 || Math.abs(e.clientY - pressY) > 8) pressRelease(true);
-  }, true);
-  document.addEventListener('pointerup', function () { pressRelease(false); }, true);
-  document.addEventListener('pointercancel', function () { pressRelease(true); }, true);
+  }, { capture: true, passive: true });
+  document.addEventListener('pointerup', function () { pressRelease(false); }, { capture: true, passive: true });
+  document.addEventListener('pointercancel', function () { pressRelease(true); }, { capture: true, passive: true });
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (!t || fxMode === 'simple' || reduceMotion.matches) return;
@@ -19643,7 +19789,7 @@ function goHome() { if (current !== 0) goPage(0); }
         isOv: (el.id === 'overviewWrap'),
         sx: e.touches[0].clientX,
         sy: e.touches[0].clientY,
-        maxScroll: Math.max(0, el.scrollHeight - el.clientHeight),
+        maxScroll: -1,
         active: false,
         edge: 0,
         pull: 0
@@ -19662,6 +19808,7 @@ function goHome() { if (current !== 0) goPage(0); }
       if (!rb.active) {
         if (Math.abs(dx) > 10 && Math.abs(dx) >= Math.abs(dy)) { rb = null; return; }
         if (Math.abs(dy) < 14 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
+        if (rb.maxScroll < 0) rb.maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
         var stNow = el.scrollTop;
         var atTop = stNow <= 1;
         var atBot = stNow >= rb.maxScroll - 2;

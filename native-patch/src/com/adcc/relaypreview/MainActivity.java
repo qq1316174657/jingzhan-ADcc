@@ -2879,7 +2879,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.17 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4024;
+            return 4025;
         }
 
         @JavascriptInterface
@@ -3584,7 +3584,7 @@ public class MainActivity extends Activity {
                 return Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
             }
         } catch (Exception ignored) {}
-        return 4024L;
+        return 4025L;
     }
 
     @SuppressWarnings("deprecation")
@@ -4336,7 +4336,7 @@ public class MainActivity extends Activity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
-        /* v4.0.24：锁定 WebView 内置 textZoom=100%，防止与前端 --ui-scale/--font-scale 叠乘；
+        /* v4.0.25：锁定 WebView 内置 textZoom=100%，防止与前端 --ui-scale/--font-scale 叠乘；
            用户开启「跟随系统字号」时由 MuseBridge.getSystemFontScale() 精准同步。 */
         settings.setTextZoom(100);
         /* v2.3.8：关掉主 WebView 自带的 overscroll 拉伸/光晕——纵向回弹
@@ -4344,6 +4344,9 @@ public class MainActivity extends Activity {
            SPRING_PAGE 弹簧归位），两套效果同开会出双影。只改主界面；
            登录窗 LoginActivity 不动。 */
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setVerticalScrollBarEnabled(false);
+        webView.setHorizontalScrollBarEnabled(false);
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
         // External http(s) links (each station's "官方网站" entry) must open in
         // the system browser, not inside this WebView.
