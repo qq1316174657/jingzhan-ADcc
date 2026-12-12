@@ -122,12 +122,20 @@ public class LoginActivity extends Activity {
     public static final String RESULT_CK_BTN_SEL = "web_ck_btn_sel";
     public static final String RESULT_CK_BTN_TEXT = "web_ck_btn_text";
     public static final String RESULT_CK_STEPS = "web_ck_steps";
+    public static final String RESULT_CK_ANCHOR = "web_ck_anchor";
+    public static final String RESULT_CK_API = "web_ck_api";
     public static final String RESULT_LS_SNAP = "web_ls_snap";
     private boolean pickingBtn = false;
     private final java.util.ArrayList<JSONObject> markedSteps = new java.util.ArrayList<JSONObject>();
     private String markedStartUrl = null;
     private String pickSubMode = "final";
     private String pickBarDock = "bottom";
+    private String learnedCkUrl = null;
+    private String learnedCkSel = null;
+    private String learnedCkTxt = null;
+    private String learnedCkSteps = null;
+    private String learnedCkAnchor = null;
+    private String learnedCkApi = null;
 
     private String buildPickInitJson() {
         try {
@@ -208,8 +216,41 @@ public class LoginActivity extends Activity {
             });
         }
 
+        private JSONObject sanitizeAnchorObj(String rawJson) {
+            if (rawJson == null || rawJson.trim().length() < 2) return null;
+            try {
+                JSONObject src = new JSONObject(rawJson);
+                JSONObject out = new JSONObject();
+                String kw = src.optString("kw", "").trim();
+                if (kw.length() > 48) kw = kw.substring(0, 48);
+                if (kw.length() > 0) out.put("kw", kw);
+                String ctx = src.optString("ctx", "").trim();
+                if (ctx.length() > 80) ctx = ctx.substring(0, 80);
+                if (ctx.length() > 0) out.put("ctx", ctx);
+                JSONObject pos = src.optJSONObject("pos");
+                if (pos != null && pos.has("rx") && pos.has("ry")) {
+                    JSONObject p = new JSONObject();
+                    p.put("rx", Math.max(0.0, Math.min(1.0, pos.optDouble("rx", 0.5))));
+                    p.put("ry", Math.max(0.0, Math.min(1.0, pos.optDouble("ry", 0.5))));
+                    p.put("rw", Math.max(0.0, Math.min(1.0, pos.optDouble("rw", 0.1))));
+                    p.put("rh", Math.max(0.0, Math.min(1.0, pos.optDouble("rh", 0.05))));
+                    if (pos.has("py")) p.put("py", Math.max(0.0, Math.min(1.0, pos.optDouble("py", 0.5))));
+                    p.put("fix", pos.optInt("fix", 0) == 1 ? 1 : 0);
+                    out.put("pos", p);
+                }
+                return out.length() > 0 ? out : null;
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+
         @JavascriptInterface
         public void addStep(final String nonce, final String url, final String sel, final String txt) {
+            addStepEx(nonce, url, sel, txt, "");
+        }
+
+        @JavascriptInterface
+        public void addStepEx(final String nonce, final String url, final String sel, final String txt, final String anchorJson) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (finished || !pickingBtn || nonce == null || !sessionNonce.equals(nonce)) return;
@@ -222,7 +263,8 @@ public class LoginActivity extends Activity {
                     String sTxt = txt != null ? txt.trim() : "";
                     if (sSel.length() > 200) sSel = sSel.substring(0, 200);
                     if (sTxt.length() > 40) sTxt = sTxt.substring(0, 40);
-                    if (sSel.length() == 0 && sTxt.length() == 0) return;
+                    JSONObject anc = sanitizeAnchorObj(anchorJson);
+                    if (sSel.length() == 0 && sTxt.length() == 0 && anc == null) return;
                     if (markedSteps.isEmpty() && url != null && MirrorNativeKit.isHttpOrHttpsUrl(url)) {
                         markedStartUrl = url;
                     }
@@ -230,10 +272,15 @@ public class LoginActivity extends Activity {
                         JSONObject item = new JSONObject();
                         if (sSel.length() > 0) item.put("sel", sSel);
                         if (sTxt.length() > 0) item.put("text", sTxt);
+                        if (anc != null) {
+                            if (anc.has("kw")) item.put("kw", anc.optString("kw", ""));
+                            if (anc.has("ctx")) item.put("ctx", anc.optString("ctx", ""));
+                            if (anc.has("pos")) item.put("pos", anc.optJSONObject("pos"));
+                        }
                         markedSteps.add(item);
                     } catch (Exception ignored) {}
                     if (markedSteps.size() >= 4) pickSubMode = "final";
-                    String label = sTxt.length() > 0 ? ("「" + sTxt + "」") : sSel;
+                    String label = sTxt.length() > 0 ? ("「" + sTxt + "」") : (anc != null && anc.has("ctx") ? ("图标(" + anc.optString("ctx", "").substring(0, Math.min(8, anc.optString("ctx", "").length())) + ")") : sSel);
                     showToast("已标记第 " + markedSteps.size() + " 步：" + label, Toast.LENGTH_SHORT);
                 }
             });
@@ -267,11 +314,16 @@ public class LoginActivity extends Activity {
 
         @JavascriptInterface
         public void picked(final String nonce, final String url, final String sel, final String txt) {
-            pickedEx(nonce, url, sel, txt, "");
+            pickedFull(nonce, url, sel, txt, "", "");
         }
 
         @JavascriptInterface
         public void pickedEx(final String nonce, final String url, final String sel, final String txt, final String stepsJson) {
+            pickedFull(nonce, url, sel, txt, stepsJson, "");
+        }
+
+        @JavascriptInterface
+        public void pickedFull(final String nonce, final String url, final String sel, final String txt, final String stepsJson, final String anchorJson) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (finished || !pickingBtn || nonce == null || !sessionNonce.equals(nonce)) return;
@@ -303,18 +355,28 @@ public class LoginActivity extends Activity {
                                 String sTxt = it.optString("text", "").trim();
                                 if (sSel.length() > 200) sSel = sSel.substring(0, 200);
                                 if (sTxt.length() > 40) sTxt = sTxt.substring(0, 40);
-                                if (sSel.length() == 0 && sTxt.length() == 0) continue;
+                                JSONObject sAnc = sanitizeAnchorObj(it.toString());
+                                if (sSel.length() == 0 && sTxt.length() == 0 && sAnc == null) continue;
                                 JSONObject clean = new JSONObject();
                                 if (sSel.length() > 0) clean.put("sel", sSel);
                                 if (sTxt.length() > 0) clean.put("text", sTxt);
+                                if (sAnc != null) {
+                                    if (sAnc.has("kw")) clean.put("kw", sAnc.optString("kw", ""));
+                                    if (sAnc.has("ctx")) clean.put("ctx", sAnc.optString("ctx", ""));
+                                    if (sAnc.has("pos")) clean.put("pos", sAnc.optJSONObject("pos"));
+                                }
                                 outArr.put(clean);
                             }
                             stepCount = outArr.length();
                             if (stepCount > 0) cleanSteps = outArr.toString();
                         } catch (Exception ignored) {}
                     }
+                    JSONObject cleanAncObj = sanitizeAnchorObj(anchorJson);
+                    String cleanAnchor = cleanAncObj != null ? cleanAncObj.toString() : "";
                     String cleanTxt = txt != null ? txt.trim() : "";
-                    String label = cleanTxt.length() > 0 ? ("「" + cleanTxt + "」") : (sel != null && sel.length() > 0 ? sel : "签到按钮");
+                    String kwPreview = cleanAncObj != null ? cleanAncObj.optString("kw", "") : "";
+                    String label = kwPreview.length() > 0 ? ("「" + kwPreview + "」")
+                            : (cleanTxt.length() > 0 ? ("「" + cleanTxt + "」") : (sel != null && sel.length() > 0 ? sel : "签到按钮"));
                     String stepTag = stepCount > 0 ? ("（含 " + stepCount + " 步菜单路径）") : "";
                     showToast("已选中签到按钮：" + label + stepTag, Toast.LENGTH_SHORT);
                     final Intent data = new Intent();
@@ -322,15 +384,73 @@ public class LoginActivity extends Activity {
                     if (sel != null) data.putExtra(RESULT_CK_BTN_SEL, sel);
                     if (txt != null) data.putExtra(RESULT_CK_BTN_TEXT, txt);
                     if (cleanSteps.length() > 0) data.putExtra(RESULT_CK_STEPS, cleanSteps);
+                    if (cleanAnchor.length() > 0) data.putExtra(RESULT_CK_ANCHOR, cleanAnchor);
                     handler.postDelayed(new Runnable() {
                         @Override public void run() {
                             if (finished) return;
                             finished = true;
-                            saveAcctCookiesIfNeeded();
+                            saveAcctCookiesAsync();
                             setResult(RESULT_OK, data);
                             finish();
                         }
                     }, 380);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void learnedCheckin(final String nonce, final String url, final String sel, final String txt,
+                                   final String stepsJson, final String anchorJson, final String apiJson) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (finished || pickingBtn || nonce == null || !sessionNonce.equals(nonce)) return;
+                    if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) return;
+                    learnedCkUrl = url;
+                    learnedCkSel = (sel != null && sel.trim().length() > 0) ? sel.trim().substring(0, Math.min(200, sel.trim().length())) : null;
+                    learnedCkTxt = (txt != null && txt.trim().length() > 0) ? txt.trim().substring(0, Math.min(40, txt.trim().length())) : null;
+                    JSONObject anc = sanitizeAnchorObj(anchorJson);
+                    learnedCkAnchor = anc != null ? anc.toString() : null;
+                    learnedCkSteps = null;
+                    if (stepsJson != null && stepsJson.trim().length() > 2) {
+                        try {
+                            JSONArray rawArr = new JSONArray(stepsJson);
+                            JSONArray outArr = new JSONArray();
+                            for (int i = 0; i < rawArr.length() && outArr.length() < 4; i++) {
+                                JSONObject it = rawArr.optJSONObject(i);
+                                if (it == null) continue;
+                                String sSel = it.optString("sel", "").trim();
+                                String sTxt = it.optString("text", "").trim();
+                                JSONObject sAnc = sanitizeAnchorObj(it.toString());
+                                if (sSel.length() == 0 && sTxt.length() == 0 && sAnc == null) continue;
+                                JSONObject clean = new JSONObject();
+                                if (sSel.length() > 0) clean.put("sel", sSel.substring(0, Math.min(200, sSel.length())));
+                                if (sTxt.length() > 0) clean.put("text", sTxt.substring(0, Math.min(40, sTxt.length())));
+                                if (sAnc != null) {
+                                    if (sAnc.has("kw")) clean.put("kw", sAnc.optString("kw", ""));
+                                    if (sAnc.has("ctx")) clean.put("ctx", sAnc.optString("ctx", ""));
+                                    if (sAnc.has("pos")) clean.put("pos", sAnc.optJSONObject("pos"));
+                                }
+                                outArr.put(clean);
+                            }
+                            if (outArr.length() > 0) learnedCkSteps = outArr.toString();
+                        } catch (Exception ignored) {}
+                    }
+                    learnedCkApi = null;
+                    if (apiJson != null && apiJson.trim().length() > 2) {
+                        try {
+                            JSONObject ao = new JSONObject(apiJson);
+                            String au = ao.optString("url", "").trim();
+                            if (MirrorNativeKit.isHttpOrHttpsUrl(au)) {
+                                JSONObject cleanApi = new JSONObject();
+                                cleanApi.put("url", au);
+                                cleanApi.put("method", ao.optString("method", "POST").toUpperCase(java.util.Locale.US));
+                                cleanApi.put("body", ao.optString("body", "").substring(0, Math.min(500, ao.optString("body", "").length())));
+                                cleanApi.put("ct", ao.optString("ct", ""));
+                                learnedCkApi = cleanApi.toString();
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                    showToast("✓ 已自动学会本站签到，下次自动签", Toast.LENGTH_SHORT);
                 }
             });
         }
@@ -385,7 +505,11 @@ public class LoginActivity extends Activity {
             + "function safeClick(e){if(!e)return 0;try{e.scrollIntoView({behavior:'instant',block:'center',inline:'center'});}catch(ex1){try{e.scrollIntoView(true);}catch(ex2){}}var vw=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var cx=0,cy=0;try{var b=e.getBoundingClientRect();cx=b.left+b.width/2;cy=b.top+b.height/2;}catch(ex3){}var needPtr=e.hasAttribute&&(e.hasAttribute('data-state')||e.hasAttribute('aria-haspopup')||/radix|headlessui/i.test(String(e.id||'')+' '+String(typeof e.className==='string'?e.className:'')));try{if(needPtr&&typeof vw.PointerEvent==='function'){e.dispatchEvent(new vw.PointerEvent('pointerdown',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0,buttons:1,isPrimary:true,pointerType:'touch'}));e.dispatchEvent(new vw.PointerEvent('pointerup',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0,buttons:0,isPrimary:true,pointerType:'touch'}));}if(typeof e.click==='function'){e.click();}else{e.dispatchEvent(new vw.MouseEvent('click',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0}));}return 1;}catch(ex4){try{e.dispatchEvent(new vw.MouseEvent('click',{bubbles:true,cancelable:true,view:vw}));return 1;}catch(ex5){return 0;}}}"
             + "function tx(e){return String(e&&(e.innerText||e.textContent||e.value||e.getAttribute('aria-label')||e.getAttribute('title'))||'').replace(/\\s+/g,' ').trim();}"
             + "function allDocs(){var out=[D];try{var ifs=D.querySelectorAll('iframe');for(var i=0;i<ifs.length;i++){try{var cd=ifs[i].contentDocument;if(cd&&cd.body&&out.indexOf(cd)<0)out.push(cd);}catch(e){}}}catch(e){}return out;}"
-            + "function qaAll(sel){var out=[],ds=allDocs();for(var i=0;i<ds.length;i++){try{var nl=ds[i].querySelectorAll(sel);for(var j=0;j<nl.length;j++)out.push(nl[j]);}catch(e){}}return out;}"
+            + "function walkRoots(root,out){if(!root)return;out.push(root);try{var all=root.querySelectorAll('*');for(var i=0;i<all.length;i++)if(all[i].shadowRoot)walkRoots(all[i].shadowRoot,out);}catch(e){}}"
+            + "function qaAll(sel){var out=[],ds=allDocs(),roots=[];for(var d=0;d<ds.length;d++)walkRoots(ds[d],roots);for(var i=0;i<roots.length;i++){try{var nl=roots[i].querySelectorAll(sel);for(var j=0;j<nl.length;j++)out.push(nl[j]);}catch(e){}}return out;}"
+            + "function hasSkeleton(){var sk=qaAll('.ant-spin-spinning,.el-loading-mask,.n-spin-body,[aria-busy=true],[class*=skeleton i]');for(var i=0;i<sk.length;i++)if(vs(sk[i])){var b=sk[i].getBoundingClientRect();if(b.width>=60&&b.height>=40)return 1;}return 0;}"
+            + "var scrollStage=0;"
+            + "function tryScrollScan(){if(scrollStage>=3)return 0;var docH=(D.documentElement&&D.documentElement.scrollHeight)||0,vh=window.innerHeight||800;if(docH<=vh+120)return 0;scrollStage++;var y=scrollStage===1?Math.round(docH*0.42):(scrollStage===2?Math.round(docH*0.82):0);try{window.scrollTo(0,y);}catch(e){}return 1;}"
             + "var CH_SEL=\"iframe[src*='challenges.cloudflare.com'],iframe[src*='turnstile'],iframe[src*='hcaptcha'],iframe[src*='recaptcha'],.cf-turnstile,[data-sitekey]\";"
             + "var CH_RE=/安全验证|请完成安全验证|安全校验|Turnstile\\s*token|请验证您是真人|请完成验证|人机验证|Verify you are human|Checking your browser/i;"
             + "var CH_ERR=/turnstile|captcha|安全验证|人机验证|请完成验证/i;"
@@ -411,9 +535,15 @@ public class LoginActivity extends Activity {
             + "function ch(){var d=chDom(),tok=cf();if(d&&!chT0)chT0=Date.now();if(tok){if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}return 0;}if(d){scrollCh();return 1;}if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}return 0;}"
             + "function inNav(e){if(!e)return 0;var r=String(e.getAttribute&&e.getAttribute('role')||'').toLowerCase();if(r==='menuitem'||r==='tab'||r==='menuitemcheckbox'||r==='menuitemradio')return 1;var cl=String(e.className||'');if(/menu-item|submenu-title|nav-item|navigation-item|navigation-sub-title|tab-item/i.test(cl))return 1;return !!(e.closest&&e.closest('nav,aside,header,[role=menu],[role=menubar],[role=tablist],.ant-menu,.el-menu,.n-menu,.semi-navigation,[class*=sidebar i],[class*=sidenav i],[class*=menu i],[class*=navbar i]'));}"
             + "function elKey(e){if(!e)return '';return (e.tagName||'')+'|'+(e.id||'')+'|'+tx(e).slice(0,24)+'|'+(e.getAttribute&&e.getAttribute('href')||'');}"
-            + "function findStepEl(st){if(!st)return null;var ds=allDocs();if(st.sel){for(var i=0;i<ds.length;i++){try{var q=ds[i].querySelector(st.sel);if(q&&vs(q)){var qt=tx(q);var uniq=ds[i].querySelectorAll(st.sel).length===1;if(uniq||!st.text||!qt||qt.indexOf(st.text)>=0||st.text.indexOf(qt)>=0)return q;}}catch(e){}}}if(st.text){var best=null,bestL=999;var c1=qaAll(INTER_SEL+',summary,li');for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(!ht||ht.length>42)continue;if(ht===st.text||ht.indexOf(st.text)>=0){if(ht.length<bestL){bestL=ht.length;best=he;}}}if(best)return best;var c2=qaAll('div,span');for(var k=0;k<c2.length;k++){var de=c2[k];if(!vs(de)||de.children.length>3)continue;var dt=tx(de);if(dt&&dt.length<=32&&(dt===st.text||dt.indexOf(st.text)>=0)&&dt.length<bestL){bestL=dt.length;best=de;}}if(best)return best;}if(st.sel){for(var m=0;m<ds.length;m++){try{var q2=ds[m].querySelector(st.sel);if(q2&&vs(q2))return q2;}catch(e){}}}return null;}"
+            + "function normFuz(s){return String(s||'').toLowerCase().replace(/[\\(（\\[【][^\\)）\\]】]{0,20}[\\)）\\]】]/g,'').replace(/[$¥€£]?\\s*\\d+(?:\\.\\d+)?\\s*(?:天|次|元|刀|分|%|usd|cny|days?)?/gi,'').replace(/[\\s+\\-·•:：_]/g,'');}"
+            + "function splitKw(s){return String(s||'').split(/[\\/|｜,，、\\n]+/).map(function(x){return x.trim();}).filter(Boolean);}"
+            + "function elCtxText(e){if(!e||e.nodeType!==1)return '';var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var vw=Math.max(1,w.innerWidth||390),vh=Math.max(1,w.innerHeight||800);var own=tx(e),cur=e.parentElement;for(var up=0;up<4&&cur&&cur.nodeType===1&&cur.tagName!=='BODY';up++){var cr=cur.getBoundingClientRect();if(cr.width*cr.height>vw*vh*0.5)break;var raw=tx(cur);if(own)raw=raw.split(own).join(' ').replace(/\\s+/g,' ').trim();if(raw&&raw.length>=2&&raw.length<=160)return raw.slice(0,90);cur=cur.parentElement;}return '';}"
+            + "function ctxOverlap(a,b){var na=normFuz(a),nb=normFuz(b);if(!na||!nb)return 0;if(na.indexOf(nb)>=0||nb.indexOf(na)>=0)return 30;var hits=0,tot=0;for(var i=0;i+2<=nb.length&&tot<16;i+=2){tot++;if(na.indexOf(nb.substr(i,2))>=0)hits++;}return tot?(hits/tot>=0.45?22:(hits/tot>=0.25?12:0)):0;}"
+            + "function posScore(e,pos){if(!e||!pos||typeof pos.rx!=='number'||typeof pos.ry!=='number')return {sc:0,dist:9};var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var vw=Math.max(1,w.innerWidth||390),vh=Math.max(1,w.innerHeight||800);var docH=Math.max(vh,(e.ownerDocument&&e.ownerDocument.documentElement&&e.ownerDocument.documentElement.scrollHeight)||vh);var b=e.getBoundingClientRect();var ex=(b.left+b.width/2)/vw,ey=(b.top+b.height/2)/vh,epy=(b.top+b.height/2+(w.scrollY||0))/docH;var dy=pos.fix?Math.abs(ey-pos.ry):Math.min(Math.abs(ey-pos.ry),typeof pos.py==='number'?Math.abs(epy-pos.py):9);var dist=Math.sqrt(Math.pow(ex-pos.rx,2)+Math.pow(dy,2));var sc=dist<0.08?28:(dist<0.18?18:(dist<0.30?10:0));if(sc&&typeof pos.rw==='number'&&typeof pos.rh==='number'){if(Math.abs(b.width/vw-pos.rw)<0.12&&Math.abs(b.height/vh-pos.rh)<0.06)sc+=6;}return {sc:sc,dist:dist};}"
+            + "function findByAnchor(anc,fallbackTxt,isStep){if(!anc&&!fallbackTxt)return null;var kws=splitKw((anc&&anc.kw)||'');if(!kws.length&&fallbackTxt)kws=splitKw(fallbackTxt);var wantCtx=(anc&&anc.ctx)||'';var wantPos=(anc&&anc.pos)||null;if(!kws.length&&!wantCtx&&!wantPos)return null;var cands=qaAll(INTER_SEL+',summary,li,div,span');var best=null,bestSc=0,bestBy='anchor',bestAl=null;for(var i=0;i<cands.length;i++){var e=cands[i];if(!vs(e))continue;var tag=e.tagName;if(tag==='DIV'||tag==='SPAN'||tag==='LI'){if(e.children.length>4)continue;var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var cur='';try{cur=w.getComputedStyle(e).cursor||'';}catch(ex){}if(cur!=='pointer'&&!e.querySelector('svg,i,img'))continue;}var t=tx(e);if(t.length>48)continue;if(DEL_BD.test(t.replace(/\\s+/g,'')))continue;var sc=0,hitKw=0,hitCtx=0;if(kws.length&&t){var nt=normFuz(t),tl=t.toLowerCase();for(var ki=0;ki<kws.length;ki++){var k=kws[ki],kl=k.toLowerCase(),nk=normFuz(k);if(tl===kl){sc=Math.max(sc,55);hitKw=1;}else if(tl.indexOf(kl)>=0){sc=Math.max(sc,44);hitKw=1;}else if(nk.length>=2&&nt.indexOf(nk)>=0){sc=Math.max(sc,36);hitKw=1;}}}if(wantCtx){var cs=ctxOverlap(elCtxText(e),wantCtx);if(cs){sc+=cs;hitCtx=1;}}var ps=wantPos?posScore(e,wantPos):{sc:0,dist:9};sc+=ps.sc;var ok=(hitKw&&sc>=36)||(hitCtx&&ps.sc>=18&&sc>=34)||(!kws.length&&ps.dist<=0.10&&ps.sc>=28);if(!ok)continue;if(!isStep&&(isDis(e)||AL.test(t.replace(/\\s+/g,'')))){if(!bestAl&&sc>=40)bestAl={e:e,t:t||'已签到'};continue;}if(sc>bestSc){bestSc=sc;best=e;bestBy=hitKw?(hitCtx||ps.sc>=18?'anchor':'kw'):(hitCtx?'anchor':'pos');}}if(best)return {e:best,t:tx(best)||(kws[0]||'anchor'),by:bestBy};if(bestAl)return {a:bestAl};if(!isStep&&wantPos&&!kws.length){try{var vw=Math.max(1,window.innerWidth||390),vh=Math.max(1,window.innerHeight||800);var hit=D.elementFromPoint(wantPos.rx*vw,wantPos.ry*vh);if(hit&&hit.closest)hit=hit.closest('button,a,[role=button],[role=menuitem],[role=tab],input[type=button],input[type=submit]')||hit;if(hit&&vs(hit)&&!DEL_BD.test(tx(hit).replace(/\\s+/g,''))){var hcur='';try{hcur=window.getComputedStyle(hit).cursor||'';}catch(ex2){}if(hit.tagName==='BUTTON'||hit.tagName==='A'||hit.getAttribute('role')==='button'||hcur==='pointer'){if(isDis(hit)||AL.test(tx(hit).replace(/\\s+/g,'')))return {a:{e:hit,t:tx(hit)||'已签到'}};return {e:hit,t:tx(hit)||'pos-btn',by:'pos'};}}}catch(ex3){}}return null;}"
+            + "function findStepEl(st){if(!st)return null;var ds=allDocs();if(st.sel){for(var i=0;i<ds.length;i++){try{var q=ds[i].querySelector(st.sel);if(q&&vs(q)){var qt=tx(q);var uniq=ds[i].querySelectorAll(st.sel).length===1;if(uniq||!st.text||!qt||qt.indexOf(st.text)>=0||st.text.indexOf(qt)>=0)return q;}}catch(e){}}}var mAnc=findByAnchor(st,st.text||'',1);if(mAnc&&mAnc.e)return mAnc.e;if(st.text){var best=null,bestL=999;var c1=qaAll(INTER_SEL+',summary,li');for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(!ht||ht.length>42)continue;if(ht===st.text||ht.indexOf(st.text)>=0){if(ht.length<bestL){bestL=ht.length;best=he;}}}if(best)return best;var c2=qaAll('div,span');for(var k=0;k<c2.length;k++){var de=c2[k];if(!vs(de)||de.children.length>3)continue;var dt=tx(de);if(dt&&dt.length<=32&&(dt===st.text||dt.indexOf(st.text)>=0)&&dt.length<bestL){bestL=dt.length;best=de;}}if(best)return best;}if(st.sel){for(var m=0;m<ds.length;m++){try{var q2=ds[m].querySelector(st.sel);if(q2&&vs(q2))return q2;}catch(e){}}}return null;}"
             + "var navd=0,clickedNavs={},expandedSubs={},subExpCnt=0,clickedDrawers={},drawerOpened=0;"
-            + "function sc(){var ds=allDocs();if(H&&H.sel){for(var di=0;di<ds.length;di++){try{var nl=ds[di].querySelectorAll(H.sel);var q=nl.length?nl[0]:null;if(q&&vs(q)){var qt=tx(q)||'';if(LOAD_RE.test(qt))return{c:null,a:null,loading:1};var qd=isDis(q);var normQt=qt.replace(/\\d+/g,'#'),normHt=String(H.text||'').replace(/\\d+/g,'#');var txtOk=(nl.length===1)||!H.text||!qt||qt.indexOf(H.text)>=0||normQt.indexOf(normHt)>=0||AL.test(qt);if(txtOk){if(qd||AL.test(qt))return{c:null,a:{e:q,t:qt||H.text||'已签到'}};if(!DEL_BD.test(qt.replace(/\\s+/g,'')))return{c:{e:q,t:qt||H.text||'custom',nav:0},a:null};}}}catch(e){}}}if(H&&H.text){var bH=null,bL=999;var c1=qaAll(INTER_SEL);for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(ht&&ht.length<=40&&ht.indexOf(H.text)>=0){var hd=isDis(he);if(hd||AL.test(ht))return{c:null,a:{e:he,t:ht}};if(ht.length<bL){bL=ht.length;bH={e:he,t:ht,nav:0};}}}if(bH)return{c:bH,a:null};var c2=qaAll('div,span');for(var j2=0;j2<c2.length;j2++){var he2=c2[j2];if(!vs(he2)||he2.children.length>2)continue;var ht2=tx(he2);if(ht2&&ht2.length<=30&&ht2.indexOf(H.text)>=0&&!AL.test(ht2)&&!isDis(he2)&&ht2.length<bL){bL=ht2.length;bH={e:he2,t:ht2,nav:0};}}if(bH)return{c:bH,a:null};}var es=qaAll(INTER_SEL),best=null,bestP=-1,a=null;for(var i=0;i<es.length;i++){var e=es[i];if(!vs(e))continue;var t=tx(e),s=t.replace(/\\s+/g,'');if(!s||s.length>36||BD.test(s))continue;var d=isDis(e);if(AL.test(s)){if(!a)a={e:e,t:t};continue;}if(d&&EXACT.test(s)){if(!a)a={e:e,t:t+'(已不可点)'};continue;}if(!d&&CL.test(s)){var hr=String(e.getAttribute&&e.getAttribute('href')||'');var isLink=(e.tagName==='A'&&hr&&hr!=='#'&&hr.indexOf('javascript:')!==0);var nav=(inNav(e)||isLink)?1:0;if(nav&&clickedNavs[elKey(e)])continue;var p=nav?20:(EXACT.test(s)?95:(STRONG.test(s)?80:60));if(p>bestP){bestP=p;best={e:e,t:t,nav:nav};}}}if(!best&&!a){var dvs=qaAll('div,span');for(var k=0;k<dvs.length;k++){var de=dvs[k];if(!vs(de)||de.children.length>2||inNav(de))continue;var dt=tx(de),w=dt.replace(/\\s+/g,'');if(!w||w.length>16||BD.test(w))continue;var dw=(de.ownerDocument&&de.ownerDocument.defaultView)||window;var cur='';try{cur=dw.getComputedStyle(de).cursor||'';}catch(ex){}if(cur!=='pointer'&&!EXACT.test(w))continue;if(AL.test(w)||isDis(de)){if(AL.test(w)||EXACT.test(w)){a={e:de,t:dt};break;}continue;}if(CL.test(w)){best={e:de,t:dt,nav:0};break;}}}return{c:best,a:a};}"
+            + "function sc(){var ds=allDocs();if(H&&H.sel){for(var di=0;di<ds.length;di++){try{var nl=ds[di].querySelectorAll(H.sel);var q=nl.length?nl[0]:null;if(q&&vs(q)){var qt=tx(q)||'';if(LOAD_RE.test(qt))return{c:null,a:null,loading:1};var qd=isDis(q);var normQt=qt.replace(/\\d+/g,'#'),normHt=String(H.text||'').replace(/\\d+/g,'#');var txtOk=(nl.length===1)||!H.text||!qt||qt.indexOf(H.text)>=0||normQt.indexOf(normHt)>=0||AL.test(qt);if(txtOk){if(qd||AL.test(qt))return{c:null,a:{e:q,t:qt||H.text||'已签到'}};if(!DEL_BD.test(qt.replace(/\\s+/g,'')))return{c:{e:q,t:qt||H.text||'custom',nav:0},a:null};}}}catch(e){}}}if(H&&H.anchor){var ma=findByAnchor(H.anchor,H.text||'',0);if(ma&&ma.e)return{c:{e:ma.e,t:ma.t,nav:0},a:null};if(ma&&ma.a)return{c:null,a:ma.a};}if(H&&H.text){var bH=null,bL=999;var c1=qaAll(INTER_SEL);for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(ht&&ht.length<=40&&ht.indexOf(H.text)>=0){var hd=isDis(he);if(hd||AL.test(ht))return{c:null,a:{e:he,t:ht}};if(ht.length<bL){bL=ht.length;bH={e:he,t:ht,nav:0};}}}if(bH)return{c:bH,a:null};var c2=qaAll('div,span');for(var j2=0;j2<c2.length;j2++){var he2=c2[j2];if(!vs(he2)||he2.children.length>2)continue;var ht2=tx(he2);if(ht2&&ht2.length<=30&&ht2.indexOf(H.text)>=0&&!AL.test(ht2)&&!isDis(he2)&&ht2.length<bL){bL=ht2.length;bH={e:he2,t:ht2,nav:0};}}if(bH)return{c:bH,a:null};}var es=qaAll(INTER_SEL),best=null,bestP=-1,a=null;for(var i=0;i<es.length;i++){var e=es[i];if(!vs(e))continue;var t=tx(e),s=t.replace(/\\s+/g,'');if(!s||s.length>36||BD.test(s))continue;var d=isDis(e);if(AL.test(s)){if(!a)a={e:e,t:t};continue;}if(d&&EXACT.test(s)){if(!a)a={e:e,t:t+'(已不可点)'};continue;}if(!d&&CL.test(s)){var hr=String(e.getAttribute&&e.getAttribute('href')||'');var isLink=(e.tagName==='A'&&hr&&hr!=='#'&&hr.indexOf('javascript:')!==0);var nav=(inNav(e)||isLink)?1:0;if(nav&&clickedNavs[elKey(e)])continue;var p=nav?20:(EXACT.test(s)?95:(STRONG.test(s)?80:60));if(p>bestP){bestP=p;best={e:e,t:t,nav:nav};}}}if(!best&&!a){var dvs=qaAll('div,span');for(var k=0;k<dvs.length;k++){var de=dvs[k];if(!vs(de)||de.children.length>2||inNav(de))continue;var dt=tx(de),w=dt.replace(/\\s+/g,'');if(!w||w.length>16||BD.test(w))continue;var dw=(de.ownerDocument&&de.ownerDocument.defaultView)||window;var cur='';try{cur=dw.getComputedStyle(de).cursor||'';}catch(ex){}if(cur!=='pointer'&&!EXACT.test(w))continue;if(AL.test(w)||isDis(de)){if(AL.test(w)||EXACT.test(w)){a={e:de,t:dt};break;}continue;}if(CL.test(w)){best={e:de,t:dt,nav:0};break;}}}return{c:best,a:a};}"
             + "function tryExpandMenu(){if(subExpCnt<2){var subs=qaAll('[aria-expanded=false],[data-state=closed],.ant-menu-submenu-title,.el-sub-menu__title,.semi-navigation-sub-title,.n-submenu>.n-menu-item-content');for(var i=0;i<subs.length;i++){var se=subs[i];if(!vs(se))continue;var st=tx(se),ss=st.replace(/\\s+/g,'');if(!ss||ss.length>24||BD.test(ss)||!SUB_P.test(ss))continue;var sk=elKey(se);if(expandedSubs[sk])continue;expandedSubs[sk]=1;subExpCnt++;safeClick(se);return {kind:'sub',t:st};}}if(drawerOpened<2){var drs=qaAll('button[aria-label*=menu i],[role=button][aria-label*=menu i],button[aria-label*=菜单],[role=button][aria-label*=菜单],button[aria-label*=导航],[class*=hamburger i],[class*=menu-toggle i],[class*=menu-btn i],[class*=sidebar-toggle i],[class*=nav-toggle i],.semi-navigation-collapse-btn');for(var j=0;j<drs.length;j++){var de=drs[j];if(!vs(de)||isDis(de))continue;var dt=tx(de);if(dt&&BD.test(dt))continue;var dk='d:'+elKey(de)+':'+j;if(clickedDrawers[dk])continue;clickedDrawers[dk]=1;drawerOpened++;safeClick(de);return {kind:'drawer',t:dt||'菜单'};}var hBtns=qaAll('header button,header [role=button],header a,nav button,nav [role=button],[class*=header i] button,[class*=header i] [role=button],[class*=topbar i] button,[class*=navbar i] button,[class*=navbar i] [role=button]');for(var k=0;k<hBtns.length;k++){var hb=hBtns[k];if(!vs(hb)||isDis(hb))continue;var ht=tx(hb);if(ht&&!/^[☰≡]+$/.test(ht))continue;if(!ht&&!hb.querySelector('svg,i,img'))continue;var r=hb.getBoundingClientRect();var ww=((hb.ownerDocument&&hb.ownerDocument.defaultView)||window).innerWidth||390;if(r.width>=18&&r.width<=68&&r.height>=18&&r.height<=68&&r.top<100&&(r.left<140||r.right>ww-140)){var hk='h:'+Math.round(r.left)+':'+Math.round(r.top);if(clickedDrawers[hk])continue;clickedDrawers[hk]=1;drawerOpened++;safeClick(hb);return {kind:'drawer',t:'侧边菜单'};}}}return null;}"
             + "function pt(){var n=qaAll('[class*=toast],[class*=message],[class*=alert],[role=alert],[class*=notify],[class*=snack]'),o=[];for(var i=0;i<n.length;i++)if(vs(n[i])){var t=tx(n[i]);if(t)o.push(t);}return o.join(' · ');}"
             + "function mok(){var m=qaAll('[role=dialog] button,[class*=modal] button,[class*=dialog] button,[class*=popup] button');for(var i=0;i<m.length;i++){var b=m[i];if(!vs(b)||isDis(b))continue;if(/^(确认|确定|提交|继续|签到|立即签到|领取|验证|确认签到|confirm|submit|ok|verify)$/i.test(tx(b).replace(/\\s+/g,''))){safeClick(b);return 1;}}return 0;}"
@@ -437,6 +567,7 @@ public class LoginActivity extends Activity {
             + "var sc0=0,cfW=0,pc=0,preHits=0,ticks=0;"
             + "function loop(){if(dn)return;armAll();var t=pt(),h=clicked?OK.test(t):false,chPend=ch()||(CH_ERR.test(t)&&!cf()),tok=cf();"
             + "if(net.exp){ban('登录已失效，请重新登录',0);rp({needLogin:true,clicked:!!clicked,chPassed:!!chDone,chMs:chMs});return;}"
+            + "if(!clicked&&!clicking&&hasSkeleton()&&ticks<8){ticks++;setTimeout(loop,650);return;}"
             + "if(!clicked&&!clicking&&stepIdx<steps.length&&stepTicks<28&&!chPend){stepTicks++;var curSt=steps[stepIdx],stEl=findStepEl(curSt);if(stEl){stepWait=0;stepIdx++;saveStepIdx(stepIdx);ban('正在展开菜单步骤 '+stepIdx+'/'+steps.length+(curSt.text?'「'+curSt.text+'」':'')+'…',0);safeClick(stEl);setTimeout(loop,900);return;}stepWait++;var sChk=sc();if(stepWait>=4&&((stepIdx+1<steps.length&&findStepEl(steps[stepIdx+1]))||(sChk.c&&!sChk.c.nav)||sChk.a)){stepIdx++;stepWait=0;saveStepIdx(stepIdx);setTimeout(loop,260);return;}if(stepWait<8){setTimeout(loop,600);return;}stepIdx++;stepWait=0;saveStepIdx(stepIdx);}"
             + "ticks++;"
             + "var s=sc();"
@@ -450,6 +581,7 @@ public class LoginActivity extends Activity {
             + "if(clicked&&!pc&&Date.now()-clickAt>=1400&&net.hits<=preHits&&mok()){pc=1;setTimeout(loop,1000);return;}"
             + "if(!clicked&&!clicking&&s.c){if(s.c.nav&&navd<3){navd++;clickedNavs[elKey(s.c.e)]=1;ban('正在进入菜单「'+s.c.t+'」…',0);safeClick(s.c.e);setTimeout(loop,1250);return;}clicking=1;var targetEl=s.c.e,targetTxt=s.c.t;preAlKeys=snapAlKeys();ban('已定位「'+targetTxt+'」· 正在滚动并自动点击…',0);try{targetEl.scrollIntoView({behavior:'instant',block:'center',inline:'center'});}catch(e){try{targetEl.scrollIntoView(true);}catch(e2){}}setTimeout(function(){if(dn)return;net={ok:0,al:0,exp:0,err:'',chErr:0,hits:0,msg:'',amt:null,quota:null};clicked=1;clickAt=Date.now();clickedEl=targetEl;preHits=0;ban('已点击「'+targetTxt+'」· 等待签到响应与安全验证…',0);safeClick(targetEl);setTimeout(loop,950);},380);return;}"
             + "if(!clicked&&!clicking&&!s.c&&!s.a&&ticks>=2){var ex=tryExpandMenu();if(ex){ban(ex.kind==='drawer'?'正在展开侧边栏菜单…':'正在展开父菜单「'+ex.t+'」…',0);setTimeout(loop,850);return;}}"
+            + "if(!clicked&&!clicking&&!s.c&&!s.a&&ticks>=4&&tryScrollScan()){ban('正在滚动扫描页面中的签到按钮…',0);setTimeout(loop,700);return;}"
             + "if(!clicked&&!clicking&&ticks>=2){var fu=findFrameUrl();var jk='__ac_j_'+__NONCE__;var jumped=0;try{jumped=sessionStorage.getItem(jk)==='1'?1:0;}catch(e){}if(fu&&!jumped){try{sessionStorage.setItem(jk,'1');}catch(e){}ban('检测到内嵌签到页，正在跳转…',0);location.href=fu;return;}}"
             + "if(!clicked&&isLg()&&ticks>=4){ban('检测到已跳转登录页，请先登录',0);rp({needLogin:true,clicked:false,chPassed:!!chDone,chMs:chMs});return;}"
             + "if(ticks<52){setTimeout(loop,950);return;}"
@@ -457,8 +589,8 @@ public class LoginActivity extends Activity {
     // ==AUTOCK-JS-END==
 
     private static final String STEP_REC_JS =
-            "(function(){if(window.__jzStepRecOn)return;window.__jzStepRecOn=1;"
-            + "window.__jzStepRec=window.__jzStepRec||[];window.__jzStepUrl=location.href;"
+            "(function(__NONCE__){if(window.__jzStepRecOn)return;window.__jzStepRecOn=1;"
+            + "window.__jzStepRec=window.__jzStepRec||[];window.__jzStepUrl=location.href;window.__jzLastClick=null;var learnedOnce=0;"
             + "function escAttr(v){return String(v||'').replace(/\\\\/g,'\\\\\\\\').replace(/\"/g,'\\\\\"');}"
             + "var DYN_ID=/^(el-id-|radix-|headlessui-|rc-|n-\\d|react-|ember|mui-|chakra-|downshift-|headless)|[0-9a-f]{8,}|\\d{4,}$/i;"
             + "function goodId(id){return !!(id&&/^[A-Za-z_][A-Za-z0-9_-]{0,60}$/.test(id)&&!DYN_ID.test(id));}"
@@ -483,15 +615,28 @@ public class LoginActivity extends Activity {
             + "if(hit&&hit.tagName==='INPUT'&&hit.type!=='button'&&hit.type!=='submit')return null;"
             + "if(!hit){var c=el.closest?el.closest('li,div,span'):el;if(c&&c.nodeType===1&&c.children.length<=4){var r=c.getBoundingClientRect();var area=r.width*r.height;var cur='';try{cur=w.getComputedStyle(c).cursor||'';}catch(e){}if(cur==='pointer'&&r.width>=16&&r.height>=16&&area<(w.innerWidth*w.innerHeight*0.35))hit=c;}}"
             + "if(!hit)return null;var br=hit.getBoundingClientRect();if(br.width<8||br.height<8||br.width*br.height>(w.innerWidth*w.innerHeight*0.45))return null;return hit;}"
+            + "function round3(n){return Math.round(Math.max(0,Math.min(1,n||0))*1000)/1000;}"
+            + "function deriveKw(t){t=String(t||'').replace(/\\s+/g,' ').trim();if(!t)return '';var stripped=t.replace(/[\\(（\\[【][^\\)）\\]】]{0,20}[\\)）\\]】]/g,'').replace(/[$¥€£]?\\s*\\d+(?:\\.\\d+)?\\s*(?:天|次|元|刀|分|%|usd|cny|days?)?/gi,'').replace(/[+\\-·•:：]/g,' ').replace(/\\s+/g,' ').trim();if(stripped.length>=2&&stripped.length<=20)return stripped;return t.slice(0,20);}"
+            + "function extractAnchor(el){var out={};if(!el||el.nodeType!==1)return out;var w=(el.ownerDocument&&el.ownerDocument.defaultView)||window;var vw=Math.max(1,w.innerWidth||390),vh=Math.max(1,w.innerHeight||800);var docH=Math.max(vh,(el.ownerDocument&&el.ownerDocument.documentElement&&el.ownerDocument.documentElement.scrollHeight)||vh);var b=el.getBoundingClientRect();var fix=0,p=el;while(p&&p.nodeType===1){try{var ps=w.getComputedStyle(p).position;if(ps==='fixed'||ps==='sticky'){fix=1;break;}}catch(e){}if(p.tagName==='BODY')break;p=p.parentElement;}out.pos={rx:round3((b.left+b.width/2)/vw),ry:round3((b.top+b.height/2)/vh),rw:round3(b.width/vw),rh:round3(b.height/vh),py:round3((b.top+b.height/2+(w.scrollY||0))/docH),fix:fix};var own=String(el.innerText||el.textContent||el.value||el.getAttribute('aria-label')||el.getAttribute('title')||'').replace(/\\s+/g,' ').trim();var kw=deriveKw(own);if(kw)out.kw=kw;var ctx='',cur=el.parentElement;for(var up=0;up<4&&cur&&cur.nodeType===1&&cur.tagName!=='BODY';up++){var cr=cur.getBoundingClientRect();if(cr.width*cr.height>vw*vh*0.5)break;var parts=[];var hds=cur.querySelectorAll('h1,h2,h3,h4,h5,h6,label,[class*=title i],[class*=head i],[class*=label i]');for(var hi=0;hi<hds.length&&parts.length<3;hi++){if(hds[hi]===el||el.contains(hds[hi]))continue;var ht=String(hds[hi].innerText||hds[hi].textContent||'').replace(/\\s+/g,' ').trim();if(ht&&ht!==own&&ht.length<=36&&parts.indexOf(ht)<0)parts.push(ht);}if(!parts.length){var rawC=String(cur.innerText||cur.textContent||'').replace(/\\s+/g,' ').trim();if(own)rawC=rawC.split(own).join(' ').replace(/\\s+/g,' ').trim();if(rawC&&rawC.length>=2&&rawC.length<=120)parts.push(rawC.slice(0,70));}if(parts.length){ctx=parts.join(' ').replace(/\\s+/g,' ').trim().slice(0,70);break;}cur=cur.parentElement;}if(ctx)out.ctx=ctx;return out;}"
+            + "window.__jzExtractAnchor=extractAnchor;"
             + "function recClick(w,e){if(window.__ckPickOn)return;syncUrl();var el=findRecEl(w,e.target);if(!el)return;"
             + "var sel=buildSel(el);var txt=String(el.innerText||el.textContent||el.getAttribute('aria-label')||el.getAttribute('title')||'').replace(/\\s+/g,' ').trim().slice(0,32);"
-            + "if(!sel&&!txt)return;var now=Date.now(),arr=window.__jzStepRec,last=arr.length?arr[arr.length-1]:null;"
-            + "if(last&&last.sel===sel&&last.url===location.href){last.ts=now;if(txt&&!last.text)last.text=txt;return;}"
-            + "arr.push({sel:sel,text:txt,url:location.href,ts:now});if(arr.length>4)arr.shift();}"
-            + "function attachRec(w){if(!w||w.__jzRecAtt)return;w.__jzRecAtt=1;try{w.addEventListener('click',function(e){recClick(w,e);},true);}catch(e){}}"
+            + "var anc=extractAnchor(el);"
+            + "if(!sel&&!txt&&!anc.pos)return;var now=Date.now(),arr=window.__jzStepRec;"
+            + "var pre=[];for(var pi=0;pi<arr.length&&pre.length<4;pi++){var ps=arr[pi];if(ps&&ps.url===location.href&&now-(ps.ts||0)<=120000&&ps.sel!==sel)pre.push({sel:ps.sel||'',text:ps.text||'',ctx:ps.ctx||'',pos:ps.pos||null});}"
+            + "window.__jzLastClick={sel:sel,text:txt,anc:anc,url:location.href,ts:now,preSteps:pre};"
+            + "var last=arr.length?arr[arr.length-1]:null;"
+            + "if(last&&last.sel===sel&&last.url===location.href){last.ts=now;if(txt&&!last.text)last.text=txt;if(anc.ctx)last.ctx=anc.ctx;if(anc.pos)last.pos=anc.pos;return;}"
+            + "arr.push({sel:sel,text:txt,ctx:anc.ctx||'',pos:anc.pos||null,url:location.href,ts:now});if(arr.length>4)arr.shift();}"
+            + "var L_BAD=/\\/(logout|login|sign-?in|refresh|auth\\/|oauth|pay|order|delete|password|token|key|log|event|track|stat|profile|setting|upload|chat|completions|responses)/i;"
+            + "var L_CK=/check[_-]?in|welfare|claim|reward|bonus|daily|clock|grant|qiandao|\\/sign(?:$|\\/|\\?|_in_reward)/i;"
+            + "var L_CAP=/turnstile|captcha|cf_token|g-recaptcha|h-captcha/i;"
+            + "var L_OK=/签到成功|领取成功|打卡成功|成功签到|成功领取|已到账|补满成功|already|claimed|已签到|已领取/i;"
+            + "function onBrowseNet(w,u,m,st,body,rb,ct){if(learnedOnce||window.__ckPickOn||!__NONCE__)return;var lc=window.__jzLastClick;if(!lc||Date.now()-lc.ts>8000)return;var ml=String(m||'GET').toUpperCase();if(ml==='GET')return;var au='',pq='';try{var pu=new URL(String(u||''),(w&&w.location&&w.location.href)||location.href);au=pu.href;pq=(pu.pathname+pu.search).toLowerCase();}catch(e){return;}if(!/^https?:\\/\\//i.test(au))return;if(L_BAD.test(pq)&&!L_CK.test(pq))return;var j=null;try{j=JSON.parse(body||'');}catch(e){}var msg=(j&&(j.message||j.msg||(j.error&&j.error.message)))||'';var bStr=String(msg||body||'').slice(0,300);var isHit=(st===409&&/already|claimed|已签|已领/i.test(bStr))||(st>=200&&st<300&&!(j&&(j.success===false||(typeof j.code==='number'&&j.code!==0)))&&(L_CK.test(pq)||L_OK.test(bStr)));if(!isHit)return;learnedOnce=1;var hasCap=!!document.querySelector(\"iframe[src*='turnstile'],iframe[src*='hcaptcha'],iframe[src*='recaptcha'],.cf-turnstile,[data-sitekey]\");var bs=typeof rb==='string'?rb.slice(0,500):'';var apiStr=(!hasCap&&L_CK.test(pq)&&!L_CAP.test(pq)&&!L_CAP.test(bs))?JSON.stringify({url:au,method:ml,body:bs,ct:ct||''}):'';try{RelayPickSink.learnedCheckin(__NONCE__,lc.url,lc.sel,lc.text,lc.preSteps&&lc.preSteps.length?JSON.stringify(lc.preSteps):'',JSON.stringify(lc.anc||{}),apiStr);}catch(e){}}"
+            + "function attachRec(w){if(!w||w.__jzRecAtt)return;w.__jzRecAtt=1;try{w.addEventListener('click',function(e){recClick(w,e);},true);}catch(e){}try{var of=w.fetch;if(of)w.fetch=function(i,o){var u=(typeof i==='string')?i:(i&&i.url)||'',m=(o&&o.method)||(i&&i.method)||'GET',rb=(o&&typeof o.body==='string')?o.body:'',ct='';try{if(o&&o.headers){if(typeof o.headers.get==='function')ct=o.headers.get('content-type')||'';else ct=o.headers['Content-Type']||o.headers['content-type']||'';}}catch(e){}return of.apply(this,arguments).then(function(r){try{r.clone().text().then(function(t){onBrowseNet(w,u,m,r.status,t,rb,ct);});}catch(e){}return r;});};}catch(e){}try{var xo=w.XMLHttpRequest.prototype.open,xs=w.XMLHttpRequest.prototype.send,xh=w.XMLHttpRequest.prototype.setRequestHeader;w.XMLHttpRequest.prototype.open=function(m,u){this.__lm=m;this.__lu=u;this.__lct='';return xo.apply(this,arguments);};w.XMLHttpRequest.prototype.setRequestHeader=function(k,v){if(String(k||'').toLowerCase()==='content-type')this.__lct=String(v||'');return xh.apply(this,arguments);};w.XMLHttpRequest.prototype.send=function(b){var rb=typeof b==='string'?b:'';this.addEventListener('load',function(){try{onBrowseNet(w,this.__lu,this.__lm,this.status,this.responseText||'',rb,this.__lct);}catch(e){}});return xs.apply(this,arguments);};}catch(e){}}"
             + "attachRec(window);"
             + "try{var ifs=document.querySelectorAll('iframe');for(var i=0;i<ifs.length;i++){try{if(ifs[i].contentWindow&&ifs[i].contentDocument)attachRec(ifs[i].contentWindow);}catch(e){}}}catch(e){}"
-            + "})()";
+            + "})";
 
     private static final String PICK_ON_JS =
             "(function(__NONCE__,INIT){"
@@ -500,8 +645,9 @@ public class LoginActivity extends Activity {
             + "var subMode=(INIT&&(INIT.subMode==='step'||INIT.subMode==='final'))?INIT.subMode:'final';"
             + "var dockPos=(INIT&&INIT.dock==='top')?'top':'bottom';"
             + "if(steps.length>=4)subMode='final';"
-            + "var lastPickTs=0;"
+            + "var lastPickTs=0,pendingFinal=null;"
             + "function rmBar(){try{var b=D.getElementById('__jz_pick_bar');if(b)b.remove();var b2=D.getElementById('__jz_pick_ban');if(b2)b2.remove();}catch(e){}}"
+            + "function clrPendingHighlight(){try{if(pendingFinal&&pendingFinal.el){pendingFinal.el.style.outline='';pendingFinal.el.style.outlineOffset='';pendingFinal.el.style.boxShadow='';}}catch(e){}}"
             + "function escAttr(v){return String(v||'').replace(/\\\\/g,'\\\\\\\\').replace(/\"/g,'\\\\\"');}"
             + "var DYN_ID=/^(el-id-|radix-|headlessui-|rc-|n-\\d|react-|ember|mui-|chakra-|downshift-|headless)|[0-9a-f]{8,}|\\d{4,}$/i;"
             + "function goodId(id){return !!(id&&/^[A-Za-z_][A-Za-z0-9_-]{0,60}$/.test(id)&&!DYN_ID.test(id));}"
@@ -514,23 +660,39 @@ public class LoginActivity extends Activity {
             + "var ix=1,sib=c;while((sib=sib.previousElementSibling)){if(sib.tagName===c.tagName)ix++;}"
             + "p.unshift(tag+':nth-of-type('+ix+')');var cand=p.join('>');if(d>=2){try{if(doc.querySelectorAll(cand).length===1)return cand;}catch(e){}}"
             + "c=c.parentElement;if(!c||c.tagName==='BODY'||c.tagName==='HTML')break;}return p.join('>');}"
-            + "function stepLabel(it){return (it&&(it.text||it.sel))||'菜单项';}"
+            + "function round3(n){return Math.round(Math.max(0,Math.min(1,n||0))*1000)/1000;}"
+            + "function deriveKw(t){t=String(t||'').replace(/\\s+/g,' ').trim();if(!t)return '';var stripped=t.replace(/[\\(（\\[【][^\\)）\\]】]{0,20}[\\)）\\]】]/g,'').replace(/[$¥€£]?\\s*\\d+(?:\\.\\d+)?\\s*(?:天|次|元|刀|分|%|usd|cny|days?)?/gi,'').replace(/[+\\-·•:：]/g,' ').replace(/\\s+/g,' ').trim();if(stripped.length>=2&&stripped.length<=20)return stripped;return t.slice(0,20);}"
+            + "function extractAnchor(el){if(window.__jzExtractAnchor)return window.__jzExtractAnchor(el);var out={};if(!el||el.nodeType!==1)return out;var w=(el.ownerDocument&&el.ownerDocument.defaultView)||window;var vw=Math.max(1,w.innerWidth||390),vh=Math.max(1,w.innerHeight||800);var docH=Math.max(vh,(el.ownerDocument&&el.ownerDocument.documentElement&&el.ownerDocument.documentElement.scrollHeight)||vh);var b=el.getBoundingClientRect();var fix=0,p=el;while(p&&p.nodeType===1){try{var ps=w.getComputedStyle(p).position;if(ps==='fixed'||ps==='sticky'){fix=1;break;}}catch(e){}if(p.tagName==='BODY')break;p=p.parentElement;}out.pos={rx:round3((b.left+b.width/2)/vw),ry:round3((b.top+b.height/2)/vh),rw:round3(b.width/vw),rh:round3(b.height/vh),py:round3((b.top+b.height/2+(w.scrollY||0))/docH),fix:fix};var own=String(el.innerText||el.textContent||el.value||el.getAttribute('aria-label')||el.getAttribute('title')||'').replace(/\\s+/g,' ').trim();var kw=deriveKw(own);if(kw)out.kw=kw;var ctx='',cur=el.parentElement;for(var up=0;up<4&&cur&&cur.nodeType===1&&cur.tagName!=='BODY';up++){var cr=cur.getBoundingClientRect();if(cr.width*cr.height>vw*vh*0.5)break;var parts=[];var hds=cur.querySelectorAll('h1,h2,h3,h4,h5,h6,label,[class*=title i],[class*=head i],[class*=label i]');for(var hi=0;hi<hds.length&&parts.length<3;hi++){if(hds[hi]===el||el.contains(hds[hi]))continue;var ht=String(hds[hi].innerText||hds[hi].textContent||'').replace(/\\s+/g,' ').trim();if(ht&&ht!==own&&ht.length<=36&&parts.indexOf(ht)<0)parts.push(ht);}if(!parts.length){var rawC=String(cur.innerText||cur.textContent||'').replace(/\\s+/g,' ').trim();if(own)rawC=rawC.split(own).join(' ').replace(/\\s+/g,' ').trim();if(rawC&&rawC.length>=2&&rawC.length<=120)parts.push(rawC.slice(0,70));}if(parts.length){ctx=parts.join(' ').replace(/\\s+/g,' ').trim().slice(0,70);break;}cur=cur.parentElement;}if(ctx)out.ctx=ctx;return out;}"
+            + "function stepLabel(it){return (it&&(it.text||it.kw||it.ctx||it.sel))||'菜单项';}"
             + "function renderBar(doneMsg){try{var bar=D.getElementById('__jz_pick_bar');"
             + "if(!bar){bar=D.createElement('div');bar.id='__jz_pick_bar';(D.body||D.documentElement).appendChild(bar);}"
             + "var posCss=dockPos==='top'?'top:8px;bottom:auto;':'bottom:10px;top:auto;';"
-            + "bar.style.cssText='box-sizing:border-box;position:fixed;left:8px;right:8px;'+posCss+'z-index:2147483647;margin:0;width:auto;max-width:none;background:rgba(15,23,42,.95);color:#f8fafc;border-radius:14px;padding:8px 10px;box-shadow:0 8px 24px rgba(0,0,0,.42);font-family:system-ui,-apple-system,sans-serif;border:1px solid rgba(148,163,184,.28);backdrop-filter:blur(8px);text-align:left;line-height:1.35;';"
+            + "bar.style.cssText='box-sizing:border-box;position:fixed;left:8px;right:8px;'+posCss+'z-index:2147483647;margin:0;width:auto;max-width:none;background:rgba(15,23,42,.96);color:#f8fafc;border-radius:14px;padding:8px 10px;box-shadow:0 8px 24px rgba(0,0,0,.45);font-family:system-ui,-apple-system,sans-serif;border:1px solid rgba(148,163,184,.3);backdrop-filter:blur(8px);text-align:left;line-height:1.35;';"
             + "if(doneMsg){bar.style.background='#059669';bar.innerHTML='<div style=\"box-sizing:border-box;margin:0;padding:2px 0;font-size:13px;font-weight:700;text-align:center;color:#fff;\">'+doneMsg.replace(/</g,'&lt;')+'</div>';return;}"
+            + "bar.innerHTML='';"
+            + "var head=D.createElement('div');head.style.cssText='box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:6px;margin:0 0 6px 0;padding:0;';"
+            + "var info=D.createElement('div');info.style.cssText='box-sizing:border-box;flex:1 1 auto;min-width:0;margin:0;padding:0;font-size:11.5px;line-height:1.35;color:#e2e8f0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';"
+            + "var dkBtn=D.createElement('button');dkBtn.type='button';dkBtn.textContent=dockPos==='top'?'↓置底':'↑置顶';"
+            + "dkBtn.style.cssText='box-sizing:border-box;flex:0 0 auto;margin:0;width:auto;min-width:0;height:24px;padding:0 7px;border-radius:7px;font-size:11px;font-weight:700;color:#cbd5e1;background:rgba(148,163,184,.2);border:1px solid rgba(148,163,184,.3);white-space:nowrap;cursor:pointer;';"
+            + "dkBtn.addEventListener('click',function(ev){ev.preventDefault();ev.stopPropagation();dockPos=(dockPos==='top'?'bottom':'top');try{RelayPickSink.setDock(__NONCE__,dockPos);}catch(e){}renderBar();},false);"
+            + "if(pendingFinal){"
+            + "var pf=pendingFinal,pp=pf.anc&&pf.anc.pos;var posTag=pp?('位置('+Math.round(pp.rx*100)+'%,'+Math.round(pp.ry*100)+'%)'):'';"
+            + "var ctxTag=(pf.anc&&pf.anc.ctx)?(' · 邻近「'+pf.anc.ctx.slice(0,8)+'」'):'';"
+            + "info.textContent='已定位：'+(pf.txt?('「'+pf.txt.slice(0,10)+'」'):'图标钮')+(posTag?(' · '+posTag):'')+ctxTag;"
+            + "head.appendChild(info);head.appendChild(dkBtn);bar.appendChild(head);"
+            + "var kwIn=D.createElement('input');kwIn.id='__jz_kw_in';kwIn.type='text';kwIn.maxLength=48;kwIn.value=(pf.anc&&pf.anc.kw)||pf.txt||'';kwIn.placeholder='微调关键词（多词用 / 分隔，留空则用位置+锚点）';"
+            + "kwIn.style.cssText='box-sizing:border-box;display:block;width:100%;height:32px;margin:0 0 6px 0;padding:0 10px;border-radius:8px;border:1px solid rgba(148,163,184,.45);background:rgba(30,41,59,.95);color:#f8fafc;font-size:12px;outline:none;';"
+            + "bar.appendChild(kwIn);"
+            + "var cfRow=D.createElement('div');cfRow.style.cssText='box-sizing:border-box;display:flex;gap:6px;align-items:center;margin:0;padding:0;';"
+            + "function mkCfBtn(txt,bg,grow,fn){var b=D.createElement('button');b.type='button';b.textContent=txt;b.style.cssText='box-sizing:border-box;flex:'+(grow?'1.3 1 0':'0.8 1 0')+';margin:0;width:auto;min-width:0;height:34px;padding:0 8px;border-radius:9px;font-size:12px;font-weight:700;color:#fff;white-space:nowrap;cursor:pointer;border:1px solid rgba(255,255,255,.22);background:'+bg+';';b.addEventListener('click',function(ev){ev.preventDefault();ev.stopPropagation();fn();},false);return b;}"
+            + "cfRow.appendChild(mkCfBtn('重选','rgba(100,116,139,.7)',false,function(){clrPendingHighlight();pendingFinal=null;renderBar();}));"
+            + "cfRow.appendChild(mkCfBtn('✓ 确认保存'+(pf.outSteps.length?('（含'+pf.outSteps.length+'步）'):''),'#059669',true,function(){var kwVal=(kwIn.value||'').trim().slice(0,48);var ancOut=Object.assign({},pf.anc||{});if(kwVal)ancOut.kw=kwVal;else delete ancOut.kw;var saveTxt=pf.txt;pendingFinal=null;offAll(true);renderBar('✓ 已保存：'+(kwVal||saveTxt||pf.sel||'签到按钮')+(pf.outSteps.length?'（含 '+pf.outSteps.length+' 步）':''));try{RelayPickSink.pickedFull(__NONCE__,pf.hitUrl,pf.sel,saveTxt,pf.outSteps.length?JSON.stringify(pf.outSteps):'',JSON.stringify(ancOut));}catch(err){renderBar('回调异常：'+err);}}));"
+            + "bar.appendChild(cfRow);return;}"
             + "var trail='';for(var i=0;i<steps.length;i++){trail+=(i?' → ':'')+NUMS[i]+stepLabel(steps[i]).slice(0,8);}"
             + "var nextN=steps.length+1;"
             + "var topTxt=trail?('路径：'+trail+(subMode==='step'&&steps.length<4?(' · 点第'+nextN+'步菜单'):' · 点最终签到钮'))"
             + ":(subMode==='step'?'请点网页上「第 1 步」菜单/汉堡图标（自动展开）':'直接点签到钮；多级菜单先点「+第1步」');"
-            + "bar.innerHTML='';"
-            + "var head=D.createElement('div');head.style.cssText='box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:6px;margin:0 0 6px 0;padding:0;';"
-            + "var info=D.createElement('div');info.style.cssText='box-sizing:border-box;flex:1 1 auto;min-width:0;margin:0;padding:0;font-size:11.5px;line-height:1.35;color:#e2e8f0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';info.textContent=topTxt;head.appendChild(info);"
-            + "var dkBtn=D.createElement('button');dkBtn.type='button';dkBtn.textContent=dockPos==='top'?'↓置底':'↑置顶';"
-            + "dkBtn.style.cssText='box-sizing:border-box;flex:0 0 auto;margin:0;width:auto;min-width:0;height:24px;padding:0 7px;border-radius:7px;font-size:11px;font-weight:700;color:#cbd5e1;background:rgba(148,163,184,.2);border:1px solid rgba(148,163,184,.3);white-space:nowrap;cursor:pointer;';"
-            + "dkBtn.addEventListener('click',function(ev){ev.preventDefault();ev.stopPropagation();dockPos=(dockPos==='top'?'bottom':'top');try{RelayPickSink.setDock(__NONCE__,dockPos);}catch(e){}renderBar();},false);"
-            + "head.appendChild(dkBtn);bar.appendChild(head);"
+            + "info.textContent=topTxt;head.appendChild(info);head.appendChild(dkBtn);bar.appendChild(head);"
             + "var row=D.createElement('div');row.style.cssText='box-sizing:border-box;display:flex;gap:5px;align-items:center;flex-wrap:nowrap;margin:0;padding:0;';"
             + "function mkBtn(txt,bg,active,dis,grow,fn){var b=D.createElement('button');b.type='button';b.textContent=txt;b.disabled=!!dis;"
             + "b.style.cssText='box-sizing:border-box;flex:'+(grow?'1 1 0':'0 0 auto')+';margin:0;width:auto;min-width:0;height:34px;padding:0 '+(grow?'6':'8')+'px;border-radius:9px;font-size:12px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border:'+(active?'2px solid #fff':'1px solid rgba(255,255,255,.22)')+';background:'+bg+';opacity:'+(dis?'.45':'1')+';';"
@@ -565,22 +727,24 @@ public class LoginActivity extends Activity {
             + "if(el.tagName==='IFRAME'){var src=String(el.src||el.getAttribute('src')||'').trim();"
             + "if(src.indexOf('http://')===0||src.indexOf('https://')===0){offAll(false);try{RelayPickSink.openFrame(__NONCE__,src);}catch(e){}return;}}"
             + "var txt=String(el.innerText||el.textContent||el.value||el.getAttribute('aria-label')||el.getAttribute('title')||'').replace(/\\s+/g,' ').trim().slice(0,40);"
-            + "var sel=buildSel(el);"
+            + "var sel=buildSel(el);var anc=extractAnchor(el);"
             + "var hitUrl=location.href;"
             + "if(subMode==='step'&&steps.length<4){"
-            + "steps.push({sel:sel,text:txt});"
+            + "clrPendingHighlight();pendingFinal=null;"
+            + "steps.push({sel:sel,text:txt,ctx:anc.ctx||'',pos:anc.pos||null});"
             + "if(steps.length>=4){subMode='final';try{RelayPickSink.setSubMode(__NONCE__,'final');}catch(e){}}"
             + "try{el.style.outline='3px solid #6366f1';el.style.outlineOffset='2px';setTimeout(function(){try{el.style.outline='';el.style.outlineOffset='';}catch(e){}},900);}catch(e){}"
-            + "try{RelayPickSink.addStep(__NONCE__,hitUrl,sel,txt);}catch(e){}"
+            + "try{RelayPickSink.addStepEx(__NONCE__,hitUrl,sel,txt,JSON.stringify(anc));}catch(e){}"
             + "renderBar();"
             + "setTimeout(function(){triggerRealClick(el);},70);"
             + "return;}"
             + "var outSteps=steps.slice();"
             + "if(!outSteps.length&&Array.isArray(window.__jzStepRec)&&window.__jzStepRec.length){"
-            + "var nowT=Date.now();for(var ri=0;ri<window.__jzStepRec.length&&outSteps.length<4;ri++){var sr=window.__jzStepRec[ri];if(!sr||sr.url!==location.href)continue;if(nowT-(sr.ts||0)>120000)continue;if(sr.sel&&sr.sel===sel)continue;outSteps.push({sel:sr.sel||'',text:sr.text||''});}}"
+            + "var nowT=Date.now();for(var ri=0;ri<window.__jzStepRec.length&&outSteps.length<4;ri++){var sr=window.__jzStepRec[ri];if(!sr||sr.url!==location.href)continue;if(nowT-(sr.ts||0)>120000)continue;if(sr.sel&&sr.sel===sel)continue;outSteps.push({sel:sr.sel||'',text:sr.text||'',ctx:sr.ctx||'',pos:sr.pos||null});}}"
+            + "clrPendingHighlight();"
             + "try{el.style.outline='3px solid #10b981';el.style.outlineOffset='2px';el.style.boxShadow='0 0 0 5px rgba(16,185,129,.35)';}catch(e){}"
-            + "offAll(true);renderBar('✓ 已选中：'+(txt||sel||'签到按钮')+(outSteps.length?'（含 '+outSteps.length+' 步菜单）':''));"
-            + "try{RelayPickSink.pickedEx(__NONCE__,hitUrl,sel,txt,outSteps.length?JSON.stringify(outSteps):'');}catch(err){renderBar('回调异常：'+err);}}"
+            + "pendingFinal={hitUrl:hitUrl,sel:sel,txt:txt,anc:anc,outSteps:outSteps,el:el};"
+            + "renderBar();}"
             + "function attach(w){if(!w||!w.document)return;var d=w.document;"
             + "try{if(w.__ckTs)w.removeEventListener('touchstart',w.__ckTs,true);"
             + "if(w.__ckTe)w.removeEventListener('touchend',w.__ckTe,true);"
@@ -754,7 +918,7 @@ public class LoginActivity extends Activity {
                         }
                     };
                     handler.postDelayed(fb, 350);
-                    String recJs = "(function(){try{var a=Array.isArray(window.__jzStepRec)?window.__jzStepRec:[];var now=Date.now(),out=[];for(var i=0;i<a.length&&out.length<4;i++){var it=a[i];if(it&&it.url===location.href&&now-(it.ts||0)<=120000&&(it.sel||it.text))out.push({sel:it.sel||'',text:it.text||''});}return JSON.stringify(out);}catch(e){return '[]';}})()";
+                    String recJs = "(function(){try{var a=Array.isArray(window.__jzStepRec)?window.__jzStepRec:[];var now=Date.now(),out=[];for(var i=0;i<a.length&&out.length<4;i++){var it=a[i];if(it&&it.url===location.href&&now-(it.ts||0)<=120000&&(it.sel||it.text||it.pos))out.push({sel:it.sel||'',text:it.text||'',ctx:it.ctx||'',pos:it.pos||null});}return JSON.stringify(out);}catch(e){return '[]';}})()";
                     try {
                         webView.evaluateJavascript(recJs, new ValueCallback<String>() {
                             @Override public void onReceiveValue(String value) {
@@ -905,7 +1069,7 @@ public class LoginActivity extends Activity {
                     handler.postDelayed(new Runnable() {
                         @Override public void run() {
                             if (!finished && webView != null && MirrorNativeKit.isHttpOrHttpsUrl(webView.getUrl())) {
-                                try { webView.evaluateJavascript(STEP_REC_JS, null); } catch (Exception ignored) {}
+                                try { webView.evaluateJavascript(STEP_REC_JS + "(" + JSONObject.quote(sessionNonce) + ")", null); } catch (Exception ignored) {}
                             }
                         }
                     }, 220);
@@ -1155,9 +1319,18 @@ public class LoginActivity extends Activity {
             return;
         }
         if (!"login".equals(mode) || webView == null) {
-            saveAcctCookiesIfNeeded();
+            saveAcctCookiesAsync();
             finished = true;
-            setResult(RESULT_OK, new Intent());
+            Intent out = new Intent();
+            if ("browse".equals(mode) && learnedCkUrl != null) {
+                out.putExtra(RESULT_CK_URL, learnedCkUrl);
+                if (learnedCkSel != null) out.putExtra(RESULT_CK_BTN_SEL, learnedCkSel);
+                if (learnedCkTxt != null) out.putExtra(RESULT_CK_BTN_TEXT, learnedCkTxt);
+                if (learnedCkSteps != null) out.putExtra(RESULT_CK_STEPS, learnedCkSteps);
+                if (learnedCkAnchor != null) out.putExtra(RESULT_CK_ANCHOR, learnedCkAnchor);
+                if (learnedCkApi != null) out.putExtra(RESULT_CK_API, learnedCkApi);
+            }
+            setResult(RESULT_OK, out);
             finish();
             return;
         }
@@ -1307,9 +1480,20 @@ public class LoginActivity extends Activity {
         }
         finished = true;
         if (!"login".equals(mode)) {
-            saveAcctCookiesIfNeeded();
+            saveAcctCookiesAsync();
         }
-        setResult(RESULT_CANCELED, new Intent());
+        Intent cancelOut = new Intent();
+        if ("browse".equals(mode) && learnedCkUrl != null) {
+            cancelOut.putExtra(RESULT_CK_URL, learnedCkUrl);
+            if (learnedCkSel != null) cancelOut.putExtra(RESULT_CK_BTN_SEL, learnedCkSel);
+            if (learnedCkTxt != null) cancelOut.putExtra(RESULT_CK_BTN_TEXT, learnedCkTxt);
+            if (learnedCkSteps != null) cancelOut.putExtra(RESULT_CK_STEPS, learnedCkSteps);
+            if (learnedCkAnchor != null) cancelOut.putExtra(RESULT_CK_ANCHOR, learnedCkAnchor);
+            if (learnedCkApi != null) cancelOut.putExtra(RESULT_CK_API, learnedCkApi);
+            setResult(RESULT_OK, cancelOut);
+        } else {
+            setResult(RESULT_CANCELED, cancelOut);
+        }
         finish();
     }
 
