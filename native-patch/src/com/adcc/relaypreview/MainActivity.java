@@ -2683,17 +2683,30 @@ public class MainActivity extends Activity {
                         if (reqHost.length() > 0) dnsFailHosts.remove(reqHost);
                         InputStream is = status >= 400
                                 ? conn.getErrorStream() : conn.getInputStream();
+                        String respCt = conn.getHeaderField("Content-Type");
+                        boolean isSseResp = status >= 200 && status < 300
+                                && respCt != null && respCt.toLowerCase(Locale.US).contains("text/event-stream");
                         String text = "";
                         if (is != null) {
                             ByteArrayOutputStream bos = new ByteArrayOutputStream();
                             try {
-                                byte[] buf = new byte[8192];
+                                byte[] buf = new byte[isSseResp ? 1024 : 8192];
                                 int n;
                                 int totalBytes = 0;
                                 while ((n = is.read(buf)) != -1) {
                                     totalBytes += n;
                                     if (totalBytes > MAX_HTTP_BODY_BYTES) { truncated = true; break; }
                                     bos.write(buf, 0, n);
+                                    if (isSseResp) {
+                                        /* v4.0.26：流式连通探针（text/event-stream）收到首条完整事件或 4KB
+                                           即立刻收口断开，避免长流拖满超时并节省中转站 Token */
+                                        if (totalBytes >= 4096) break;
+                                        String snap = new String(bos.toByteArray(), "UTF-8");
+                                        if ((snap.contains("data:") && (snap.contains("}") || snap.contains("[DONE]")))
+                                                || (snap.contains("event:") && snap.contains("\n\n"))) {
+                                            break;
+                                        }
+                                    }
                                 }
                                 if (truncated) {
                                     MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "http-trunc", url, status,
@@ -2701,6 +2714,9 @@ public class MainActivity extends Activity {
                                 }
                             } finally {
                                 try { is.close(); } catch (Exception ignored) {}
+                                if (isSseResp) {
+                                    try { conn.disconnect(); } catch (Exception ignored) {}
+                                }
                             }
                             text = new String(bos.toByteArray(), "UTF-8");
                         }
@@ -2879,7 +2895,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.17 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4025;
+            return 4026;
         }
 
         @JavascriptInterface
@@ -3584,7 +3600,7 @@ public class MainActivity extends Activity {
                 return Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
             }
         } catch (Exception ignored) {}
-        return 4025L;
+        return 4026L;
     }
 
     @SuppressWarnings("deprecation")
@@ -4336,7 +4352,7 @@ public class MainActivity extends Activity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
-        /* v4.0.25：锁定 WebView 内置 textZoom=100%，防止与前端 --ui-scale/--font-scale 叠乘；
+        /* v4.0.26：锁定 WebView 内置 textZoom=100%，防止与前端 --ui-scale/--font-scale 叠乘；
            用户开启「跟随系统字号」时由 MuseBridge.getSystemFontScale() 精准同步。 */
         settings.setTextZoom(100);
         /* v2.3.8：关掉主 WebView 自带的 overscroll 拉伸/光晕——纵向回弹

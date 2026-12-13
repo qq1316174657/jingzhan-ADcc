@@ -2508,7 +2508,7 @@
   #ckHubList .mo-ops { flex: 0 0 auto; margin-left: auto; }
   html.dark .action-item.pressing { background: var(--card2); }
   .switch-row.compact { min-height: 2.75rem; }
-  /* ===== v4.0.25 总览与工具页一屏精简瘦身样式（严格复用 :root 设计 Token） ===== */
+  /* ===== v4.0.26 总览与工具页一屏精简瘦身样式（严格复用 :root 设计 Token） ===== */
   #overviewWrap, #toolsBody { scrollbar-width: none; padding-bottom: calc(6.5rem + var(--safe-b)); }
   #overviewWrap::-webkit-scrollbar, #toolsBody::-webkit-scrollbar { display: none; }
   .topbar.scrolled::before { opacity: 0; }
@@ -2519,7 +2519,7 @@
   .ov-title { font-size: calc(1.4375rem * var(--font-scale, 1)); font-weight: 700; letter-spacing: -.02em; color: var(--ink); line-height: 1.2; flex-shrink: 0; }
   .ov-topbar-sub { font-size: calc(0.75rem * var(--font-scale, 1)); color: var(--dim); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .topbar-right-compact { display: flex; align-items: center; gap: 0.375rem; flex-shrink: 0; }
-  /* ===== v4.0.25 总览实时核心仪表卡 + 动态行动条 ===== */
+  /* ===== v4.0.26 总览实时核心仪表卡 + 动态行动条 ===== */
   @keyframes ovPulseRing { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.78); } }
   .ov-live-hero { position: relative; border-radius: 1.125rem; padding: 0.875rem 0.9375rem 0.8125rem; margin: 0 0 0.5625rem; background: linear-gradient(145deg, var(--card) 0%, var(--card2) 100%); border: 1px solid var(--hair); box-shadow: 0 6px 22px rgba(45, 50, 120, .07), 0 1px 3px rgba(24, 26, 42, .04); overflow: hidden; contain: layout style; }
   html.dark .ov-live-hero { background: linear-gradient(145deg, rgba(28, 37, 56, .95) 0%, rgba(19, 25, 38, .96) 100%); border-color: rgba(0, 229, 176, .16); box-shadow: 0 10px 28px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .06); }
@@ -2598,7 +2598,7 @@
   #updateSheet { z-index: 210 !important; }
   #updateSheet.priority-alert { box-shadow: var(--modal-shadow), 0 0 0 1.5px var(--blue); }
 
-  /* ================= v4.0.25：全量 rem 弹性 DPI 缩放 + 独立字号控制 + 多尺寸屏幕自适应 ================= */
+  /* ================= v4.0.26：全量 rem 弹性 DPI 缩放 + 独立字号控制 + 多尺寸屏幕自适应 ================= */
   :root {
     --ui-scale: 1;
     --font-scale: 1;
@@ -2712,7 +2712,7 @@
   }
   .disp-range:active::-webkit-slider-thumb { transform: scale(1.14); }
 
-  /* ================= v4.0.25：手机端 44dp+ 舒适触控热区 & 零阻塞 60/120fps 流畅度加固（动效 100% 保留） ================= */
+  /* ================= v4.0.26：手机端 44dp+ 舒适触控热区 & 零阻塞 60/120fps 流畅度加固（动效 100% 保留） ================= */
   button, [role="button"], input, select, textarea, label,
   .mini, .mg-row, .tool-tile, .tool-pair-card, .tool-ver-row,
   .ov-lh-cell, .ov-ticker, .acct-pill, .tab-item, .chip, .link-row, .action-item {
@@ -3539,7 +3539,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.0.25</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.0.26</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -3584,7 +3584,7 @@
   </div>
 </div>
 
-<!-- ===== v4.0.25：外观与安全偏好抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<!-- ===== v4.0.26：外观与安全偏好抽屉（从工具页收纳，保持主屏清爽） ===== -->
 <div id="prefBackdrop" class="backdrop2" onclick="closePrefSheet()"></div>
 <div id="prefSheet" class="sheet2" role="dialog" aria-label="外观与安全设置">
   <div class="pop-head"><div class="rename-title">外观与安全</div><button class="mo-close" onclick="closePrefSheet()" aria-label="关闭">✕</button></div>
@@ -3684,7 +3684,7 @@
   </div>
 </div>
 
-<!-- ===== v4.0.25：数据与高级工具抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<!-- ===== v4.0.26：数据与高级工具抽屉（从工具页收纳，保持主屏清爽） ===== -->
 <div id="dataAdvBackdrop" class="backdrop2" onclick="closeDataAdvSheet()"></div>
 <div id="dataAdvSheet" class="sheet2" role="dialog" aria-label="数据与高级工具">
   <div class="pop-head"><div class="rename-title">数据与高级</div><button class="mo-close" onclick="closeDataAdvSheet()" aria-label="关闭">✕</button></div>
@@ -3763,8 +3763,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.0.25';
-  var APP_VERSION_CODE = 4025;
+  var APP_VERSION = 'v4.0.26';
+  var APP_VERSION_CODE = 4026;
   var _uidSeq = 0;
   function genUniqueId(prefix) {
     _uidSeq = (_uidSeq + 1) % 1000000;
@@ -4110,7 +4110,7 @@
   var SHARED_FIELDS = [
     'adapterResolved', 'transportResolved', 'checkinStyle', 'veloera', 'veloeraCk',
     'quotaPerUnit', 'quotaDay', 'dispType', 'usdRate', 'customSymbol', 'customRate',
-    'voCurrency', 'probeShape', 'probeDialect', 'probePath', 'probeUa', 'lastOkModel',
+    'voCurrency', 'probeShape', 'probeDialect', 'probePath', 'probeStream', 'probeCompat', 'probeUa', 'lastOkModel',
     'ckFound', 'ckTriedAt', 'ckAbsentDay', 'ckApi', 'ckNeedVisible', 'ckBtnAnchor',
     'visitCk', 'genStyle', 'loginPath'
   ];
@@ -10793,6 +10793,8 @@ function refreshUiSync() {
     st.probeShape = null;
     st.probeDialect = null;
     st.probePath = null;
+    st.probeStream = false;
+    st.probeCompat = null;
     st.probeUa = null;
     var ms = await fetchModels(st, getCred(st) || {});
     if (!ms) {
@@ -15447,21 +15449,128 @@ function syncCkUi() {
      要，不许再裸报无码「接口异常」 */
   function connShapeOk200(shape, j) {
     if (!j || typeof j !== 'object') return false;
+    if (Array.isArray(j)) {
+      return j.length > 0 && connShapeOk200(shape, j[0]);
+    }
     if (shape === 'responses') {
       return Array.isArray(j.output) || typeof j.output_text === 'string' ||
         j.object === 'response' ||
-        (typeof j.id === 'string' && j.id.indexOf('resp_') === 0);
+        (typeof j.id === 'string' && j.id.indexOf('resp_') === 0) ||
+        (typeof j.type === 'string' && j.type.indexOf('response.') === 0) ||
+        (j.response && typeof j.response === 'object' && (j.response.id || j.response.object === 'response'));
     }
     if (shape === 'chat' || shape === 'completions') {
       return Array.isArray(j.choices) || typeof j.output_text === 'string';
     }
     if (shape === 'messages') {
-      return Array.isArray(j.content) || j.type === 'message' || Array.isArray(j.choices);
+      return Array.isArray(j.content) || j.type === 'message' ||
+        j.type === 'message_start' || j.type === 'content_block_start' ||
+        j.type === 'content_block_delta' || j.type === 'message_delta' ||
+        (j.message && typeof j.message === 'object' && !!j.message.id) ||
+        Array.isArray(j.choices);
     }
     if (shape === 'gemini') {
       return Array.isArray(j.candidates);
     }
     return false;
+  }
+  /* v4.0.26：流式 SSE 200 回包识别（支持 OpenAI Chat/Responses、Anthropic Messages、
+     Gemini SSE 及 JSON 数组流；同时严防“假 200 内嵌 error 事件”误判连通） */
+  function connSseParse200(shape, body) {
+    var txt = String(body || '');
+    if (!txt) return { ok: false };
+    var lines = txt.split(/\r?\n/);
+    var sawData = false, sawOk = false, sawEventOk = false, errChunk = '';
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i].trim();
+      if (!ln) continue;
+      if (ln.indexOf('event:') === 0) {
+        var ev = ln.slice(6).trim().toLowerCase();
+        if (ev === 'message_start' || ev === 'content_block_start' || ev === 'content_block_delta' ||
+            ev === 'response.created' || ev === 'response.in_progress' || ev === 'response.output_text.delta' ||
+            ev === 'response.completed') {
+          sawEventOk = true;
+        }
+        continue;
+      }
+      if (ln.indexOf('data:') !== 0) continue;
+      var payload = ln.slice(5).trim();
+      if (!payload) continue;
+      sawData = true;
+      if (payload === '[DONE]') {
+        if (sawOk || sawEventOk) return { ok: true };
+        continue;
+      }
+      try {
+        var j = JSON.parse(payload);
+        if (j && typeof j === 'object') {
+          if (j.error || j.type === 'error') {
+            if (!errChunk) errChunk = payload;
+            continue;
+          }
+          if (j.id || j.object ||
+              (shape === 'gemini' && Array.isArray(j.candidates) && j.candidates.length) ||
+              connShapeOk200(shape, j)) {
+            sawOk = true;
+            return { ok: true };
+          }
+        }
+      } catch (e) {
+        /* 首帧被 4KB 截断的半截 JSON：仍校验是否已有明确结构键 */
+        if (/"(?:choices|candidates|output_text|delta|message_start|content_block|chat\.completion\.chunk|response\.(?:created|in_progress|output|completed))"/i.test(payload) &&
+            !/"error"\s*:/i.test(payload)) {
+          sawOk = true;
+          return { ok: true };
+        }
+      }
+    }
+    if (sawOk || (sawEventOk && sawData && !errChunk)) return { ok: true };
+    if (errChunk) return { ok: false, errBody: errChunk };
+    return { ok: false };
+  }
+  /* v4.0.26：识别“本站仅支持流式请求（stream: true）”类报错 */
+  function connNeedsStream(status, body) {
+    if (status !== 400 && status !== 406 && status !== 422 && status !== 500) return false;
+    var b = String(body || '');
+    if (!b) return false;
+    var hay = b;
+    try {
+      var j = JSON.parse(b);
+      if (j) {
+        var e = (j.error && typeof j.error === 'object') ? j.error : {};
+        var parts = [e.code, e.type, e.message, j.code, j.type, j.message]
+          .filter(function (x) { return typeof x === 'string'; });
+        if (parts.length) hay = parts.join(' ');
+      }
+    } catch (err) {}
+    return /只支持流式|仅支持流式|必须[^\n]{0,12}流式|流式请求|流式输出|开启流式|请使用流式|不支持非流式|stream["']?\s*[:=]\s*true|stream\s+must\s+be\s+(?:set\s+to\s+)?true|must\s+(?:be\s+)?(?:set\s+to\s+)?stream|only\s+support(?:s|ed)?\s+stream|streaming\s+(?:is\s+)?required|require(?:s|d)?\s+stream|non[- ]?stream(?:ing)?\s+(?:is\s+)?not\s+supported|unsupported[^\n]{0,30}stream\s*[:=]\s*false/i.test(hay);
+  }
+  /* v4.0.26：识别参数形态差异报错，返回自动修正档位 */
+  function connParamFixHint(status, body, shape) {
+    if (status !== 400 && status !== 422) return null;
+    var b = String(body || '');
+    if (!b) return null;
+    var hay = b;
+    try {
+      var j = JSON.parse(b);
+      if (j) {
+        var e = (j.error && typeof j.error === 'object') ? j.error : {};
+        var parts = [e.code, e.type, e.message, e.param, j.code, j.type, j.message]
+          .filter(function (x) { return typeof x === 'string'; });
+        if (parts.length) hay = parts.join(' ');
+      }
+    } catch (err) {}
+    if (/max_completion_tokens/i.test(hay)) return 'max_completion_tokens';
+    if (shape === 'responses' && (/instructions[^\n]{0,35}(?:required|missing|must|empty|cannot be empty)|missing[^\n]{0,30}instructions|\bstore\b[^\n]{0,35}(?:must be false|false|not supported|unsupported)/i.test(hay))) {
+      return 'codex_instructions';
+    }
+    if (/(?:max_(?:output_|completion_)?tokens)[^\n]{0,45}(?:at least|minimum|greater than|>=|too small|must be >=?\s*\d+|不能小于|至少)/i.test(hay)) {
+      return 'min_max_tokens';
+    }
+    if (/(?:unsupported|unknown|unrecognized|invalid|not allowed|not supported)[^\n]{0,40}max_(?:output_)?tokens|max_(?:output_)?tokens[^\n]{0,40}(?:not supported|unsupported|unknown|not allowed)/i.test(hay)) {
+      return 'no_max_tokens';
+    }
+    return null;
   }
   /* 200 形状全不认时的回包摘要：压空白取前约 80 字，写进结果
      行与 connLog，下次用户截图即可自诊断是哪种没见过的回包 */
@@ -15482,14 +15591,14 @@ function syncCkUi() {
      里找（精度高），解析不出才退回整包文本 */
   function connShapeDead(status, body) {
     var b = body || '';
-    if (status === 410) return true;
+    if (status === 410 || status === 501) return true;
     /* v2.5.2 多端点矩阵：405（方法/端点不允许）与 404（路由不存在）
        都是端点级信号——404 唯一例外是回包明说模型不存在（那是
        模型级问题、归顺延管），故以 !connModelMissing 作护栏 */
     if (status === 405) return true;
     if (status === 404 && !connModelMissing(b)) return true;
     if (/_disabled/i.test(b)) return true;
-    if (/已停用|改用 \/v1\//.test(b)) return true;
+    if (/已停用|改用\s*\/v1\/|请使用[^\n]{0,20}(?:\/v1\/|\/v1beta\/|responses|messages|gemini)/i.test(b)) return true;
     var hay = b;
     try {
       var j = JSON.parse(b);
@@ -15501,10 +15610,11 @@ function syncCkUi() {
       }
     } catch (err) {}
     if (/endpoint_gone|endpoint_retired|chat_completions_disabled/i.test(hay)) return true;
-    if (/retired/i.test(hay)) return true;
-    if (/no longer available/i.test(hay)) return true;
-    if (/exclusively serves[\s\S]{0,80}responses api/i.test(hay)) return true;
-    if (/use \/v1\/responses/i.test(hay)) return true;
+    if (/retired|not implemented/i.test(hay)) return true;
+    if (/no longer available|route not found|invalid (?:url|endpoint|path)/i.test(hay)) return true;
+    if (/exclusively serves|unsupported (?:endpoint|protocol|api)|not supported (?:on|by) this endpoint/i.test(hay)) return true;
+    if (/use \/v1\/(?:responses|messages|chat\/completions|completions)/i.test(hay)) return true;
+    if (/only supports? (?:responses|messages|chat|gemini)/i.test(hay)) return true;
     return false;
   }
   function connModelMissing(body) {
@@ -15569,20 +15679,26 @@ function syncCkUi() {
        地址不以 /v1 结尾时原样作根，尽力而为） */
     return effApiBase(st).replace(/\/v1$/, '');
   }
-  function probeUrl(st, ep, path, model) {
+  function probeUrl(st, ep, path, model, streamMode) {
     var base = effApiBase(st);
+    var u;
     if (path) {
-      return probeRootBase(st) + path.replace('{model}', encodeURIComponent(model));
+      u = probeRootBase(st) + path.replace('{model}', encodeURIComponent(model));
+    } else {
+      switch (ep) {
+        case 'chat': u = base + '/chat/completions'; break;
+        case 'responses': u = base + '/responses'; break;
+        case 'messages': u = base + '/messages'; break;
+        case 'gemini': u = probeRootBase(st) + '/v1beta/models/' +
+          encodeURIComponent(model) + ':generateContent'; break;
+        case 'completions': u = base + '/completions'; break;
+        default: u = base;
+      }
     }
-    switch (ep) {
-      case 'chat': return base + '/chat/completions';
-      case 'responses': return base + '/responses';
-      case 'messages': return base + '/messages';
-      case 'gemini': return probeRootBase(st) + '/v1beta/models/' +
-        encodeURIComponent(model) + ':generateContent';
-      case 'completions': return base + '/completions';
+    if (ep === 'gemini' && streamMode && u.indexOf(':generateContent') >= 0) {
+      u = u.replace(':generateContent', ':streamGenerateContent?alt=sse');
     }
-    return base;
+    return u;
   }
   function probePathVariants(st, ep) {
     if (ep === 'messages') return ['/claude/v1/messages'];
@@ -15634,151 +15750,172 @@ function syncCkUi() {
        3 canonical 严格体（v2.5.1：type:'message'＋input_text 分片、
          无 max_output_tokens）
        4 旧宽松体（v2.5.0：无 type 项＋max_output_tokens） */
+  async function probeEndpointAdaptive(st, cred, model, ep, tier2, dialect, path, initStream, initCompat) {
+    var curStream = !!initStream;
+    var curCompat = initCompat || null;
+    var triedStream = false, triedNonStream = !curStream, triedCompat = {};
+    if (curCompat) triedCompat[curCompat] = true;
+    var r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: curCompat });
+    for (var retry = 0; retry < 3; retry++) {
+      if (!r || r.ok || r.dead || r.blocked || r.identity || r.rateLimited || r.budgetOut || r.netFail || r.modelMissing || r.permDenied) break;
+      if (r.needsStream && !curStream && !triedStream) {
+        curStream = true;
+        triedStream = true;
+        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: true, compat: curCompat });
+        continue;
+      }
+      if (r.paramFix && !triedCompat[r.paramFix]) {
+        curCompat = r.paramFix;
+        triedCompat[curCompat] = true;
+        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: curCompat });
+        continue;
+      }
+      if (curStream && !triedNonStream && r.apiErr && r.status >= 400 && r.status < 500) {
+        curStream = false;
+        triedNonStream = true;
+        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: false, compat: curCompat });
+        continue;
+      }
+      if (ep === 'messages' && r.status === 401 && curCompat !== 'bearer_auth' && !triedCompat.bearer_auth) {
+        curCompat = 'bearer_auth';
+        triedCompat.bearer_auth = true;
+        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: 'bearer_auth' });
+        continue;
+      }
+      break;
+    }
+    return { r: r, stream: curStream, compat: curCompat };
+  }
   async function probeEndpointTry(st, cred, model, ep, tier2, opts) {
     var paths = probePathOrder(st, ep, opts);
-    var last = null, lastPath = paths[0], lastDialect = 0;
+    var sameEp = st.probeShape === ep;
+    var initStream = (opts && opts.streamLock !== undefined) ? !!opts.streamLock : (sameEp ? !!st.probeStream : false);
+    var initCompat = (opts && opts.compatLock !== undefined) ? opts.compatLock : (sameEp ? (st.probeCompat || null) : null);
+    var last = null, lastPath = paths[0], lastDialect = 0, lastStream = initStream, lastCompat = initCompat;
     for (var pi = 0; pi < paths.length; pi++) {
       var path = paths[pi];
       if (ep === 'responses') {
         var dOrder = probeDialectOrder(st, opts);
         for (var di = 0; di < dOrder.length; di++) {
-          var rr = await probeOnceAttempt(st, cred, model, ep, tier2, dOrder[di], path);
-          last = rr; lastPath = path; lastDialect = dOrder[di];
+          var ar = await probeEndpointAdaptive(st, cred, model, ep, tier2, dOrder[di], path, initStream, initCompat);
+          var rr = ar.r;
+          last = rr; lastPath = path; lastDialect = dOrder[di]; lastStream = ar.stream; lastCompat = ar.compat;
           if (rr.ok || rr.dead || rr.rateLimited) break;
           if (!(rr.apiErr && rr.status >= 400 && rr.status < 500 && rr.status !== 408 && rr.status !== 429)) {
-            return { r: rr, path: path, dialect: dOrder[di] };
+            return { r: rr, path: path, dialect: dOrder[di], stream: ar.stream, compat: ar.compat };
           }
         }
         if (last && (last.ok || !last.dead)) {
-          return { r: last, path: lastPath, dialect: lastDialect };
+          return { r: last, path: lastPath, dialect: lastDialect, stream: lastStream, compat: lastCompat };
         }
         /* 本路径判死 → 换下一个路径变体（方言从头再走） */
       } else {
-        var r1 = await probeOnceAttempt(st, cred, model, ep, tier2, 0, path);
-        last = r1; lastPath = path; lastDialect = 0;
-        if (r1.ok || !r1.dead) return { r: r1, path: path, dialect: 0 };
+        var ar1 = await probeEndpointAdaptive(st, cred, model, ep, tier2, 0, path, initStream, initCompat);
+        var r1 = ar1.r;
+        last = r1; lastPath = path; lastDialect = 0; lastStream = ar1.stream; lastCompat = ar1.compat;
+        if (r1.ok || !r1.dead) return { r: r1, path: path, dialect: 0, stream: ar1.stream, compat: ar1.compat };
         /* dead → 换下一个路径变体 */
       }
     }
-    return { r: last, path: lastPath, dialect: lastDialect };
+    return { r: last, path: lastPath, dialect: lastDialect, stream: lastStream, compat: lastCompat };
   }
   /* F4（Q 审探针枪数）：单站单次探针的全局请求硬顶——端点 ×
-     方言 × UA 轮换 × 路径变体的全部探针请求共用一本账，上限
-     16 枪（probeStation 入口重置，开局的 /models 拉取也计一
+     方言 × 流式/参数自适应 × UA 轮换 × 路径变体的全部探针请求共用一本账，上限
+     20 枪（probeStation 入口重置，开局的 /models 拉取也计一
      枪）。超顶后 probeOnceAttempt 不再发请求，回一份「最后一
      次真实结果」的克隆（带 budgetOut 标记、分类旗标照抄），
      各层据此按最后结果如实收尾——不许超顶、不编造新结论 */
-  var PROBE_REQ_CAP = 16;
-  async function probeOnceAttempt(st, cred, model, shape, tier2, dialect, path) {
+  var PROBE_REQ_CAP = 20;
+  async function probeOnceAttempt(st, cred, model, shape, tier2, dialect, path, reqOpts) {
     var b = cred && cred._budget;
     if (b) {
       if (b.left <= 0) {
         var lb = b.last;
         if (lb) return { ok: false, budgetOut: true, blocked: !!lb.blocked,
           identity: !!lb.identity, permDenied: !!lb.permDenied, rateLimited: !!lb.rateLimited, dead: !!lb.dead, apiErr: !!lb.apiErr, status: lb.status,
+          needsStream: !!lb.needsStream, paramFix: lb.paramFix || null, stream: !!lb.stream,
           modelMissing: !!lb.modelMissing, web: !!lb.web, text: lb.text };
         return { ok: false, budgetOut: true, text: '不通 · 接口异常' };
       }
       b.left--;
     }
-    var r = await probeOnceAttemptRun(st, cred, model, shape, tier2, dialect, path);
+    var r = await probeOnceAttemptRun(st, cred, model, shape, tier2, dialect, path, reqOpts);
     if (b) b.last = r;
     return r;
   }
   /* 单次模型请求（矩阵的最底层一枪）：shape = 端点类型，
      dialect = responses 方言编号（其余端点传 0），path = 路径
-     变体模板（null = 正路）。返回 { ok, text }，或带 dead:true
-     （端点/路径不支持类信号）、blocked:true（身份被拒） */
-  async function probeOnceAttemptRun(st, cred, model, shape, tier2, dialect, path) {
-    var url = probeUrl(st, shape, path, model), payload;
+     变体模板（null = 正路），reqOpts = { stream, compat }。 */
+  async function probeOnceAttemptRun(st, cred, model, shape, tier2, dialect, path, reqOpts) {
+    reqOpts = reqOpts || {};
+    var streamMode = !!reqOpts.stream;
+    var compat = reqOpts.compat || null;
+    var url = probeUrl(st, shape, path, model, streamMode), payload;
     if (shape === 'responses') {
       if (dialect === 1) {
-        /* 方言 1 · 朴素串：无多余字段（连 stream 都不带）——星驰
-           实测吃这口 */
         payload = { model: model, input: 'ping' };
+        if (streamMode) payload.stream = true;
       } else if (dialect === 2) {
-        /* 方言 2 · 串内容项：input 项裸 {role, content:'ping'}、
-           带 stream:false，不带 max_output_tokens */
-        payload = { model: model, input: [{ role: 'user', content: 'ping' }], stream: false };
+        payload = { model: model, input: [{ role: 'user', content: 'ping' }], stream: streamMode };
       } else if (dialect === 4) {
-        /* 方言 4 · 旧宽松体（v2.5.0 形状）：input 项无 type、
-           content 裸串、带 max_output_tokens——宽容部署吃这口 */
-        payload = { model: model, input: [{ role: 'user', content: 'ping' }], max_output_tokens: 8, stream: false };
+        payload = { model: model, input: [{ role: 'user', content: 'ping' }], stream: streamMode };
+        if (compat !== 'no_max_tokens') payload.max_output_tokens = (compat === 'min_max_tokens') ? 32 : 8;
       } else {
-      /* 方言 3 · canonical 严格体（v2.5.1）：Codex 原生完整格式：
-         input 项带 type:'message'、content 用
-         [{type:'input_text', text}] 分片数组，且不带
-         max_output_tokens。源码依据（Wei-Shaw/sub2api）：
-         ① service/openai_codex_transform.go 的
-         openAICodexOAuthUnsupportedFields 明列 max_output_tokens 为
-         ChatGPT 内部（Codex）端点不支持的字段，转发时整段剥除；
-         service/openai_responses_rejected_field_retry.go 也把
-         「unknown/unsupported parameter: max_output_tokens」列为已知
-         的上游拒绝形态、靠删字段重试兜底——原生 Codex 请求根本不
-         带这个字段，从不触发这条拒绝。
-         ② 网关自身的输入处理以「带 type 的 message 项＋content 分片
-         数组」为原生形态（pkg/apicompat 的
-         responses_input_arguments_test、service 的
-         normalizeCodexMessageContentText 都只认这个形状）；裸
-         {role, content:'ping'} 只是宽容解析吃得下的简写，校验严的
-         部署会直接回 400。chat 形状维持 max_tokens: 8 不动 */
-        payload = { model: model, input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'ping' }] }], stream: false };
+        payload = { model: model, input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'ping' }] }], stream: streamMode };
+      }
+      if (compat === 'codex_instructions') {
+        payload.instructions = 'You are a helpful assistant.';
+        payload.store = false;
+      } else if (compat === 'min_max_tokens' && payload.max_output_tokens == null && dialect !== 1) {
+        payload.max_output_tokens = 32;
       }
     } else if (shape === 'messages') {
-      /* Anthropic Messages 形：{model, max_tokens:1, messages} 的
-         Claude 形状（鉴权在 headers 里换 x-api-key，见下） */
-      payload = { model: model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] };
+      payload = { model: model, max_tokens: (compat === 'min_max_tokens' ? 32 : 1), messages: [{ role: 'user', content: 'ping' }] };
+      if (streamMode) payload.stream = true;
     } else if (shape === 'gemini') {
-      /* Gemini 原生形：{contents:[{parts:[{text}]}]}（模型名在
-         URL 里、鉴权双头见下） */
       payload = { contents: [{ parts: [{ text: 'ping' }] }] };
     } else if (shape === 'completions') {
-      /* 老式 Completions 形（兜底末位）：{model, prompt, max_tokens:1} */
-      payload = { model: model, prompt: 'ping', max_tokens: 1 };
+      payload = { model: model, prompt: 'ping', max_tokens: (compat === 'min_max_tokens' ? 32 : 1) };
+      if (streamMode) payload.stream = true;
     } else {
-      payload = { model: model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8, stream: false };
+      payload = { model: model, messages: [{ role: 'user', content: 'ping' }], stream: streamMode };
+      if (compat === 'max_completion_tokens') {
+        payload.max_completion_tokens = 16;
+      } else if (compat === 'min_max_tokens') {
+        payload.max_tokens = 32;
+      } else if (compat !== 'no_max_tokens') {
+        payload.max_tokens = 8;
+      }
     }
     var t0 = Date.now();
     var res;
     var headers;
-    /* v2.5.3 头纪律（用户立规矩：先裸头、需要时才上请求头）：
-       裸头档（tier2=false）只带鉴权本身——不设 User-Agent（原生
-       通道自动补它自己的默认 UA）、不带 New-API-User；升档
-       （tier2=true）才带 cred._probeUa（UA 池命中身份）与
-       New-API-User（probeUserId 标记，New API 家族）。Messages
-       形的 x-api-key＋anthropic-version、Gemini 的双头是端点
-       协议本身、不算伪装，两档都带 */
     var uaH = tier2 && cred._probeUa ? { 'User-Agent': cred._probeUa } : {};
+    var acceptH = streamMode ? { 'Accept': 'text/event-stream, application/json' } : {};
     if (shape === 'messages') {
-      /* Messages 形鉴权：x-api-key 用同一把钥＋anthropic-version
-         头，不用 Bearer（Anthropic 原生口径，中转站的该端点同） */
-      headers = Object.assign({
+      headers = Object.assign(compat === 'bearer_auth' ? {
+        'Authorization': 'Bearer ' + cred.apiKey,
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json'
+      } : {
         'x-api-key': cred.apiKey,
         'anthropic-version': '2023-06-01',
         'Content-Type': 'application/json'
-      }, uaH);
+      }, acceptH, uaH);
     } else if (shape === 'gemini') {
-      /* Gemini 形鉴权双头齐发：Authorization: Bearer 与
-         x-goog-api-key 同钥——new-api/sub2api 两家的改写规则
-         各认一头，齐发兼容两边 */
       headers = Object.assign({
         'Authorization': 'Bearer ' + cred.apiKey,
         'x-goog-api-key': cred.apiKey,
         'Content-Type': 'application/json'
-      }, uaH);
+      }, acceptH, uaH);
     } else {
       headers = Object.assign({
         'Authorization': 'Bearer ' + cred.apiKey,
         'Content-Type': 'application/json'
-      }, uaH);
-      /* New-API-User 只在升档出现（v2.5.3 政策改述第 4 件）：
-         probeUserId 标记由 probeCredFor 给 New API 家族附
-         （AgentRouter 二开连中继侧的模型请求也认这个头） */
+      }, acceptH, uaH);
       if (tier2 && cred.probeUserId) { headers['New-API-User'] = String(cred.probeUserId); if (st.veloera) headers['Veloera-User'] = String(cred.probeUserId); }
     }
     try {
-      /* v2.5.3：探针也走 keyFetch——原生通道 403＋非 JSON（WAF
-         挑战页）时自动改走网页通道重试一次（TokenFuture 类） */
       res = await keyFetch(st, url, {
         method: 'POST',
         headers: headers,
@@ -15792,26 +15929,26 @@ function syncCkUi() {
     if (!res || res.status === 0) return { ok: false, netFail: true, text: '不通 · 网络不通' };
     var body = res.text || '';
     var webMark = res.viaWeb ? { web: true } : {};
-    /* v2.5.3：身份类信号先于鉴权类判定——带身份语义的 401/403
-       是升档扳机（identity 标记），不是钥的错；纯 client_not_
-       allowed 维持 blocked 标记（同为身份类，升档层一并处理） */
     if (connClientBlocked(body)) return Object.assign({ ok: false, blocked: true, text: '不通 · 客户端身份被拒' }, webMark);
     if (connIdentityBlocked(res.status, body)) return Object.assign({ ok: false, identity: true, text: '不通 · 客户端身份被拒' }, webMark);
-    /* v2.5.2 被拒收紧：401/403 只在带无效钥语义时才报「密钥被拒」
-       （keyMeta 与验钥兜底都只认这个文本口径）；裸 401/403 归
-       接口异常——搜索纪律不变（无 apiErr/dead 标记、仍立即定案） */
     if (res.status === 401 || res.status === 403) {
-      /* v2.5.3 权限类优先于普通异常分类：结论单列「密钥权限
-         不足」＋站方原话（沿用原话透出口径），permDenied 标记
-         供换钥重试与分级落账识别——不许含糊成接口异常 */
       if (connPermDenied(res.status, body)) {
         var pm = connErrMsg(body);
         return Object.assign({ ok: false, permDenied: true, status: res.status,
           text: '不通 · 密钥权限不足' + (pm ? ' · ' + pm : '') }, webMark);
       }
       return Object.assign(keyRejectSemantics(res)
-        ? { ok: false, text: '不通 · 密钥被拒' }
-        : { ok: false, text: '不通 · 接口异常 ' + res.status }, webMark);
+        ? { ok: false, status: res.status, text: '不通 · 密钥被拒' }
+        : { ok: false, status: res.status, text: '不通 · 接口异常 ' + res.status }, webMark);
+    }
+    if (connNeedsStream(res.status, body)) {
+      return Object.assign({ ok: false, apiErr: true, needsStream: true, status: res.status,
+        text: connApiErrText(res.status, body) }, webMark);
+    }
+    var pFix = connParamFixHint(res.status, body, shape);
+    if (pFix) {
+      return Object.assign({ ok: false, apiErr: true, paramFix: pFix, status: res.status,
+        text: connApiErrText(res.status, body) }, webMark);
     }
     if (connShapeDead(res.status, body)) return Object.assign({ ok: false, dead: true, apiErr: true, status: res.status, text: '不通 · 接口异常 ' + res.status }, webMark);
     if (connModelMissing(body)) return Object.assign({ ok: false, modelMissing: true, text: '不通 · 该模型不可用' }, webMark);
@@ -15823,21 +15960,29 @@ function syncCkUi() {
     if (!res.ok) return Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark);
     try {
       var j = JSON.parse(body);
-      /* 结构化成功口径按端点各自的回包形状：OpenAI 系认 id/
-         object、Anthropic 认 id、Gemini 认 candidates 非空；
-         v2.5.3 再并入 connShapeOk200 的形状指纹（output/
-         output_text/resp_ 前缀等，内容空也算通——freegg 类） */
-      if (j && (j.id || j.object ||
+      if (j && !j.error && (j.id || j.object ||
           (shape === 'gemini' && j.candidates && j.candidates.length) ||
           connShapeOk200(shape, j))) {
-        /* v2.5.3 结果行瘦身（用户点名）：连通行不带模型名——只留
-           「连通 · 耗时」，档位标记由 connMarks 挂（升档经 X 身
-           份/裸头直连）；模型名只进 connLog 留痕备查，不上行 */
-        return Object.assign({ ok: true, text: '连通 · ' + secs + 's' }, webMark);
+        return Object.assign({ ok: true, stream: streamMode, text: '连通 · ' + secs + 's' }, webMark);
+      }
+      if (j && j.error) {
+        if (connNeedsStream(400, body)) {
+          return Object.assign({ ok: false, apiErr: true, needsStream: true, status: 400, text: connApiErrText(400, body) }, webMark);
+        }
+        return Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark);
       }
     } catch (e) {}
-    /* v2.5.3：200 但形状全不认——带回包摘要定案（digest 标记让
-       上层别再拿它顺延/换形，结果行与 connLog 都留这段摘要） */
+    /* v4.0.26：流式 SSE 200 回包识别（即使非 streamMode 下中转站强返 SSE 也能兼容） */
+    if (streamMode || /(?:^|\n)\s*(?:data|event)\s*:/i.test(body)) {
+      var sseRes = connSseParse200(shape, body);
+      if (sseRes.ok) {
+        return Object.assign({ ok: true, stream: true, text: '连通 · ' + secs + 's' }, webMark);
+      }
+      if (sseRes.errBody) {
+        if (connModelMissing(sseRes.errBody)) return Object.assign({ ok: false, modelMissing: true, text: '不通 · 该模型不可用' }, webMark);
+        return Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, sseRes.errBody) }, webMark);
+      }
+    }
     return Object.assign({ ok: false, digest: true, status: res.status,
       text: '不通 · 接口异常 · ' + connDigest(body) }, webMark);
   }
@@ -15896,10 +16041,14 @@ function syncCkUi() {
      responses，其余按裁定次序补齐（messages → gemini →
      completions 恒末位兜底）；已有胜出端点（probeShape）时它
      排最前、下次直打胜出组合，失败再全矩阵重搜 */
-  function probeEndpointOrder(st) {
-    var sub2First = st.type === 'webview' || st.adapterResolved === 'sub2';
-    var order = sub2First ? ['responses', 'chat', 'messages', 'gemini', 'completions']
-                          : ['chat', 'responses', 'messages', 'gemini', 'completions'];
+  function probeEndpointOrder(st, model) {
+    var m = String(model || '').toLowerCase();
+    var sub2First = st.type === 'webview' || st.adapterResolved === 'sub2' || /codex/i.test(m);
+    var order;
+    if (sub2First) order = ['responses', 'chat', 'messages', 'gemini', 'completions'];
+    else if (/^claude/i.test(m)) order = ['chat', 'messages', 'responses', 'gemini', 'completions'];
+    else if (/^gemini/i.test(m)) order = ['chat', 'gemini', 'responses', 'messages', 'completions'];
+    else order = ['chat', 'responses', 'messages', 'gemini', 'completions'];
     var first = st.probeShape;
     if (first && order.indexOf(first) > 0) {
       order.splice(order.indexOf(first), 1);
@@ -15907,11 +16056,13 @@ function syncCkUi() {
     }
     return order;
   }
-  /* 胜出组合落盘：端点＋路径＋（responses 时）方言一并按站记住 */
+  /* 胜出组合落盘：端点＋路径＋方言＋流式标志＋参数兼容档一并按站记住，下次 1 枪直达 */
   function persistProbeCombo(st, ep, res) {
     st.probeShape = ep;
     st.probePath = res.path || null;
     if (ep === 'responses' && res.dialect) st.probeDialect = res.dialect;
+    st.probeStream = !!(res.stream || (res.r && res.r.stream));
+    st.probeCompat = res.compat || null;
     saveStations();
   }
   /* v2.5.3 逐钥制（用户点名）：连通测试按钥逐把测、逐把显示，
@@ -16019,7 +16170,7 @@ function syncCkUi() {
     } else if (st.lastOkModel && models.indexOf(st.lastOkModel) > 0) {
       models = [st.lastOkModel].concat(models.filter(function (m) { return m !== st.lastOkModel; }));
     }
-    var order = probeEndpointOrder(st);
+    var order = probeEndpointOrder(st, models[0]);
     var tryN = Math.min(models.length, 3);
     var first = models[0];
     var located = null, verdict = null;
@@ -16033,7 +16184,7 @@ function syncCkUi() {
         return res.r;
       }
       if (res.r.dead) { verdict = res.r; continue; }
-      located = { ep: order[ei], path: res.path, dialect: res.dialect };
+      located = { ep: order[ei], path: res.path, dialect: res.dialect, stream: res.stream, compat: res.compat };
       verdict = res.r;
       break;
     }
@@ -16048,7 +16199,7 @@ function syncCkUi() {
     if (!(verdict.modelMissing || (verdict.apiErr && !verdict.dead))) return verdict;
     for (var mi = 1; mi < tryN; mi++) {
       var r2 = await probeWithEscalation(st, cred, models[mi], located.ep,
-        { pathLock: located.path, dialectFirst: located.dialect });
+        { pathLock: located.path, dialectFirst: located.dialect, streamLock: located.stream, compatLock: located.compat });
       if (r2.r.ok) {
         st.lastOkModel = models[mi];
         persistProbeCombo(st, located.ep, r2);
@@ -16068,6 +16219,7 @@ function syncCkUi() {
      眼可辨，不许再出现全程伪装却看不出的情况 */
   function connMarks(e) {
     var s = '';
+    if (e && e.ok && e.stream) s += ' · 流式';
     if (e && e.ua) s += ' · 经 ' + uaShortLabel(e.ua) + ' 身份';
     else if (e && e.ok && e.tier === 0) s += ' · 直连';
     if (e && e.web) s += ' · 网页通道';
@@ -16247,16 +16399,16 @@ function renderConnList() {
               tail: keyTail(keys[ki]), ok: !!r.ok,
               cat: existent ? '已验存在' : (r.ok ? '连通' : reasonRaw),
               model: r.model || null, ua: r.ua || null,
-              tier: tierVal, web: r.web || undefined,
+              tier: tierVal, web: r.web || undefined, stream: r.stream || undefined,
               ms: msElapsed, at: Date.now()
             });
             resSlots[ki] = {
               ok: !!r.ok, existent: existent, reason: reasonRaw,
               text: existent ? text : r.text, ua: r.ua || null, tier: tierVal,
-              web: !!r.web, ms: msElapsed
+              web: !!r.web, stream: !!r.stream, ms: msElapsed
             };
             var ln = (existent ? text : r.text) +
-              connMarks({ ok: !!r.ok, ua: r.ua || null, tier: tierVal, web: !!r.web });
+              connMarks({ ok: !!r.ok, ua: r.ua || null, tier: tierVal, web: !!r.web, stream: !!r.stream });
             if (keys.length > 1) ln = '钥 …' + keyTail(keys[ki]) + ' ' + ln;
             lineSlots[ki] = ln;
             kiDone++;
@@ -16418,6 +16570,7 @@ function renderConnList() {
                 ent.ua = r.ua || null;
                 ent.tier = (r.tier === 0 || r.tier === 2) ? r.tier : null;
                 ent.web = !!r.web;
+                ent.stream = !!r.stream;
                 if (r.ok) {
                   noteKeyResult(vst, ki, 'ok', r.web ? 'probe+web' : undefined, 'callable');
                 } else if (r.text && r.text.indexOf('密钥被拒') >= 0) {
@@ -16444,7 +16597,7 @@ function renderConnList() {
                   cat: ent.existent ? '已验存在'
                     : (r.ok ? '连通' : String(r.text || '').replace(/^不通 · /, '')),
                   model: r.model || null, ua: r.ua || null,
-                  tier: ent.tier, web: ent.web || undefined,
+                  tier: ent.tier, web: ent.web || undefined, stream: ent.stream || undefined,
                   ms: Date.now() - t0, at: Date.now()
                 });
                 commitAcctRunner(vst);
@@ -18151,7 +18304,7 @@ function handleNativeBack() {
   function menuLogout() { var id = menuStationId; closeDetailMenu(); doLogout(id); }
   function menuDelete() { var id = menuStationId; closeDetailMenu(); askDelete(id); }
 
-  /* ---------- v3.2 / v4.0.25：rAF 节流 + passive 滚动联动（零主线程阻塞，仅状态翻转时触碰 DOM） ---------- */
+  /* ---------- v3.2 / v4.0.26：rAF 节流 + passive 滚动联动（零主线程阻塞，仅状态翻转时触碰 DOM） ---------- */
   (function bindScrollChromeSync() {
     var pendingTarget = null;
     var scrRaf = null;
@@ -18986,6 +19139,8 @@ function handleNativeBack() {
       st.probeShape = null;
       st.probeDialect = null;
       st.probePath = null;
+      st.probeStream = false;
+      st.probeCompat = null;
       st.probeUa = null;
       st.lastOkModel = null;
       ensureAccounts(st).forEach(function (a) {
@@ -19311,7 +19466,7 @@ function handleNativeBack() {
   }
   applyFxMode();
 
-  /* ================= v4.0.25：页面 DPI（全量 rem 显示缩放）+ 独立字号控制 + 多屏自适应 ================= */
+  /* ================= v4.0.26：页面 DPI（全量 rem 显示缩放）+ 独立字号控制 + 多屏自适应 ================= */
   var DISP_SCALE_LS = 'relayDisplayScale';
   var displayScaleCfg = { dpiMode: 'auto', dpiPct: 100, fontMode: 'custom', fontPct: 100 };
   (function loadDisplayScale() {
