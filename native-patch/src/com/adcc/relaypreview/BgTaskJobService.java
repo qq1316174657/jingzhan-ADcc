@@ -8,11 +8,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class BgTaskJobService extends JobService {
 
     private ExecutorService bgPool;
     private final ConcurrentHashMap<Integer, Future<?>> runningTasks = new ConcurrentHashMap<Integer, Future<?>>();
+    private final ConcurrentHashMap<Integer, AtomicBoolean> stoppedFlags = new ConcurrentHashMap<Integer, AtomicBoolean>();
 
     @Override
     public void onCreate() {
@@ -32,10 +34,14 @@ public class BgTaskJobService extends JobService {
         if (bgPool == null || bgPool.isShutdown()) {
             bgPool = Executors.newSingleThreadExecutor();
         }
+        AtomicBoolean prevStop = stoppedFlags.remove(jobId);
+        if (prevStop != null) prevStop.set(true);
         Future<?> prev = runningTasks.remove(jobId);
         if (prev != null) {
             try { prev.cancel(true); } catch (Exception ignored) {}
         }
+        final AtomicBoolean myStopped = new AtomicBoolean(false);
+        stoppedFlags.put(jobId, myStopped);
         final Future<?>[] self = new Future<?>[1];
         Future<?> f = bgPool.submit(new Runnable() {
             @Override
@@ -48,8 +54,11 @@ public class BgTaskJobService extends JobService {
                             MirrorNativeKit.formatThrowableBrief(ex), false);
                 } finally {
                     if (self[0] != null) runningTasks.remove(jobId, self[0]);
-                    MirrorNativeKit.requestWidgetRefreshUI(BgTaskJobService.this);
-                    jobFinished(params, false);
+                    stoppedFlags.remove(jobId, myStopped);
+                    if (!myStopped.get() && !Thread.currentThread().isInterrupted()) {
+                        MirrorNativeKit.requestWidgetRefreshUI(BgTaskJobService.this);
+                        jobFinished(params, false);
+                    }
                 }
             }
         });
@@ -61,16 +70,23 @@ public class BgTaskJobService extends JobService {
     @Override
     public boolean onStopJob(JobParameters params) {
         if (params != null) {
-            Future<?> f = runningTasks.remove(params.getJobId());
+            int jid = params.getJobId();
+            AtomicBoolean sf = stoppedFlags.remove(jid);
+            if (sf != null) sf.set(true);
+            Future<?> f = runningTasks.remove(jid);
             if (f != null) {
                 try { f.cancel(true); } catch (Exception ignored) {}
             }
         }
-        return false;
+        return true;
     }
 
     @Override
     public void onDestroy() {
+        for (AtomicBoolean sf : stoppedFlags.values()) {
+            if (sf != null) sf.set(true);
+        }
+        stoppedFlags.clear();
         for (Future<?> f : runningTasks.values()) {
             if (f != null) {
                 try { f.cancel(true); } catch (Exception ignored) {}

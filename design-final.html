@@ -2508,7 +2508,7 @@
   #ckHubList .mo-ops { flex: 0 0 auto; margin-left: auto; }
   html.dark .action-item.pressing { background: var(--card2); }
   .switch-row.compact { min-height: 2.75rem; }
-  /* ===== v4.0.26 总览与工具页一屏精简瘦身样式（严格复用 :root 设计 Token） ===== */
+  /* ===== v4.0.27 总览与工具页一屏精简瘦身样式（严格复用 :root 设计 Token） ===== */
   #overviewWrap, #toolsBody { scrollbar-width: none; padding-bottom: calc(6.5rem + var(--safe-b)); }
   #overviewWrap::-webkit-scrollbar, #toolsBody::-webkit-scrollbar { display: none; }
   .topbar.scrolled::before { opacity: 0; }
@@ -2519,7 +2519,7 @@
   .ov-title { font-size: calc(1.4375rem * var(--font-scale, 1)); font-weight: 700; letter-spacing: -.02em; color: var(--ink); line-height: 1.2; flex-shrink: 0; }
   .ov-topbar-sub { font-size: calc(0.75rem * var(--font-scale, 1)); color: var(--dim); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .topbar-right-compact { display: flex; align-items: center; gap: 0.375rem; flex-shrink: 0; }
-  /* ===== v4.0.26 总览实时核心仪表卡 + 动态行动条 ===== */
+  /* ===== v4.0.27 总览实时核心仪表卡 + 动态行动条 ===== */
   @keyframes ovPulseRing { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.78); } }
   .ov-live-hero { position: relative; border-radius: 1.125rem; padding: 0.875rem 0.9375rem 0.8125rem; margin: 0 0 0.5625rem; background: linear-gradient(145deg, var(--card) 0%, var(--card2) 100%); border: 1px solid var(--hair); box-shadow: 0 6px 22px rgba(45, 50, 120, .07), 0 1px 3px rgba(24, 26, 42, .04); overflow: hidden; contain: layout style; }
   html.dark .ov-live-hero { background: linear-gradient(145deg, rgba(28, 37, 56, .95) 0%, rgba(19, 25, 38, .96) 100%); border-color: rgba(0, 229, 176, .16); box-shadow: 0 10px 28px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .06); }
@@ -2598,7 +2598,7 @@
   #updateSheet { z-index: 210 !important; }
   #updateSheet.priority-alert { box-shadow: var(--modal-shadow), 0 0 0 1.5px var(--blue); }
 
-  /* ================= v4.0.26：全量 rem 弹性 DPI 缩放 + 独立字号控制 + 多尺寸屏幕自适应 ================= */
+  /* ================= v4.0.27：全量 rem 弹性 DPI 缩放 + 独立字号控制 + 多尺寸屏幕自适应 ================= */
   :root {
     --ui-scale: 1;
     --font-scale: 1;
@@ -2712,7 +2712,7 @@
   }
   .disp-range:active::-webkit-slider-thumb { transform: scale(1.14); }
 
-  /* ================= v4.0.26：手机端 44dp+ 舒适触控热区 & 零阻塞 60/120fps 流畅度加固（动效 100% 保留） ================= */
+  /* ================= v4.0.27：手机端 44dp+ 舒适触控热区 & 零阻塞 60/120fps 流畅度加固（动效 100% 保留） ================= */
   button, [role="button"], input, select, textarea, label,
   .mini, .mg-row, .tool-tile, .tool-pair-card, .tool-ver-row,
   .ov-lh-cell, .ov-ticker, .acct-pill, .tab-item, .chip, .link-row, .action-item {
@@ -3539,7 +3539,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.0.26</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.0.27</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -3584,7 +3584,7 @@
   </div>
 </div>
 
-<!-- ===== v4.0.26：外观与安全偏好抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<!-- ===== v4.0.27：外观与安全偏好抽屉（从工具页收纳，保持主屏清爽） ===== -->
 <div id="prefBackdrop" class="backdrop2" onclick="closePrefSheet()"></div>
 <div id="prefSheet" class="sheet2" role="dialog" aria-label="外观与安全设置">
   <div class="pop-head"><div class="rename-title">外观与安全</div><button class="mo-close" onclick="closePrefSheet()" aria-label="关闭">✕</button></div>
@@ -3684,7 +3684,7 @@
   </div>
 </div>
 
-<!-- ===== v4.0.26：数据与高级工具抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<!-- ===== v4.0.27：数据与高级工具抽屉（从工具页收纳，保持主屏清爽） ===== -->
 <div id="dataAdvBackdrop" class="backdrop2" onclick="closeDataAdvSheet()"></div>
 <div id="dataAdvSheet" class="sheet2" role="dialog" aria-label="数据与高级工具">
   <div class="pop-head"><div class="rename-title">数据与高级</div><button class="mo-close" onclick="closeDataAdvSheet()" aria-label="关闭">✕</button></div>
@@ -3763,8 +3763,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.0.26';
-  var APP_VERSION_CODE = 4026;
+  var APP_VERSION = 'v4.0.27';
+  var APP_VERSION_CODE = 4027;
   var _uidSeq = 0;
   function genUniqueId(prefix) {
     _uidSeq = (_uidSeq + 1) % 1000000;
@@ -4155,6 +4155,11 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === aid) return list[i];
     return list[0];
   }
+  function acctByIdExact(st, aid) {
+    var list = ensureAccounts(st);
+    for (var i = 0; i < list.length; i++) if (list[i].id === aid) return list[i];
+    return null;
+  }
   function syncActiveToAccount(st) {
     if (!st || st._isRunner) return;
     var a = activeAcctOf(st);
@@ -4173,6 +4178,9 @@
     var vst = Object.assign({}, st);
     delete vst.accounts;
     hydrateAccountToStation(vst, acct);
+    var initShared = {};
+    SHARED_FIELDS.forEach(function (f) { initShared[f] = vst[f]; });
+    vst._initShared = initShared;
     vst._isRunner = true;
     vst._parentSt = st;
     vst._acctRef = acct;
@@ -4187,7 +4195,12 @@
   function commitAcctRunner(vst) {
     if (!vst || !vst._isRunner || !vst._parentSt || !vst._acctRef) return;
     var st = vst._parentSt, acct = vst._acctRef;
-    SHARED_FIELDS.forEach(function (f) { if (vst[f] !== undefined) st[f] = vst[f]; });
+    var initS = vst._initShared || null;
+    SHARED_FIELDS.forEach(function (f) {
+      if (vst[f] === undefined) return;
+      if (initS && vst[f] === initS[f]) return;
+      st[f] = vst[f];
+    });
     ACCT_FIELDS.forEach(function (f) { acct[f] = vst[f]; });
     if (st.activeAcctId === acct.id) {
       ACCT_FIELDS.forEach(function (f) { st[f] = vst[f]; });
@@ -4666,14 +4679,26 @@
   }
   function connSummaryOf(st) {
     var cred = getCred(st) || {};
-    if (cred.connSummary && typeof cred.connSummary === 'object') return cred.connSummary;
-    var lc = lastConnOf(cred);
-    if (!lc) return null;
-    if (lc.ok) return { ok: true, cat: '连通', reason: '', text: '正常', ms: lc.ms || 0, ua: lc.ua || null, tier: lc.tier, web: !!lc.web, at: lc.at };
-    if (lc.cat === '未检测到密钥') return { ok: false, noKey: true, cat: '未检测到密钥', reason: '未检测到密钥', text: '未检测到密钥', at: lc.at };
-    if (lc.cat === '已验存在') return { ok: false, existent: true, cat: '已验存在', reason: '探针未通', text: '已验存在 · 探针未通', at: lc.at };
-    var rs = String(lc.cat || '接口异常').replace(/^不通 · /, '');
-    return { ok: false, cat: rs, reason: rs, text: '不通 · ' + rs, at: lc.at };
+    var sum = null;
+    if (cred.connSummary && typeof cred.connSummary === 'object') {
+      sum = Object.assign({}, cred.connSummary);
+    } else {
+      var lc = lastConnOf(cred);
+      if (!lc) return null;
+      if (lc.ok) sum = { ok: true, cat: '连通', reason: '', text: '正常', ms: lc.ms || 0, ua: lc.ua || null, tier: lc.tier, web: !!lc.web, stream: !!lc.stream, model: lc.model || null, respModel: lc.respModel || null, at: lc.at };
+      else if (lc.cat === '未检测到密钥') sum = { ok: false, noKey: true, cat: '未检测到密钥', reason: '未检测到密钥', text: '未检测到密钥', at: lc.at };
+      else if (lc.cat === '已验存在') sum = { ok: false, existent: true, cat: '已验存在', reason: '探针未通', text: '已验存在 · 探针未通', model: lc.model || null, at: lc.at };
+      else {
+        var rs = String(lc.cat || '接口异常').replace(/^不通 · /, '');
+        sum = { ok: false, cat: rs, reason: rs, text: '不通 · ' + rs, model: lc.model || null, at: lc.at };
+      }
+    }
+    /* v4.0.27 S11：切换自选测试模型后，旧结果明确标注上次实测模型或“未测”，绝不把旧模型成功冒充新目标 */
+    if (st && st.testModel && sum && !sum.noKey && sum.model && sum.model !== st.testModel) {
+      sum.staleModel = true;
+      sum.text = '目标未测（上次 ' + sum.model + ' ' + (sum.ok ? '正常' : '不通') + '）';
+    }
+    return sum;
   }
   function connSummaryFromKeyResults(results) {
     if (!results || !results.length) {
@@ -4686,6 +4711,7 @@
         ok: true, cat: '连通', reason: '',
         text: okList.length < results.length ? ('正常 ' + okList.length + '/' + results.length) : '正常',
         ms: firstOk.ms || 0, ua: firstOk.ua || null, tier: firstOk.tier, web: !!firstOk.web,
+        stream: !!firstOk.stream, model: firstOk.model || null, respModel: firstOk.respModel || null,
         at: Date.now(), okCount: okList.length, totalKeys: results.length
       };
     }
@@ -4693,7 +4719,7 @@
     if (ex) {
       return {
         ok: false, existent: true, cat: '已验存在', reason: ex.reason || '探针未通',
-        text: ex.text || '已验存在 · 探针未通', web: !!ex.web,
+        text: ex.text || '已验存在 · 探针未通', web: !!ex.web, model: ex.model || null,
         at: Date.now(), okCount: 0, totalKeys: results.length
       };
     }
@@ -4701,6 +4727,7 @@
     var rsn = String((firstFail && firstFail.reason) || (firstFail && firstFail.text) || '接口异常').replace(/^不通 · /, '');
     return {
       ok: false, cat: rsn, reason: rsn, text: '不通 · ' + rsn,
+      model: (firstFail && firstFail.model) || null,
       at: Date.now(), okCount: 0, totalKeys: results.length
     };
   }
@@ -4798,17 +4825,26 @@
   function flushSaveStations() {
     if (_saveStationsT) { clearTimeout(_saveStationsT); _saveStationsT = null; }
     stations.forEach(function (st) { syncActiveToAccount(st); });
-    try { localStorage.setItem(LS_KEY, JSON.stringify(stations)); } catch (e) { pushLocalDiag('storage-err', LS_KEY, 0, '站点清单写入失败: ' + String(e), 'ERR'); }
-    if (typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(false);
-    if (typeof syncNativeProxyMap === 'function') syncNativeProxyMap();
+    var savedOk = false;
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify(stations));
+      savedOk = true;
+    } catch (e) {
+      pushLocalDiag('storage-err', LS_KEY, 0, '站点清单写入失败: ' + String(e), 'ERR');
+    }
+    if (savedOk) {
+      if (typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(false);
+      if (typeof syncNativeProxyMap === 'function') syncNativeProxyMap();
+    }
+    return savedOk;
   }
   function saveStations(defer) {
-    if (defer === 'now') { flushSaveStations(); return; }
+    if (defer === 'now') return flushSaveStations();
     if (defer || isAnyBatchActiveForSave()) {
       if (!_saveStationsT) _saveStationsT = setTimeout(flushSaveStations, isAnyBatchActiveForSave() ? 450 : 160);
-      return;
+      return true;
     }
-    flushSaveStations();
+    return flushSaveStations();
   }
   window.addEventListener('pagehide', flushSaveStations);
   document.addEventListener('visibilitychange', function () {
@@ -4818,9 +4854,13 @@
     var arr = null;
     try {
       var raw = localStorage.getItem(LS_KEY);
-      if (raw) { var p = JSON.parse(raw); if (Array.isArray(p) && p.length) arr = p; }
+      /* v4.0.27 D1：区分“从未初始化(null)”与“用户主动删空([])”，合法空数组不再复活预置站 */
+      if (raw !== null && raw !== '') {
+        var p = JSON.parse(raw);
+        if (Array.isArray(p)) arr = p;
+      }
     } catch (e) {}
-    if (arr) {
+    if (arr !== null) {
       stations = arr;
     } else {
       stations = seedStations();
@@ -6170,6 +6210,19 @@ function buildMini(st, pageIdx) {
 function aggregateOverviewLive() {
   var realUsd = 0, demoUsd = 0, realPts = 0, realBalCnt = 0, demoBalCnt = 0;
   var todayCost = 0, hasTodayCost = false, expiredAccts = 0, lastUpd = null;
+  function stationMoneyToUsd(st, amt) {
+    var n = Number(amt);
+    if (!isFinite(n)) return 0;
+    var isVoCny = !!(st && st.voCurrency && String(st.voCurrency).toUpperCase() === 'CNY');
+    return isVoCny ? (n / 7.2) : n;
+  }
+  function liveTodayCostForToday(st, liveObj) {
+    if (!liveObj || liveObj.todayCost == null || !isFinite(Number(liveObj.todayCost))) return null;
+    var stDay = typeof stationTodayStr === 'function' ? stationTodayStr(st) : todayStr();
+    var costDay = liveObj.todayCostDay || (liveObj.updatedAt ? fmtLocalDate(new Date(Number(liveObj.updatedAt))) : '');
+    if (costDay && costDay !== stDay) return null;
+    return Number(liveObj.todayCost);
+  }
   stations.forEach(function (st) {
     syncActiveToAccount(st);
     var c = dispCur(st);
@@ -6181,14 +6234,15 @@ function aggregateOverviewLive() {
           : ((a.live.keyQuota && a.live.keyQuota.remaining != null) ? Number(a.live.keyQuota.remaining) : null);
         if (lb != null && isFinite(lb)) {
           if (c.points) realPts += lb;
-          else if (!c.tokens) { realUsd += lb; realBalCnt++; }
+          else if (!c.tokens) { realUsd += stationMoneyToUsd(st, lb); realBalCnt++; }
         }
-        if (a.live.todayCost != null && isFinite(Number(a.live.todayCost)) && !c.tokens && !c.points) {
-          todayCost += Number(a.live.todayCost);
+        var tc = liveTodayCostForToday(st, a.live);
+        if (tc != null && !c.tokens && !c.points) {
+          todayCost += stationMoneyToUsd(st, tc);
           hasTodayCost = true;
         }
       } else if (a.id === 'default' && a.seed && a.seed.balance != null && !c.tokens && !c.points) {
-        demoUsd += Number(a.seed.balance) || 0;
+        demoUsd += stationMoneyToUsd(st, Number(a.seed.balance) || 0);
         demoBalCnt++;
       }
     });
@@ -6198,7 +6252,7 @@ function aggregateOverviewLive() {
   var today = todayStr();
   for (var i = 0; i < ckLedger.length; i++) {
     var it = ckLedger[i];
-    if (it && it.day === today && !it.tokens && it.usd > 0) todayCkUsd += Number(it.usd) || 0;
+    if (it && it.day === today && !it.tokens && !it.points && it.usd > 0) todayCkUsd += Number(it.usd) || 0;
   }
   return {
     realUsd: realUsd, demoUsd: demoUsd, realPts: realPts,
@@ -6441,6 +6495,12 @@ function recordCkIncome(st, usdAmt, src, overrideDay) {
   var acct = st._acctRef || activeAcctOf(root);
   var name = acctDisplayName(root, acct);
   var c = dispCur(st);
+  var isVoCny = !!(root && root.voCurrency && String(root.voCurrency).toUpperCase() === 'CNY');
+  var rawAmt = Number(usdAmt);
+  var isBgSrc = (src === 'bg');
+  /* v4.0.27 D4/D5：本币(VoAPI CNY)前台进账统一按 7.2 折美元汇总，后台 bg 已折美元则反推展示原币；积分/Token 不计入美元汇总 */
+  var dispAmt = (isVoCny && isBgSrc && !c.tokens && !c.points) ? (rawAmt * 7.2) : rawAmt;
+  var usdVal = (c.tokens || c.points) ? rawAmt : ((isVoCny && !isBgSrc) ? (rawAmt / 7.2) : rawAmt);
   var entry = {
     id: genUniqueId('lg'),
     stId: root.id,
@@ -6448,9 +6508,10 @@ function recordCkIncome(st, usdAmt, src, overrideDay) {
     acctKey: ak,
     day: day,
     month: month,
-    usd: Number(usdAmt),
-    dispText: fmtMoneyDelta(st, usdAmt),
+    usd: usdVal,
+    dispText: fmtMoneyDelta(st, dispAmt),
     tokens: !!(c.tokens || c.points),
+    points: !!c.points,
     at: Date.now(),
     src: src || 'checkin'
   };
@@ -6481,7 +6542,7 @@ function fmtLatencyMs(ms) {
   return (n / 1000).toFixed(1) + 's';
 }
 function aggregateConnMetrics() {
-  var total = 0, tested = 0, ok = 0, bad = 0;
+  var total = 0, tested = 0, ok = 0, bad = 0, noKey = 0, partial = 0;
   var latSum = 0, latCnt = 0, fastest = null;
   stations.forEach(function (st) {
     syncActiveToAccount(st);
@@ -6489,9 +6550,14 @@ function aggregateConnMetrics() {
       total++;
       var cs = connSummaryFor(st, a);
       if (cs) {
+        if (cs.noKey) {
+          noKey++;
+          return;
+        }
         tested++;
         if (cs.ok) {
           ok++;
+          if (cs.totalKeys > 1 && cs.okCount < cs.totalKeys) partial++;
           if (cs.ms && cs.ms > 0) {
             latSum += cs.ms;
             latCnt++;
@@ -6505,7 +6571,8 @@ function aggregateConnMetrics() {
     });
   });
   return {
-    total: total, tested: tested, ok: ok, bad: bad,
+    total: total, tested: tested, ok: ok, bad: bad, noKey: noKey, partial: partial,
+    untested: Math.max(0, total - tested - noKey),
     avgMs: latCnt ? (latSum / latCnt) : null,
     latCnt: latCnt, fastest: fastest
   };
@@ -6516,7 +6583,7 @@ function aggregateCkIncome() {
   var todayUsd = 0, todayCnt = 0, monthUsd = 0, monthCnt = 0, totalUsd = 0, totalCnt = 0;
   for (var i = 0; i < ckLedger.length; i++) {
     var it = ckLedger[i];
-    if (!it || !(it.usd > 0)) continue;
+    if (!it || it.tokens || it.points || !(it.usd > 0)) continue;
     totalUsd += it.usd; totalCnt++;
     if (it.month === month) { monthUsd += it.usd; monthCnt++; }
     if (it.day === today) { todayUsd += it.usd; todayCnt++; }
@@ -6731,18 +6798,26 @@ function computeToolsLeftCardModel() {
   '</span>';
   if (mode === 'conn') {
     var cm = aggregateConnMetrics();
+    var allClear = cm.total > 0 && cm.tested === cm.total && cm.ok === cm.total && !cm.bad && !cm.noKey && !cm.partial;
     var ratioC = cm.tested ? (cm.total ? Math.min(1, cm.ok / cm.total) : 1) : 0;
     var valHtmlC = cm.tested
-      ? ('<div class="doc-meta-v-row"><div class="doc-meta-v ' + (cm.bad ? 'warn' : 'ok') + '">' + cm.ok + '</div><span class="meta-den">/ ' + cm.total + ' 正常</span></div>')
-      : ('<div class="doc-meta-v-row"><div class="doc-meta-v muted sm">待检测</div></div>');
+      ? ('<div class="doc-meta-v-row"><div class="doc-meta-v ' + ((cm.bad || cm.partial) ? 'warn' : 'ok') + '">' + cm.ok + '</div><span class="meta-den">/ ' + cm.total + ' 正常</span></div>')
+      : (cm.noKey
+        ? '<div class="doc-meta-v-row"><div class="doc-meta-v muted sm">缺密钥 ' + cm.noKey + '</div></div>'
+        : '<div class="doc-meta-v-row"><div class="doc-meta-v muted sm">待检测</div></div>');
+    var tailChip = '';
+    if (allClear) tailChip = '<span class="meta-chip">全部畅通</span>';
+    else if (cm.bad) tailChip = '<span class="meta-chip"><i class="meta-dot warn"></i>异常 ' + cm.bad + '</span>';
+    else if (cm.partial) tailChip = '<span class="meta-chip"><i class="meta-dot warn"></i>部分畅通</span>';
+    else if (cm.untested > 0) tailChip = '<span class="meta-chip">未测 ' + cm.untested + '</span>';
+    else if (cm.noKey > 0) tailChip = '<span class="meta-chip">缺密钥 ' + cm.noKey + '</span>';
     var infoC = cm.tested
-      ? ('<span class="meta-chip"><i class="meta-dot ok"></i>正常 ' + cm.ok + '</span>' +
-         (cm.bad ? '<span class="meta-chip"><i class="meta-dot warn"></i>异常 ' + cm.bad + '</span>' : '<span class="meta-chip">全部畅通</span>'))
-      : '<span class="meta-chip">点卡片检测连通</span>';
+      ? ('<span class="meta-chip"><i class="meta-dot ok"></i>正常 ' + cm.ok + '</span>' + tailChip)
+      : (cm.noKey ? '<span class="meta-chip">未配密钥 · 点卡片查看</span>' : '<span class="meta-chip">点卡片检测连通</span>');
     return {
       mode: 'conn', title: '接口连通', dotsHtml: dotsHtml,
       valHtml: valHtmlC, ratio: ratioC,
-      barCls: (cm.tested && !cm.bad && cm.ok > 0) ? 'done' : '',
+      barCls: allClear ? 'done' : '',
       subHtml: metaSubRowHtml(infoC, 'onToolsLeftCardChevTap()', '查看全部连通结果'),
       aria: '接口连通 · 点中间重测，点右下角看结果'
     };
@@ -6971,12 +7046,16 @@ function buildPersistedConnEntries() {
       var cs = connSummaryFor(s2, a);
       var aLbl = isMultiA ? (a.label || '主号') : s2.name;
       if (!cs) {
-        entries.push({ label: aLbl, phase: 'done', ok: false, untested: true, text: '尚未检测', st: s2, acct: a, sub: isMultiA });
+        entries.push({ label: aLbl, phase: '', ok: false, untested: true, text: '尚未检测', st: s2, acct: a, sub: isMultiA });
+      } else if (cs.noKey) {
+        entries.push({ label: aLbl, phase: 'done', ok: false, noKey: true, text: '未检测到密钥', st: s2, acct: a, sub: isMultiA });
       } else if (cs.ok) {
         var msTxt = cs.ms ? (' · ' + (cs.ms / 1000).toFixed(1) + 's') : '';
-        entries.push({ label: aLbl, phase: 'done', ok: true, text: '连通' + msTxt, ua: cs.ua || null, tier: cs.tier, web: !!cs.web, st: s2, acct: a, sub: isMultiA });
+        var mdlTxt = cs.model ? (' · ' + cs.model + (cs.respModel && cs.respModel !== cs.model ? ('→' + cs.respModel) : '')) : '';
+        var prefix = (cs.totalKeys > 1 && cs.okCount < cs.totalKeys) ? ('正常 ' + cs.okCount + '/' + cs.totalKeys) : '连通';
+        entries.push({ label: aLbl, phase: 'done', ok: true, text: prefix + msTxt + mdlTxt, ms: cs.ms || 0, model: cs.model || null, respModel: cs.respModel || null, stream: !!cs.stream, ua: cs.ua || null, tier: cs.tier, web: !!cs.web, st: s2, acct: a, sub: isMultiA });
       } else {
-        entries.push({ label: aLbl, phase: 'done', ok: false, text: cs.text || ('不通 · ' + (cs.reason || '接口异常')), ua: cs.ua || null, tier: cs.tier, web: !!cs.web, st: s2, acct: a, sub: isMultiA });
+        entries.push({ label: aLbl, phase: 'done', ok: false, existent: !!cs.existent, text: cs.text || ('不通 · ' + (cs.reason || '接口异常')), model: cs.model || null, ua: cs.ua || null, tier: cs.tier, web: !!cs.web, st: s2, acct: a, sub: isMultiA });
       }
     });
   });
@@ -7551,12 +7630,17 @@ function buildDetailInner(st) {
 
   var lc0 = lastConnOf(cred0);
   if (lc0) {
+    var lcMdl = lc0.model ? (' · ' + lc0.model + (lc0.respModel && lc0.respModel !== lc0.model ? ('→' + lc0.respModel) : '')) : '';
     var lcText = (lc0.ok ? '连通'
         : (lc0.cat === '已验存在' ? '已验存在 · 探针未通'
            : (lc0.cat === '未检测到密钥' ? '未检测到密钥'
               : '不通 · ' + (lc0.cat || '接口异常')))) +
       (lc0.ok && lc0.ms ? ' · ' + (lc0.ms / 1000).toFixed(1) + 's' : '') +
+      lcMdl +
       connMarks(lc0) + ' · ' + fmtTime(lc0.at);
+    if (st.testModel && lc0.model && st.testModel !== lc0.model) {
+      lcText = '目标 ' + st.testModel + ' 未测 · 上次：' + lcText;
+    }
     rowsRO += sessRow('上次检测', 'LAST CHECK', 'muted-sm', '', esc(lcText));
   }
 
@@ -7733,6 +7817,12 @@ function saveInlineEdit(id) {
     return;
   }
   var webUrl = (fullUrl !== normOrigin) ? fullUrl : null;
+  var oldOrigin = originOf(st.siteUrl);
+  var oldEffBase = effApiBase(st);
+  var originChanged = oldOrigin !== normOrigin;
+  var prevSnap = {
+    name: st.name, siteUrl: st.siteUrl, webUrl: st.webUrl, checkin: st.checkin
+  };
   st.name = name;
   st.siteUrl = normOrigin;
   st.webUrl = webUrl;
@@ -7746,10 +7836,46 @@ function saveInlineEdit(id) {
       ensureAccounts(st).forEach(function (a) { a.checkin = 'none'; });
     }
   }
+  if (originChanged || effApiBase(st) !== oldEffBase) {
+    resetStationSourceCaches(st, originChanged);
+  }
+  if (!saveStations('now')) {
+    st.name = prevSnap.name;
+    st.siteUrl = prevSnap.siteUrl;
+    st.webUrl = prevSnap.webUrl;
+    st.checkin = prevSnap.checkin;
+    tipMsg('保存失败 · 请检查本地存储空间后重试');
+    return;
+  }
   editingManageId = null;
-  saveStations();
   renderManageHost(true);
   tipMsg('已保存修改');
+}
+function resetStationSourceCaches(st, clearBalance) {
+  if (!st) return;
+  st.models = null;
+  st.testModel = null;
+  st.testModelStale = null;
+  st.lastOkModel = null;
+  st.probeShape = null;
+  st.probeDialect = null;
+  st.probePath = null;
+  st.probeStream = false;
+  st.probeCompat = null;
+  st.probeUa = null;
+  if (clearBalance) {
+    st.live = null;
+    st.state = 'idle';
+  }
+  syncActiveToAccount(st);
+  ensureAccounts(st).forEach(function (a) {
+    var vr = makeAcctRunner(st, a);
+    vr.models = null;
+    if (clearBalance) { vr.live = null; vr.state = 'idle'; }
+    if (typeof invalidateKeyState === 'function') invalidateKeyState(vr);
+    commitAcctRunner(vr);
+  });
+  if (typeof invalidateKeyState === 'function') invalidateKeyState(st);
 }
 
 function moveStationTop(id) {
@@ -7828,11 +7954,15 @@ function sortStationsBy(by) {
 
   stations.sort(function (a, b) {
     if (by === 'amount') {
-      var ba = effData(a).balance, bb = effData(b).balance;
+      var ca = dispCur(a), cb = dispCur(b);
+      var ba = (ca.points || ca.tokens) ? null : effData(a).balance;
+      var bb = (cb.points || cb.tokens) ? null : effData(b).balance;
       if (ba == null && bb == null) return 0;
       if (ba == null) return 1;
       if (bb == null) return -1;
-      return (ba - bb) * dir;
+      var ua = (a.voCurrency && String(a.voCurrency).toUpperCase() === 'CNY') ? (ba / 7.2) : ba;
+      var ub = (b.voCurrency && String(b.voCurrency).toUpperCase() === 'CNY') ? (bb / 7.2) : bb;
+      return (ua - ub) * dir;
     }
     var ta = Number(a.addedAt) || 0, tb = Number(b.addedAt) || 0;
     return (ta - tb) * dir;
@@ -8334,6 +8464,18 @@ function syncOverviewInPlace(allowInBackground) {
     var o = pg.querySelector(sel), n = newPg.querySelector(sel);
     if (o && n) o.innerHTML = n.innerHTML;
   });
+  /* v4.0.27 D10：即使前 5 行站点未变，也要同步底部折叠行的“展开其余 N 家”或显隐状态 */
+  var dlgO = pg.querySelector('.doc-list-group'), dlgN = newPg.querySelector('.doc-list-group');
+  if (dlgO && dlgN) {
+    var foldO = dlgO.querySelector('.ov-fold-row'), foldN = dlgN.querySelector('.ov-fold-row');
+    if (foldO && foldN) {
+      if (foldO.innerHTML !== foldN.innerHTML) foldO.innerHTML = foldN.innerHTML;
+    } else if (foldO && !foldN) {
+      foldO.remove();
+    } else if (!foldO && foldN) {
+      dlgO.appendChild(foldN.cloneNode(true));
+    }
+  }
   syncOverviewMetaInPlace(pg, newPg);
   if (!refreshing && !ptrActiveFlag) resetPtrIndicator();
 
@@ -9707,6 +9849,13 @@ function refreshUiSync() {
       res = await fetchModelsSmart(st, getCred(st) || {});
       if (res.ok && res.models && res.models.length && byId(id)) {
         st.models = res.models;
+        /* v4.0.27 S6：新目录不再包含旧自选测试模型时自动解除并记录失效提示，避免一直探测已下线模型 */
+        if (st.testModel && res.models.indexOf(st.testModel) < 0) {
+          st.testModelStale = st.testModel;
+          st.testModel = null;
+        } else if (st.testModel) {
+          st.testModelStale = null;
+        }
         saveStations();
       }
     } finally {
@@ -11473,20 +11622,27 @@ function renderKeysList() {
     });
   }
   async function refreshStationAllAccounts(st, onAcctDone, opts) {
+    var shouldStop = function () {
+      return !!(opts && ((opts.abortCtl && opts.abortCtl.stopped) || (typeof opts.isStopped === 'function' && opts.isStopped())));
+    };
+    if (shouldStop()) return 'skip';
     syncActiveToAccount(st);
     var accts = ensureAccounts(st);
     if (accts.length <= 1) {
       var r0 = await refreshStation(st, opts);
+      if (shouldStop()) return 'skip';
       if (onAcctDone) onAcctDone(st, accts[0], r0);
       return r0;
     }
     var anyOk = false, anyNeed = false, lastR = 'skip';
     for (var ai = 0; ai < accts.length; ai++) {
+      if (shouldStop()) return 'skip';
       var a = accts[ai];
       if (!acctRefreshable(st, a)) continue;
       var vst = makeAcctRunner(st, a);
       var r = 'error';
       try { r = await refreshStation(vst, opts); } catch (e) { r = 'error'; }
+      if (shouldStop()) return 'skip';
       commitAcctRunner(vst);
       if (r === 'ok') anyOk = true;
       else if (r === 'needlogin') anyNeed = true;
@@ -12301,7 +12457,11 @@ function renderKeysList() {
         if (fr && (fr.status === 401 || fr.status === 403)) {
           return { ok: false, kind: 'expired', mode: 'visit', text: '无法触发 · 登录已失效', at: Date.now() };
         }
-        return { ok: true, kind: 'ok', mode: 'visit', text: '可正常触发 · 首登/首访自动到账', at: Date.now() };
+        if (!fr || !fr.status || fr.status < 200 || fr.status >= 300) {
+          var stCode = (fr && fr.status) ? ('HTTP ' + fr.status) : '网络不通';
+          return { ok: false, kind: 'fail', mode: 'visit', text: '无法触发 · 访问页返回异常（' + stCode + '）', at: Date.now() };
+        }
+        return { ok: true, kind: 'ok', mode: 'visit', text: '可正常触发 · 页面可访问（首登/首访自动到账）', at: Date.now() };
       } catch (e) {
         return { ok: false, kind: 'fail', mode: 'visit', text: '无法触发 · 访问页网络异常', at: Date.now() };
       }
@@ -13035,12 +13195,16 @@ function renderKeysList() {
           var acctCnt = Math.max(1, ensureAccounts(targets[i]).filter(function (a) { return acctRefreshable(targets[i], a); }).length);
           var guardMs = Math.min(90000, Math.max(25000, acctCnt * 22000));
           try {
+            var stOpts = Object.assign({}, opts || {}, {
+              abortCtl: ctl,
+              isStopped: function () { return timedOut || !!(ctl && ctl.stopped); }
+            });
             var stTask = refreshStationAllAccounts(targets[i], function (stRef, acctRef) {
               if (timedOut || (ctl && ctl.stopped)) return;
               stepFired = true;
               done++;
               if (onStep) { try { onStep(done, totalAccts, stRef, acctRef); } catch (e) {} }
-            }, opts);
+            }, stOpts);
             var guardP = new Promise(function (resolve) { guardT = setTimeout(function () { resolve('__timeout__'); }, guardMs); });
             var racers = [stTask, guardP];
             if (ctl) racers.push(ctl.promise);
@@ -15447,8 +15611,39 @@ function syncCkUi() {
      content / type==='message'；gemini 认 candidates。内容为
      空也算通（结构在就是真应答）。全不认时由调用方记回包摘
      要，不许再裸报无码「接口异常」 */
+  function connJsonIsError(j) {
+    if (!j || typeof j !== 'object') return false;
+    if (Array.isArray(j)) return j.some(connJsonIsError);
+    if (j.error || j.success === false) return true;
+    var tp = typeof j.type === 'string' ? j.type.toLowerCase() : '';
+    if (tp === 'error' || tp === 'response.failed' || tp === 'response.incomplete') return true;
+    var st = typeof j.status === 'string' ? j.status.toLowerCase() : '';
+    if (st === 'failed' || st === 'error') return true;
+    if (j.response && typeof j.response === 'object') {
+      if (j.response.error) return true;
+      var rst = typeof j.response.status === 'string' ? j.response.status.toLowerCase() : '';
+      if (rst === 'failed' || rst === 'error') return true;
+    }
+    return false;
+  }
+  function connExtractRespModel(j) {
+    if (!j || typeof j !== 'object') return null;
+    if (Array.isArray(j)) {
+      for (var i = 0; i < j.length; i++) {
+        var rm = connExtractRespModel(j[i]);
+        if (rm) return rm;
+      }
+      return null;
+    }
+    if (typeof j.model === 'string' && j.model.trim()) return j.model.trim();
+    if (j.response && typeof j.response === 'object' && typeof j.response.model === 'string' && j.response.model.trim()) return j.response.model.trim();
+    if (j.message && typeof j.message === 'object' && typeof j.message.model === 'string' && j.message.model.trim()) return j.message.model.trim();
+    if (typeof j.modelVersion === 'string' && j.modelVersion.trim()) return j.modelVersion.trim();
+    return null;
+  }
   function connShapeOk200(shape, j) {
     if (!j || typeof j !== 'object') return false;
+    if (connJsonIsError(j)) return false;
     if (Array.isArray(j)) {
       return j.length > 0 && connShapeOk200(shape, j[0]);
     }
@@ -15456,8 +15651,8 @@ function syncCkUi() {
       return Array.isArray(j.output) || typeof j.output_text === 'string' ||
         j.object === 'response' ||
         (typeof j.id === 'string' && j.id.indexOf('resp_') === 0) ||
-        (typeof j.type === 'string' && j.type.indexOf('response.') === 0) ||
-        (j.response && typeof j.response === 'object' && (j.response.id || j.response.object === 'response'));
+        (typeof j.type === 'string' && j.type.indexOf('response.') === 0 && j.type !== 'response.failed' && j.type !== 'response.incomplete') ||
+        (j.response && typeof j.response === 'object' && !j.response.error && j.response.status !== 'failed' && (j.response.id || j.response.object === 'response'));
     }
     if (shape === 'chat' || shape === 'completions') {
       return Array.isArray(j.choices) || typeof j.output_text === 'string';
@@ -15474,61 +15669,66 @@ function syncCkUi() {
     }
     return false;
   }
-  /* v4.0.26：流式 SSE 200 回包识别（支持 OpenAI Chat/Responses、Anthropic Messages、
-     Gemini SSE 及 JSON 数组流；同时严防“假 200 内嵌 error 事件”误判连通） */
+  /* v4.0.27 S1+S3：严格按 SSE 空行边界合并多行 data: 后完整扫描全部事件：
+     ① 任一完整事件包含 error / response.failed / success:false 即整体判失败（即使前面有 response.created）
+     ② 仅对完整可解析 JSON 按协议成功结构判定，拒绝截断残帧误判
+     ③ 同步提取响应声明的模型名 respModel 供 S11 核对 */
   function connSseParse200(shape, body) {
     var txt = String(body || '');
     if (!txt) return { ok: false };
-    var lines = txt.split(/\r?\n/);
-    var sawData = false, sawOk = false, sawEventOk = false, errChunk = '';
-    for (var i = 0; i < lines.length; i++) {
-      var ln = lines[i].trim();
-      if (!ln) continue;
-      if (ln.indexOf('event:') === 0) {
-        var ev = ln.slice(6).trim().toLowerCase();
-        if (ev === 'message_start' || ev === 'content_block_start' || ev === 'content_block_delta' ||
-            ev === 'response.created' || ev === 'response.in_progress' || ev === 'response.output_text.delta' ||
-            ev === 'response.completed') {
-          sawEventOk = true;
+    var norm = txt.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    var blocks = norm.split(/\n\n+/);
+    var sawOk = false, errChunk = '', respModel = null;
+    for (var bi = 0; bi < blocks.length; bi++) {
+      var blk = blocks[bi];
+      if (!blk || !blk.trim()) continue;
+      var blines = blk.split('\n');
+      var evName = '';
+      var dataParts = [];
+      for (var li = 0; li < blines.length; li++) {
+        var ln = blines[li];
+        var tr = ln.trim();
+        if (!tr || tr.charAt(0) === ':') continue;
+        if (tr.indexOf('event:') === 0) {
+          evName = tr.slice(6).trim().toLowerCase();
+        } else if (tr.indexOf('data:') === 0) {
+          var v = ln.slice(ln.indexOf('data:') + 5);
+          if (v.charAt(0) === ' ') v = v.slice(1);
+          dataParts.push(v);
         }
+      }
+      if (evName === 'ping') continue;
+      var payload = dataParts.join('\n').trim();
+      if (evName === 'error' || evName === 'response.failed') {
+        errChunk = payload || JSON.stringify({ error: { message: evName } });
         continue;
       }
-      if (ln.indexOf('data:') !== 0) continue;
-      var payload = ln.slice(5).trim();
-      if (!payload) continue;
-      sawData = true;
-      if (payload === '[DONE]') {
-        if (sawOk || sawEventOk) return { ok: true };
-        continue;
-      }
+      if (!payload || payload === '[DONE]') continue;
       try {
         var j = JSON.parse(payload);
         if (j && typeof j === 'object') {
-          if (j.error || j.type === 'error') {
+          var jt = typeof j.type === 'string' ? j.type.toLowerCase() : '';
+          if (jt === 'ping') continue;
+          if (connJsonIsError(j)) {
             if (!errChunk) errChunk = payload;
             continue;
           }
-          if (j.id || j.object ||
-              (shape === 'gemini' && Array.isArray(j.candidates) && j.candidates.length) ||
-              connShapeOk200(shape, j)) {
+          if (!respModel) respModel = connExtractRespModel(j);
+          if (connShapeOk200(shape, j) ||
+              ((shape === 'chat' || shape === 'completions') && (j.id || j.object === 'chat.completion.chunk')) ||
+              (shape === 'gemini' && Array.isArray(j.candidates) && j.candidates.length)) {
             sawOk = true;
-            return { ok: true };
           }
         }
       } catch (e) {
-        /* 首帧被 4KB 截断的半截 JSON：仍校验是否已有明确结构键 */
-        if (/"(?:choices|candidates|output_text|delta|message_start|content_block|chat\.completion\.chunk|response\.(?:created|in_progress|output|completed))"/i.test(payload) &&
-            !/"error"\s*:/i.test(payload)) {
-          sawOk = true;
-          return { ok: true };
-        }
+        /* 残缺 JSON 帧绝不判成功，保留未判定 */
       }
     }
-    if (sawOk || (sawEventOk && sawData && !errChunk)) return { ok: true };
     if (errChunk) return { ok: false, errBody: errChunk };
+    if (sawOk) return { ok: true, respModel: respModel };
     return { ok: false };
   }
-  /* v4.0.26：识别“本站仅支持流式请求（stream: true）”类报错 */
+  /* v4.0.27：识别“本站仅支持流式请求（stream: true）”类报错 */
   function connNeedsStream(status, body) {
     if (status !== 400 && status !== 406 && status !== 422 && status !== 500) return false;
     var b = String(body || '');
@@ -15545,7 +15745,7 @@ function syncCkUi() {
     } catch (err) {}
     return /只支持流式|仅支持流式|必须[^\n]{0,12}流式|流式请求|流式输出|开启流式|请使用流式|不支持非流式|stream["']?\s*[:=]\s*true|stream\s+must\s+be\s+(?:set\s+to\s+)?true|must\s+(?:be\s+)?(?:set\s+to\s+)?stream|only\s+support(?:s|ed)?\s+stream|streaming\s+(?:is\s+)?required|require(?:s|d)?\s+stream|non[- ]?stream(?:ing)?\s+(?:is\s+)?not\s+supported|unsupported[^\n]{0,30}stream\s*[:=]\s*false/i.test(hay);
   }
-  /* v4.0.26：识别参数形态差异报错，返回自动修正档位 */
+  /* v4.0.27 S4：识别参数形态差异报错，支持参数名与最小额度下限正交叠加 */
   function connParamFixHint(status, body, shape) {
     if (status !== 400 && status !== 422) return null;
     var b = String(body || '');
@@ -15560,17 +15760,46 @@ function syncCkUi() {
         if (parts.length) hay = parts.join(' ');
       }
     } catch (err) {}
+    var minM = hay.match(/(?:max_(?:output_|completion_)?tokens)[^\n]{0,45}(?:at least|minimum|greater than|>=|must be >=?|不能小于|至少)\s*(\d+)/i);
+    if (minM || /(?:max_(?:output_|completion_)?tokens)[^\n]{0,45}(?:at least|minimum|greater than|>=|too small|不能小于|至少)/i.test(hay)) {
+      var reqMin = minM ? Math.max(32, Math.min(256, parseInt(minM[1], 10) || 32)) : 32;
+      return 'min_max_tokens:' + reqMin;
+    }
     if (/max_completion_tokens/i.test(hay)) return 'max_completion_tokens';
     if (shape === 'responses' && (/instructions[^\n]{0,35}(?:required|missing|must|empty|cannot be empty)|missing[^\n]{0,30}instructions|\bstore\b[^\n]{0,35}(?:must be false|false|not supported|unsupported)/i.test(hay))) {
       return 'codex_instructions';
-    }
-    if (/(?:max_(?:output_|completion_)?tokens)[^\n]{0,45}(?:at least|minimum|greater than|>=|too small|must be >=?\s*\d+|不能小于|至少)/i.test(hay)) {
-      return 'min_max_tokens';
     }
     if (/(?:unsupported|unknown|unrecognized|invalid|not allowed|not supported)[^\n]{0,40}max_(?:output_)?tokens|max_(?:output_)?tokens[^\n]{0,40}(?:not supported|unsupported|unknown|not allowed)/i.test(hay)) {
       return 'no_max_tokens';
     }
     return null;
+  }
+  function mergeProbeCompat(curCompat, fixToken) {
+    if (!fixToken) return curCompat || null;
+    var list = curCompat ? String(curCompat).split(',').filter(Boolean) : [];
+    if (fixToken.indexOf('min_max_tokens:') === 0) {
+      list = list.filter(function (x) { return x.indexOf('min_max_tokens') !== 0 && x !== 'no_max_tokens'; });
+      list.push(fixToken);
+    } else if (fixToken === 'no_max_tokens') {
+      list = list.filter(function (x) { return x.indexOf('min_max_tokens') !== 0 && x !== 'max_completion_tokens'; });
+      if (list.indexOf('no_max_tokens') < 0) list.push('no_max_tokens');
+    } else if (list.indexOf(fixToken) < 0) {
+      list.push(fixToken);
+    }
+    return list.join(',') || null;
+  }
+  function parseProbeCompat(compatStr) {
+    var out = { maxCompletion: false, noMaxTokens: false, minTokens: 0, codexInstructions: false, bearerAuth: false };
+    if (!compatStr) return out;
+    String(compatStr).split(',').forEach(function (tok) {
+      if (tok === 'max_completion_tokens') out.maxCompletion = true;
+      else if (tok === 'no_max_tokens') out.noMaxTokens = true;
+      else if (tok === 'codex_instructions') out.codexInstructions = true;
+      else if (tok === 'bearer_auth') out.bearerAuth = true;
+      else if (tok === 'min_max_tokens') out.minTokens = Math.max(out.minTokens, 32);
+      else if (tok.indexOf('min_max_tokens:') === 0) out.minTokens = Math.max(out.minTokens, parseInt(tok.slice(15), 10) || 32);
+    });
+    return out;
   }
   /* 200 形状全不认时的回包摘要：压空白取前约 80 字，写进结果
      行与 connLog，下次用户截图即可自诊断是哪种没见过的回包 */
@@ -15750,25 +15979,33 @@ function syncCkUi() {
        3 canonical 严格体（v2.5.1：type:'message'＋input_text 分片、
          无 max_output_tokens）
        4 旧宽松体（v2.5.0：无 type 项＋max_output_tokens） */
+  function probeIsAborted(cred) {
+    return !!(cred && cred._abort && cred._abort.stopped);
+  }
   async function probeEndpointAdaptive(st, cred, model, ep, tier2, dialect, path, initStream, initCompat) {
     var curStream = !!initStream;
     var curCompat = initCompat || null;
     var triedStream = false, triedNonStream = !curStream, triedCompat = {};
     if (curCompat) triedCompat[curCompat] = true;
+    if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: '已停止' }, stream: curStream, compat: curCompat };
     var r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: curCompat });
-    for (var retry = 0; retry < 3; retry++) {
-      if (!r || r.ok || r.dead || r.blocked || r.identity || r.rateLimited || r.budgetOut || r.netFail || r.modelMissing || r.permDenied) break;
+    for (var retry = 0; retry < 4; retry++) {
+      if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: '已停止' }, stream: curStream, compat: curCompat };
+      if (!r || r.ok || r.aborted || r.dead || r.blocked || r.identity || r.rateLimited || r.budgetOut || r.netFail || r.modelMissing || r.permDenied) break;
       if (r.needsStream && !curStream && !triedStream) {
         curStream = true;
         triedStream = true;
         r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: true, compat: curCompat });
         continue;
       }
-      if (r.paramFix && !triedCompat[r.paramFix]) {
-        curCompat = r.paramFix;
-        triedCompat[curCompat] = true;
-        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: curCompat });
-        continue;
+      if (r.paramFix) {
+        var nextCompat = mergeProbeCompat(curCompat, r.paramFix);
+        if (nextCompat && nextCompat !== curCompat && !triedCompat[nextCompat]) {
+          curCompat = nextCompat;
+          triedCompat[curCompat] = true;
+          r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: curCompat });
+          continue;
+        }
       }
       if (curStream && !triedNonStream && r.apiErr && r.status >= 400 && r.status < 500) {
         curStream = false;
@@ -15776,11 +16013,14 @@ function syncCkUi() {
         r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: false, compat: curCompat });
         continue;
       }
-      if (ep === 'messages' && r.status === 401 && curCompat !== 'bearer_auth' && !triedCompat.bearer_auth) {
-        curCompat = 'bearer_auth';
-        triedCompat.bearer_auth = true;
-        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: 'bearer_auth' });
-        continue;
+      if (ep === 'messages' && r.status === 401) {
+        var nextB = mergeProbeCompat(curCompat, 'bearer_auth');
+        if (nextB && nextB !== curCompat && !triedCompat[nextB]) {
+          curCompat = nextB;
+          triedCompat[curCompat] = true;
+          r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: curCompat });
+          continue;
+        }
       }
       break;
     }
@@ -15793,40 +16033,35 @@ function syncCkUi() {
     var initCompat = (opts && opts.compatLock !== undefined) ? opts.compatLock : (sameEp ? (st.probeCompat || null) : null);
     var last = null, lastPath = paths[0], lastDialect = 0, lastStream = initStream, lastCompat = initCompat;
     for (var pi = 0; pi < paths.length; pi++) {
+      if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: '已停止' }, path: lastPath, dialect: lastDialect, stream: lastStream, compat: lastCompat };
       var path = paths[pi];
       if (ep === 'responses') {
         var dOrder = probeDialectOrder(st, opts);
         for (var di = 0; di < dOrder.length; di++) {
+          if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: '已停止' }, path: path, dialect: dOrder[di], stream: lastStream, compat: lastCompat };
           var ar = await probeEndpointAdaptive(st, cred, model, ep, tier2, dOrder[di], path, initStream, initCompat);
           var rr = ar.r;
           last = rr; lastPath = path; lastDialect = dOrder[di]; lastStream = ar.stream; lastCompat = ar.compat;
-          if (rr.ok || rr.dead || rr.rateLimited) break;
+          if (rr.ok || rr.aborted || rr.dead || rr.rateLimited) break;
           if (!(rr.apiErr && rr.status >= 400 && rr.status < 500 && rr.status !== 408 && rr.status !== 429)) {
             return { r: rr, path: path, dialect: dOrder[di], stream: ar.stream, compat: ar.compat };
           }
         }
-        if (last && (last.ok || !last.dead)) {
+        if (last && (last.ok || last.aborted || !last.dead)) {
           return { r: last, path: lastPath, dialect: lastDialect, stream: lastStream, compat: lastCompat };
         }
-        /* 本路径判死 → 换下一个路径变体（方言从头再走） */
       } else {
         var ar1 = await probeEndpointAdaptive(st, cred, model, ep, tier2, 0, path, initStream, initCompat);
         var r1 = ar1.r;
         last = r1; lastPath = path; lastDialect = 0; lastStream = ar1.stream; lastCompat = ar1.compat;
-        if (r1.ok || !r1.dead) return { r: r1, path: path, dialect: 0, stream: ar1.stream, compat: ar1.compat };
-        /* dead → 换下一个路径变体 */
+        if (r1.ok || r1.aborted || !r1.dead) return { r: r1, path: path, dialect: 0, stream: ar1.stream, compat: ar1.compat };
       }
     }
     return { r: last, path: lastPath, dialect: lastDialect, stream: lastStream, compat: lastCompat };
   }
-  /* F4（Q 审探针枪数）：单站单次探针的全局请求硬顶——端点 ×
-     方言 × 流式/参数自适应 × UA 轮换 × 路径变体的全部探针请求共用一本账，上限
-     20 枪（probeStation 入口重置，开局的 /models 拉取也计一
-     枪）。超顶后 probeOnceAttempt 不再发请求，回一份「最后一
-     次真实结果」的克隆（带 budgetOut 标记、分类旗标照抄），
-     各层据此按最后结果如实收尾——不许超顶、不编造新结论 */
   var PROBE_REQ_CAP = 20;
   async function probeOnceAttempt(st, cred, model, shape, tier2, dialect, path, reqOpts) {
+    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
     var b = cred && cred._budget;
     if (b) {
       if (b.left <= 0) {
@@ -15840,16 +16075,14 @@ function syncCkUi() {
       b.left--;
     }
     var r = await probeOnceAttemptRun(st, cred, model, shape, tier2, dialect, path, reqOpts);
-    if (b) b.last = r;
+    if (b && !r.aborted) b.last = r;
     return r;
   }
-  /* 单次模型请求（矩阵的最底层一枪）：shape = 端点类型，
-     dialect = responses 方言编号（其余端点传 0），path = 路径
-     变体模板（null = 正路），reqOpts = { stream, compat }。 */
   async function probeOnceAttemptRun(st, cred, model, shape, tier2, dialect, path, reqOpts) {
+    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
     reqOpts = reqOpts || {};
     var streamMode = !!reqOpts.stream;
-    var compat = reqOpts.compat || null;
+    var cp = parseProbeCompat(reqOpts.compat);
     var url = probeUrl(st, shape, path, model, streamMode), payload;
     if (shape === 'responses') {
       if (dialect === 1) {
@@ -15859,32 +16092,31 @@ function syncCkUi() {
         payload = { model: model, input: [{ role: 'user', content: 'ping' }], stream: streamMode };
       } else if (dialect === 4) {
         payload = { model: model, input: [{ role: 'user', content: 'ping' }], stream: streamMode };
-        if (compat !== 'no_max_tokens') payload.max_output_tokens = (compat === 'min_max_tokens') ? 32 : 8;
+        if (!cp.noMaxTokens) payload.max_output_tokens = cp.minTokens > 0 ? cp.minTokens : 8;
       } else {
         payload = { model: model, input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'ping' }] }], stream: streamMode };
       }
-      if (compat === 'codex_instructions') {
+      if (cp.codexInstructions) {
         payload.instructions = 'You are a helpful assistant.';
         payload.store = false;
-      } else if (compat === 'min_max_tokens' && payload.max_output_tokens == null && dialect !== 1) {
-        payload.max_output_tokens = 32;
+      }
+      if (cp.minTokens > 0 && !cp.noMaxTokens && payload.max_output_tokens == null && dialect !== 1) {
+        payload.max_output_tokens = cp.minTokens;
       }
     } else if (shape === 'messages') {
-      payload = { model: model, max_tokens: (compat === 'min_max_tokens' ? 32 : 1), messages: [{ role: 'user', content: 'ping' }] };
+      payload = { model: model, max_tokens: (cp.minTokens > 0 ? cp.minTokens : 1), messages: [{ role: 'user', content: 'ping' }] };
       if (streamMode) payload.stream = true;
     } else if (shape === 'gemini') {
       payload = { contents: [{ parts: [{ text: 'ping' }] }] };
     } else if (shape === 'completions') {
-      payload = { model: model, prompt: 'ping', max_tokens: (compat === 'min_max_tokens' ? 32 : 1) };
+      payload = { model: model, prompt: 'ping', max_tokens: (cp.minTokens > 0 ? cp.minTokens : 1) };
       if (streamMode) payload.stream = true;
     } else {
       payload = { model: model, messages: [{ role: 'user', content: 'ping' }], stream: streamMode };
-      if (compat === 'max_completion_tokens') {
-        payload.max_completion_tokens = 16;
-      } else if (compat === 'min_max_tokens') {
-        payload.max_tokens = 32;
-      } else if (compat !== 'no_max_tokens') {
-        payload.max_tokens = 8;
+      if (cp.maxCompletion) {
+        payload.max_completion_tokens = cp.minTokens > 0 ? cp.minTokens : 16;
+      } else if (!cp.noMaxTokens) {
+        payload.max_tokens = cp.minTokens > 0 ? cp.minTokens : 8;
       }
     }
     var t0 = Date.now();
@@ -15893,7 +16125,7 @@ function syncCkUi() {
     var uaH = tier2 && cred._probeUa ? { 'User-Agent': cred._probeUa } : {};
     var acceptH = streamMode ? { 'Accept': 'text/event-stream, application/json' } : {};
     if (shape === 'messages') {
-      headers = Object.assign(compat === 'bearer_auth' ? {
+      headers = Object.assign(cp.bearerAuth ? {
         'Authorization': 'Bearer ' + cred.apiKey,
         'anthropic-version': '2023-06-01',
         'Content-Type': 'application/json'
@@ -15923,60 +16155,69 @@ function syncCkUi() {
         timeoutMs: 9500
       });
     } catch (e) {
+      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
       return { ok: false, netFail: true, text: '不通 · 网络不通' };
     }
+    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
     var secs = ((Date.now() - t0) / 1000).toFixed(1);
     if (!res || res.status === 0) return { ok: false, netFail: true, text: '不通 · 网络不通' };
     var body = res.text || '';
     var webMark = res.viaWeb ? { web: true } : {};
-    if (connClientBlocked(body)) return Object.assign({ ok: false, blocked: true, text: '不通 · 客户端身份被拒' }, webMark);
-    if (connIdentityBlocked(res.status, body)) return Object.assign({ ok: false, identity: true, text: '不通 · 客户端身份被拒' }, webMark);
-    if (res.status === 401 || res.status === 403) {
-      if (connPermDenied(res.status, body)) {
-        var pm = connErrMsg(body);
-        return Object.assign({ ok: false, permDenied: true, status: res.status,
-          text: '不通 · 密钥权限不足' + (pm ? ' · ' + pm : '') }, webMark);
+    if (!res.ok) {
+      if (connClientBlocked(body)) return Object.assign({ ok: false, blocked: true, text: '不通 · 客户端身份被拒' }, webMark);
+      if (connIdentityBlocked(res.status, body)) return Object.assign({ ok: false, identity: true, text: '不通 · 客户端身份被拒' }, webMark);
+      if (res.status === 401 || res.status === 403) {
+        if (connPermDenied(res.status, body)) {
+          var pm = connErrMsg(body);
+          return Object.assign({ ok: false, permDenied: true, status: res.status,
+            text: '不通 · 密钥权限不足' + (pm ? ' · ' + pm : '') }, webMark);
+        }
+        return Object.assign(keyRejectSemantics(res)
+          ? { ok: false, status: res.status, text: '不通 · 密钥被拒' }
+          : { ok: false, status: res.status, text: '不通 · 接口异常 ' + res.status }, webMark);
       }
-      return Object.assign(keyRejectSemantics(res)
-        ? { ok: false, status: res.status, text: '不通 · 密钥被拒' }
-        : { ok: false, status: res.status, text: '不通 · 接口异常 ' + res.status }, webMark);
+      if (connNeedsStream(res.status, body)) {
+        return Object.assign({ ok: false, apiErr: true, needsStream: true, status: res.status,
+          text: connApiErrText(res.status, body) }, webMark);
+      }
+      var pFix = connParamFixHint(res.status, body, shape);
+      if (pFix) {
+        return Object.assign({ ok: false, apiErr: true, paramFix: pFix, status: res.status,
+          text: connApiErrText(res.status, body) }, webMark);
+      }
+      if (connShapeDead(res.status, body)) return Object.assign({ ok: false, dead: true, apiErr: true, status: res.status, text: '不通 · 接口异常 ' + res.status }, webMark);
+      if (connModelMissing(body)) return Object.assign({ ok: false, modelMissing: true, text: '不通 · 该模型不可用' }, webMark);
+      if (res.status === 429) {
+        var rlMsg = connErrMsg(body);
+        return Object.assign({ ok: false, rateLimited: true, status: 429,
+          text: '不通 · 限流 429' + (rlMsg ? ' · ' + rlMsg : ' · 稍后再试') }, webMark);
+      }
+      return Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark);
     }
-    if (connNeedsStream(res.status, body)) {
-      return Object.assign({ ok: false, apiErr: true, needsStream: true, status: res.status,
-        text: connApiErrText(res.status, body) }, webMark);
-    }
-    var pFix = connParamFixHint(res.status, body, shape);
-    if (pFix) {
-      return Object.assign({ ok: false, apiErr: true, paramFix: pFix, status: res.status,
-        text: connApiErrText(res.status, body) }, webMark);
-    }
-    if (connShapeDead(res.status, body)) return Object.assign({ ok: false, dead: true, apiErr: true, status: res.status, text: '不通 · 接口异常 ' + res.status }, webMark);
-    if (connModelMissing(body)) return Object.assign({ ok: false, modelMissing: true, text: '不通 · 该模型不可用' }, webMark);
-    if (res.status === 429) {
-      var rlMsg = connErrMsg(body);
-      return Object.assign({ ok: false, rateLimited: true, status: 429,
-        text: '不通 · 限流 429' + (rlMsg ? ' · ' + rlMsg : ' · 稍后再试') }, webMark);
-    }
-    if (!res.ok) return Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark);
+    /* HTTP 2xx 严格解析：绝不把正常回答正文里的错误短语误判为接口错误（S13），
+       也不把普通 JSON 标为已收到 SSE 流（S12），同时拦截假 200 错误（S1） */
     try {
       var j = JSON.parse(body);
-      if (j && !j.error && (j.id || j.object ||
-          (shape === 'gemini' && j.candidates && j.candidates.length) ||
-          connShapeOk200(shape, j))) {
-        return Object.assign({ ok: true, stream: streamMode, text: '连通 · ' + secs + 's' }, webMark);
-      }
-      if (j && j.error) {
-        if (connNeedsStream(400, body)) {
-          return Object.assign({ ok: false, apiErr: true, needsStream: true, status: 400, text: connApiErrText(400, body) }, webMark);
+      if (j && typeof j === 'object') {
+        if (connJsonIsError(j)) {
+          if (connNeedsStream(400, body)) {
+            return Object.assign({ ok: false, apiErr: true, needsStream: true, status: 400, text: connApiErrText(400, body) }, webMark);
+          }
+          if (connModelMissing(body)) return Object.assign({ ok: false, modelMissing: true, text: '不通 · 该模型不可用' }, webMark);
+          return Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark);
         }
-        return Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark);
+        if (connShapeOk200(shape, j) ||
+            ((shape === 'chat' || shape === 'completions') && (j.id || j.object)) ||
+            (shape === 'gemini' && Array.isArray(j.candidates) && j.candidates.length)) {
+          var rmJson = connExtractRespModel(j);
+          return Object.assign({ ok: true, stream: false, streamReq: streamMode, respModel: rmJson, text: '连通 · ' + secs + 's' }, webMark);
+        }
       }
     } catch (e) {}
-    /* v4.0.26：流式 SSE 200 回包识别（即使非 streamMode 下中转站强返 SSE 也能兼容） */
     if (streamMode || /(?:^|\n)\s*(?:data|event)\s*:/i.test(body)) {
       var sseRes = connSseParse200(shape, body);
       if (sseRes.ok) {
-        return Object.assign({ ok: true, stream: true, text: '连通 · ' + secs + 's' }, webMark);
+        return Object.assign({ ok: true, stream: true, streamReq: true, respModel: sseRes.respModel || null, text: '连通 · ' + secs + 's' }, webMark);
       }
       if (sseRes.errBody) {
         if (connModelMissing(sseRes.errBody)) return Object.assign({ ok: false, modelMissing: true, text: '不通 · 该模型不可用' }, webMark);
@@ -16107,27 +16348,26 @@ function syncCkUi() {
      胜出端点内模型顺延（见函数内注）。预算由 probeStation 入
      口统一管，本函数不重置 */
   async function probeStationWithKey(st, cred) {
-    var models = (st.models && st.models.length) ? st.models : null;
+    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+    /* v4.0.27 S14：已有自选测试模型（st.testModel）时直接按指定模型发起生成探测，不被 /models 目录失败阻断 */
+    var models = st.testModel ? [st.testModel] : ((st.models && st.models.length) ? st.models : null);
     var pfWeb = false;
     if (!models) {
       var lr;
       if (cred && cred._budget) cred._budget.left--;
       try {
-        /* v2.5.3：预取走 keyFetch（403＋非 JSON 时网页通道兜底）；
-           裸头只带 Bearer（通道默认 UA），与探针分档同口径 */
         lr = await keyFetch(st, effApiBase(st) + '/models', {
           headers: { 'Authorization': 'Bearer ' + cred.apiKey },
           timeoutMs: 7000
         });
       } catch (e) {
+        if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
         return { ok: false, netFail: true, text: '不通 · 网络不通' };
       }
+      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
       if (!lr || lr.status === 0) return { ok: false, netFail: true, text: '不通 · 网络不通' };
       if (lr.viaWeb) pfWeb = true;
       if (connClientBlocked(lr.text) || connIdentityBlocked(lr.status, lr.text)) {
-        /* v2.5.3：预取撞身份类拒绝 → 升档（池首 UA＋New-API-User）
-           只重试这一次；仍被拒才落「客户端身份被拒」。生成探针
-           本身仍从裸头起（分档口径不变） */
         var escHeaders = { 'Authorization': 'Bearer ' + cred.apiKey, 'User-Agent': UA_POOL[0] };
         if (cred.probeUserId) { escHeaders['New-API-User'] = String(cred.probeUserId); if (st.veloera) escHeaders['Veloera-User'] = String(cred.probeUserId); }
         try {
@@ -16137,6 +16377,7 @@ function syncCkUi() {
           if (cred && cred._budget) cred._budget.left--;
           if (lr2 && lr2.status) { lr = lr2; if (lr2.viaWeb) pfWeb = true; }
         } catch (e) {}
+        if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
         if (connClientBlocked(lr.text) || connIdentityBlocked(lr.status, lr.text)) {
           return { ok: false, text: '不通 · 客户端身份被拒', web: pfWeb || undefined };
         }
@@ -16149,11 +16390,16 @@ function syncCkUi() {
       if (!lr.ok) return { ok: false, text: connApiErrText(lr.status, lr.text) };
       try {
         var j = JSON.parse(lr.text);
-        var arr = (j && (j.data || j.models)) || [];
-        if (!Array.isArray(arr)) return { ok: false, text: connApiErrText(0, lr.text) };
-        models = arr.map(function (m) {
-          return typeof m === 'string' ? m : (m && (m.id || m.name));
-        }).filter(function (x) { return !!x; });
+        /* v4.0.27 S5：冷启动连通目录复用通用 extractModelIdsFromJson 解析器 */
+        models = typeof extractModelIdsFromJson === 'function' ? extractModelIdsFromJson(j) : [];
+        if (!models.length) {
+          var arr = (j && (j.data || j.models)) || [];
+          if (Array.isArray(arr)) {
+            models = arr.map(function (m) {
+              return typeof m === 'string' ? m : (m && (m.id || m.model_name || m.name));
+            }).filter(function (x) { return !!x; });
+          }
+        }
       } catch (e) {
         return { ok: false, text: connApiErrText(0, lr.text) };
       }
@@ -16161,10 +16407,6 @@ function syncCkUi() {
       st.models = models;
       saveStations();
     }
-    /* v2.5.3 自选测试模型（用户点名）：站设了 testModel 时只打
-       它一个——models 收成单元素后，阶段二顺延自然无从发生，
-       不可用就如实落「该模型不可用」；未自选才走首模型＋顺延
-       的自动模式。列表来源（缓存/预取）不影响这个收口 */
     if (st.testModel) {
       models = [st.testModel];
     } else if (st.lastOkModel && models.indexOf(st.lastOkModel) > 0) {
@@ -16175,11 +16417,14 @@ function syncCkUi() {
     var first = models[0];
     var located = null, verdict = null;
     for (var ei = 0; ei < order.length; ei++) {
+      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
       var res = await probeWithEscalation(st, cred, first, order[ei]);
+      if (res.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
       if (res.r.ok) {
         st.lastOkModel = first;
         persistProbeCombo(st, order[ei], res);
         res.r.model = first;
+        res.r.protocol = order[ei];
         if (pfWeb) res.r.web = true;
         return res.r;
       }
@@ -16198,16 +16443,39 @@ function syncCkUi() {
     if (pfWeb) verdict.web = true;
     if (!(verdict.modelMissing || (verdict.apiErr && !verdict.dead))) return verdict;
     for (var mi = 1; mi < tryN; mi++) {
-      var r2 = await probeWithEscalation(st, cred, models[mi], located.ep,
+      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+      var candM = models[mi];
+      var r2 = await probeWithEscalation(st, cred, candM, located.ep,
         { pathLock: located.path, dialectFirst: located.dialect, streamLock: located.stream, compatLock: located.compat });
+      if (r2.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
       if (r2.r.ok) {
-        st.lastOkModel = models[mi];
+        st.lastOkModel = candM;
         persistProbeCombo(st, located.ep, r2);
-        r2.r.model = models[mi];
+        r2.r.model = candM;
+        r2.r.protocol = located.ep;
         if (pfWeb) r2.r.web = true;
         return r2.r;
       }
-      r2.r.model = models[mi];
+      /* v4.0.27 S15：顺延模型若明确返回协议不匹配（dead），在既有预算内对其他协议重新探测 */
+      if (r2.r.dead) {
+        var altOrder = probeEndpointOrder(st, candM).filter(function (eName) { return eName !== located.ep; });
+        for (var ai = 0; ai < altOrder.length; ai++) {
+          if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+          var rAlt = await probeWithEscalation(st, cred, candM, altOrder[ai]);
+          if (rAlt.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+          if (rAlt.r.ok) {
+            st.lastOkModel = candM;
+            persistProbeCombo(st, altOrder[ai], rAlt);
+            rAlt.r.model = candM;
+            rAlt.r.protocol = altOrder[ai];
+            if (pfWeb) rAlt.r.web = true;
+            return rAlt.r;
+          }
+          r2 = rAlt;
+          if (!rAlt.r.dead) break;
+        }
+      }
+      r2.r.model = candM;
       if (!(r2.r.modelMissing || (r2.r.apiErr && !r2.r.dead))) return r2.r;
       verdict = r2.r;
     }
@@ -16259,17 +16527,16 @@ function renderConnList() {
     ckSetRight(row, right);
   });
   var sub = document.getElementById('connSub');
-  var doneN = connBatch.entries.filter(function (e) {
-    return e && e.phase === 'done';
+  var activeRows = connBatch.entries.filter(function (e) { return e && e.phase !== 'head'; });
+  var doneN = activeRows.filter(function (e) {
+    return e && e.phase === 'done' && !e.untested;
   }).length;
-  var totalN = connBatch.total || connBatch.entries.length || stations.length;
+  var totalN = connBatch.running ? (connBatch.total || activeRows.length) : (activeRows.length || connBatch.total || stations.length);
   if (sub) {
     sub.textContent = connBatch.running
       ? ('已检测 ' + doneN + ' / ' + totalN)
-      : '连通检测结果';
+      : (doneN === 0 ? '尚未检测' : (doneN < totalN ? ('已测 ' + doneN + ' / ' + totalN) : '连通检测结果'));
   }
-  /* v2.5.0：进度条与副标题同一计数口径（逐钥/逐站落定即推进；
-     v2.5.1 起总数＝开批建齐的 entries 全量，不再另行预算） */
   var doingEnt = connBatch.entries.filter(function (e) { return e && e.phase === 'doing'; })[0];
   var ratio = totalN ? (doneN / totalN) : 0;
   var pf = document.getElementById('connProgFill');
@@ -16278,7 +16545,7 @@ function renderConnList() {
   if (pp) pp.textContent = Math.round(ratio * 100) + '%';
   if (pl) pl.textContent = connBatch.running
     ? (doingEnt ? ('正在检测：' + (doingEnt.st ? doingEnt.st.name : doingEnt.label) + '（' + doneN + '/' + totalN + '）') : ('已检测 ' + doneN + ' / ' + totalN))
-    : ('检测完成 · 共 ' + totalN + ' 项');
+    : (doneN === 0 ? ('待检测 · 共 ' + totalN + ' 项') : (doneN < totalN ? ('已测 ' + doneN + '/' + totalN + ' · 未测 ' + (totalN - doneN)) : ('检测完成 · 共 ' + totalN + ' 项')));
   if (pf) {
     pf.style.transform = 'scaleX(' + (connBatch.running ? Math.max(0.06, ratio) : ratio) + ')';
     pf.classList.toggle('active', !!connBatch.running);
@@ -16311,22 +16578,45 @@ function renderConnList() {
   function syncConnBatchFromSingle(st, acct, keyResults) {
     if (!connBatch.entries || !connBatch.entries.length) return;
     var aid = (acct && acct.id) || st.activeAcctId || 'default';
+    var acctSum = connSummaryFromKeyResults(keyResults);
     connBatch.entries.forEach(function (ent) {
       if (!ent || !ent.st || ent.st.id !== st.id || ent.phase === 'head') return;
       if (ent.acct && ent.acct.id !== aid) return;
+      ent.untested = false;
       if (!keyResults.length) {
         ent.phase = 'done'; ent.ok = false; ent.noKey = true; ent.text = '未检测到密钥';
-        ent.ua = null; ent.tier = null; ent.web = false;
+        ent.ua = null; ent.tier = null; ent.web = false; ent.stream = false; ent.ms = 0; ent.model = null; ent.respModel = null;
         return;
       }
-      var kr = keyResults[ent.keyIdx || 0] || keyResults[0];
+      if (ent.keyIdx === undefined) {
+        ent.phase = 'done';
+        ent.ok = !!acctSum.ok;
+        ent.noKey = !!acctSum.noKey;
+        ent.existent = !!acctSum.existent;
+        ent.ms = acctSum.ms || 0;
+        ent.ua = acctSum.ua || null;
+        ent.tier = acctSum.tier;
+        ent.web = !!acctSum.web;
+        ent.stream = !!acctSum.stream;
+        ent.model = acctSum.model || null;
+        ent.respModel = acctSum.respModel || null;
+        var msT = acctSum.ms ? (' · ' + (acctSum.ms / 1000).toFixed(1) + 's') : '';
+        var mdT = acctSum.model ? (' · ' + acctSum.model + (acctSum.respModel && acctSum.respModel !== acctSum.model ? ('→' + acctSum.respModel) : '')) : '';
+        ent.text = acctSum.ok ? ((acctSum.totalKeys > 1 && acctSum.okCount < acctSum.totalKeys ? ('正常 ' + acctSum.okCount + '/' + acctSum.totalKeys) : '连通') + msT + mdT) : acctSum.text;
+        return;
+      }
+      var kr = keyResults[ent.keyIdx] || keyResults[0];
       if (!kr) return;
       ent.phase = 'done';
       ent.ok = !!kr.ok;
       ent.text = kr.text;
+      ent.ms = kr.ms || 0;
       ent.ua = kr.ua || null;
       ent.tier = kr.tier;
       ent.web = !!kr.web;
+      ent.stream = !!kr.stream;
+      ent.model = kr.model || null;
+      ent.respModel = kr.respModel || null;
       ent.existent = !!kr.existent;
     });
     renderConnList();
@@ -16398,14 +16688,14 @@ function renderConnList() {
             pushConnLog(vst, {
               tail: keyTail(keys[ki]), ok: !!r.ok,
               cat: existent ? '已验存在' : (r.ok ? '连通' : reasonRaw),
-              model: r.model || null, ua: r.ua || null,
+              model: r.model || null, respModel: r.respModel || null, ua: r.ua || null,
               tier: tierVal, web: r.web || undefined, stream: r.stream || undefined,
               ms: msElapsed, at: Date.now()
             });
             resSlots[ki] = {
               ok: !!r.ok, existent: existent, reason: reasonRaw,
               text: existent ? text : r.text, ua: r.ua || null, tier: tierVal,
-              web: !!r.web, stream: !!r.stream, ms: msElapsed
+              web: !!r.web, stream: !!r.stream, model: r.model || null, respModel: r.respModel || null, ms: msElapsed
             };
             var ln = (existent ? text : r.text) +
               connMarks({ ok: !!r.ok, ua: r.ua || null, tier: tierVal, web: !!r.web, stream: !!r.stream });
@@ -16554,19 +16844,22 @@ function renderConnList() {
                 ent.phase = 'doing';
                 scheduleConnList();
                 var t0 = Date.now();
-                var keyCred = Object.assign({}, cred, { apiKey: keys[ki], keys: [keys[ki]] });
+                var keyCred = Object.assign({}, cred, { apiKey: keys[ki], keys: [keys[ki]], _abort: cCtl });
                 var r;
                 try { r = await cCtl.race(probeStation(vst, keyCred)); }
                 catch (e) { r = { ok: false, text: '不通 · 接口异常' }; }
-                if (r === BATCH_ABORTED || cCtl.stopped) {
+                if (r === BATCH_ABORTED || (r && r.aborted) || cCtl.stopped) {
                   ent.phase = 'done'; ent.ok = false; ent.stopped = true; ent.text = '已停止';
                   scheduleConnList();
                   break;
                 }
                 ent.phase = 'done';
+                ent.untested = false;
                 ent.ok = r.ok;
                 ent.ms = Math.max(1, Date.now() - t0);
-                ent.text = r.text;
+                ent.model = r.model || null;
+                ent.respModel = r.respModel || null;
+                ent.text = r.text + (r.ok && r.model ? (' · ' + r.model + (r.respModel && r.respModel !== r.model ? ('→' + r.respModel) : '')) : '');
                 ent.ua = r.ua || null;
                 ent.tier = (r.tier === 0 || r.tier === 2) ? r.tier : null;
                 ent.web = !!r.web;
@@ -16596,7 +16889,7 @@ function renderConnList() {
                   tail: keyTail(keys[ki]), ok: !!r.ok,
                   cat: ent.existent ? '已验存在'
                     : (r.ok ? '连通' : String(r.text || '').replace(/^不通 · /, '')),
-                  model: r.model || null, ua: r.ua || null,
+                  model: r.model || null, respModel: r.respModel || null, ua: r.ua || null,
                   tier: ent.tier, web: ent.web || undefined, stream: ent.stream || undefined,
                   ms: Date.now() - t0, at: Date.now()
                 });
@@ -16620,7 +16913,8 @@ function renderConnList() {
               byA[ak].items.push({
                 ok: !!e.ok, existent: !!e.existent,
                 reason: String(e.text || '').replace(/^不通 · /, '').replace(/^已验存在 · 探针未通（|）$/g, ''),
-                text: e.text, ua: e.ua || null, tier: e.tier, web: !!e.web, ms: e.ms || 0
+                text: e.text, ua: e.ua || null, tier: e.tier, web: !!e.web,
+                stream: !!e.stream, model: e.model || null, respModel: e.respModel || null, ms: e.ms || 0
               });
             }
           });
@@ -17754,9 +18048,20 @@ function setTestModel(id, m) {
   var st = byId(id);
   if (!st) return;
   st.testModel = (st.testModel === m) ? null : m;
+  if (st.testModel) st.testModelStale = null;
   saveStations();
   renderModelItems();
   renderAll(null);
+}
+function clearTestModel(id) {
+  var st = byId(id);
+  if (!st) return;
+  st.testModel = null;
+  st.testModelStale = null;
+  saveStations();
+  renderModelItems();
+  renderAll(null);
+  tipMsg('已恢复自动选模');
 }
 function openModels(id) {
   var st = byId(id);
@@ -17782,6 +18087,15 @@ function renderModelItems() {
   /* v3.9.8 安全加固：绝不把远端接口返回的模型名拼入内联 JS 字符串（阻断恶意中转站 XSS），
      统一传递整数索引并在函数内回查 st.models[idx] */
   var items = [];
+  if (st.testModel && st.models.indexOf(st.testModel) < 0) {
+    items.push('<div class="mo-item mo-sel"><span class="mo-name">' + esc(st.testModel) +
+      '<span class="mo-tag"> · 已失效</span></span><span class="mo-ops">' +
+      '<button class="mini-act on" onclick="clearTestModel(\'' + esc(st.id) + '\')">清除测试</button></span></div>');
+  } else if (st.testModelStale && !st.testModel) {
+    items.push('<div class="mo-item"><span class="mo-name">' + esc(st.testModelStale) +
+      '<span class="mo-tag"> · 已从新目录移除</span></span><span class="mo-ops">' +
+      '<button class="mini-act" onclick="clearTestModel(\'' + esc(st.id) + '\')">知道了</button></span></div>');
+  }
   for (var mi = 0; mi < st.models.length; mi++) {
     var m = st.models[mi];
     if (q && String(m).toLowerCase().indexOf(q) < 0) continue;
@@ -18304,7 +18618,7 @@ function handleNativeBack() {
   function menuLogout() { var id = menuStationId; closeDetailMenu(); doLogout(id); }
   function menuDelete() { var id = menuStationId; closeDetailMenu(); askDelete(id); }
 
-  /* ---------- v3.2 / v4.0.26：rAF 节流 + passive 滚动联动（零主线程阻塞，仅状态翻转时触碰 DOM） ---------- */
+  /* ---------- v3.2 / v4.0.27：rAF 节流 + passive 滚动联动（零主线程阻塞，仅状态翻转时触碰 DOM） ---------- */
   (function bindScrollChromeSync() {
     var pendingTarget = null;
     var scrRaf = null;
@@ -18481,6 +18795,10 @@ function handleNativeBack() {
        （缺省＝源）。显式保存＝用户当前意图，webUrl 随本次粘贴走 */
     var fullUrl = upHttps(url.replace(/\/+$/, ''));
     url = originOf(fullUrl);
+    if (!url || !/^https?:\/\/[^/\s]+/i.test(url)) {
+      tipMsg('网址格式无效，请填写完整域名');
+      return;
+    }
     var webUrl = (fullUrl !== url) ? fullUrl : null;
     /* v2.4.0 去重：接口地址只在新建时读表单（编辑模式字段已隐藏，
        st.apiBase 由详情页「密钥与地址」维护，这里不碰） */
@@ -18521,13 +18839,20 @@ function handleNativeBack() {
     dupBypass = false;
     var st;
     var typeChanged = false;
+    var editSnap = null;
     if (editingId) {
       st = byId(editingId);
       if (!st) { closeEdit(); return; }
+      editSnap = {
+        name: st.name, siteUrl: st.siteUrl, webUrl: st.webUrl, type: st.type,
+        webLogin: st.webLogin, proxy: st.proxy, ckPage: st.ckPage,
+        ckFound: st.ckFound, ckTriedAt: st.ckTriedAt
+      };
       typeChanged = (st.type !== formType);
       /* v2.5.2：地址（归一后的源）真变了 → 旧地址学到的验钥结论
          与检测留痕全部作废，下方保存后自动拉取即重走验证 */
       var originChanged = originOf(st.siteUrl) !== url;
+      var oldEffBaseEdit = effApiBase(st);
       st.name = name;
       st.siteUrl = url;
       st.webUrl = webUrl;
@@ -18542,14 +18867,8 @@ function handleNativeBack() {
       /* v2.5.4 F2：签到页地址真变了（表单回填的是现值，未改的
          编辑不许误清）→ 发现缓存同步作废，新教的页即刻生效 */
       if ((st.ckPage || null) !== ckPrev) { st.ckFound = null; st.ckTriedAt = null; }
-      if (originChanged) {
-        syncActiveToAccount(st);
-        ensureAccounts(st).forEach(function (a) {
-          var vInv = makeAcctRunner(st, a);
-          invalidateKeyState(vInv);
-          commitAcctRunner(vInv);
-        });
-        invalidateKeyState(st);
+      if (originChanged || effApiBase(st) !== oldEffBaseEdit) {
+        resetStationSourceCaches(st, originChanged);
       }
     } else {
       st = {
@@ -18600,7 +18919,16 @@ function handleNativeBack() {
       });
     }
     st.hasCred = computeHasCred(st);
-    saveStations();
+    if (!saveStations('now')) {
+      if (editingId && editSnap) {
+        Object.assign(st, editSnap);
+      } else {
+        var addedIdx = stations.indexOf(st);
+        if (addedIdx >= 0) stations.splice(addedIdx, 1);
+      }
+      tipMsg('保存失败 · 请检查本地存储空间后重试');
+      return;
+    }
     closeEdit();
     if (manageMode) toggleManage();
     renderAll(st.id);
@@ -19135,20 +19463,7 @@ function handleNativeBack() {
        地址、拿旧形状/旧身份打新站（probeUa 还没有自纠正保险）；
        与 clearStationSession 清「记忆型」字段是同一条纪律 */
     if (effApiBase(st) !== oldEffBase) {
-      st.models = null;
-      st.probeShape = null;
-      st.probeDialect = null;
-      st.probePath = null;
-      st.probeStream = false;
-      st.probeCompat = null;
-      st.probeUa = null;
-      st.lastOkModel = null;
-      ensureAccounts(st).forEach(function (a) {
-        var vr = makeAcctRunner(st, a);
-        vr.models = null;
-        invalidateKeyState(vr);
-        commitAcctRunner(vr);
-      });
+      resetStationSourceCaches(st, false);
     }
     /* 输入框里留了新钥而没点「添加」就直接保存：同样收下（追加到
        列表末尾，重复的不收）；留空 = 不动密钥 */
@@ -19263,6 +19578,7 @@ function handleNativeBack() {
     }
     if (connBatch && !connBatch.running && Array.isArray(connBatch.entries)) {
       connBatch.entries = connBatch.entries.filter(function (e) { return !(e && e.st && e.st.id === id); });
+      connBatch.total = connBatch.entries.filter(function (e) { return e && e.phase !== 'head'; }).length;
     }
     if (editingManageId === id) editingManageId = null;
     var mgRow = manageMode ? document.querySelector('#stationListBox .mg-row-wrap[data-stid="' + id + '"]') : null;
@@ -19466,7 +19782,7 @@ function handleNativeBack() {
   }
   applyFxMode();
 
-  /* ================= v4.0.26：页面 DPI（全量 rem 显示缩放）+ 独立字号控制 + 多屏自适应 ================= */
+  /* ================= v4.0.27：页面 DPI（全量 rem 显示缩放）+ 独立字号控制 + 多屏自适应 ================= */
   var DISP_SCALE_LS = 'relayDisplayScale';
   var displayScaleCfg = { dpiMode: 'auto', dpiPct: 100, fontMode: 'custom', fontPct: 100 };
   (function loadDisplayScale() {
@@ -20643,14 +20959,20 @@ function goHome() { if (current !== 0) goPage(0); }
             reloginCk: isReloginCk(st), ckApi: st.ckApi || null,
             sub2NoRefresh: !!st.sub2NoRefresh,
             voCny: isVoCny,
+            points: !!dc.points,
+            dispType: st.dispType || '',
             tokens: !!dc.tokens,
             sym: dc.sym || '$', rate: dc.rate || 1,
             accounts: accts.map(function (a) {
               var bal = (a.live && a.live.balance != null) ? a.live.balance : null;
-              if (bal != null) totalUsd += isVoCny ? (bal / 7.2) : bal;
-              if (a.live && a.live.todayCost != null) {
-                var tc = Number(a.live.todayCost) || 0;
-                todayCostUsd += isVoCny ? (tc / 7.2) : tc;
+              if (bal != null && !dc.points && !dc.tokens) totalUsd += isVoCny ? (bal / 7.2) : bal;
+              if (a.live && a.live.todayCost != null && !dc.points && !dc.tokens) {
+                var stDayW = typeof stationTodayStr === 'function' ? stationTodayStr(st) : todayStr();
+                var tcDayW = a.live.todayCostDay || (a.live.updatedAt ? fmtLocalDate(new Date(Number(a.live.updatedAt))) : '');
+                if (!tcDayW || tcDayW === stDayW) {
+                  var tc = Number(a.live.todayCost) || 0;
+                  todayCostUsd += isVoCny ? (tc / 7.2) : tc;
+                }
               }
               if (acctCheckinEligible(st, a)) {
                 eligN++;
@@ -20761,34 +21083,64 @@ function goHome() { if (current !== 0) goPage(0); }
       var arr = parseJsonSafe(raw);
       if (!Array.isArray(arr) || !arr.length) return;
       var changed = false;
-      var maxAt = 0;
+      var appliedMaxAt = 0;
+      var appliedKeys = [];
+      var unmatchedCount = 0;
       arr.forEach(function (up) {
         if (!up || !up.stId) return;
         var upAt = Number(up.at) || 0;
-        if (upAt > maxAt) maxAt = upAt;
         var st = byId(up.stId);
-        if (!st) return;
-        var acct = acctById(st, up.acctId || 'default');
-        if (!acct) return;
+        if (!st) { unmatchedCount++; return; }
+        /* v4.0.27 B2：后台回写强制精确匹配账号 ID，绝不经 acctById 回落误写到主号 */
+        var acct = acctByIdExact(st, up.acctId || 'default');
+        if (!acct) {
+          appliedKeys.push({ stId: up.stId, acctId: up.acctId || 'default', at: upAt });
+          return;
+        }
         var vst = makeAcctRunner(st, acct);
         var curLiveAt = (vst.live && Number(vst.live.updatedAt)) || 0;
+        var upBalAt = Number(up.balAt || (up.balFresh === true ? up.at : 0)) || 0;
         var isFreshBg = !upAt || upAt >= curLiveAt;
-        if (up.balance != null && isFinite(up.balance) && up.balFresh !== false && isFreshBg) {
-          if (!vst.live) vst.live = { balance: up.balance, totalCost: null, requests: null, todayCost: null, sess: null };
-          else vst.live.balance = up.balance;
-          vst.live.updatedAt = upAt || Date.now();
+        /* v4.0.27 B1：仅当 balFresh===true 且余额采样时间 balAt >= 前台时间时更新余额 */
+        if (up.balance != null && isFinite(up.balance) && up.balFresh === true && (!upBalAt || upBalAt >= curLiveAt)) {
+          if (!vst.live) {
+            vst.live = { balance: up.balance, totalCost: null, requests: null, todayCost: null, sess: null };
+          } else {
+            var prevLiveDay = vst.live.updatedAt ? fmtLocalDate(new Date(Number(vst.live.updatedAt))) : '';
+            var newLiveDay = fmtLocalDate(new Date(upBalAt || Date.now()));
+            if (prevLiveDay && prevLiveDay !== newLiveDay) {
+              vst.live.todayCost = null;
+              vst.live.todayCostDay = null;
+            }
+            vst.live.balance = up.balance;
+          }
+          vst.live.updatedAt = upBalAt || Date.now();
           if (!up.expired && !up.netError) vst.state = 'ok';
           changed = true;
         }
         if (up.checkinDone) {
           var upDay = (typeof up.checkinDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(up.checkinDay)) ? up.checkinDay : todayStr();
+          /* v4.0.27 B10：午夜跨日偏差对齐——后台刚签成功（12 小时内）时兼容当前站点业务日 */
+          var stBizDay = typeof stationTodayStr === 'function' ? stationTodayStr(vst) : todayStr();
+          var ckTs = Number(up.checkinAt || up.at) || 0;
+          if (stBizDay && upDay !== stBizDay && (!ckTs || Math.abs(Date.now() - ckTs) < 12 * 3600 * 1000)) {
+            if (stBizDay < upDay) upDay = stBizDay;
+          }
           if (!vst.checkinDay || upDay >= vst.checkinDay) {
             vst.checkin = 'done';
             vst.checkinDay = upDay;
             changed = true;
           }
         }
-        if (up.deltaUsd > 0.0001) {
+        /* v4.0.27 B3：按 deltaLedger 逐日重放跨天进账，不丢前一天收益 */
+        if (Array.isArray(up.deltaLedger) && up.deltaLedger.length) {
+          up.deltaLedger.forEach(function (dl) {
+            if (dl && dl.usd > 0.0001) {
+              recordCkIncome(vst, dl.usd, 'bg', dl.day || up.checkinDay || '');
+              changed = true;
+            }
+          });
+        } else if (up.deltaUsd > 0.0001) {
           recordCkIncome(vst, up.deltaUsd, 'bg', up.deltaDay || up.checkinDay || '');
           changed = true;
         }
@@ -20812,20 +21164,32 @@ function goHome() { if (current !== 0) goPage(0); }
             });
             changed = true;
           }
-        } else if ((up.apiProbe === 'ok' || (up.balance != null && up.balFresh !== false && !up.expired && !up.netError)) && curCs && curCs.bg && !curCs.ok && (!upAt || upAt >= curCsAt)) {
+        } else if ((up.apiProbe === 'ok' || (up.balance != null && up.balFresh === true && !up.expired && !up.netError)) && curCs && curCs.bg && !curCs.ok && (!upAt || upAt >= curCsAt)) {
           var cClr = getCred(vst) || {};
           delete cClr.connSummary;
           setCred(vst, cClr);
           changed = true;
         }
         commitAcctRunner(vst);
+        appliedKeys.push({ stId: up.stId, acctId: up.acctId || 'default', at: upAt });
+        if (upAt > appliedMaxAt) appliedMaxAt = upAt;
       });
+      var persistedOk = true;
       if (changed) {
-        saveStations();
+        /* v4.0.27 B5：强制同步落盘并核验成功结果，落盘失败绝不确认消费后台队列 */
+        persistedOk = saveStations('now');
         refreshUiSync();
       }
-      if (usePeekAck) {
-        try { MuseBridge.ackBgUpdates(maxAt); } catch (eAck) {}
+      if (usePeekAck && persistedOk && appliedKeys.length) {
+        try {
+          if (typeof MuseBridge.ackBgUpdatesSelective === 'function') {
+            MuseBridge.ackBgUpdatesSelective(JSON.stringify(appliedKeys));
+          } else if (appliedMaxAt > 0 && unmatchedCount === 0) {
+            MuseBridge.ackBgUpdates(appliedMaxAt);
+          } else if (appliedMaxAt > 0) {
+            MuseBridge.ackBgUpdates(appliedMaxAt);
+          }
+        } catch (eAck) {}
       }
     } catch (e) {}
   }
@@ -20902,7 +21266,9 @@ function goHome() { if (current !== 0) goPage(0); }
     repo: DEFAULT_UPDATE_REPO,
     mirror: '',
     autoCheck: true,
-    lastCheckDay: ''
+    lastCheckDay: '',
+    lastCheckAt: 0,
+    skippedTag: ''
   };
   try {
     var _uc = JSON.parse(localStorage.getItem(UPDATE_CFG_LS) || 'null');
@@ -20910,6 +21276,8 @@ function goHome() { if (current !== 0) goPage(0); }
       if (typeof _uc.mirror === 'string') appUpdateCfg.mirror = _uc.mirror.trim();
       if (typeof _uc.autoCheck === 'boolean') appUpdateCfg.autoCheck = _uc.autoCheck;
       if (typeof _uc.lastCheckDay === 'string') appUpdateCfg.lastCheckDay = _uc.lastCheckDay;
+      if (isFinite(Number(_uc.lastCheckAt)) && Number(_uc.lastCheckAt) > 0) appUpdateCfg.lastCheckAt = Number(_uc.lastCheckAt);
+      if (typeof _uc.skippedTag === 'string') appUpdateCfg.skippedTag = _uc.skippedTag.trim();
     }
   } catch (eUpdCfg) {}
   appUpdateCfg.repo = DEFAULT_UPDATE_REPO;
@@ -21892,6 +22260,7 @@ function goHome() { if (current !== 0) goPage(0); }
           ckBtnAnchor: normalizeCkAnchor(st.ckBtnAnchor) || null,
           ckApi: st.ckApi || null, reloginCk: !!st.reloginCk, visitCk: st.visitCk === true ? true : (st.visitCk === false ? false : null), ckNeedVisible: !!st.ckNeedVisible,
           proxy: st.proxy || null, addedAt: st.addedAt || Date.now(),
+          activeAcctId: st.activeAcctId || (activeAcctOf(st) && activeAcctOf(st).id) || 'default',
           activeAcctLabel: (activeAcctOf(st) && activeAcctOf(st).label) || '主号',
           accounts: ensureAccounts(st).map(function (a) {
             var vk = vaultKeyOf(st, a);
@@ -22200,6 +22569,9 @@ function goHome() { if (current !== 0) goPage(0); }
         }
       }
     }
+    /* v4.0.27 D2：仅与导入前既有站点做一对一匹配，绝不把本轮刚创建的同地址独立站误合并 */
+    var preExistingSts = stations.slice();
+    var matchedPreIds = Object.create(null);
     data.stations.forEach(function (item) {
       if (!item || !item.siteUrl || !item.name) return;
       var org = originOf(item.siteUrl);
@@ -22211,14 +22583,22 @@ function goHome() { if (current !== 0) goPage(0); }
       var cleanCkApi = sanitizeImportCkApi(item.ckApi, org, cleanApiHost);
       var cleanProxy = sanitizeImportProxy(item.proxy);
       var exist = null;
-      for (var i = 0; i < stations.length; i++) {
-        if (originOf(stations[i].siteUrl) === org && stations[i].name === item.name) { exist = stations[i]; break; }
-      }
-      if (!exist) {
-        for (var j = 0; j < stations.length; j++) {
-          if (originOf(stations[j].siteUrl) === org) { exist = stations[j]; break; }
+      if (item.origId && typeof item.origId === 'string') {
+        for (var k0 = 0; k0 < preExistingSts.length; k0++) {
+          if (!matchedPreIds[preExistingSts[k0].id] && preExistingSts[k0].id === item.origId) { exist = preExistingSts[k0]; break; }
         }
       }
+      if (!exist) {
+        for (var i = 0; i < preExistingSts.length; i++) {
+          if (!matchedPreIds[preExistingSts[i].id] && originOf(preExistingSts[i].siteUrl) === org && preExistingSts[i].name === item.name) { exist = preExistingSts[i]; break; }
+        }
+      }
+      if (!exist) {
+        for (var j = 0; j < preExistingSts.length; j++) {
+          if (!matchedPreIds[preExistingSts[j].id] && originOf(preExistingSts[j].siteUrl) === org) { exist = preExistingSts[j]; break; }
+        }
+      }
+      if (exist) matchedPreIds[exist.id] = true;
       if (exist) {
         if (item.origId && typeof item.origId === 'string') stIdRemap[item.origId] = exist.id;
         if (cleanCkPage && !exist.ckPage) exist.ckPage = cleanCkPage;
@@ -22276,17 +22656,31 @@ function goHome() { if (current !== 0) goPage(0); }
         if (item.origId && typeof item.origId === 'string') stIdRemap[item.origId] = ns.id;
         ensureAccounts(ns);
         if (Array.isArray(item.accounts) && item.accounts.length) {
+          var acctIdMap = Object.create(null);
           var mainA = item.accounts[0] || {};
           var mainLbl = String(mainA.label || '').trim();
           if (mainLbl) ns.accounts[0].label = mainLbl.slice(0, 20);
+          if (mainA.origId) acctIdMap[mainA.origId] = ns.accounts[0].id;
           applyAcctSensitive(ns, ns.accounts[0], mainA);
           for (var ai = 1; ai < item.accounts.length; ai++) {
             var subSrc = item.accounts[ai] || {};
             var subA = makeImportedSubAccount(ns, subSrc.label);
+            if (subSrc.origId) acctIdMap[subSrc.origId] = subA.id;
             applyAcctSensitive(ns, subA, subSrc);
           }
-          ns.activeAcctId = ns.accounts[0].id;
-          hydrateAccountToStation(ns, ns.accounts[0]);
+          /* v4.0.27 D3：按原活动账号 ID 映射还原选中账号，旧备份按唯一标签匹配 */
+          var pickAcct = null;
+          if (item.activeAcctId && acctIdMap[item.activeAcctId]) {
+            pickAcct = acctByIdExact(ns, acctIdMap[item.activeAcctId]);
+          }
+          if (!pickAcct && item.activeAcctLabel) {
+            var wantLbl = String(item.activeAcctLabel).trim();
+            var lblHits = ns.accounts.filter(function (a) { return String(a.label || '主号').trim() === wantLbl; });
+            if (lblHits.length === 1) pickAcct = lblHits[0];
+          }
+          var finalAcct = pickAcct || ns.accounts[0];
+          ns.activeAcctId = finalAcct.id;
+          hydrateAccountToStation(ns, finalAcct);
         }
         stations.push(ns);
         addedSt++;

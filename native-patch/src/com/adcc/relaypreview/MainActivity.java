@@ -579,7 +579,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    private final java.util.concurrent.atomic.AtomicLong httpCancelEpoch = new java.util.concurrent.atomic.AtomicLong(0L);
+    private volatile ThreadPoolExecutor httpPoolRef = null;
+
+    private interface CancellableQueuedTask extends Runnable {
+        void onCancelled();
+    }
+
     private void cancelAllHttpInternal() {
+        httpCancelEpoch.incrementAndGet();
+        ThreadPoolExecutor ex = httpPoolRef;
+        if (ex != null) {
+            java.util.ArrayList<Runnable> dropped = new java.util.ArrayList<Runnable>();
+            ex.getQueue().drainTo(dropped);
+            for (Runnable r : dropped) {
+                if (r instanceof CancellableQueuedTask) {
+                    try { ((CancellableQueuedTask) r).onCancelled(); } catch (Exception ignored) {}
+                }
+            }
+        }
         final HttpURLConnection[] snap;
         synchronized (activeHttpConns) {
             snap = activeHttpConns.toArray(new HttpURLConnection[0]);
@@ -2247,6 +2265,7 @@ public class MainActivity extends Activity {
             ThreadPoolExecutor ex = new ThreadPoolExecutor(
                     16, 24, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>());
             ex.allowCoreThreadTimeOut(true);
+            httpPoolRef = ex;
             return ex;
         }
 
@@ -2527,9 +2546,18 @@ public class MainActivity extends Activity {
                                    final String headersJson, final String body,
                                    final String callbackId, final boolean withSession,
                                    final String acctKey, final int reqTimeoutMs) {
-            pool.execute(new Runnable() {
+            final long submitEpoch = httpCancelEpoch.get();
+            pool.execute(new CancellableQueuedTask() {
+                @Override
+                public void onCancelled() {
+                    deliverHttpResult(callbackId, "{\"status\":0,\"error\":\"cancelled\"}");
+                }
                 @Override
                 public void run() {
+                    if (httpCancelEpoch.get() != submitEpoch) {
+                        deliverHttpResult(callbackId, "{\"status\":0,\"error\":\"cancelled\"}");
+                        return;
+                    }
                     JSONObject result = new JSONObject();
                     HttpURLConnection conn = null;
                     boolean hadError = false;
@@ -2698,13 +2726,44 @@ public class MainActivity extends Activity {
                                     if (totalBytes > MAX_HTTP_BODY_BYTES) { truncated = true; break; }
                                     bos.write(buf, 0, n);
                                     if (isSseResp) {
-                                        /* v4.0.26：流式连通探针（text/event-stream）收到首条完整事件或 4KB
-                                           即立刻收口断开，避免长流拖满超时并节省中转站 Token */
-                                        if (totalBytes >= 4096) break;
-                                        String snap = new String(bos.toByteArray(), "UTF-8");
-                                        if ((snap.contains("data:") && (snap.contains("}") || snap.contains("[DONE]")))
-                                                || (snap.contains("event:") && snap.contains("\n\n"))) {
-                                            break;
+                                        /* v4.0.27 S2：严格按 SSE 空行事件边界（\n\n / \r\n\r\n）判断完整事件，
+                                           跳过注释、心跳与 ping 控制帧；确保分包与整包结论完全一致 */
+                                        if (totalBytes >= 65536) break;
+                                        String snap = new String(bos.toByteArray(), "UTF-8").replace("\r\n", "\n");
+                                        int lastBoundary = snap.lastIndexOf("\n\n");
+                                        if (lastBoundary >= 0) {
+                                            String completePart = snap.substring(0, lastBoundary);
+                                            String[] blocks = completePart.split("\n\n+");
+                                            boolean hasSubstantiveEvent = false;
+                                            for (String blk : blocks) {
+                                                String evName = "";
+                                                StringBuilder dataSb = new StringBuilder();
+                                                String[] blines = blk.split("\n");
+                                                for (String bl : blines) {
+                                                    String tr = bl.trim();
+                                                    if (tr.length() == 0 || tr.startsWith(":")) continue;
+                                                    if (tr.startsWith("event:")) {
+                                                        evName = tr.substring(6).trim().toLowerCase(Locale.US);
+                                                    } else if (tr.startsWith("data:")) {
+                                                        if (dataSb.length() > 0) dataSb.append('\n');
+                                                        dataSb.append(tr.substring(5).trim());
+                                                    }
+                                                }
+                                                if ("ping".equals(evName)) continue;
+                                                String ds = dataSb.toString().trim();
+                                                if (ds.length() == 0) continue;
+                                                if ("[DONE]".equals(ds)) { hasSubstantiveEvent = true; break; }
+                                                try {
+                                                    JSONObject evObj = new JSONObject(ds);
+                                                    String tStr = evObj.optString("type", "").toLowerCase(Locale.US);
+                                                    if ("ping".equals(tStr)) continue;
+                                                    hasSubstantiveEvent = true;
+                                                    break;
+                                                } catch (Exception ignoredJson) {
+                                                    // Incomplete or non-JSON data line inside a delimited block
+                                                }
+                                            }
+                                            if (hasSubstantiveEvent) break;
                                         }
                                     }
                                 }
@@ -2895,7 +2954,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.17 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4026;
+            return 4027;
         }
 
         @JavascriptInterface
@@ -3104,6 +3163,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void ackBgUpdates(final long maxAt) {
             MirrorNativeKit.ackBgUpdates(MainActivity.this, maxAt);
+        }
+
+        @JavascriptInterface
+        public void ackBgUpdatesSelective(final String ackKeysJson) {
+            MirrorNativeKit.ackBgUpdatesSelective(MainActivity.this, ackKeysJson);
         }
 
         @JavascriptInterface
@@ -3600,7 +3664,7 @@ public class MainActivity extends Activity {
                 return Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
             }
         } catch (Exception ignored) {}
-        return 4026L;
+        return 4027L;
     }
 
     @SuppressWarnings("deprecation")
@@ -4352,7 +4416,7 @@ public class MainActivity extends Activity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
-        /* v4.0.26：锁定 WebView 内置 textZoom=100%，防止与前端 --ui-scale/--font-scale 叠乘；
+        /* v4.0.27：锁定 WebView 内置 textZoom=100%，防止与前端 --ui-scale/--font-scale 叠乘；
            用户开启「跟随系统字号」时由 MuseBridge.getSystemFontScale() 精准同步。 */
         settings.setTextZoom(100);
         /* v2.3.8：关掉主 WebView 自带的 overscroll 拉伸/光晕——纵向回弹

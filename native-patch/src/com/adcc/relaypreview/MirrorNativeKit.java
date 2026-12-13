@@ -103,6 +103,7 @@ public final class MirrorNativeKit {
 
     private static final String KEY_HAPTICS = "haptics_enabled";
     private static final String KEY_PROXY_MAP = "proxy_map_json";
+    private static final String KEY_LAST_DAILY_RUN_DAY = "bg_last_daily_run_day";
     private static final String KEY_DIAG_LOGS = "diag_logs_json";
     private static final String KEY_BG_META = "bg_stations_meta";
     private static final String KEY_BG_META_VER = "bg_stations_meta_ver";
@@ -683,9 +684,9 @@ public final class MirrorNativeKit {
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.0.26");
-            o.put("versionCode", 4026);
-            o.put("apiLevel", 4026);
+            o.put("versionName", "4.0.27");
+            o.put("versionCode", 4027);
+            o.put("apiLevel", 4027);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -1282,7 +1283,9 @@ public final class MirrorNativeKit {
                     cal.set(Calendar.MINUTE, min);
                     cal.set(Calendar.SECOND, 0);
                     cal.set(Calendar.MILLISECOND, 0);
-                    if (cal.getTimeInMillis() <= System.currentTimeMillis() + 30000L) {
+                    long nowMs = System.currentTimeMillis();
+                    boolean ranToday = todayStr().equals(nativePrefs(ctx).getString(KEY_LAST_DAILY_RUN_DAY, ""));
+                    if (cal.getTimeInMillis() <= nowMs || ranToday) {
                         cal.add(Calendar.DAY_OF_MONTH, 1);
                     }
                     am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
@@ -2069,9 +2072,22 @@ public final class MirrorNativeKit {
         return "manual";
     }
 
+    private static boolean isPointsStation(JSONObject st) {
+        if (st == null) return false;
+        return st.optBoolean("points", false) || "POINTS".equalsIgnoreCase(st.optString("dispType", ""));
+    }
+
+    private static boolean isTokensStation(JSONObject st) {
+        if (st == null) return false;
+        return st.optBoolean("tokens", false) || "TOKENS".equalsIgnoreCase(st.optString("dispType", ""));
+    }
+
     private static String formatWidgetVal(JSONObject st, Double curBal) {
         if (curBal == null) return "—";
-        if (st.optBoolean("tokens", false)) {
+        if (isPointsStation(st)) {
+            return Math.round(curBal) + " 积分";
+        }
+        if (isTokensStation(st)) {
             double qpu = st.optDouble("quotaPerUnit", 500000.0);
             if (qpu <= 0) qpu = 500000.0;
             return Math.round(curBal * qpu) + " tok";
@@ -2080,6 +2096,109 @@ public final class MirrorNativeKit {
         double rate = st.optDouble("rate", 1.0);
         if (rate <= 0) rate = 1.0;
         return String.format(Locale.US, "%s%.2f", sym, curBal * rate);
+    }
+
+    private static JSONObject buildWidgetSnapshotFromMeta(JSONArray arr, JSONObject prevSnap, String today, double addedDeltaUsd) throws Exception {
+        List<WidgetRowCand> rows = new ArrayList<WidgetRowCand>();
+        int totalElig = 0, totalDone = 0, connectedN = 0, warnStN = 0, okStN = 0;
+        double totalUsd = 0.0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject st = arr.optJSONObject(i);
+            if (st == null) continue;
+            JSONArray accts = st.optJSONArray("accounts");
+            if (accts == null) continue;
+            boolean isVoCny = st.optBoolean("voCny", false);
+            boolean isPts = isPointsStation(st);
+            boolean isTok = isTokensStation(st);
+            String activeAid = st.optString("activeAcctId", "default");
+            boolean stConn = false, stHasWarn = false, stPrimaryPicked = false, stAnyCkElig = false, stAnyCkTodo = false;
+            String stWarnTag = "", stWarnLvl = "err";
+            Double stPrimaryBal = null;
+            for (int j = 0; j < accts.length(); j++) {
+                JSONObject a = accts.optJSONObject(j);
+                if (a == null) continue;
+                String aid = a.optString("id", "default");
+                boolean isPrimaryAcct = activeAid.equals(aid) || (!stPrimaryPicked && j == 0);
+                Double curBal = a.has("balance") && !a.isNull("balance") ? a.optDouble("balance") : null;
+                String state = a.optString("state", "");
+                if (curBal != null || "ok".equals(state)) stConn = true;
+                if (curBal != null && curBal >= 0 && !isPts && !isTok) {
+                    totalUsd += isVoCny ? (curBal / 7.2) : curBal;
+                }
+                boolean ckEligible = "todo".equals(a.optString("checkin", "")) || "done".equals(a.optString("checkin", ""));
+                boolean ckDone = "done".equals(a.optString("checkin", "")) && today.equals(a.optString("checkinDay", ""));
+                if (ckEligible) {
+                    totalElig++;
+                    stAnyCkElig = true;
+                    if (ckDone) totalDone++;
+                    else stAnyCkTodo = true;
+                }
+                String acctWarnTag = "", acctWarnLvl = "err";
+                String metaConnState = a.optString("connState", "");
+                if ("needlogin".equals(state)) { acctWarnTag = "掉线"; acctWarnLvl = "warn"; }
+                else if ("fail".equals(metaConnState)) { acctWarnTag = "不通"; acctWarnLvl = "err"; }
+                else if ("existent".equals(metaConnState)) { acctWarnTag = "探针"; acctWarnLvl = "warn"; }
+                else if ("nokey".equals(metaConnState)) { acctWarnTag = "无钥"; acctWarnLvl = "warn"; }
+                else if ("error".equals(state)) { acctWarnTag = "异常"; acctWarnLvl = "err"; }
+                if (acctWarnTag.length() > 0 && (!stHasWarn || ("warn".equals(stWarnLvl) && "err".equals(acctWarnLvl)))) {
+                    stHasWarn = true; stWarnTag = acctWarnTag; stWarnLvl = acctWarnLvl;
+                }
+                if (isPrimaryAcct) { stPrimaryBal = curBal; stPrimaryPicked = true; }
+            }
+            if (stConn) connectedN++;
+            if (stHasWarn) warnStN++;
+            else if (stConn) okStN++;
+            String stCkBadge = stAnyCkElig ? (stAnyCkTodo ? "todo" : "done") : "";
+            JSONObject wi = new JSONObject();
+            wi.put("name", st.optString("name", ""));
+            wi.put("val", formatWidgetVal(st, stPrimaryBal));
+            wi.put("ok", !stHasWarn);
+            if (stHasWarn) { wi.put("tag", stWarnTag); wi.put("lvl", stWarnLvl); }
+            wi.put("ck", stCkBadge);
+            WidgetRowCand cand = new WidgetRowCand();
+            cand.origIdx = i;
+            cand.row = wi;
+            if (stHasWarn && "err".equals(stWarnLvl)) cand.priority = 0;
+            else if (stHasWarn) cand.priority = 1;
+            else if ("todo".equals(stCkBadge)) cand.priority = 2;
+            else if (stConn) cand.priority = 3;
+            else cand.priority = 4;
+            rows.add(cand);
+        }
+        Collections.sort(rows, new Comparator<WidgetRowCand>() {
+            @Override
+            public int compare(WidgetRowCand a, WidgetRowCand b) {
+                if (a.priority != b.priority) return a.priority - b.priority;
+                return a.origIdx - b.origIdx;
+            }
+        });
+        JSONArray widgetItems = new JSONArray();
+        for (int wiIdx = 0; wiIdx < Math.min(6, rows.size()); wiIdx++) widgetItems.put(rows.get(wiIdx).row);
+        double prevIncUsd = today.equals(prevSnap.optString("todayIncomeDay", "")) ? prevSnap.optDouble("todayIncomeUsd", 0.0) : 0.0;
+        double accumTodayIncUsd = prevIncUsd + addedDeltaUsd;
+        int ckDenom = Math.max(totalElig, totalDone);
+        int todoRem = Math.max(0, ckDenom - totalDone);
+        JSONObject wSnap = new JSONObject();
+        wSnap.put("time", "更新 " + nowHm());
+        wSnap.put("leftK", "总余额 · 已接 " + connectedN + "/" + arr.length() + " 家");
+        wSnap.put("balOnly", String.format(Locale.US, "$%.2f", totalUsd));
+        wSnap.put("totalBal", String.format(Locale.US, "$%.2f · %d家", totalUsd, connectedN));
+        wSnap.put("ckText", "今日已签 " + totalDone + "/" + ckDenom);
+        wSnap.put("allCkDone", ckDenom > 0 && todoRem == 0);
+        wSnap.put("todayIncomeUsd", accumTodayIncUsd);
+        wSnap.put("todayIncomeDay", today);
+        String rightValStr;
+        if (accumTodayIncUsd > 0.0001) rightValStr = String.format(Locale.US, "今日进账 +$%.2f", accumTodayIncUsd);
+        else if (warnStN > 0) rightValStr = "正常 " + okStN + " · 异常 " + warnStN;
+        else if (todoRem > 0) rightValStr = "待签 " + todoRem + " 项";
+        else rightValStr = "正常 " + okStN + " 家 · 全畅通";
+        wSnap.put("rightV", rightValStr);
+        wSnap.put("connCount", connectedN);
+        wSnap.put("okCount", okStN);
+        wSnap.put("warnCount", warnStN);
+        wSnap.put("totalCount", arr.length());
+        wSnap.put("items", widgetItems);
+        return wSnap;
     }
 
     private static final class WidgetRowCand {
@@ -2121,9 +2240,10 @@ public final class MirrorNativeKit {
                 int totalElig = 0, totalDone = 0, connectedN = 0, warnStN = 0, okStN = 0;
                 double totalUsd = 0.0;
                 boolean metaMutated = false;
+                boolean interrupted = false;
 
                 for (int i = 0; i < stArr.length(); i++) {
-                    if (Thread.currentThread().isInterrupted()) break;
+                    if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
                     JSONObject st = stArr.optJSONObject(i);
                     if (st == null) continue;
                     JSONArray accts = st.optJSONArray("accounts");
@@ -2140,6 +2260,8 @@ public final class MirrorNativeKit {
                     }
                     boolean allowCmFallback = sameOrigCount <= 1;
                     boolean isVoCny = st.optBoolean("voCny", false);
+                    boolean isPts = isPointsStation(st);
+                    boolean isTok = isTokensStation(st);
                     String activeAid = st.optString("activeAcctId", "default");
                     boolean stConn = false;
                     boolean stHasWarn = false;
@@ -2151,7 +2273,7 @@ public final class MirrorNativeKit {
                     boolean stAnyCkTodo = false;
 
                     for (int j = 0; j < accts.length(); j++) {
-                        if (Thread.currentThread().isInterrupted()) break;
+                        if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
                         JSONObject a = accts.optJSONObject(j);
                         if (a == null) continue;
                         try {
@@ -2182,6 +2304,7 @@ public final class MirrorNativeKit {
 
                             if (doRefresh && hasAuth) {
                                 BgBalResult br = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
+                                if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
                                 if (br.wafBlocked) {
                                     isWaf = true;
                                     appendDiagLog(ctx, "bg-ref", dispName, br.status, "后台刷新命中人机盾/HTML页，保留登录态");
@@ -2242,6 +2365,7 @@ public final class MirrorNativeKit {
 
                             String ckOutcome = null;
                             double deltaUsd = 0.0;
+                            double deltaPts = 0.0;
                             if (doCheckin && ckEligible && hasAuth && !isExpired && !ckDone && !st.optBoolean("reloginCk", false)) {
                                 ckOutcome = tryCheckinBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
                                 if ("done".equals(ckOutcome)) {
@@ -2249,8 +2373,12 @@ public final class MirrorNativeKit {
                                     if (afterRes.balance != null && afterRes.balance >= 0) {
                                         if (curBal != null && afterRes.balance > curBal + 0.0001) {
                                             double rawDelta = afterRes.balance - curBal;
-                                            deltaUsd = isVoCny ? (rawDelta / 7.2) : rawDelta;
-                                            totalDeltaUsd += deltaUsd;
+                                            if (isPts) {
+                                                deltaPts = rawDelta;
+                                            } else if (!isTok) {
+                                                deltaUsd = isVoCny ? (rawDelta / 7.2) : rawDelta;
+                                                totalDeltaUsd += deltaUsd;
+                                            }
                                         }
                                         curBal = afterRes.balance;
                                         a.put("balance", curBal);
@@ -2291,7 +2419,7 @@ public final class MirrorNativeKit {
                                 if (ckDone) totalDone++;
                                 else stAnyCkTodo = true;
                             }
-                            if (curBal != null && curBal >= 0) {
+                            if (curBal != null && curBal >= 0 && !isPts && !isTok) {
                                 double usdEq = isVoCny ? (curBal / 7.2) : curBal;
                                 totalUsd += usdEq;
                                 if (lowThresh > 0 && usdEq < lowThresh) {
@@ -2353,21 +2481,33 @@ public final class MirrorNativeKit {
                             boolean apiProbeBad = "fail".equals(apiProbe) || "net_err".equals(apiProbe);
                             boolean apiProbeRecovered = "ok".equals(apiProbe) && csBgOnly && !hasCs;
                             if (refSucceeded || ckOutcome != null || isExpired || isNetErr || apiProbeBad || "ok".equals(apiProbe)) {
+                                long nowTs = System.currentTimeMillis();
                                 JSONObject up = new JSONObject();
                                 up.put("stId", stId);
                                 up.put("acctId", aid);
-                                up.put("at", System.currentTimeMillis());
+                                up.put("at", nowTs);
                                 if (refSucceeded && curBal != null && curBal >= 0) {
                                     up.put("balance", curBal);
                                     up.put("balFresh", true);
+                                    up.put("balAt", nowTs);
                                 }
                                 if ("done".equals(ckOutcome) || "already".equals(ckOutcome)) {
                                     up.put("checkinDone", true);
                                     up.put("checkinDay", today);
+                                    up.put("checkinAt", nowTs);
                                 }
                                 if (deltaUsd > 0.0001) {
                                     up.put("deltaUsd", deltaUsd);
                                     up.put("deltaDay", today);
+                                    JSONArray dl = new JSONArray();
+                                    dl.put(new JSONObject().put("day", today).put("usd", deltaUsd));
+                                    up.put("deltaLedger", dl);
+                                } else if (deltaPts > 0.0001) {
+                                    up.put("deltaPoints", deltaPts);
+                                    up.put("deltaDay", today);
+                                    JSONArray dl = new JSONArray();
+                                    dl.put(new JSONObject().put("day", today).put("points", deltaPts));
+                                    up.put("deltaLedger", dl);
                                 }
                                 if (isExpired) up.put("expired", true);
                                 else if (refSucceeded) up.put("expired", false);
@@ -2430,10 +2570,19 @@ public final class MirrorNativeKit {
                         if (prev == null) {
                             upMap.put(uk, nu);
                         } else {
-                            prev.put("at", nu.optLong("at", System.currentTimeMillis()));
+                            /* v4.0.27 B1：余额采样时间 balAt 与状态时间 at 独立维护，网络失败绝不推进 balAt */
+                            long nuAt = nu.optLong("at", System.currentTimeMillis());
+                            if (!prev.has("balAt") && prev.optBoolean("balFresh", false)) {
+                                prev.put("balAt", prev.optLong("at", 0L));
+                            }
+                            prev.put("at", Math.max(prev.optLong("at", 0L), nuAt));
                             if (nu.optBoolean("balFresh", false) && nu.has("balance")) {
-                                prev.put("balance", nu.optDouble("balance"));
-                                prev.put("balFresh", true);
+                                long nuBalAt = nu.optLong("balAt", nuAt);
+                                if (nuBalAt >= prev.optLong("balAt", 0L)) {
+                                    prev.put("balance", nu.optDouble("balance"));
+                                    prev.put("balFresh", true);
+                                    prev.put("balAt", nuBalAt);
+                                }
                             }
                             String prevCkDay = prev.optString("checkinDay", "");
                             if (nu.optBoolean("checkinDone", false)) {
@@ -2441,14 +2590,72 @@ public final class MirrorNativeKit {
                                 if (prevCkDay.length() == 0 || nuDay.compareTo(prevCkDay) >= 0) {
                                     prev.put("checkinDone", true);
                                     prev.put("checkinDay", nuDay);
+                                    if (nu.has("checkinAt")) prev.put("checkinAt", nu.optLong("checkinAt", nuAt));
                                 }
                             }
-                            if (nu.optDouble("deltaUsd", 0.0) > 0.0001) {
-                                String nuDeltaDay = nu.optString("deltaDay", today);
-                                double prevD = nuDeltaDay.equals(prev.optString("deltaDay", prevCkDay))
-                                        ? prev.optDouble("deltaUsd", 0.0) : 0.0;
-                                prev.put("deltaUsd", prevD + nu.optDouble("deltaUsd", 0.0));
-                                prev.put("deltaDay", nuDeltaDay);
+                            /* v4.0.27 B3：多日未读签到进账按业务日期累积保留在 deltaLedger，绝不丢前一日收益 */
+                            LinkedHashMap<String, double[]> ledgerByDay = new LinkedHashMap<String, double[]>();
+                            JSONArray prevLedger = prev.optJSONArray("deltaLedger");
+                            if (prevLedger != null && prevLedger.length() > 0) {
+                                for (int li = 0; li < prevLedger.length(); li++) {
+                                    JSONObject lo = prevLedger.optJSONObject(li);
+                                    if (lo == null) continue;
+                                    String ld = lo.optString("day", "");
+                                    if (ld.length() == 0) continue;
+                                    double[] acc = ledgerByDay.get(ld);
+                                    if (acc == null) { acc = new double[]{0.0, 0.0}; ledgerByDay.put(ld, acc); }
+                                    acc[0] += lo.optDouble("usd", 0.0);
+                                    acc[1] += lo.optDouble("points", 0.0);
+                                }
+                            } else {
+                                double pUsd = prev.optDouble("deltaUsd", 0.0);
+                                double pPts = prev.optDouble("deltaPoints", 0.0);
+                                String pDay = prev.optString("deltaDay", prevCkDay);
+                                if ((pUsd > 0.0001 || pPts > 0.0001) && pDay.length() > 0) {
+                                    ledgerByDay.put(pDay, new double[]{pUsd, pPts});
+                                }
+                            }
+                            JSONArray nuLedger = nu.optJSONArray("deltaLedger");
+                            if (nuLedger != null && nuLedger.length() > 0) {
+                                for (int li = 0; li < nuLedger.length(); li++) {
+                                    JSONObject lo = nuLedger.optJSONObject(li);
+                                    if (lo == null) continue;
+                                    String ld = lo.optString("day", today);
+                                    double[] acc = ledgerByDay.get(ld);
+                                    if (acc == null) { acc = new double[]{0.0, 0.0}; ledgerByDay.put(ld, acc); }
+                                    acc[0] += lo.optDouble("usd", 0.0);
+                                    acc[1] += lo.optDouble("points", 0.0);
+                                }
+                            } else {
+                                double nUsd = nu.optDouble("deltaUsd", 0.0);
+                                double nPts = nu.optDouble("deltaPoints", 0.0);
+                                String nDay = nu.optString("deltaDay", today);
+                                if ((nUsd > 0.0001 || nPts > 0.0001) && nDay.length() > 0) {
+                                    double[] acc = ledgerByDay.get(nDay);
+                                    if (acc == null) { acc = new double[]{0.0, 0.0}; ledgerByDay.put(nDay, acc); }
+                                    acc[0] += nUsd;
+                                    acc[1] += nPts;
+                                }
+                            }
+                            if (!ledgerByDay.isEmpty()) {
+                                JSONArray mergedLedger = new JSONArray();
+                                String latestDay = "";
+                                double totalLedgerUsd = 0.0;
+                                double totalLedgerPts = 0.0;
+                                for (Map.Entry<String, double[]> le : ledgerByDay.entrySet()) {
+                                    JSONObject item = new JSONObject();
+                                    item.put("day", le.getKey());
+                                    if (le.getValue()[0] > 0.0001) { item.put("usd", le.getValue()[0]); totalLedgerUsd += le.getValue()[0]; }
+                                    if (le.getValue()[1] > 0.0001) { item.put("points", le.getValue()[1]); totalLedgerPts += le.getValue()[1]; }
+                                    mergedLedger.put(item);
+                                    if (latestDay.length() == 0 || le.getKey().compareTo(latestDay) >= 0) {
+                                        latestDay = le.getKey();
+                                    }
+                                }
+                                prev.put("deltaLedger", mergedLedger);
+                                if (totalLedgerUsd > 0.0001) prev.put("deltaUsd", totalLedgerUsd);
+                                if (totalLedgerPts > 0.0001) prev.put("deltaPoints", totalLedgerPts);
+                                prev.put("deltaDay", latestDay);
                             }
                             if (nu.has("expired")) {
                                 if (nu.optBoolean("expired", false)) prev.put("expired", true);
@@ -2465,12 +2672,18 @@ public final class MirrorNativeKit {
                         }
                     }
                     JSONArray dedupUps = new JSONArray();
-                    int capStart = Math.max(0, upMap.size() - 100);
+                    int capStart = Math.max(0, upMap.size() - 500);
                     int idxU = 0;
                     for (JSONObject uObj : upMap.values()) {
                         if (idxU++ >= capStart) dedupUps.put(uObj);
                     }
                     nativePrefs(ctx).edit().putString(KEY_BG_UPDATES, dedupUps.toString()).apply();
+                }
+
+                if (interrupted || Thread.currentThread().isInterrupted()) {
+                    summary.put("ok", false);
+                    summary.put("interrupted", true);
+                    return summary;
                 }
 
                 // Sort widget rows by health priority, then original order
@@ -2561,14 +2774,23 @@ public final class MirrorNativeKit {
                             if (patchedAny) {
                                 ed.putString(KEY_BG_META, freshArr.toString());
                                 ed.putLong(KEY_BG_META_VER, curVer + 1L);
+                                /* v4.0.27 B9：版本冲突合并后基于最新元数据重算小组件快照，保留前台编辑且立即反映新余额 */
+                                try {
+                                    JSONObject recomputedSnap = buildWidgetSnapshotFromMeta(freshArr, prevSnap, today, totalDeltaUsd);
+                                    if (freshArr.length() > 0) ed.putString(KEY_WIDGET_SNAP, recomputedSnap.toString());
+                                } catch (Exception ignoredSnap) {}
                             }
                         } catch (Exception ignored) {}
+                    }
+                    if (doCheckin) {
+                        ed.putString(KEY_LAST_DAILY_RUN_DAY, today);
                     }
                     ed.apply();
                 }
                 requestWidgetRefreshUI(ctx);
 
-                if (notifyUser) {
+                boolean effNotify = notifyUser && cfg.optBoolean("notify", true);
+                if (effNotify) {
                     if (doCheckin) {
                         StringBuilder sb = new StringBuilder();
                         sb.append("成功 ").append(okCk).append(" 项");
@@ -2629,6 +2851,40 @@ public final class MirrorNativeKit {
             } catch (Exception e) {
                 sp.edit().putString(KEY_BG_UPDATES, "[]").apply();
             }
+        }
+    }
+
+    public static void ackBgUpdatesSelective(Context ctx, String ackKeysJson) {
+        if (ackKeysJson == null || ackKeysJson.length() < 2) return;
+        synchronized (UPDATES_LOCK) {
+            SharedPreferences sp = nativePrefs(ctx);
+            String raw = sp.getString(KEY_BG_UPDATES, "[]");
+            if ("[]".equals(raw)) return;
+            try {
+                JSONArray acks = new JSONArray(ackKeysJson);
+                java.util.HashMap<String, Long> ackMap = new java.util.HashMap<String, Long>();
+                for (int i = 0; i < acks.length(); i++) {
+                    JSONObject a = acks.optJSONObject(i);
+                    if (a == null) continue;
+                    String k = a.optString("stId", "") + "|" + a.optString("acctId", "default");
+                    long at = a.optLong("at", 0L);
+                    Long prev = ackMap.get(k);
+                    if (prev == null || at > prev.longValue()) ackMap.put(k, at);
+                }
+                if (ackMap.isEmpty()) return;
+                JSONArray arr = new JSONArray(raw);
+                JSONArray remain = new JSONArray();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String k = o.optString("stId", "") + "|" + o.optString("acctId", "default");
+                    Long ackAt = ackMap.get(k);
+                    if (ackAt == null || o.optLong("at", 0L) > ackAt.longValue()) {
+                        remain.put(o);
+                    }
+                }
+                sp.edit().putString(KEY_BG_UPDATES, remain.toString()).apply();
+            } catch (Exception ignored) {}
         }
     }
 
