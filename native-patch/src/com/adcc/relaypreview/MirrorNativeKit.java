@@ -257,9 +257,18 @@ public final class MirrorNativeKit {
         return s;
     }
 
-    public static String todayStr() {
-        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+    public static String todayStr() { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()); }
+    public static String formatDateForMs(long tsMs) { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(tsMs)); }
+    public static long parseHttpDateMs(String dateHdr) {
+        if (dateHdr == null || dateHdr.trim().length() == 0) return -1L;
+        String s = dateHdr.trim();
+        for (String fmt : new String[]{"EEE, dd MMM yyyy HH:mm:ss zzz", "EEE, dd-MMM-yyyy HH:mm:ss zzz", "EEE, dd MMM yy HH:mm:ss zzz", "EEE MMM dd HH:mm:ss yyyy"}) {
+            try { SimpleDateFormat sdf = new SimpleDateFormat(fmt, Locale.US); sdf.setTimeZone(java.util.TimeZone.getTimeZone("GMT")); Date d = sdf.parse(s); if (d != null) return d.getTime(); } catch (Exception ignored) {}
+        }
+        return -1L;
     }
+    public static long clampClockOffsetMs(long offsetMs) { long maxOff = 36L * 3600L * 1000L; return (offsetMs > maxOff || offsetMs < -maxOff) ? 0L : offsetMs; }
+    public static String stationDayAt(long tsMs, long clockOffsetMs) { return formatDateForMs(tsMs + clampClockOffsetMs(clockOffsetMs)); }
 
     public static String nowHm() {
         return new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
@@ -684,9 +693,9 @@ public final class MirrorNativeKit {
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.0.27");
-            o.put("versionCode", 4027);
-            o.put("apiLevel", 4027);
+            o.put("versionName", "4.0.30");
+            o.put("versionCode", 4030);
+            o.put("apiLevel", 4030);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -1563,6 +1572,8 @@ public final class MirrorNativeKit {
             out.put("status", code);
             out.put("ok", code >= 200 && code < 300);
             out.put("text", text);
+            String dateHdr = conn.getHeaderField("Date");
+            if (dateHdr != null && dateHdr.length() > 0) out.put("date", dateHdr);
         } catch (Exception e) {
             try {
                 out.put("status", 0);
@@ -1694,12 +1705,11 @@ public final class MirrorNativeKit {
         } catch (Exception ignored) {}
     }
 
-    private static final class BgBalResult {
-        Double balance;
-        boolean expired;
-        boolean wafBlocked;
-        boolean netError;
-        int status;
+    private static final class BgBalResult { Double balance; boolean expired; boolean wafBlocked; boolean netError; int status; boolean hasClockOffset; long clockOffsetMs; }
+    private static void captureClockOffset(JSONObject httpRes, BgBalResult dst) {
+        if (httpRes == null || dst == null) return;
+        long srvMs = parseHttpDateMs(httpRes.optString("date", ""));
+        if (srvMs > 0L) { dst.clockOffsetMs = clampClockOffsetMs(srvMs - System.currentTimeMillis()); dst.hasClockOffset = true; }
     }
 
     private static BgBalResult queryBalanceBg(Context ctx, JSONObject st, JSONObject cred,
@@ -1736,6 +1746,7 @@ public final class MirrorNativeKit {
                     }
                 }
                 out.status = code;
+                captureClockOffset(r, out);
                 if (isWafShielded(code, txt)) { out.wafBlocked = true; return out; }
                 if (code == 401 || code == 403) { out.expired = true; return out; }
                 if (r.optBoolean("ok")) {
@@ -1794,6 +1805,7 @@ public final class MirrorNativeKit {
                 int code = r.optInt("status", 0);
                 String txt = r.optString("text", "");
                 out.status = code;
+                captureClockOffset(r, out);
                 if (isWafShielded(code, txt)) { out.wafBlocked = true; return out; }
                 if (code == 401 || code == 403) { out.expired = true; return out; }
                 if (r.optBoolean("ok")) {
@@ -1828,6 +1840,7 @@ public final class MirrorNativeKit {
                     }
                 }
                 out.status = code;
+                captureClockOffset(r, out);
                 if (isWafShielded(code, txt)) { out.wafBlocked = true; return out; }
                 if (code == 401 || code == 403) { out.expired = true; return out; }
                 if (r.optBoolean("ok")) {
@@ -2006,6 +2019,8 @@ public final class MirrorNativeKit {
             JSONObject r = simpleHttp(ctx, url, method, hd, body);
             int code = r.optInt("status", 0);
             String txt = r.optString("text", "");
+            long ckSrvMs = parseHttpDateMs(r.optString("date", ""));
+            if (ckSrvMs > 0L) { try { st.put("srvClockOffsetMs", clampClockOffsetMs(ckSrvMs - System.currentTimeMillis())); } catch (Exception ignored) {} }
             if ("sub2".equals(fam) && (recApi == null || recApi.optString("url", "").trim().length() == 0)
                     && (code == 404 || code == 405)) {
                 url = apiOrig + "/api/checkin";
@@ -2263,6 +2278,7 @@ public final class MirrorNativeKit {
                     boolean isPts = isPointsStation(st);
                     boolean isTok = isTokensStation(st);
                     String activeAid = st.optString("activeAcctId", "default");
+                    long stClockOffMs = clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L));
                     boolean stConn = false;
                     boolean stHasWarn = false;
                     String stWarnTag = "";
@@ -2305,6 +2321,7 @@ public final class MirrorNativeKit {
                             if (doRefresh && hasAuth) {
                                 BgBalResult br = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
                                 if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
+                                if (br.hasClockOffset) { stClockOffMs = br.clockOffsetMs; st.put("srvClockOffsetMs", stClockOffMs); }
                                 if (br.wafBlocked) {
                                     isWaf = true;
                                     appendDiagLog(ctx, "bg-ref", dispName, br.status, "后台刷新命中人机盾/HTML页，保留登录态");
@@ -2356,49 +2373,32 @@ public final class MirrorNativeKit {
                                 }
                             }
 
+                            long acctClockOffMs = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", stClockOffMs)) : stClockOffMs;
+                            String stToday = stationDayAt(System.currentTimeMillis(), acctClockOffMs);
                             boolean ckEligible = "todo".equals(a.optString("checkin", "")) || "done".equals(a.optString("checkin", ""));
-                            boolean ckDone = "done".equals(a.optString("checkin", "")) && today.equals(a.optString("checkinDay", ""));
-                            if (ckEligible) {
-                                totalElig++;
-                                stAnyCkElig = true;
-                            }
-
-                            String ckOutcome = null;
-                            double deltaUsd = 0.0;
-                            double deltaPts = 0.0;
+                            boolean ckDone = "done".equals(a.optString("checkin", "")) && stToday.equals(a.optString("checkinDay", ""));
+                            if (ckEligible) { totalElig++; stAnyCkElig = true; }
+                            String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0;
                             if (doCheckin && ckEligible && hasAuth && !isExpired && !ckDone && !st.optBoolean("reloginCk", false)) {
                                 ckOutcome = tryCheckinBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
+                                ckOccurredAt = System.currentTimeMillis();
+                                if (st.has("srvClockOffsetMs")) acctClockOffMs = clampClockOffsetMs(st.optLong("srvClockOffsetMs", acctClockOffMs));
                                 if ("done".equals(ckOutcome)) {
                                     BgBalResult afterRes = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
+                                    if (afterRes.hasClockOffset) { acctClockOffMs = afterRes.clockOffsetMs; stClockOffMs = afterRes.clockOffsetMs; st.put("srvClockOffsetMs", stClockOffMs); }
+                                    stToday = stationDayAt(ckOccurredAt, acctClockOffMs);
                                     if (afterRes.balance != null && afterRes.balance >= 0) {
                                         if (curBal != null && afterRes.balance > curBal + 0.0001) {
                                             double rawDelta = afterRes.balance - curBal;
-                                            if (isPts) {
-                                                deltaPts = rawDelta;
-                                            } else if (!isTok) {
-                                                deltaUsd = isVoCny ? (rawDelta / 7.2) : rawDelta;
-                                                totalDeltaUsd += deltaUsd;
-                                            }
+                                            if (isPts) deltaPts = rawDelta;
+                                            else if (!isTok) { deltaUsd = isVoCny ? (rawDelta / 7.2) : rawDelta; totalDeltaUsd += deltaUsd; }
                                         }
-                                        curBal = afterRes.balance;
-                                        a.put("balance", curBal);
-                                        a.put("state", "ok");
-                                        refSucceeded = true;
-                                        isNetErr = false;
+                                        curBal = afterRes.balance; a.put("balance", curBal); a.put("state", "ok"); refSucceeded = true; isNetErr = false;
                                     }
-                                    ckDone = true;
-                                    a.put("checkin", "done");
-                                    a.put("checkinDay", today);
-                                    acctMutated = true;
-                                    metaMutated = true;
-                                    okCk++;
+                                    ckDone = true; a.put("checkin", "done"); a.put("checkinDay", stToday); acctMutated = true; metaMutated = true; okCk++;
                                 } else if ("already".equals(ckOutcome)) {
-                                    ckDone = true;
-                                    a.put("checkin", "done");
-                                    a.put("checkinDay", today);
-                                    acctMutated = true;
-                                    metaMutated = true;
-                                    alreadyCk++;
+                                    stToday = stationDayAt(ckOccurredAt, acctClockOffMs);
+                                    ckDone = true; a.put("checkin", "done"); a.put("checkinDay", stToday); acctMutated = true; metaMutated = true; alreadyCk++;
                                 } else if ("expired".equals(ckOutcome)) {
                                     isExpired = true;
                                     expiredN++;
@@ -2491,24 +2491,12 @@ public final class MirrorNativeKit {
                                     up.put("balFresh", true);
                                     up.put("balAt", nowTs);
                                 }
-                                if ("done".equals(ckOutcome) || "already".equals(ckOutcome)) {
-                                    up.put("checkinDone", true);
-                                    up.put("checkinDay", today);
-                                    up.put("checkinAt", nowTs);
-                                }
-                                if (deltaUsd > 0.0001) {
-                                    up.put("deltaUsd", deltaUsd);
-                                    up.put("deltaDay", today);
-                                    JSONArray dl = new JSONArray();
-                                    dl.put(new JSONObject().put("day", today).put("usd", deltaUsd));
-                                    up.put("deltaLedger", dl);
-                                } else if (deltaPts > 0.0001) {
-                                    up.put("deltaPoints", deltaPts);
-                                    up.put("deltaDay", today);
-                                    JSONArray dl = new JSONArray();
-                                    dl.put(new JSONObject().put("day", today).put("points", deltaPts));
-                                    up.put("deltaLedger", dl);
-                                }
+                                long effCkAt = ckOccurredAt > 0L ? ckOccurredAt : nowTs;
+                                String effBizDay = stationDayAt(effCkAt, acctClockOffMs);
+                                if (acctClockOffMs != 0L) up.put("srvClockOffsetMs", acctClockOffMs);
+                                if ("done".equals(ckOutcome) || "already".equals(ckOutcome)) { up.put("checkinDone", true); up.put("checkinDay", effBizDay); up.put("checkinAt", effCkAt); }
+                                if (deltaUsd > 0.0001) { up.put("deltaUsd", deltaUsd); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("usd", deltaUsd).put("at", effCkAt)); up.put("deltaLedger", dl); }
+                                else if (deltaPts > 0.0001) { up.put("deltaPoints", deltaPts); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("points", deltaPts).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 if (isExpired) up.put("expired", true);
                                 else if (refSucceeded) up.put("expired", false);
                                 if (isNetErr) up.put("netError", true);
@@ -2672,11 +2660,7 @@ public final class MirrorNativeKit {
                         }
                     }
                     JSONArray dedupUps = new JSONArray();
-                    int capStart = Math.max(0, upMap.size() - 500);
-                    int idxU = 0;
-                    for (JSONObject uObj : upMap.values()) {
-                        if (idxU++ >= capStart) dedupUps.put(uObj);
-                    }
+                    for (JSONObject uObj : upMap.values()) { if (uObj != null) dedupUps.put(uObj); }
                     nativePrefs(ctx).edit().putString(KEY_BG_UPDATES, dedupUps.toString()).apply();
                 }
 
@@ -2827,9 +2811,18 @@ public final class MirrorNativeKit {
         }
     }
 
-    public static String peekBgUpdatesJson(Context ctx) {
+    public static String peekBgUpdatesJson(Context ctx) { synchronized (UPDATES_LOCK) { return nativePrefs(ctx).getString(KEY_BG_UPDATES, "[]"); } }
+    public static String peekBgUpdatesBatchJson(Context ctx, int limit) {
         synchronized (UPDATES_LOCK) {
-            return nativePrefs(ctx).getString(KEY_BG_UPDATES, "[]");
+            int effLimit = limit <= 0 ? 200 : Math.min(limit, 500); JSONObject out = new JSONObject();
+            try {
+                JSONArray all = new JSONArray(nativePrefs(ctx).getString(KEY_BG_UPDATES, "[]"));
+                int total = all.length(), take = Math.min(total, effLimit); JSONArray batch = new JSONArray();
+                for (int i = 0; i < take; i++) { JSONObject item = all.optJSONObject(i); if (item != null) batch.put(item); }
+                int remaining = Math.max(0, total - take);
+                out.put("items", batch); out.put("totalPending", total); out.put("remaining", remaining); out.put("hasMore", remaining > 0);
+            } catch (Exception e) { try { out.put("items", new JSONArray()); out.put("totalPending", 0); out.put("remaining", 0); out.put("hasMore", false); } catch (Exception ignored) {} }
+            return out.toString();
         }
     }
 
