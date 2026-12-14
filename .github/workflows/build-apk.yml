@@ -28,8 +28,8 @@ jobs:
         id: ver
         run: |
           VNAME="$(grep -oE 'android:versionName="[^"]+"' native-patch/AndroidManifest.xml | head -n1 | cut -d'"' -f2)"
-          echo "name=${VNAME:-4.0.30}" >> "$GITHUB_OUTPUT"
-          echo "apk=jingzhan-v${VNAME:-4.0.30}-full-native.apk" >> "$GITHUB_OUTPUT"
+          echo "name=${VNAME:-4.0.43}" >> "$GITHUB_OUTPUT"
+          echo "apk=jingzhan-v${VNAME:-4.0.43}-full-native.apk" >> "$GITHUB_OUTPUT"
 
       - name: Prepare Keystore from GitHub Secret
         env:
@@ -76,6 +76,15 @@ jobs:
           generate_release_notes: true
           body: |
             镜站 v${{ steps.ver.outputs.name }} 正式版安装包。
+            - 支持 OpenAI 官方原生持续推理通道（gpt-6.3-astra Responses API persistent deadline + clock + background 异步轮询）与不兼容中转站自动回退本地持续模式。
+            - 助手交互、智能选模与多会话后台并发全量落地（v4.0.43）：
+              * 流式零抖动与自由滑动：行高度锁定 + 增量局部 DOM 更新 + 程序化滚动屏蔽 + 智能自动跟随锁与「↓ 回到底部」浮标。
+              * 智能自动选模精准路由：解除任务模式对 coding 的强制短路，平衡未单模探活站点的健康分权重，支持多轮上下文追问识别与全站多账号目录自动补拉。
+              * 全场景多会话后台并发：普通对话、任务模式、持续模式、AI画图、双模型PK与断点续写均绑定独立会话 runCtx 与工作区，新开/切换对话绝不中断旧任务。
+              * 自定义底部工具栏与向上选择条：前 3 项（模式/思考/联网）固定锁定，后方自由勾选排序 + 末尾＋工具箱；模式与思考深度点击向上弹出选择长条，界面极简减噪。
+              * 安全与稳定性加固：防连点并发锁、卡片存储裁剪、预览 iframe 消息来源校验、非流式中止竞态防护。
+            - 全面修复与升级 AI 画图引擎：支持提示词自动识别画图比例（9:16/16:9/3:4/4:3/2:3/3:2/1:1）、自动拉取全站画图模型池与手动指定画图模型、多协议自愈（/images/generations + /chat/completions + Gemini :generateContent）、图生图参考图传递、原图私有目录落盘防 localStorage 爆仓，以及内置画板粗细调节与一键草图生图。
+            - 包含手机文档直读（Word/Excel/PPT/PDF）、双模型 PK 对比、自定义提示词库、语音输入与气泡朗读、站点配置导出、费率倍率与三档选模策略、tok/s 监控及签到收益 7/30 天 SVG 趋势图。
             - 支持在软件内「工具 → 检查更新与应用内安装」零配置一键检测、下载、校验并覆盖安装。
             - APK：`${{ steps.ver.outputs.apk }}`
             - SHA-256：`${{ steps.build.outputs.sha256 }}`
