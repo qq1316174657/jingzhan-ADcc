@@ -406,7 +406,7 @@ public class LoginActivity extends Activity {
                         @Override public void run() {
                             if (finished) return;
                             finished = true;
-                            saveAcctCookiesAsync();
+                            saveAcctCookiesIfNeeded();
                             setResult(RESULT_OK, data);
                             finish();
                         }
@@ -787,6 +787,7 @@ public class LoginActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         MirrorNativeKit.installCrashHandler(this);
+        try { String lm = MirrorNativeKit.getLockMode(this); if ("launch".equals(lm) || "sensitive".equals(lm)) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE); } catch (Exception ignored) {}
 
         Intent in = getIntent();
         final String url = in.getStringExtra(EXTRA_URL);
@@ -803,7 +804,7 @@ public class LoginActivity extends Activity {
         }
         startHost = MirrorNativeKit.hostOfUrl(url);
         startOrigin = MirrorNativeKit.originOfUrl(url);
-        startWasLogin = url.toLowerCase(java.util.Locale.US).contains("/login");
+        startWasLogin = isLoginFlowPath(url);
 
         int extraDark = in.getIntExtra(EXTRA_DARK, -1);
         boolean night;
@@ -1384,7 +1385,7 @@ public class LoginActivity extends Activity {
             return;
         }
         if (!"login".equals(mode) || webView == null) {
-            saveAcctCookiesAsync();
+            saveAcctCookiesIfNeeded();
             finished = true;
             Intent out = new Intent();
             if ("browse".equals(mode) && learnedCkUrl != null) {
@@ -1568,7 +1569,7 @@ public class LoginActivity extends Activity {
         }
         finished = true;
         if (!"login".equals(mode)) {
-            saveAcctCookiesAsync();
+            saveAcctCookiesIfNeeded();
         }
         Intent cancelOut = new Intent();
         if ("browse".equals(mode) && learnedCkUrl != null) {

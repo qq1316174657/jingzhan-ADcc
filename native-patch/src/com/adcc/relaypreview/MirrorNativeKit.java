@@ -339,18 +339,24 @@ public final class MirrorNativeKit {
         if (plain == null) return null;
         if (plain.length() == 0) return "";
         synchronized (VAULT_LOCK) {
-            try {
-                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                c.init(Cipher.ENCRYPT_MODE, vaultKey());
-                byte[] iv = c.getIV();
-                byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
-                return ENC_PREFIX + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
-            } catch (Exception e) {
-                if (ctx != null) {
-                    appendDiagLogEx(ctx, "ERR", "vault", "pref-enc", 0, "存储加密失败: " + formatThrowableBrief(e), false);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                    c.init(Cipher.ENCRYPT_MODE, vaultKey());
+                    byte[] iv = c.getIV();
+                    byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
+                    return ENC_PREFIX + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+                } catch (Exception e) {
+                    cachedVaultKey = null;
+                    if (attempt == 1) {
+                        if (ctx != null) {
+                            appendDiagLogEx(ctx, "ERR", "vault", "pref-enc", 0, "存储加密失败（已拒绝明文落盘）: " + formatThrowableBrief(e), false);
+                        }
+                        throw new IllegalStateException("Keystore encryption failed", e);
+                    }
                 }
-                return plain;
             }
+            throw new IllegalStateException("Keystore encryption failed");
         }
     }
 
@@ -383,10 +389,14 @@ public final class MirrorNativeKit {
     public static void storePut(Context ctx, String key, String value) {
         if (ctx == null || key == null) return;
         synchronized (STORE_LOCK) {
-            String enc = value == null ? null : encryptPrefValue(ctx, value);
-            ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
-                    .edit().putString(key, enc).apply();
-            STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
+            try {
+                String enc = value == null ? null : encryptPrefValue(ctx, value);
+                ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
+                        .edit().putString(key, enc).apply();
+                STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
+            } catch (Exception e) {
+                appendDiagLogEx(ctx, "ERR", "vault", "storePut:" + key, 0, formatThrowableBrief(e), false);
+            }
         }
     }
 
@@ -610,7 +620,11 @@ public final class MirrorNativeKit {
         if (ctx == null || origin == null || acctKey == null || pairsJson == null) return;
         String normOrigin = originOfUrl(origin);
         if (normOrigin.length() == 0) normOrigin = origin;
-        nativePrefs(ctx).edit().putString("ls|" + normOrigin + "|" + acctKey, encryptPrefValue(ctx, pairsJson)).apply();
+        try {
+            nativePrefs(ctx).edit().putString("ls|" + normOrigin + "|" + acctKey, encryptPrefValue(ctx, pairsJson)).apply();
+        } catch (Exception e) {
+            appendDiagLogEx(ctx, "ERR", "vault", "saveAcctLs", 0, formatThrowableBrief(e), false);
+        }
     }
 
     public static String getAcctLs(Context ctx, String origin, String acctKey) {
@@ -693,9 +707,9 @@ public final class MirrorNativeKit {
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.0.30");
-            o.put("versionCode", 4030);
-            o.put("apiLevel", 4030);
+            o.put("versionName", "4.0.43");
+            o.put("versionCode", 4043);
+            o.put("apiLevel", 4043);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -953,7 +967,33 @@ public final class MirrorNativeKit {
         throw new Exception("WebDAV 重定向次数过多");
     }
 
-    private static void sendRawMkcol(String dirUrl, String user, String pass) {
+    private static Proxy resolveProxyForUrl(Context ctx, String urlStr) {
+        if (ctx == null || urlStr == null) return null;
+        try {
+            String origin = originOfUrl(urlStr);
+            String raw = getProxyMapJson(ctx);
+            if (raw != null && raw.length() > 2) {
+                JSONObject map = new JSONObject(raw);
+                JSONObject cfg = map.optJSONObject(origin);
+                if (cfg == null) cfg = map.optJSONObject("_default_");
+                if (cfg != null) {
+                    String mode = cfg.optString("mode", "system");
+                    if ("direct".equals(mode)) return Proxy.NO_PROXY;
+                    if ("http".equals(mode) || "socks".equals(mode)) {
+                        String host = cfg.optString("host", "").trim();
+                        int port = cfg.optInt("port", 0);
+                        if (host.length() > 0 && port > 0 && port <= 65535) {
+                            return new Proxy("socks".equals(mode) ? Proxy.Type.SOCKS : Proxy.Type.HTTP,
+                                    new InetSocketAddress(host, port));
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private static void sendRawMkcol(Context ctx, String dirUrl, String user, String pass) {
         Socket sock = null;
         try {
             URL u = new URL(dirUrl);
@@ -961,8 +1001,32 @@ public final class MirrorNativeKit {
             String host = u.getHost();
             int port = u.getPort() > 0 ? u.getPort() : (isHttps ? 443 : 80);
             String path = (u.getPath() == null || u.getPath().length() == 0) ? "/" : u.getPath();
-            Socket raw = new Socket();
-            raw.connect(new InetSocketAddress(host, port), 10000);
+            Proxy px = resolveProxyForUrl(ctx, dirUrl);
+            Socket raw;
+            if (px != null && px.type() == Proxy.Type.SOCKS) {
+                raw = new Socket(px);
+                raw.connect(new InetSocketAddress(host, port), 10000);
+            } else if (px != null && px.type() == Proxy.Type.HTTP && px.address() instanceof InetSocketAddress) {
+                raw = new Socket();
+                raw.connect(px.address(), 10000);
+                raw.setSoTimeout(12000);
+                if (isHttps) {
+                    String connectReq = "CONNECT " + host + ":" + port + " HTTP/1.1\r\nHost: " + host + ":" + port + "\r\n\r\n";
+                    OutputStream pos = raw.getOutputStream();
+                    pos.write(connectReq.getBytes("UTF-8"));
+                    pos.flush();
+                    BufferedReader pbr = new BufferedReader(new InputStreamReader(raw.getInputStream(), "UTF-8"));
+                    String statusLn = pbr.readLine();
+                    if (statusLn == null || !statusLn.contains(" 200")) { raw.close(); return; }
+                    String hLn;
+                    while ((hLn = pbr.readLine()) != null && hLn.length() > 0) {}
+                } else {
+                    path = dirUrl;
+                }
+            } else {
+                raw = new Socket();
+                raw.connect(new InetSocketAddress(host, port), 10000);
+            }
             raw.setSoTimeout(12000);
             if (isHttps) {
                 SSLSocketFactory sf = HttpsURLConnection.getDefaultSSLSocketFactory();
@@ -1001,7 +1065,7 @@ public final class MirrorNativeKit {
     private static void tryMkcolParent(Context ctx, String targetFileUrl, String user, String pass) {
         String parent = parentDirUrl(targetFileUrl);
         if (parent.length() == 0) return;
-        sendRawMkcol(parent, user, pass);
+        sendRawMkcol(ctx, parent, user, pass);
     }
 
     public static JSONObject webdavTest(Context ctx, String url, String user, String pass) {
@@ -1294,7 +1358,7 @@ public final class MirrorNativeKit {
                     cal.set(Calendar.MILLISECOND, 0);
                     long nowMs = System.currentTimeMillis();
                     boolean ranToday = todayStr().equals(nativePrefs(ctx).getString(KEY_LAST_DAILY_RUN_DAY, ""));
-                    if (cal.getTimeInMillis() <= nowMs || ranToday) {
+                    if (cal.getTimeInMillis() <= nowMs + 60000L || ranToday) {
                         cal.add(Calendar.DAY_OF_MONTH, 1);
                     }
                     am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
@@ -2140,8 +2204,10 @@ public final class MirrorNativeKit {
                 if (curBal != null && curBal >= 0 && !isPts && !isTok) {
                     totalUsd += isVoCny ? (curBal / 7.2) : curBal;
                 }
+                long wClockOff = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", 0L)) : clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L));
+                String wToday = stationDayAt(System.currentTimeMillis(), wClockOff);
                 boolean ckEligible = "todo".equals(a.optString("checkin", "")) || "done".equals(a.optString("checkin", ""));
-                boolean ckDone = "done".equals(a.optString("checkin", "")) && today.equals(a.optString("checkinDay", ""));
+                boolean ckDone = "done".equals(a.optString("checkin", "")) && wToday.equals(a.optString("checkinDay", ""));
                 if (ckEligible) {
                     totalElig++;
                     stAnyCkElig = true;
@@ -2748,8 +2814,12 @@ public final class MirrorNativeKit {
                                             fa.put("checkin", "done");
                                             fa.put("checkinDay", patch.optString("checkinDay", today));
                                         }
-                                        if ("needlogin".equals(patch.optString("state", ""))) {
-                                            fa.put("state", "needlogin");
+                                        String pSt = patch.optString("state", "");
+                                        if ("needlogin".equals(pSt) || "ok".equals(pSt) || "error".equals(pSt)) {
+                                            fa.put("state", pSt);
+                                        }
+                                        if (patch.has("connState")) {
+                                            fa.put("connState", patch.optString("connState", ""));
                                         }
                                         patchedAny = true;
                                     }

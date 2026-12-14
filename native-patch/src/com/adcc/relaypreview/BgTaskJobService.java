@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class BgTaskJobService extends JobService {
@@ -40,45 +41,51 @@ public class BgTaskJobService extends JobService {
         if (prev != null) {
             try { prev.cancel(true); } catch (Exception ignored) {}
         }
+
         final AtomicBoolean myStopped = new AtomicBoolean(false);
         stoppedFlags.put(jobId, myStopped);
-        final Future<?>[] self = new Future<?>[1];
-        Future<?> f = bgPool.submit(new Runnable() {
+        final FutureTask<?>[] taskRef = new FutureTask<?>[1];
+        FutureTask<Void> task = new FutureTask<Void>(new Runnable() {
             @Override
             public void run() {
+                Thread.interrupted(); // clear any stale interrupt flag on reused single worker thread
                 try {
+                    if (myStopped.get()) return;
                     MirrorNativeKit.runBackgroundSyncAndCheckin(
                             BgTaskJobService.this, doCheckin, doRefresh, notify);
                 } catch (Throwable ex) {
                     MirrorNativeKit.appendDiagLogEx(BgTaskJobService.this, "ERR", "bg-job", "onStartJob:" + jobId, 0,
                             MirrorNativeKit.formatThrowableBrief(ex), false);
                 } finally {
-                    if (self[0] != null) runningTasks.remove(jobId, self[0]);
+                    if (taskRef[0] != null) runningTasks.remove(jobId, taskRef[0]);
                     stoppedFlags.remove(jobId, myStopped);
-                    if (!myStopped.get() && !Thread.currentThread().isInterrupted()) {
+                    if (!myStopped.get()) {
                         MirrorNativeKit.requestWidgetRefreshUI(BgTaskJobService.this);
                         jobFinished(params, false);
                     }
                 }
             }
-        });
-        self[0] = f;
-        runningTasks.put(jobId, f);
+        }, null);
+        taskRef[0] = task;
+        runningTasks.put(jobId, task);
+        bgPool.execute(task);
         return true;
     }
 
     @Override
     public boolean onStopJob(JobParameters params) {
+        boolean stillRunning = false;
         if (params != null) {
             int jid = params.getJobId();
             AtomicBoolean sf = stoppedFlags.remove(jid);
             if (sf != null) sf.set(true);
             Future<?> f = runningTasks.remove(jid);
             if (f != null) {
+                stillRunning = !f.isDone();
                 try { f.cancel(true); } catch (Exception ignored) {}
             }
         }
-        return true;
+        return stillRunning;
     }
 
     @Override

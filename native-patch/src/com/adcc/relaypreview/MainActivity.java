@@ -31,6 +31,9 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.speech.RecognizerIntent;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
@@ -38,7 +41,10 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.net.http.SslError;
 import android.webkit.ConsoleMessage;
+import android.Manifest;
 import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.URLUtil;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
@@ -111,12 +117,24 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_WS_ZIP = 4109;
     private static final int REQ_EXPORT_WS_ZIP = 4110;
     private static final int REQ_PICK_CHAT_FILES = 4111;
+    private static final int REQ_PICK_CHAT_IMAGES = 4112;
+    private static final int REQ_STORAGE_PERM = 4113;
+    private static final int REQ_SPEECH_INPUT = 4114;
+    private static final int REQ_PICK_WS_ARCHIVE = 4115;
+    private String pendingSpeechCb = null;
+    private String pendingPickWsArchiveCb = null;
+    private TextToSpeech chatTts = null;
+    private volatile boolean chatTtsReady = false;
+    private volatile String pendingTtsText = null;
+    private final java.util.concurrent.ConcurrentLinkedQueue<Runnable[]> pendingStorageQueue = new java.util.concurrent.ConcurrentLinkedQueue<Runnable[]>();
+    private final AtomicBoolean storagePermRequesting = new AtomicBoolean(false);
     private String pendingPickWsDirCb = null;
     private String pendingPickWsZipCb = null;
     private String pendingExportWsZipCb = null;
     private String pendingExportWsId = null;
     private String pendingExportWsName = null;
     private String pendingPickChatFilesCb = null;
+    private String pendingPickChatImagesCb = null;
     private static final long MAX_APK_BYTES = 64L * 1024L * 1024L;
     private final AtomicBoolean apkDlCancelled = new AtomicBoolean(false);
     private final AtomicInteger apkDlSeq = new AtomicInteger(0);
@@ -456,14 +474,8 @@ public class MainActivity extends Activity {
                         }
                     }
                 } catch (Exception ignored) {}
-                /* v4.0.30 修复同站多账号 Cookie 串号：副号键名格式为 stId__acctId，必须同时排除 "__"；
-                   且一旦同源存在任意其他账号快照（anySiblingSaved），严禁回退读取全局 CookieManager，
-                   彻底杜绝主号已签 Cookie 渗入未签副号导致误判已签 */
-                boolean isPrimaryAcct = acctKey != null
-                        && !acctKey.contains("__")
-                        && (!acctKey.contains(":") || acctKey.endsWith(":default"));
-                if ((raw == null || raw.length() <= 2)
-                        && !anySiblingSaved
+                boolean isPrimaryAcct = acctKey != null && !acctKey.contains("__") && (!acctKey.contains(":") || acctKey.endsWith(":default"));
+                if ((raw == null || raw.length() <= 2) && !anySiblingSaved
                         && ((curActive != null && acctKey.equals(curActive)) || (curActive == null && isPrimaryAcct))) {
                     String cmCookie = CookieManager.getInstance().getCookie(url);
                     if (cmCookie != null && cmCookie.length() > 0) {
@@ -2303,6 +2315,7 @@ public class MainActivity extends Activity {
      */
     public class MuseBridge {
         private final ExecutorService pool = createBoundedPool();
+        private final ExecutorService wsIoPool = java.util.concurrent.Executors.newCachedThreadPool();
         private final SharedPreferences prefs =
                 getSharedPreferences("relay_store", MODE_PRIVATE);
 
@@ -2594,10 +2607,7 @@ public class MainActivity extends Activity {
 
         private boolean sseJsonHasError(JSONObject evObj) {
             if (evObj == null) return false;
-            if (evObj.has("error") && !evObj.isNull("error")) {
-                Object errVal = evObj.opt("error");
-                if (!(errVal instanceof Boolean) || ((Boolean) errVal).booleanValue()) return true;
-            }
+            if (evObj.has("error") && !evObj.isNull("error")) { Object errVal = evObj.opt("error"); if (!(errVal instanceof Boolean) || ((Boolean) errVal).booleanValue()) return true; }
             if (evObj.has("success") && !evObj.optBoolean("success", true)) return true;
             String tStr = evObj.optString("type", "").toLowerCase(Locale.US);
             if ("error".equals(tStr) || "response.failed".equals(tStr) || "response.incomplete".equals(tStr)) return true;
@@ -2605,10 +2615,7 @@ public class MainActivity extends Activity {
             if ("failed".equals(stStr) || "error".equals(stStr) || "incomplete".equals(stStr) || "cancelled".equals(stStr)) return true;
             JSONObject respObj = evObj.optJSONObject("response");
             if (respObj != null) {
-                if (respObj.has("error") && !respObj.isNull("error")) {
-                    Object rErr = respObj.opt("error");
-                    if (!(rErr instanceof Boolean) || ((Boolean) rErr).booleanValue()) return true;
-                }
+                if (respObj.has("error") && !respObj.isNull("error")) { Object rErr = respObj.opt("error"); if (!(rErr instanceof Boolean) || ((Boolean) rErr).booleanValue()) return true; }
                 String rSt = respObj.optString("status", "").toLowerCase(Locale.US);
                 if ("failed".equals(rSt) || "error".equals(rSt) || "incomplete".equals(rSt) || "cancelled".equals(rSt)) return true;
             }
@@ -2921,6 +2928,7 @@ public class MainActivity extends Activity {
          */
         void shutdownPool() {
             try { pool.shutdownNow(); } catch (Exception ignored) {}
+            try { wsIoPool.shutdownNow(); } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
@@ -3028,7 +3036,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.17 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4030;
+            return 4043;
         }
 
         @JavascriptInterface
@@ -3671,7 +3679,52 @@ public class MainActivity extends Activity {
             });
         }
 
-        // ================= v4.0.30 Codex Streaming, Workspace, Multi-File Attach, Multi-Platform Connectors & Shell =================
+        // ================= v4.0.32 Codex Workstation, External Browser, Web Search, Image Search & Built-in Runtime =================
+        @JavascriptInterface
+        public void openExternalBrowser(final String url) {
+            if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) return;
+            runOnUiThread(new Runnable() { @Override public void run() { openUrlInSystemBrowser(url.trim()); } });
+        }
+        @JavascriptInterface
+        public void setScreenOrientation(final String mode) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if ("landscape".equals(mode)) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                        else if ("portrait".equals(mode)) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                        else setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+        @JavascriptInterface
+        public void saveSearchApiKey(final String key) { WorkspaceKit.saveSearchApiKey(MainActivity.this, key); }
+        @JavascriptInterface
+        public boolean hasSearchApiKey() { return WorkspaceKit.hasSearchApiKey(MainActivity.this); }
+        @JavascriptInterface
+        public void netWebSearch(final String query, final int maxResults, final String callbackId) {
+            pool.execute(new Runnable() {
+                @Override public void run() {
+                    deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.webSearch(MainActivity.this, query, maxResults, webUa).toString());
+                }
+            });
+        }
+        @JavascriptInterface
+        public void netFetchPage(final String url, final int maxChars, final String callbackId) {
+            pool.execute(new Runnable() {
+                @Override public void run() {
+                    deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.fetchWebPage(MainActivity.this, url, maxChars, webUa).toString());
+                }
+            });
+        }
+        @JavascriptInterface
+        public void netImageSearch(final String query, final int count, final String callbackId) {
+            pool.execute(new Runnable() {
+                @Override public void run() {
+                    deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.searchImages(MainActivity.this, query, count, webUa).toString());
+                }
+            });
+        }
         @JavascriptInterface
         public void httpStreamStart(final String url, final String method, final String headersJson,
                                     final String body, final int timeoutMs, final String streamId) {
@@ -3693,9 +3746,57 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String wsList() { return WorkspaceKit.listWorkspacesJson(MainActivity.this); }
         @JavascriptInterface
+        public String wsEnsureDefault() { return WorkspaceKit.ensureDefaultWorkstation(MainActivity.this).toString(); }
+        @JavascriptInterface
         public String wsCreate(final String name) { return WorkspaceKit.createPrivateWorkspace(MainActivity.this, name).toString(); }
         @JavascriptInterface
         public String wsDelete(final String wsId) { return WorkspaceKit.deleteWorkspace(MainActivity.this, wsId).toString(); }
+        @JavascriptInterface
+        public String wsRename(final String wsId, final String newName) { return WorkspaceKit.renameWorkspace(MainActivity.this, wsId, newName).toString(); }
+        @JavascriptInterface
+        public void wsSaveArchive(final String wsId, final String jsonStr) {
+            wsIoPool.execute(new Runnable() {
+                @Override public void run() { WorkspaceKit.saveWorkspaceArchiveData(MainActivity.this, wsId, jsonStr); }
+            });
+        }
+        @JavascriptInterface
+        public String wsLoadArchive(final String wsId) {
+            return WorkspaceKit.loadWorkspaceArchiveData(MainActivity.this, wsId);
+        }
+        @JavascriptInterface
+        public void wsExportArchive(final String filename, final String archiveJson, final String callbackId) {
+            runWithDownloadStoragePerm(new Runnable() {
+                @Override public void run() {
+                    wsIoPool.execute(new Runnable() {
+                        @Override public void run() {
+                            deliverBackupResult("__museWsResult", callbackId,
+                                    WorkspaceKit.exportWorkspaceArchiveToDownloads(MainActivity.this, filename, archiveJson).toString());
+                        }
+                    });
+                }
+            }, makePermDeniedCb(callbackId));
+        }
+        @JavascriptInterface
+        public void wsPickArchive(final String callbackId) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (pendingPickWsArchiveCb != null && !pendingPickWsArchiveCb.equals(callbackId)) {
+                        deliverBackupResult("__museWsResult", pendingPickWsArchiveCb, "{\"ok\":false,\"cancelled\":true}");
+                    }
+                    pendingPickWsArchiveCb = callbackId;
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain", "application/octet-stream"});
+                        startActivityForResult(intent, REQ_PICK_WS_ARCHIVE);
+                    } catch (Exception e) {
+                        pendingPickWsArchiveCb = null;
+                        deliverBackupResult("__museWsResult", callbackId, "{\"ok\":false,\"error\":\"无法打开系统文件选择器\"}");
+                    }
+                }
+            });
+        }
         @JavascriptInterface
         public void wsPickSafDir(final String callbackId) {
             runOnUiThread(new Runnable() {
@@ -3768,6 +3869,9 @@ public class MainActivity extends Activity {
                         final String fName = safeName;
                         runOnUiThread(new Runnable() {
                             @Override public void run() {
+                                if (pendingExportWsZipCb != null && !pendingExportWsZipCb.equals(callbackId)) {
+                                    deliverBackupResult("__museWsResult", pendingExportWsZipCb, "{\"ok\":false,\"cancelled\":true}");
+                                }
                                 pendingExportWsZipCb = callbackId; pendingExportWsId = wsId; pendingExportWsName = fName;
                                 try {
                                     Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -3802,6 +3906,14 @@ public class MainActivity extends Activity {
             pool.execute(new Runnable() { @Override public void run() { deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.readFileLines(MainActivity.this, wsId, relPath, startLine, endLine).toString()); } });
         }
         @JavascriptInterface
+        public void wsReadRawFile(final String wsId, final String relPath, final String callbackId) {
+            pool.execute(new Runnable() { @Override public void run() { deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.readRawFile(MainActivity.this, wsId, relPath).toString()); } });
+        }
+        @JavascriptInterface
+        public void wsReadBundle(final String wsId, final int maxFiles, final int maxChars, final String callbackId) {
+            pool.execute(new Runnable() { @Override public void run() { deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.readWorkspaceBundle(MainActivity.this, wsId, maxFiles, maxChars).toString()); } });
+        }
+        @JavascriptInterface
         public void wsWriteFile(final String wsId, final String relPath, final String content, final String snapshotId, final String callbackId) {
             pool.execute(new Runnable() { @Override public void run() { deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.writeFileWithBackup(MainActivity.this, wsId, relPath, content, snapshotId).toString()); } });
         }
@@ -3818,13 +3930,9 @@ public class MainActivity extends Activity {
             pool.execute(new Runnable() { @Override public void run() { deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.rollbackSnapshot(MainActivity.this, wsId, snapshotId).toString()); } });
         }
         @JavascriptInterface
-        public void connSaveToken(final String provider, final String token) {
-            WorkspaceKit.saveConnectorToken(MainActivity.this, provider, token);
-        }
+        public void connSaveToken(final String provider, final String token) { WorkspaceKit.saveConnectorToken(MainActivity.this, provider, token); }
         @JavascriptInterface
-        public boolean connHasToken(final String provider) {
-            return WorkspaceKit.hasConnectorToken(MainActivity.this, provider);
-        }
+        public boolean connHasToken(final String provider) { return WorkspaceKit.hasConnectorToken(MainActivity.this, provider); }
         @JavascriptInterface
         public void connApiFetch(final String provider, final String baseUrl, final String pathOrUrl, final String method, final String body, final String callbackId) {
             pool.execute(new Runnable() { @Override public void run() { deliverBackupResult("__museGhResult", callbackId, WorkspaceKit.connectorApiFetch(MainActivity.this, provider, baseUrl, pathOrUrl, method, body, webUa).toString()); } });
@@ -3836,6 +3944,280 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void ghApiFetch(final String url, final String method, final String body, final String callbackId) {
             pool.execute(new Runnable() { @Override public void run() { deliverBackupResult("__museGhResult", callbackId, WorkspaceKit.ghApiFetch(MainActivity.this, url, method, body, webUa).toString()); } });
+        }
+        // ================= v4.0.35 Full HTTP (Background Polling/Cancel), Native Drafts, Vision Images, Export & Foreground Service =================
+        @JavascriptInterface
+        public void httpRequestFull(final String url, final String method, final String headersJson,
+                                    final String body, final int timeoutMs, final String callbackId) {
+            wsIoPool.execute(new Runnable() {
+                @Override public void run() {
+                    deliverBackupResult("__museWsResult", callbackId,
+                            WorkspaceKit.httpRequestFull(MainActivity.this, url, method, headersJson, body, timeoutMs, webUa).toString());
+                }
+            });
+        }
+        @JavascriptInterface
+        public void chatDraftSave(final String sessId, final String jsonStr) {
+            wsIoPool.execute(new Runnable() {
+                @Override public void run() { WorkspaceKit.saveChatDraft(MainActivity.this, sessId, jsonStr); }
+            });
+        }
+        @JavascriptInterface
+        public String chatDraftLoad(final String sessId) {
+            return WorkspaceKit.loadChatDraft(MainActivity.this, sessId);
+        }
+        @JavascriptInterface
+        public void chatDraftClear(final String sessId) {
+            pool.execute(new Runnable() {
+                @Override public void run() { WorkspaceKit.clearChatDraft(MainActivity.this, sessId); }
+            });
+        }
+        @JavascriptInterface
+        public String chatDraftList() {
+            return WorkspaceKit.listChatDraftsJson(MainActivity.this);
+        }
+        @JavascriptInterface
+        public void chatPickImages(final String callbackId) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (pendingPickChatImagesCb != null && !pendingPickChatImagesCb.equals(callbackId)) {
+                        deliverBackupResult("__museWsResult", pendingPickChatImagesCb, "{\"ok\":false,\"cancelled\":true}");
+                    }
+                    pendingPickChatImagesCb = callbackId;
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("image/*");
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        startActivityForResult(intent, REQ_PICK_CHAT_IMAGES);
+                    } catch (Exception e) {
+                        pendingPickChatImagesCb = null;
+                        deliverBackupResult("__museWsResult", callbackId, "{\"ok\":false,\"error\":\"无法打开相册选择器\"}");
+                    }
+                }
+            });
+        }
+        @JavascriptInterface
+        public String chatReadAttachBase64(final String attachId) {
+            return WorkspaceKit.readAttachImageBase64(MainActivity.this, attachId);
+        }
+        @JavascriptInterface
+        public void chatDeleteAttach(final String attachId) {
+            pool.execute(new Runnable() {
+                @Override public void run() { WorkspaceKit.deleteAttachImage(MainActivity.this, attachId); }
+            });
+        }
+        @JavascriptInterface
+        public String chatSaveDataUriAttach(final String dataUri, final String dispName) {
+            return WorkspaceKit.saveDataUriAsAttachment(MainActivity.this, dataUri, dispName).toString();
+        }
+        @JavascriptInterface
+        public void startVoiceInput(final String lang, final String callbackId) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (pendingSpeechCb != null && !pendingSpeechCb.equals(callbackId)) {
+                        deliverBackupResult("__museWsResult", pendingSpeechCb, "{\"ok\":false,\"cancelled\":true}");
+                    }
+                    pendingSpeechCb = callbackId;
+                    try {
+                        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                        String effLang = (lang != null && lang.trim().length() > 0) ? lang.trim() : "zh-CN";
+                        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, effLang);
+                        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话，识别后自动填入输入框…");
+                        startActivityForResult(intent, REQ_SPEECH_INPUT);
+                    } catch (ActivityNotFoundException e) {
+                        pendingSpeechCb = null;
+                        deliverBackupResult("__museWsResult", callbackId, "{\"ok\":false,\"error\":\"当前系统未安装语音识别服务\"}");
+                    } catch (Exception e) {
+                        pendingSpeechCb = null;
+                        deliverBackupResult("__museWsResult", callbackId, "{\"ok\":false,\"error\":\"无法拉起系统语音输入\"}");
+                    }
+                }
+            });
+        }
+        @JavascriptInterface
+        public void ttsSpeak(final String text) {
+            final String clean = text == null ? "" : text.trim();
+            if (clean.length() == 0) return;
+            runOnUiThread(new Runnable() {
+                @Override public void run() { speakChatTextNative(clean); }
+            });
+        }
+        @JavascriptInterface
+        public void ttsStop() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    pendingTtsText = null;
+                    if (chatTts != null) { try { chatTts.stop(); } catch (Exception ignored) {} }
+                }
+            });
+        }
+        private Runnable makePermDeniedCb(final String callbackId) {
+            return new Runnable() {
+                @Override public void run() {
+                    if (callbackId != null && callbackId.startsWith("wvdl_")) {
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                Toast.makeText(MainActivity.this, "未授予存储权限，无法保存到下载目录", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    } else if (callbackId != null && callbackId.length() > 0) {
+                        deliverBackupResult("__museWsResult", callbackId, "{\"ok\":false,\"error\":\"未授予存储权限，无法保存到下载目录\"}");
+                    }
+                }
+            };
+        }
+        @JavascriptInterface
+        public void chatExportMarkdown(final String filename, final String markdownContent, final String callbackId) {
+            runWithDownloadStoragePerm(new Runnable() {
+                @Override public void run() {
+                    pool.execute(new Runnable() {
+                        @Override public void run() {
+                            deliverBackupResult("__museWsResult", callbackId,
+                                    WorkspaceKit.exportMarkdownToDownloads(MainActivity.this, filename, markdownContent).toString());
+                        }
+                    });
+                }
+            }, makePermDeniedCb(callbackId));
+        }
+        @JavascriptInterface
+        public void saveTextToDownloads(final String filename, final String mimeType, final String textContent, final String callbackId) {
+            runWithDownloadStoragePerm(new Runnable() {
+                @Override public void run() {
+                    pool.execute(new Runnable() {
+                        @Override public void run() {
+                            try {
+                                byte[] bytes = (textContent == null ? "" : textContent).getBytes("UTF-8");
+                                deliverBackupResult("__museWsResult", callbackId,
+                                        WorkspaceKit.saveBytesToDownloads(MainActivity.this, filename, mimeType, bytes).toString());
+                            } catch (Exception e) {
+                                JSONObject err = new JSONObject();
+                                try { err.put("ok", false); err.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+                                deliverBackupResult("__museWsResult", callbackId, err.toString());
+                            }
+                        }
+                    });
+                }
+            }, makePermDeniedCb(callbackId));
+        }
+        @JavascriptInterface
+        public void saveBase64ToDownloads(final String filename, final String mimeType, final String base64Data, final String callbackId) {
+            runWithDownloadStoragePerm(new Runnable() {
+                @Override public void run() {
+                    pool.execute(new Runnable() {
+                        @Override public void run() {
+                            final JSONObject res = WorkspaceKit.saveBase64ToDownloads(MainActivity.this, filename, mimeType, base64Data);
+                            if (callbackId != null && callbackId.startsWith("wvdl_")) {
+                                runOnUiThread(new Runnable() {
+                                    @Override public void run() {
+                                        String msg = res.optBoolean("ok", false)
+                                                ? ("已保存到下载目录：" + res.optString("path", filename))
+                                                : ("保存失败：" + res.optString("error", "未知错误"));
+                                        Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                                    }
+                                });
+                            } else {
+                                deliverBackupResult("__museWsResult", callbackId, res.toString());
+                            }
+                        }
+                    });
+                }
+            }, makePermDeniedCb(callbackId));
+        }
+        @JavascriptInterface
+        public void wsSaveFileToDownloads(final String wsId, final String relPath, final String callbackId) {
+            runWithDownloadStoragePerm(new Runnable() {
+                @Override public void run() {
+                    pool.execute(new Runnable() {
+                        @Override public void run() {
+                            deliverBackupResult("__museWsResult", callbackId,
+                                    WorkspaceKit.saveWorkspaceFileToDownloads(MainActivity.this, wsId, relPath).toString());
+                        }
+                    });
+                }
+            }, makePermDeniedCb(callbackId));
+        }
+        @JavascriptInterface
+        public void downloadUrlToDownloads(final String url, final String filename, final String callbackId) {
+            downloadUrlToDownloadsEx(url, filename, "", callbackId);
+        }
+        @JavascriptInterface
+        public void downloadUrlToDownloadsEx(final String url, final String filename, final String referer, final String callbackId) {
+            runWithDownloadStoragePerm(new Runnable() {
+                @Override public void run() {
+                    pool.execute(new Runnable() {
+                        @Override public void run() {
+                            deliverBackupResult("__museWsResult", callbackId,
+                                    WorkspaceKit.downloadUrlToDownloads(MainActivity.this, url, filename, webUa, referer).toString());
+                        }
+                    });
+                }
+            }, makePermDeniedCb(callbackId));
+        }
+        @JavascriptInterface
+        public void continuousServiceStart(final String title, final String detail, final int step) {
+            ContinuousTaskService.startOrUpdate(MainActivity.this, title, detail, step, false);
+        }
+        @JavascriptInterface
+        public void continuousServiceUpdate(final String title, final String detail, final int step, final boolean paused) {
+            ContinuousTaskService.startOrUpdate(MainActivity.this, title, detail, step, paused);
+        }
+        @JavascriptInterface
+        public void continuousServiceStop() {
+            ContinuousTaskService.stopServiceSafe(MainActivity.this);
+        }
+    }
+
+    private void runWithDownloadStoragePerm(final Runnable onGranted, final Runnable onDenied) {
+        if (onGranted == null) return;
+        if (Build.VERSION.SDK_INT >= 29) {
+            onGranted.run();
+            return;
+        }
+        try {
+            if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
+                onGranted.run();
+                return;
+            }
+            pendingStorageQueue.add(new Runnable[]{onGranted, onDenied});
+            if (storagePermRequesting.compareAndSet(false, true)) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE_PERM);
+                        } catch (Exception e) {
+                            storagePermRequesting.set(false);
+                            Runnable[] pair;
+                            while ((pair = pendingStorageQueue.poll()) != null) {
+                                if (pair[1] != null) pair[1].run();
+                            }
+                        }
+                    }
+                });
+            }
+        } catch (Exception e) {
+            onGranted.run();
+        }
+    }
+
+    private void openUrlInSystemBrowser(String url) {
+        if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) return;
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            try {
+                Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(Intent.createChooser(fallback, "选择浏览器打开"));
+            } catch (Exception ignored) {
+                Toast.makeText(MainActivity.this, "未找到可用的手机浏览器", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(MainActivity.this, "打开链接失败", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -3919,7 +4301,7 @@ public class MainActivity extends Activity {
                 return Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
             }
         } catch (Exception ignored) {}
-        return 4030L;
+        return 4043L;
     }
 
     @SuppressWarnings("deprecation")
@@ -4695,11 +5077,12 @@ public class MainActivity extends Activity {
                         || url.startsWith("file:///android_asset/design-final.html#")) {
                     return false;
                 }
+                if (request != null && !request.isForMainFrame()
+                        && ("about:srcdoc".equals(url) || "about:blank".equals(url) || url.startsWith("data:") || url.startsWith("blob:"))) {
+                    return false;
+                }
                 if (MirrorNativeKit.isHttpOrHttpsUrl(url)) {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                    } catch (ActivityNotFoundException ignored) {
-                    }
+                    openUrlInSystemBrowser(url);
                     return true;
                 }
                 return true;
@@ -4762,6 +5145,9 @@ public class MainActivity extends Activity {
                     Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
                     intent.setType("*/*");
+                    if (fileChooserParams != null && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
                     startActivityForResult(intent, REQ_FILE_CHOOSER);
                     return true;
                 } catch (Exception e) {
@@ -4774,6 +5160,54 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         museBridge = new MuseBridge();
         webView.addJavascriptInterface(museBridge, "MuseBridge");
+        webView.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(final String url, final String userAgent, final String contentDisposition,
+                                        final String mimetype, final long contentLength) {
+                if (url == null || url.trim().length() == 0) return;
+                final String guessedName = URLUtil.guessFileName(url, contentDisposition, mimetype);
+                if (url.startsWith("blob:") || url.startsWith("data:")) {
+                    final String cbId = "wvdl_" + System.currentTimeMillis();
+                    String extractJs = "(function(){" +
+                            "var u=" + JSONObject.quote(url) + ",fn=" + JSONObject.quote(guessedName) + ",mt=" + JSONObject.quote(mimetype == null ? "" : mimetype) + ",cb=" + JSONObject.quote(cbId) + ";" +
+                            "fetch(u).then(function(r){return r.blob();}).then(function(b){" +
+                            "var fr=new FileReader();fr.onloadend=function(){if(window.MuseBridge&&MuseBridge.saveBase64ToDownloads)MuseBridge.saveBase64ToDownloads(fn,b.type||mt,String(fr.result||''),cb);};fr.readAsDataURL(b);" +
+                            "}).catch(function(e){if(window.tipMsg)tipMsg('下载失败: '+e);});" +
+                            "})();";
+                    if (webView != null) webView.evaluateJavascript(extractJs, null);
+                    return;
+                }
+                if (MirrorNativeKit.isHttpOrHttpsUrl(url)) {
+                    runWithDownloadStoragePerm(new Runnable() {
+                        @Override public void run() {
+                            if (museBridge != null) {
+                                museBridge.pool.execute(new Runnable() {
+                                    @Override public void run() {
+                                        final JSONObject r = WorkspaceKit.downloadUrlToDownloads(MainActivity.this, url, guessedName, webUa, null);
+                                        runOnUiThread(new Runnable() {
+                                            @Override public void run() {
+                                                String msg = r.optBoolean("ok", false)
+                                                        ? ("已保存到下载目录：" + r.optString("path", guessedName))
+                                                        : ("下载失败：" + r.optString("error", "未知错误"));
+                                                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                                            }
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                    }, new Runnable() {
+                        @Override public void run() {
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    Toast.makeText(MainActivity.this, "未授予存储权限，无法保存到下载目录", Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        });
         rootContainer = new FrameLayout(this);
         rootContainer.setBackgroundColor(initBg);
         offscreenHost = new FrameLayout(this);
@@ -4798,6 +5232,18 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(rootContainer);
         MirrorNativeKit.ensureNotificationChannels(this);
+        ContinuousTaskService.setActionListener(new ContinuousTaskService.ActionListener() {
+            @Override public void onContinuousAction(final String action) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (webView != null) {
+                            webView.evaluateJavascript(
+                                    "window.__museContinuousAction && window.__museContinuousAction(" + JSONObject.quote(action) + ")", null);
+                        }
+                    }
+                });
+            }
+        });
         handleShortcutIntent(getIntent(), false);
         applyChrome(initDark);
         webView.loadUrl("file:///android_asset/design-final.html");
@@ -4853,7 +5299,8 @@ public class MainActivity extends Activity {
             try { activeBioCancel.cancel(); } catch (Exception ignored) {}
             activeBioCancel = null;
         }
-        if (webView != null) {
+        boolean keepChatAlive = ContinuousTaskService.isRunning() || WorkspaceKit.hasActiveStreams();
+        if (webView != null && !keepChatAlive) {
             try { webView.onPause(); } catch (Exception ignored) {}
         }
         for (int i = 0; i < WEB_FETCH_POOL_SIZE; i++) {
@@ -4873,38 +5320,168 @@ public class MainActivity extends Activity {
             webView.evaluateJavascript(
                     "window.__museNotifPermResult && window.__museNotifPermResult(" + granted + ")", null);
         }
+        if (requestCode == REQ_STORAGE_PERM) {
+            storagePermRequesting.set(false);
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            Runnable[] pair;
+            while ((pair = pendingStorageQueue.poll()) != null) {
+                if (granted) {
+                    if (pair[0] != null) pair[0].run();
+                } else {
+                    if (pair[1] != null) pair[1].run();
+                }
+            }
+        }
+    }
+
+    private void notifyTtsFinished() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript("window.__museTtsDone && window.__museTtsDone()", null);
+                }
+            }
+        });
+    }
+
+    private void speakChatTextNative(final String rawText) {
+        final String clipped = rawText.length() > 3200 ? rawText.substring(0, 3200) : rawText;
+        try {
+            if (chatTts == null) {
+                pendingTtsText = clipped;
+                chatTtsReady = false;
+                chatTts = new TextToSpeech(getApplicationContext(), new TextToSpeech.OnInitListener() {
+                    @Override public void onInit(int status) {
+                        if (status == TextToSpeech.SUCCESS && chatTts != null) {
+                            try {
+                                int r = chatTts.setLanguage(Locale.SIMPLIFIED_CHINESE);
+                                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                                    chatTts.setLanguage(Locale.getDefault());
+                                }
+                            } catch (Exception ignored) {}
+                            try {
+                                chatTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                                    @Override public void onStart(String utteranceId) {}
+                                    @Override public void onDone(String utteranceId) { notifyTtsFinished(); }
+                                    @Override public void onError(String utteranceId) { notifyTtsFinished(); }
+                                    @Override public void onStop(String utteranceId, boolean interrupted) { notifyTtsFinished(); }
+                                });
+                            } catch (Exception ignoredL) {}
+                            chatTtsReady = true;
+                            String todo = pendingTtsText;
+                            pendingTtsText = null;
+                            if (todo != null && todo.length() > 0) {
+                                try { chatTts.speak(todo, TextToSpeech.QUEUE_FLUSH, null, "jz_tts_" + System.currentTimeMillis()); } catch (Exception ignored2) {}
+                            }
+                        } else {
+                            chatTtsReady = false;
+                            pendingTtsText = null;
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() { Toast.makeText(MainActivity.this, "系统语音朗读引擎不可用", Toast.LENGTH_SHORT).show(); }
+                            });
+                        }
+                    }
+                });
+                return;
+            }
+            if (!chatTtsReady) { pendingTtsText = clipped; return; }
+            chatTts.speak(clipped, TextToSpeech.QUEUE_FLUSH, null, "jz_tts_" + System.currentTimeMillis());
+        } catch (Exception e) {
+            Toast.makeText(MainActivity.this, "朗读启动失败", Toast.LENGTH_SHORT).show();
+        }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_PICK_CHAT_FILES) {
-            final String cb = pendingPickChatFilesCb; pendingPickChatFilesCb = null;
+        if (requestCode == REQ_PICK_WS_ARCHIVE) {
+            final String cb = pendingPickWsArchiveCb; pendingPickWsArchiveCb = null;
+            if (cb == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                deliverBackupResult("__museWsResult", cb, "{\"ok\":false,\"cancelled\":true}");
+                return;
+            }
+            final Uri uri = data.getData();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    deliverBackupResult("__museWsResult", cb, WorkspaceKit.readArchiveUri(MainActivity.this, uri).toString());
+                }
+            }).start();
+            return;
+        }
+        if (requestCode == REQ_SPEECH_INPUT) {
+            final String cb = pendingSpeechCb; pendingSpeechCb = null;
             if (cb == null) return;
             if (resultCode != RESULT_OK || data == null) {
-                deliverBackupResult("__museWsResult", cb, "{\"ok\":false,\"cancelled\":true}"); return;
+                deliverBackupResult("__museWsResult", cb, "{\"ok\":false,\"cancelled\":true}");
+                return;
             }
+            try {
+                java.util.ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                String text = (list != null && !list.isEmpty() && list.get(0) != null) ? list.get(0).trim() : "";
+                JSONObject out = new JSONObject();
+                out.put("ok", text.length() > 0);
+                out.put("text", text);
+                if (text.length() == 0) out.put("error", "未识别到语音内容");
+                deliverBackupResult("__museWsResult", cb, out.toString());
+            } catch (Exception e) {
+                deliverBackupResult("__museWsResult", cb, "{\"ok\":false,\"error\":\"语音识别结果解析失败\"}");
+            }
+            return;
+        }
+        if (requestCode == REQ_PICK_CHAT_IMAGES) {
+            final String cb = pendingPickChatImagesCb; pendingPickChatImagesCb = null;
+            if (cb == null) return;
+            if (resultCode != RESULT_OK || data == null) { deliverBackupResult("__museWsResult", cb, "{\"ok\":false,\"cancelled\":true}"); return; }
             final java.util.ArrayList<Uri> uris = new java.util.ArrayList<Uri>();
             if (data.getClipData() != null) {
                 ClipData cd = data.getClipData();
-                for (int i = 0; i < cd.getItemCount() && uris.size() < 8; i++) {
+                for (int i = 0; i < cd.getItemCount() && uris.size() < 4; i++) {
                     Uri u = cd.getItemAt(i) != null ? cd.getItemAt(i).getUri() : null;
                     if (u != null) uris.add(u);
                 }
-            } else if (data.getData() != null) {
-                uris.add(data.getData());
-            }
+            } else if (data.getData() != null) uris.add(data.getData());
             if (uris.isEmpty()) { deliverBackupResult("__museWsResult", cb, "{\"ok\":false,\"cancelled\":true}"); return; }
             new Thread(new Runnable() {
                 @Override public void run() {
-                    JSONObject out = new JSONObject();
-                    JSONArray arr = new JSONArray();
+                    JSONObject out = new JSONObject(); JSONArray allItems = new JSONArray();
                     try {
-                        for (Uri u : uris) arr.put(WorkspaceKit.readAttachUri(MainActivity.this, u));
-                        out.put("ok", true); out.put("files", arr);
+                        for (Uri u : uris) {
+                            JSONObject r = WorkspaceKit.readImageAttachUri(MainActivity.this, u);
+                            if (r.optBoolean("ok", false)) {
+                                JSONArray items = r.optJSONArray("items");
+                                if (items != null) {
+                                    for (int k = 0; k < items.length(); k++) allItems.put(items.get(k));
+                                }
+                            }
+                        }
+                        out.put("ok", allItems.length() > 0);
+                        out.put("images", allItems);
+                        if (allItems.length() == 0) out.put("error", "未能解析所选图片");
                     } catch (Exception e) {
                         try { out.put("ok", false); out.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
                     }
+                    deliverBackupResult("__museWsResult", cb, out.toString());
+                }
+            }).start();
+            return;
+        }
+        if (requestCode == REQ_PICK_CHAT_FILES) {
+            final String cb = pendingPickChatFilesCb; pendingPickChatFilesCb = null;
+            if (cb == null) return;
+            if (resultCode != RESULT_OK || data == null) { deliverBackupResult("__museWsResult", cb, "{\"ok\":false,\"cancelled\":true}"); return; }
+            final java.util.ArrayList<Uri> uris = new java.util.ArrayList<Uri>();
+            if (data.getClipData() != null) {
+                ClipData cd = data.getClipData();
+                for (int i = 0; i < cd.getItemCount() && uris.size() < 8; i++) { Uri u = cd.getItemAt(i) != null ? cd.getItemAt(i).getUri() : null; if (u != null) uris.add(u); }
+            } else if (data.getData() != null) uris.add(data.getData());
+            if (uris.isEmpty()) { deliverBackupResult("__museWsResult", cb, "{\"ok\":false,\"cancelled\":true}"); return; }
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    JSONObject out = new JSONObject(); JSONArray arr = new JSONArray();
+                    try { for (Uri u : uris) arr.put(WorkspaceKit.readAttachUri(MainActivity.this, u)); out.put("ok", true); out.put("files", arr); }
+                    catch (Exception e) { try { out.put("ok", false); out.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {} }
                     deliverBackupResult("__museWsResult", cb, out.toString());
                 }
             }).start();
@@ -4917,10 +5494,7 @@ public class MainActivity extends Activity {
             final Uri treeUri = data.getData();
             try { getContentResolver().takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) {}
             String name = "";
-            try {
-                String docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri);
-                if (docId != null) { int col = docId.indexOf(':'); String tail = col >= 0 ? docId.substring(col + 1) : docId; int sl = tail.lastIndexOf('/'); name = sl >= 0 ? tail.substring(sl + 1) : tail; }
-            } catch (Exception ignored) {}
+            try { String docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri); if (docId != null) { int col = docId.indexOf(':'); String tail = col >= 0 ? docId.substring(col + 1) : docId; int sl = tail.lastIndexOf('/'); name = sl >= 0 ? tail.substring(sl + 1) : tail; } } catch (Exception ignored) {}
             if (name == null || name.length() == 0) name = queryDisplayName(treeUri);
             deliverBackupResult("__museWsResult", cb, WorkspaceKit.registerSafWorkspace(this, treeUri, name).toString());
             return;
@@ -4988,8 +5562,20 @@ public class MainActivity extends Activity {
             ValueCallback<Uri[]> cb = pendingFileChooserCb;
             pendingFileChooserCb = null;
             if (cb != null) {
-                Uri[] resUris = (resultCode == RESULT_OK && data != null && data.getData() != null)
-                        ? new Uri[]{data.getData()} : null;
+                Uri[] resUris = null;
+                if (resultCode == RESULT_OK && data != null) {
+                    if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                        ClipData cd = data.getClipData();
+                        java.util.ArrayList<Uri> ul = new java.util.ArrayList<Uri>();
+                        for (int ci = 0; ci < cd.getItemCount(); ci++) {
+                            Uri u = cd.getItemAt(ci) != null ? cd.getItemAt(ci).getUri() : null;
+                            if (u != null) ul.add(u);
+                        }
+                        if (!ul.isEmpty()) resUris = ul.toArray(new Uri[ul.size()]);
+                    } else if (data.getData() != null) {
+                        resUris = new Uri[]{data.getData()};
+                    }
+                }
                 try { cb.onReceiveValue(resUris); } catch (Exception ignored) {}
             }
             return;
@@ -5239,7 +5825,18 @@ public class MainActivity extends Activity {
         }
         webLsView = null; webCopyView = null; webLoginView = null;
         cancelApkDownloadInternal();
-        WorkspaceKit.cancelAllStreams();
+        ContinuousTaskService.setActionListener(null);
+        if (isFinishing()) {
+            ContinuousTaskService.stopServiceSafe(this);
+            WorkspaceKit.cancelAllStreams();
+        }
+        pendingTtsText = null;
+        if (chatTts != null) {
+            try { chatTts.stop(); } catch (Exception ignored) {}
+            try { chatTts.shutdown(); } catch (Exception ignored) {}
+            chatTts = null;
+            chatTtsReady = false;
+        }
         cancelAllHttpInternal();
         if (museBridge != null) { museBridge.shutdownPool(); museBridge = null; }
         launchCover = null;
