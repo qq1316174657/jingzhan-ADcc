@@ -720,9 +720,9 @@ public final class MirrorNativeKit {
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.0.55");
-            o.put("versionCode", 4055);
-            o.put("apiLevel", 4055);
+            o.put("versionName", "4.0.56");
+            o.put("versionCode", 4056);
+            o.put("apiLevel", 4056);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
