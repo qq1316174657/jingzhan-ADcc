@@ -3352,7 +3352,7 @@
   .chat-tool-card.phone-card .chat-img-tile img { height: auto; max-height: 14rem; object-fit: cover; object-position: top center; }
 
 
-  /* ================= v4.0.55 单站签到开关 · 主页备注栏 · 醒目弹窗与黄金视线区 ================= */
+  /* ================= v4.0.56 单站签到开关 · 主页备注栏 · 醒目弹窗与黄金视线区 · 全站防遮挡与统一动效 ================= */
   .ar-sw.sm { width: 2.5rem; height: 1.5rem; }
   .ar-sw.sm input { width: 2.5rem; height: 1.5rem; }
   .ar-sw.sm input::after { width: 1.25rem; height: 1.25rem; }
@@ -3368,7 +3368,6 @@
   .mini-act.ck-on-btn { background: var(--livebg); border-color: transparent; color: var(--green); }
   .ck-row.ck-disabled { opacity: .76; }
 
-  /* 站点详情页紧凑备注卡片 */
   .det-remark-card {
     margin-top: 0.625rem; padding: 0.6875rem 0.875rem 0.75rem;
     border-radius: 0.9375rem; border: 1px solid var(--hair); background: var(--card);
@@ -3382,36 +3381,28 @@
     border-color: rgba(255, 255, 255, .13);
     box-shadow: inset 0 1px 0 var(--card-spec), 0 6px 20px rgba(0, 0, 0, .30);
   }
-  .det-remark-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-  }
-  .det-remark-title {
-    font-size: calc(0.75rem * var(--font-scale, 1)); font-weight: 700; color: var(--sub);
-    display: inline-flex; align-items: center; gap: 0.25rem; flex: none;
-  }
-  .det-remark-tags {
-    display: flex; align-items: center; gap: 0.25rem; overflow-x: auto; scrollbar-width: none;
-    min-width: 0; justify-content: flex-end;
-  }
+  .det-remark-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  .det-remark-title { font-size: calc(0.75rem * var(--font-scale, 1)); font-weight: 700; color: var(--sub); display: inline-flex; align-items: center; gap: 0.25rem; flex: none; }
+  .det-remark-tags { display: flex; align-items: center; gap: 0.25rem; overflow-x: auto; scrollbar-width: none; min-width: 0; justify-content: flex-end; }
   .det-remark-tags::-webkit-scrollbar { display: none; }
   .det-remark-chip {
     position: relative; flex: none; height: 1.5rem; padding: 0 0.4688rem; border-radius: 999px;
     border: 1px solid var(--hair); background: var(--bg-sub); color: var(--blue);
     font-family: inherit; font-size: calc(0.6563rem * var(--chrome-font-scale, 1)); font-weight: 650;
     cursor: pointer; white-space: nowrap;
+    transition: transform var(--dur-soft) var(--spring-jelly-soft), background-color .15s ease;
   }
   .det-remark-chip::after { content: ""; position: absolute; inset: -0.375rem -0.125rem; }
-  .det-remark-chip:active { transform: scale(.93); background: var(--blue-soft); }
+  .det-remark-chip:active { transform: scale(.91); background: var(--blue-soft); }
   .det-remark-inp {
     width: 100%; height: 2.375rem; padding: 0 0.75rem; border-radius: 0.6875rem;
     border: 1px solid var(--hair); background: var(--bg-sub); color: var(--ink);
     font-family: inherit; font-size: calc(0.8438rem * var(--font-scale, 1)); outline: none;
-    transition: border-color .16s ease, background-color .16s ease;
+    transition: border-color .18s ease, background-color .18s ease, box-shadow .18s ease;
   }
-  .det-remark-inp:focus { border-color: var(--blue); background: var(--card); }
+  .det-remark-inp:focus { border-color: var(--blue); background: var(--card); box-shadow: 0 0 0 3px var(--blue-soft); }
   .det-remark-inp::placeholder { color: var(--dim); font-size: calc(0.7813rem * var(--font-scale, 1)); }
 
-  /* 首页站点列表卡片醒目精简备注行 */
   .m-remark {
     margin-top: 0.25rem; padding: 0.125rem 0.4375rem; border-radius: 0.375rem;
     background: var(--blue-soft); color: var(--blue);
@@ -3419,11 +3410,8 @@
     display: inline-block; max-width: 100%;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  html.dark .m-remark {
-    background: rgba(0, 229, 176, .13); color: #34f5c5;
-  }
+  html.dark .m-remark { background: rgba(0, 229, 176, .13); color: #34f5c5; }
 
-  /* #toast 黄金视线区（中下部，避开顶栏抬头看 + 聊天输入自动避让）与四套高饱和渐变实色主题 */
   #toast {
     top: auto !important;
     bottom: calc(6.25rem + var(--safe-b)) !important;
@@ -3435,15 +3423,10 @@
     box-shadow: 0 12px 30px rgba(37, 99, 235, .36), 0 3px 10px rgba(15, 23, 42, .18), inset 0 1px 0 rgba(255, 255, 255, .32) !important;
     transform: translate3d(-50%, 18px, 0) scale3d(.90, .90, 1) !important;
   }
-  body.detail-open #toast {
-    bottom: calc(5.75rem + var(--safe-b)) !important;
-  }
-  body.chat-typing #toast {
-    bottom: calc(10.5rem + var(--safe-b)) !important;
-  }
-  #toast.show {
-    transform: translate3d(-50%, 0, 0) scale3d(1, 1, 1) !important;
-  }
+  body.detail-open #toast { bottom: calc(5.75rem + var(--safe-b)) !important; }
+  body.tab-chat:not(.chat-typing) #toast { bottom: calc(11rem + var(--safe-b)) !important; }
+  body.chat-typing #toast { bottom: calc(7.75rem + var(--safe-b)) !important; }
+  #toast.show { transform: translate3d(-50%, 0, 0) scale3d(1, 1, 1) !important; }
   #toast.t-ok, html.dark #toast.t-ok {
     background: linear-gradient(135deg, #059669 0%, #10b981 100%) !important;
     border-color: rgba(255, 255, 255, .30) !important;
@@ -3473,71 +3456,47 @@
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .26);
   }
 
-  /* 批量检测 / 签到 / 重登 / 测速等弹窗（.pop-root）下移至中下部黄金视线与单手操作区 */
-  .pop-root {
-    align-items: flex-end;
-    padding: 1rem 0.875rem calc(1.75rem + var(--safe-b));
-  }
-  .pop-card {
-    max-height: 78dvh;
-    transform: translate3d(0, 24px, 0) scale3d(.94, .94, 1);
-  }
-  .pop-root.open .pop-card {
-    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
-  }
-  /* 弹窗按功能定制醒目顶栏色带与专属进度条配色 */
+  .pop-root { align-items: flex-end; padding: 1rem 0.875rem calc(1.75rem + var(--safe-b)); }
+  .pop-card { max-height: 78dvh; transform: translate3d(0, 24px, 0) scale3d(.94, .94, 1); }
+  .pop-root.open .pop-card { transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
   #ckOverlay .pop-card, #ckHubOverlay .pop-card, #ckLedgerOverlay .pop-card,
   #connOverlay .pop-card, #latOverlay .pop-card,
   #reloginOverlay .pop-card,
   #keysOverlay .pop-card, #modelsBatchOverlay .pop-card, #modelOverlay .pop-card, #chatModelOverlay .pop-card {
-    border-top-width: 4px;
-    border-top-style: solid;
+    border-top-width: 4px; border-top-style: solid;
   }
-  /* 签到系：翡翠绿 */
   #ckOverlay .pop-card, #ckHubOverlay .pop-card, #ckLedgerOverlay .pop-card { border-top-color: #10b981; }
-  #ckOverlay .mo-head, #ckHubOverlay .mo-head, #ckLedgerOverlay .mo-head {
-    background: linear-gradient(135deg, rgba(16, 185, 129, .14) 0%, rgba(5, 150, 105, .04) 100%);
-  }
+  #ckOverlay .mo-head, #ckHubOverlay .mo-head, #ckLedgerOverlay .mo-head { background: linear-gradient(135deg, rgba(16, 185, 129, .14) 0%, rgba(5, 150, 105, .04) 100%); }
   #ckOverlay .mo-title, #ckHubOverlay .mo-title, #ckLedgerOverlay .mo-title { color: #047857; }
   html.dark #ckOverlay .mo-title, html.dark #ckHubOverlay .mo-title, html.dark #ckLedgerOverlay .mo-title { color: #34d399; }
   #ckOverlay .prog-fill { background: linear-gradient(90deg, #059669, #10b981, #34d399); }
   #ckOverlay .prog-meta b { color: #059669; }
   html.dark #ckOverlay .prog-meta b { color: #34d399; }
 
-  /* 连通 / 测速检测系：高亮钴蓝 */
   #connOverlay .pop-card, #latOverlay .pop-card { border-top-color: #2563eb; }
-  #connOverlay .mo-head, #latOverlay .mo-head {
-    background: linear-gradient(135deg, rgba(37, 99, 235, .14) 0%, rgba(6, 182, 212, .05) 100%);
-  }
+  #connOverlay .mo-head, #latOverlay .mo-head { background: linear-gradient(135deg, rgba(37, 99, 235, .14) 0%, rgba(6, 182, 212, .05) 100%); }
   #connOverlay .mo-title, #latOverlay .mo-title { color: #1d4ed8; }
   html.dark #connOverlay .mo-title, html.dark #latOverlay .mo-title { color: #60a5fa; }
   #connOverlay .prog-fill, #latOverlay .prog-fill { background: linear-gradient(90deg, #2563eb, #06b6d4); }
   #connOverlay .prog-meta b, #latOverlay .prog-meta b { color: #2563eb; }
   html.dark #connOverlay .prog-meta b, html.dark #latOverlay .prog-meta b { color: #38bdf8; }
 
-  /* 重登恢复系：暖琥珀橙 */
   #reloginOverlay .pop-card { border-top-color: #f59e0b; }
-  #reloginOverlay .mo-head {
-    background: linear-gradient(135deg, rgba(245, 158, 11, .16) 0%, rgba(249, 115, 22, .05) 100%);
-  }
+  #reloginOverlay .mo-head { background: linear-gradient(135deg, rgba(245, 158, 11, .16) 0%, rgba(249, 115, 22, .05) 100%); }
   #reloginOverlay .mo-title { color: #b45309; }
   html.dark #reloginOverlay .mo-title { color: #fbbf24; }
   #reloginOverlay .prog-fill { background: linear-gradient(90deg, #d97706, #f59e0b, #fb923c); }
   #reloginOverlay .prog-meta b { color: #d97706; }
   html.dark #reloginOverlay .prog-meta b { color: #fbbf24; }
 
-  /* 密钥 / 模型系：电光紫 */
   #keysOverlay .pop-card, #modelsBatchOverlay .pop-card, #modelOverlay .pop-card, #chatModelOverlay .pop-card { border-top-color: #7c3aed; }
-  #keysOverlay .mo-head, #modelsBatchOverlay .mo-head, #modelOverlay .mo-head, #chatModelOverlay .mo-head {
-    background: linear-gradient(135deg, rgba(124, 58, 237, .14) 0%, rgba(99, 102, 241, .05) 100%);
-  }
+  #keysOverlay .mo-head, #modelsBatchOverlay .mo-head, #modelOverlay .mo-head, #chatModelOverlay .mo-head { background: linear-gradient(135deg, rgba(124, 58, 237, .14) 0%, rgba(99, 102, 241, .05) 100%); }
   #keysOverlay .mo-title, #modelsBatchOverlay .mo-title, #modelOverlay .mo-title, #chatModelOverlay .mo-title { color: #6d28d9; }
   html.dark #keysOverlay .mo-title, html.dark #modelsBatchOverlay .mo-title, html.dark #modelOverlay .mo-title, html.dark #chatModelOverlay .mo-title { color: #c4b5fd; }
   #keysOverlay .prog-fill, #modelsBatchOverlay .prog-fill { background: linear-gradient(90deg, #6d28d9, #8b5cf6, #a855f7); }
   #keysOverlay .prog-meta b, #modelsBatchOverlay .prog-meta b { color: #7c3aed; }
   html.dark #keysOverlay .prog-meta b, html.dark #modelsBatchOverlay .prog-meta b { color: #c4b5fd; }
 
-  /* 首页刷新条与详情页检测条高对比度升级 */
   #ovRefreshProg .live-prog-inner, #detailConnProg .live-prog-inner {
     background: linear-gradient(135deg, rgba(37, 99, 235, .10) 0%, rgba(99, 102, 241, .08) 100%);
     border: 1px solid rgba(59, 130, 246, .34);
@@ -3550,6 +3509,110 @@
   #ovRefreshProg .prog-meta, #detailConnProg .prog-meta { color: var(--ink); font-weight: 650; }
   #ovRefreshProg .prog-track, #detailConnProg .prog-track { height: 0.4375rem; background: rgba(59, 130, 246, .16); }
   #ovRefreshProg .prog-fill, #detailConnProg .prog-fill { background: linear-gradient(90deg, #2563eb, #06b6d4); }
+
+  /* ================= 全站防遮挡与防截断修复 ================= */
+  .ledger-chart-head { flex-wrap: wrap; align-items: center; row-gap: 0.25rem; }
+  .ledger-chart-title { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.38; flex: 1 1 auto; min-width: 0; }
+  .ledger-chart-stats {
+    width: 100%; font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: calc(0.7188rem * var(--font-scale, 1)); font-weight: 650;
+    color: var(--ink); line-height: 1.35;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem 0.5rem;
+  }
+  .ledger-chart-stats b { color: var(--green); font-weight: 750; }
+  .ledger-svg-wrap { width: 100%; height: 6.625rem; display: block; overflow: visible; }
+  .mo-sub { white-space: normal; line-height: 1.32; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .ck-row { align-items: center; }
+  .ck-name { max-width: 44%; }
+  .ck-right { flex-wrap: nowrap; }
+  .ck-st { white-space: normal; line-height: 1.32; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .tools-meta-strip .meta-sub, .tools-meta-strip .meta-sub-info { flex-wrap: wrap; row-gap: 2px; }
+  .detail-more-head .r { flex: 1; justify-content: flex-end; min-width: 0; }
+  .detail-more-head .sub-chip { flex: 0 1 auto; min-width: 0; max-width: none; }
+  #detailHost .wrap { padding-bottom: calc(7.5rem + var(--safe-b)); }
+
+  /* ================= 柱状图果冻弹簧动画 & 全站统一微动效 ================= */
+  @keyframes ledgerBarGrowUp {
+    0%   { opacity: .18; transform: scaleY(.04); }
+    100% { opacity: 1; transform: scaleY(1); }
+  }
+  @keyframes ledgerBarLabelIn {
+    0%   { opacity: 0; transform: translate3d(0, 5px, 0); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes ledgerTodayGlow {
+    0%, 100% { filter: drop-shadow(0 0 0 rgba(16, 185, 129, 0)); }
+    50%      { filter: drop-shadow(0 0 6px rgba(16, 185, 129, .45)); }
+  }
+  @keyframes ledgerSubReveal {
+    0%   { opacity: 0; transform: translate3d(0, -6px, 0) scale3d(.985, .985, 1); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+  }
+  @keyframes chatMsgPop {
+    0%   { opacity: 0; transform: translate3d(0, 10px, 0) scale3d(.975, .975, 1); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+  }
+  .ledger-bar-col { cursor: pointer; }
+  .ledger-bar-rect {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    transition: transform 240ms var(--spring-jelly-soft), opacity .18s ease, stroke .18s ease;
+  }
+  html:not(.fx-simple) .ledger-bar-col.anim-in .ledger-bar-rect {
+    animation: ledgerBarGrowUp var(--dur-bar) var(--spring-jelly-bar) var(--bar-dly, 0ms) backwards;
+  }
+  html:not(.fx-simple) .ledger-bar-col.is-today:not(.anim-in) .ledger-bar-rect {
+    animation: ledgerTodayGlow 2.4s ease-in-out infinite;
+  }
+  .ledger-bar-col.is-active .ledger-bar-rect {
+    transform: scale3d(1.08, 1.04, 1);
+    stroke: var(--ink);
+    stroke-width: 1.4;
+    opacity: 1 !important;
+  }
+  .ledger-bar-val, .ledger-bar-lbl { pointer-events: none; transition: fill .18s ease, font-weight .18s ease; }
+  .ledger-bar-col.is-active .ledger-bar-val,
+  .ledger-bar-col.is-active .ledger-bar-lbl { fill: var(--ink); font-weight: 700; }
+  html:not(.fx-simple) .ledger-bar-col.anim-in .ledger-bar-val {
+    animation: ledgerBarLabelIn 260ms var(--ease-out) calc(var(--bar-dly, 0ms) + 150ms) backwards;
+  }
+  html:not(.fx-simple) .ledger-bar-col.anim-in .ledger-bar-lbl {
+    animation: ledgerBarLabelIn 220ms var(--ease-out) calc(var(--bar-dly, 0ms) + 80ms) backwards;
+  }
+  .ledger-chart-btn {
+    transition: transform var(--dur-soft) var(--spring-jelly-soft), background-color .16s ease, color .16s ease, border-color .16s ease;
+  }
+  .ledger-chart-btn:active { transform: scale(.92); }
+  html:not(.fx-simple) .ledger-sub-list { animation: ledgerSubReveal 240ms var(--spring-jelly-soft) backwards; }
+  html:not(.fx-simple) .tool-tile.pressing .tool-ico {
+    transform: scale3d(1.08, 1.08, 1) rotate(-4deg);
+    transition: transform 72ms cubic-bezier(.2, 0, 0, 1);
+  }
+  .ov-ticker-act { transition: transform var(--dur-soft) var(--spring-jelly-soft); }
+  html:not(.fx-simple) .ov-ticker.pressing .ov-ticker-act { transform: translate3d(3px, 0, 0); }
+  html:not(.fx-simple) .chat-msg.msg-enter { animation: chatMsgPop 280ms var(--spring-jelly-soft) backwards; }
+  .chat-scroll-bottom-btn {
+    display: inline-flex !important;
+    opacity: 0; pointer-events: none;
+    transform: translate3d(0, 10px, 0) scale3d(.92, .92, 1);
+    transition: opacity .18s ease, transform var(--dur-soft) var(--spring-jelly-soft);
+  }
+  .chat-scroll-bottom-btn.show { opacity: 1; pointer-events: auto; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+  .chat-scroll-bottom-btn:active { transform: scale3d(.94, .94, 1); }
+  html.fx-simple .ledger-bar-col.anim-in .ledger-bar-rect,
+  html.fx-simple .ledger-bar-col.is-today .ledger-bar-rect,
+  html.fx-simple .ledger-bar-col.anim-in .ledger-bar-val,
+  html.fx-simple .ledger-bar-col.anim-in .ledger-bar-lbl,
+  html.fx-simple .ledger-sub-list,
+  html.fx-simple .chat-msg.msg-enter { animation: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    .ledger-bar-col.anim-in .ledger-bar-rect,
+    .ledger-bar-col.is-today .ledger-bar-rect,
+    .ledger-bar-col.anim-in .ledger-bar-val,
+    .ledger-bar-col.anim-in .ledger-bar-lbl,
+    .ledger-sub-list,
+    .chat-msg.msg-enter { animation: none !important; }
+  }
 </style>
 </head>
 <body>
@@ -4256,6 +4319,7 @@
           <button type="button" class="ledger-chart-btn on" id="ckChartBtn7" onclick="setCkLedgerChartDays(7)">7天</button>
           <button type="button" class="ledger-chart-btn" id="ckChartBtn30" onclick="setCkLedgerChartDays(30)">30天</button>
         </div>
+        <div class="ledger-chart-stats" id="ckLedgerChartStats"></div>
       </div>
       <div id="ckLedgerChartSvg"></div>
     </div>
@@ -4426,7 +4490,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.0.55</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.0.56</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -4982,8 +5046,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.0.55';
-  var APP_VERSION_CODE = 4055;
+  var APP_VERSION = 'v4.0.56';
+  var APP_VERSION_CODE = 4056;
   var _uidSeq = 0;
   function genUniqueId(prefix) {
     _uidSeq = (_uidSeq + 1) % 1000000;
@@ -5502,11 +5566,6 @@
     return sum;
   }
   function connSummaryFor(st, acct) { return resolveConnSummary(st, acct, getCredReadOnly(st, acct) || {}); }
-  function acctCheckinToday(st, acct) {
-    var a = acct || activeAcctOf(st);
-    var day = stationTodayStr(a && a._srvMs ? a : st);
-    return !!(a && a.checkin === 'done' && a.checkinDay === day);
-  }
   /* 全站唯一签到状态口径（总览待签栏 / 迷你行 / 详情页 / 工具页今日签到 & 签到状态完全共用） */
   function isCheckinDisabled(st, acct) {
     if (st && (st.checkinDisabled === true || st.checkin === 'none')) return true;
@@ -5572,11 +5631,19 @@
     if (!t) return;
     var next = cur ? (cur.indexOf(t) >= 0 ? cur : (cur + ' · ' + t)) : t;
     next = next.slice(0, 120);
+    doHaptic('tick');
     if (inp) {
       inp.value = next;
+      stampEl(inp, next);
       try { inp.focus(); inp.setSelectionRange(next.length, next.length); } catch (e) {}
     }
     saveStationRemark(id, next, true);
+  }
+  function acctCheckinToday(st, acct) {
+    var a = acct || activeAcctOf(st);
+    if (!a || isCheckinDisabled(st, a)) return false;
+    var day = stationTodayStr(a && a._srvMs ? a : st);
+    return !!(a && a.checkin === 'done' && a.checkinDay === day);
   }
   function acctCheckinEligible(st, acct) {
     var a = acct || activeAcctOf(st);
@@ -6840,6 +6907,7 @@ function switchTab(tab) {
     if (ci && document.activeElement === ci) { try { ci.blur(); } catch (eB) {} }
   }
   activeTab = tab; var changedTab = prevTab !== tab;
+  document.body.classList.toggle('tab-chat', tab === 'chat');
   if (changedTab && !refreshing) resetPtrIndicator();
   markTabSliding(fxMode === 'simple' ? 230 : 410);
   var track = document.getElementById('tabTrack'); if (track) { track.classList.remove('dragging'); track.style.transform = ''; }
@@ -6856,6 +6924,7 @@ function switchTab(tab) {
       setTimeout(function () {
         if (activeTab !== 'tools' || tabSwiping) return;
         animateProgressBarsIn(tbEl);
+        staggerModalRows(tbEl, '.tool-tile, .tool-pair-card');
         var icos = tbEl.querySelectorAll('.tool-group:first-of-type > .tool-row .tool-ico');
         for (var ii = 0; ii < icos.length && ii < 4; ii++) {
           (function (ic, dly) { setTimeout(function () { if (!ic.isConnected) return; ic.classList.remove('ico-nudge'); void ic.offsetWidth; ic.classList.add('ico-nudge'); setTimeout(function () { ic.classList.remove('ico-nudge'); }, 360); }, dly); })(icos[ii], ii * 45);
@@ -7262,7 +7331,7 @@ function toggleOvFold() {
 }
 function staggerModalRows(container, sel) {
   if (!container || reduceMotion.matches || fxMode === 'simple') return;
-  var rows = container.querySelectorAll(sel || '.action-item, .acct-item, .ck-row, .mo-item, .diag-item');
+  var rows = container.querySelectorAll(sel || '.action-item, .acct-item, .ck-row, .mo-item, .diag-item, .ledger-acct-wrap, .ws-item, .mem-item, .prompt-lib-item');
   for (var i = 0; i < rows.length && i < 8; i++) {
     (function (el, dly) {
       el.style.animationDelay = dly + 'ms';
@@ -7380,7 +7449,7 @@ function animateNumbersIn(container, dur) {
 /* 更新首页多请求刷新动态进度条（v3.9.28 读写分离 + 双层 rAF，杜绝 120Hz 吞帧与循环强制重排） */
 function animateProgressBarsIn(container) {
   if (!container || reduceMotion.matches || fxMode === 'simple') return;
-  var bars = container.querySelectorAll('.meta-bar i, .prop-fill, .ckstat-bar i');
+  var bars = container.querySelectorAll('.meta-bar i, .prop-fill, .ckstat-bar i, .ov-lh-bar > i');
   var pending = [];
   for (var i = 0; i < bars.length; i++) {
     var el = bars[i];
@@ -8393,7 +8462,9 @@ function renderLatList() {
 function openLatOverlay() {
   layerPush('lat');
   renderLatList();
-  document.getElementById('latOverlay').classList.add('open');
+  var ov = document.getElementById('latOverlay');
+  ov.classList.add('open');
+  staggerModalRows(ov, '.ck-row');
 }
 function closeLatOverlay() {
   document.getElementById('latOverlay').classList.remove('open');
@@ -8492,7 +8563,7 @@ function setCkLedgerBranch(b) {
   ckLedgerBranch = b;
   ckLedgerExpandedKey = null;
   doHaptic('tick');
-  renderCkLedger();
+  renderCkLedger({ animateList: true });
 }
 function toggleCkLedgerAcct(idx) {
   var listEl = document.getElementById('ckLedgerList');
@@ -8546,7 +8617,8 @@ function liveLedgerAcctName(it) {
   }
   return (it && it.stName) || '站点';
 }
-function renderCkLedger() {
+function renderCkLedger(opts) {
+  opts = opts || {};
   var sumEl = document.getElementById('ckLedgerSummary');
   var listEl = document.getElementById('ckLedgerList');
   var subEl = document.getElementById('ckLedgerSub');
@@ -8622,7 +8694,7 @@ function renderCkLedger() {
       ? (bTitle + ' · ' + groups.length + ' 个账号总和 · 共 ' + filtered.length + ' 笔')
       : ((inc.totalAllCnt > 0) ? (bTitle + ' · 暂无记录') : '签到领额自动记账');
   }
-  if (typeof renderCkLedgerTrendChart === 'function') renderCkLedgerTrendChart();
+  if (typeof renderCkLedgerTrendChart === 'function') renderCkLedgerTrendChart(!!opts.animateChart);
   if (footEl) footEl.classList.toggle('show', ckLedger.length > 0 || inc.totalAllCnt > 0);
   if (!listEl) return;
   if (!ckLedger.length) {
@@ -8662,6 +8734,7 @@ function renderCkLedger() {
       subHtml +
     '</div>';
   }).join('');
+  if (opts.animateList && listEl) staggerModalRows(listEl, '.ledger-acct-wrap');
 }
 function openCkLedger(branch) {
   if (branch === 'today' || branch === 'month' || branch === 'total') {
@@ -8671,9 +8744,15 @@ function openCkLedger(branch) {
     ckLedgerBranch = inc0.todayCnt > 0 ? 'today' : (inc0.monthCnt > 0 ? 'month' : 'total');
   }
   ckLedgerExpandedKey = null;
+  _ckLedgerChartActiveIdx = -1;
   layerPush('ckLedger');
-  renderCkLedger();
-  document.getElementById('ckLedgerOverlay').classList.add('open');
+  renderCkLedger({ animateChart: true, animateList: true });
+  var ov = document.getElementById('ckLedgerOverlay');
+  ov.classList.add('open');
+  if (ov) {
+    var sumBoxes = ov.querySelectorAll('#ckLedgerSummary .ledger-box .lv');
+    for (var si = 0; si < sumBoxes.length; si++) popUpdatedNum(sumBoxes[si]);
+  }
 }
 function closeCkLedger() {
   document.getElementById('ckLedgerOverlay').classList.remove('open');
@@ -9647,6 +9726,17 @@ function renderDetailHost(idx, animateNums) {
   if (animateNums && !reduceMotion.matches) {
     animateNumbersIn(host, 380);
     animateProgressBarsIn(host);
+    if (fxMode !== 'simple') {
+      var detCards = host.querySelectorAll('#detailHero, #detailRemarkCard, #detailBanner, #detailRO, #detailCfg, #detailMore');
+      for (var dci = 0; dci < detCards.length; dci++) {
+        (function (el, dly) {
+          el.style.animationDelay = dly + 'ms';
+          el.classList.add('det-rise');
+          clearTimeout(el._drT);
+          el._drT = setTimeout(function () { el.classList.remove('det-rise'); el.style.animationDelay = ''; }, dly + 400);
+        })(detCards[dci], dci * 28);
+      }
+    }
   } else {
     setFinal(host);
   }
@@ -11423,7 +11513,9 @@ function refreshUiSync() {
   function openModelsBatchOverlay() {
     layerPush('modelsBatch');
     renderModelsBatchList();
-    document.getElementById('modelsBatchOverlay').classList.add('open');
+    var ov = document.getElementById('modelsBatchOverlay');
+    ov.classList.add('open');
+    staggerModalRows(ov, '.ck-row');
   }
   function closeModelsBatchOverlay() {
     document.getElementById('modelsBatchOverlay').classList.remove('open');
@@ -12786,6 +12878,7 @@ function renderKeysList() {
     renderKeysList();
     var ov = document.getElementById('keysOverlay');
     ov.classList.add('open');
+    staggerModalRows(ov, '.ck-row');
   }
   function closeKeysOverlay() {
     document.getElementById('keysOverlay').classList.remove('open');
@@ -14304,13 +14397,15 @@ function renderKeysList() {
     var ovVisitCk = vsCbT ? !!vsCbT.checked : isVisitCk(st);
     var visCbT = document.getElementById('ckCfgVisible');
     var ovVisible = visCbT ? !!visCbT.checked : !!st.ckNeedVisible;
+    var enCbT = document.getElementById('ckCfgEnabled');
+    var ovDisabled = enCbT ? !enCbT.checked : isCheckinDisabled(st);
     var savedApiU = (st.ckApi && st.ckApi.url) || '';
-    var overrideCfg = (ovUrl || ovSel || ovTxt || ovSteps.length || rawStepsT !== ckCfgStepsOrigStr || rawKwT !== savedKw || ovAnchor || ovApi !== savedApiU || ovRelogin !== isReloginCk(st) || ovVisitCk !== isVisitCk(st) || ovVisible !== !!st.ckNeedVisible)
-      ? { url: ovUrl || '', sel: ovSel, text: ovTxt, steps: ovSteps, anchor: ovAnchor, api: ovApi, relogin: ovRelogin, visitCk: ovVisitCk, visible: ovVisible } : null;
-    renderCkCfgTestBox(null, ovRelogin ? '正在检测重登型签到配置…' : '正在只读检测页面与签到按钮（不执行实际签到）…');
+    var overrideCfg = (ovUrl || ovSel || ovTxt || ovSteps.length || rawStepsT !== ckCfgStepsOrigStr || rawKwT !== savedKw || ovAnchor || ovApi !== savedApiU || ovRelogin !== isReloginCk(st) || ovVisitCk !== isVisitCk(st) || ovVisible !== !!st.ckNeedVisible || ovDisabled !== isCheckinDisabled(st))
+      ? { url: ovUrl || '', sel: ovSel, text: ovTxt, steps: ovSteps, anchor: ovAnchor, api: ovApi, relogin: ovRelogin, visitCk: ovVisitCk, visible: ovVisible, disabled: ovDisabled } : null;
+    renderCkCfgTestBox(null, ovDisabled ? '当前已勾选关闭签到…' : (ovRelogin ? '正在检测重登型签到配置…' : '正在只读检测页面与签到按钮（不执行实际签到）…'));
     try {
       var diag = await testCheckinTriggerOne(st, overrideCfg);
-      st.ckTriggerDiag = diag;
+      if (!ovDisabled) st.ckTriggerDiag = diag; else delete st.ckTriggerDiag;
       saveStations();
       renderCkCfgTestBox(diag, '');
       syncCkTriggerViews(st.id);
@@ -14410,6 +14505,8 @@ function renderKeysList() {
     var rlCb3 = document.getElementById('ckCfgRelogin'); if (rlCb3) rlCb3.checked = isReloginCk(st);
     var vsCb3 = document.getElementById('ckCfgVisit'); if (vsCb3) vsCb3.checked = isVisitCk(st);
     var visCb3 = document.getElementById('ckCfgVisible'); if (visCb3) visCb3.checked = false;
+    var enCb3 = document.getElementById('ckCfgEnabled'); if (enCb3) enCb3.checked = true;
+    setStationCheckinDisabled(st.id, false, true);
     st.ckFound = null; st.ckTriedAt = null;
     saveStations();
     document.getElementById('ckCfgUrl').value = '';
@@ -14502,7 +14599,9 @@ function renderKeysList() {
   function openCkHub() {
     layerPush('ckHub');
     renderCkHub();
-    document.getElementById('ckHubOverlay').classList.add('open');
+    var ov = document.getElementById('ckHubOverlay');
+    ov.classList.add('open');
+    staggerModalRows(ov, '.ck-row');
   }
   function closeCkHub() {
     document.getElementById('ckHubOverlay').classList.remove('open');
@@ -16894,6 +16993,7 @@ function syncCkUi() {
     renderCkList();
     var ov = document.getElementById('ckOverlay');
     ov.classList.add('open');
+    staggerModalRows(ov, '.ck-row');
   }
   function closeCkOverlay() {
     document.getElementById('ckOverlay').classList.remove('open');
@@ -18254,6 +18354,7 @@ function renderConnList() {
     var ov = document.getElementById('connOverlay');
     ov.classList.add('open');
     layerPush('conn');
+    staggerModalRows(ov, '.ck-row');
   }
   function closeConnOverlay() {
     document.getElementById('connOverlay').classList.remove('open');
@@ -19321,7 +19422,9 @@ function renderConnList() {
   function openReloginOverlay() {
     layerPush('relogin');
     renderReloginList();
-    document.getElementById('reloginOverlay').classList.add('open');
+    var ov = document.getElementById('reloginOverlay');
+    ov.classList.add('open');
+    staggerModalRows(ov, '.ck-row');
   }
   function closeReloginOverlay() {
     document.getElementById('reloginOverlay').classList.remove('open');
@@ -19829,6 +19932,7 @@ function openModels(id) {
   var mo = document.getElementById('modelOverlay');
   mo.classList.add('open');
   layerPush('models');
+  staggerModalRows(mo, '.mo-item');
 }
 function renderModelItems() {
   var st = byId(modelsId);
@@ -20238,7 +20342,7 @@ function handleNativeBack() {
     var newA = {
       id: aid, label: lbl, addedAt: Date.now(),
       live: null, state: 'idle', models: null,
-      checkin: (st.checkin === 'todo' || st.checkin === 'done') ? 'todo' : 'pending',
+      checkin: isCheckinDisabled(st) ? 'none' : ((st.checkin === 'todo' || st.checkin === 'done') ? 'todo' : 'pending'),
       checkinDay: null, ckWitnessDay: null, note: null, seed: null,
       hasCred: false, hasPw: false
     };
@@ -24291,7 +24395,7 @@ function goHome() { if (current !== 0) goPage(0); }
     var newA = {
       id: aid, label: lbl, addedAt: Date.now(),
       live: null, state: 'idle', models: null,
-      checkin: (st.checkin === 'todo' || st.checkin === 'done') ? 'todo' : 'pending',
+      checkin: isCheckinDisabled(st) ? 'none' : ((st.checkin === 'todo' || st.checkin === 'done') ? 'todo' : 'pending'),
       checkinDay: null, ckWitnessDay: null, note: null, seed: null,
       hasCred: false, hasPw: false
     };
@@ -24787,7 +24891,7 @@ function goHome() { if (current !== 0) goPage(0); }
     crossSessMemoryDefault: true,
     phoneControlEnable: true,
     phoneControlAuto: false,
-    cfgVer: 4055
+    cfgVer: 4056
   };
   try {
     var _cRaw = localStorage.getItem(CHAT_CFG_LS) || localStorage.getItem('relayChatCfg_v2') || localStorage.getItem('relayChatCfg_v1');
@@ -24820,12 +24924,12 @@ function goHome() { if (current !== 0) goPage(0); }
         if (chatCfg.crossSessMemoryDefault == null) chatCfg.crossSessMemoryDefault = true;
         if (chatCfg.phoneControlEnable == null) chatCfg.phoneControlEnable = true;
         if (chatCfg.phoneControlAuto == null) chatCfg.phoneControlAuto = false;
-        if ((Number(chatCfg.cfgVer) || 0) < 4055) {
+        if ((Number(chatCfg.cfgVer) || 0) < 4056) {
       if (Array.isArray(chatCfg.customTools) && chatCfg.customTools.length === 2 && chatCfg.customTools[0] === 'draw' && chatCfg.customTools[1] === 'img') {
         chatCfg.customTools = [];
       }
     }
-    chatCfg.cfgVer = 4055;
+    chatCfg.cfgVer = 4056;
         try { localStorage.setItem(CHAT_CFG_LS, JSON.stringify(chatCfg)); } catch (eMig) {}
       }
     }
@@ -25146,8 +25250,10 @@ function goHome() { if (current !== 0) goPage(0); }
   }
   function openChatMemOverlay() {
     renderChatMemOverlay();
-    document.getElementById('chatMemOverlay').classList.add('open');
+    var ov = document.getElementById('chatMemOverlay');
+    ov.classList.add('open');
     layerPush('chatMem');
+    staggerModalRows(ov, '.mem-item');
   }
   function closeChatMemOverlay() {
     document.getElementById('chatMemOverlay').classList.remove('open');
@@ -26312,7 +26418,9 @@ function goHome() { if (current !== 0) goPage(0); }
     else updateChatModelProbeBtn(false, 0, 0);
     renderChatBackupChainChips();
     renderChatModelPicker();
-    document.getElementById('chatModelOverlay').classList.add('open'); layerPush('chatModel');
+    var ovM = document.getElementById('chatModelOverlay');
+    ovM.classList.add('open'); layerPush('chatModel');
+    staggerModalRows(ovM, '.chat-auto-card, .mo-item');
   }
   function closeChatModelOverlay() { document.getElementById('chatModelOverlay').classList.remove('open'); layerPop('chatModel'); }
   function toggleChatAutoSelectModel(on, closeAfter) {
@@ -26957,7 +27065,9 @@ function goHome() { if (current !== 0) goPage(0); }
     }
     if (initProv) chatConnCfg.activeTab = initProv;
     selectConnectorTab(chatConnCfg.activeTab || 'local', true);
-    document.getElementById('chatWsOverlay').classList.add('open'); layerPush('chatWs');
+    var ov = document.getElementById('chatWsOverlay');
+    ov.classList.add('open'); layerPush('chatWs');
+    staggerModalRows(ov, '.ws-item');
   }
   function closeChatWsOverlay() { document.getElementById('chatWsOverlay').classList.remove('open'); layerPop('chatWs'); }
   function selectConnectorTab(prov, skipSave) {
@@ -27509,8 +27619,10 @@ function goHome() { if (current !== 0) goPage(0); }
     if (!chatActiveWs) ensureDefaultWorkstationActive(false);
     var si = document.getElementById('chatFilesSearch'); if (si) si.value = '';
     document.getElementById('chatFilesTitle').textContent = (chatActiveWs ? chatActiveWs.name : '工作站') + ' · 文件';
-    document.getElementById('chatFilesOverlay').classList.add('open'); layerPush('chatFiles');
+    var ov = document.getElementById('chatFilesOverlay');
+    ov.classList.add('open'); layerPush('chatFiles');
     refreshChatFilesList(true);
+    staggerModalRows(ov, '.mo-item');
   }
   function closeChatFilesOverlay() { document.getElementById('chatFilesOverlay').classList.remove('open'); layerPop('chatFiles'); }
   var _chatFilePickerList = [];
@@ -27804,7 +27916,9 @@ function goHome() { if (current !== 0) goPage(0); }
   function openChatSessOverlay() {
     var si = document.getElementById('chatSessSearch'); if (si) si.value = '';
     renderChatSessList();
-    document.getElementById('chatSessOverlay').classList.add('open'); layerPush('chatSess');
+    var ov = document.getElementById('chatSessOverlay');
+    ov.classList.add('open'); layerPush('chatSess');
+    staggerModalRows(ov, '.ws-item');
   }
   function renderChatSessList() {
     var listEl = document.getElementById('chatSessList'), subEl = document.getElementById('chatSessSub'), titleEl = document.getElementById('chatSessTitle');
@@ -28714,8 +28828,15 @@ function goHome() { if (current !== 0) goPage(0); }
     }
 
     var savedScrollTop = box.scrollTop;
+    var curSidM = s ? s.id : '';
+    var prevSidM = box.getAttribute('data-rsid') || '';
+    var prevCntM = parseInt(box.getAttribute('data-rcnt') || '0', 10) || 0;
+    var animNewFrom = (curSidM && curSidM === prevSidM && msgs.length > prevCntM && !reduceMotion.matches && fxMode !== 'simple') ? prevCntM : msgs.length;
+    box.setAttribute('data-rsid', curSidM);
+    box.setAttribute('data-rcnt', String(msgs.length));
     _chatCodeCopyBuf = []; _chatCredCopyBuf = []; _chatLinkBuf = []; _chatImgBuf = [];
     box.innerHTML = msgs.map(function (m, idx) {
+      var enterCls = idx >= animNewFrom ? ' msg-enter' : '';
       if (m.role === 'user') {
         var fHtml = (Array.isArray(m.files) && m.files.length) ? '<div class="chat-msg-files">' + m.files.map(function (fp) { return '<span class="chat-file-tag">' + esc(fp) + '</span>'; }).join('') + '</div>' : '';
         var imHtml = (Array.isArray(m.images) && m.images.length) ? '<div class="chat-msg-imgs">' + m.images.map(function (im) {
@@ -28728,12 +28849,12 @@ function goHome() { if (current !== 0) goPage(0); }
           '<button type="button" class="chat-op-btn" onclick="forkChatFromIdx(' + idx + ')">分叉</button>' +
           '<button type="button" class="chat-op-btn" onclick="deleteChatMsgByIdx(' + idx + ')">删除</button>' +
         '</div>') : '';
-        return '<div class="chat-msg user" data-midx="' + idx + '"><div class="chat-bubble">' + imHtml + fHtml + '<div style="white-space:pre-wrap">' + renderUserTextWithLinks(m.content || '') + '</div></div>' + uOps + '</div>';
+        return '<div class="chat-msg user' + enterCls + '" data-midx="' + idx + '"><div class="chat-bubble">' + imHtml + fHtml + '<div style="white-space:pre-wrap">' + renderUserTextWithLinks(m.content || '') + '</div></div>' + uOps + '</div>';
       }
       if (m.pk && m.pk.left && m.pk.right && typeof renderChatPkMessageHtml === 'function') {
         return renderChatPkMessageHtml(m, idx);
       }
-      return '<div class="chat-msg assistant" data-midx="' + idx + '">' + buildAssistantInnerHtml(m, idx, isRunning) + '</div>';
+      return '<div class="chat-msg assistant' + enterCls + '" data-midx="' + idx + '">' + buildAssistantInnerHtml(m, idx, isRunning) + '</div>';
     }).join('');
     if (scrollBottom && (_chatAutoFollow || opts.forceBottom) && !_chatTouchScrolling) {
       _chatAutoFollow = true;
@@ -29881,7 +30002,7 @@ function goHome() { if (current !== 0) goPage(0); }
       var ac = getCredFor(st, a) || {};
       var aks = keysOf(ac);
       var aBal = (a.live && a.live.balance != null) ? fmtMoney(st, a.live.balance) : '未知';
-      var aCk = (a.checkin === 'done' && a.checkinDay === stationTodayStr(st)) ? '已签' : (a.checkin === 'todo' ? '待签' : (a.checkin || '无'));
+      var aCk = isCheckinDisabled(st, a) ? '已关签到' : ((a.checkin === 'done' && a.checkinDay === stationTodayStr(st)) ? '已签' : (a.checkin === 'todo' ? '待签' : (a.checkin || '无')));
       var row = {
         id: a.id,
         label: a.label || (a.id === 'default' ? '主号' : a.id),
@@ -32278,8 +32399,10 @@ function goHome() { if (current !== 0) goPage(0); }
     _editingPromptIdx = -1;
     syncPromptFormUi();
     renderChatPromptsList();
-    document.getElementById('chatPromptsOverlay').classList.add('open');
+    var ov = document.getElementById('chatPromptsOverlay');
+    ov.classList.add('open');
     layerPush('chatPrompts');
+    staggerModalRows(ov, '.prompt-lib-item');
   }
   function closeChatPromptsOverlay() {
     document.getElementById('chatPromptsOverlay').classList.remove('open');
@@ -33596,12 +33719,42 @@ function goHome() { if (current !== 0) goPage(0); }
     tipMsg('✓ 已复制 ' + label);
   }
 
-  /* ---------- 签到收益近 7 天 / 30 天纯 SVG 柱状趋势图（日/夜主题自适应） ---------- */
+  /* ---------- 签到收益近 7 天 / 30 天纯 SVG 柱状趋势图（果冻弹簧生长 + 单柱点按交互） ---------- */
+  var _ckLedgerChartActiveIdx = -1;
+  var _ckLedgerChartCache = null;
+  function updateCkLedgerChartStatsDisplay() {
+    var statsEl = document.getElementById('ckLedgerChartStats');
+    var c = _ckLedgerChartCache;
+    if (!statsEl || !c) return;
+    if (_ckLedgerChartActiveIdx >= 0 && _ckLedgerChartActiveIdx < c.days.length) {
+      var pick = c.days[_ckLedgerChartActiveIdx];
+      var valStr = pick.val > 0 ? fmtUsdCompact(pick.val) : '$0.00';
+      statsEl.innerHTML = '<span>' + esc(pick.day) + ' · 当日收益 <b>' + esc(valStr) + '</b></span>' +
+        '<span style="color:var(--dim);font-weight:500">（再点柱体恢复总览）</span>';
+      popUpdatedNum(statsEl);
+      return;
+    }
+    statsEl.innerHTML = '<span>区间合计 <b>' + esc(fmtUsdCompact(c.sumWin)) + '</b></span>' +
+      (c.maxV > 0 ? ('<span>· 单日峰值 <b>' + esc(fmtUsdCompact(c.maxV)) + '</b></span>') : '');
+  }
+  function onCkLedgerBarTap(idx) {
+    var svgWrap = document.getElementById('ckLedgerChartSvg');
+    if (!svgWrap || !_ckLedgerChartCache) return;
+    _ckLedgerChartActiveIdx = (_ckLedgerChartActiveIdx === idx) ? -1 : idx;
+    doHaptic('tick');
+    var cols = svgWrap.querySelectorAll('.ledger-bar-col');
+    for (var i = 0; i < cols.length; i++) {
+      cols[i].classList.toggle('is-active', i === _ckLedgerChartActiveIdx);
+    }
+    updateCkLedgerChartStatsDisplay();
+  }
   function setCkLedgerChartDays(days) {
     _ckLedgerChartDays = days === 30 ? 30 : 7;
-    renderCkLedgerTrendChart();
+    _ckLedgerChartActiveIdx = -1;
+    doHaptic('tick');
+    renderCkLedgerTrendChart(true);
   }
-  function renderCkLedgerTrendChart() {
+  function renderCkLedgerTrendChart(animateBars) {
     var box = document.getElementById('ckLedgerChartBox');
     var svgWrap = document.getElementById('ckLedgerChartSvg');
     var titleEl = document.getElementById('ckLedgerChartTitle');
@@ -33643,30 +33796,53 @@ function goHome() { if (current !== 0) goPage(0); }
     }
     var maxV = 0;
     days.forEach(function (x) { if (x.val > maxV) maxV = x.val; });
-    if (titleEl) titleEl.textContent = '近 ' + n + ' 天收益趋势 · 合计 ' + fmtUsdCompact(sumWin) + (maxV > 0 ? (' · 峰值 ' + fmtUsdCompact(maxV)) : '');
+    _ckLedgerChartCache = { days: days, sumWin: sumWin, maxV: maxV };
+    if (_ckLedgerChartActiveIdx >= days.length) _ckLedgerChartActiveIdx = -1;
+    if (titleEl) titleEl.textContent = '近 ' + n + ' 天签到收益趋势';
+    updateCkLedgerChartStatsDisplay();
+    var statsEl0 = document.getElementById('ckLedgerChartStats');
+    if (animateBars && statsEl0) popUpdatedNum(statsEl0);
 
-    var W = 320, H = 96, padT = 16, padB = 18, padX = 6;
+    var W = 320, H = 104, padT = 22, padB = 18, padX = 6;
     var chartH = H - padT - padB;
     var step = (W - padX * 2) / n;
     var barW = Math.max(4, Math.min(24, step * 0.62));
-    var bars = '', labels = '';
+    var doAnim = !!animateBars && !reduceMotion.matches && fxMode !== 'simple';
+    var dlyStep = n === 7 ? 36 : 12;
+    var colsHtml = '';
     days.forEach(function (item, idx) {
       var cx = padX + step * idx + step / 2;
       var x = cx - barW / 2;
       var bh = maxV > 0 ? Math.max(item.val > 0 ? 4 : 2, (item.val / maxV) * chartH) : 2;
       var y = padT + chartH - bh;
+      var isTodayCol = (idx === n - 1 && item.val > 0);
       var fill = item.val > 0 ? (idx === n - 1 ? 'var(--green)' : 'var(--blue)') : 'var(--track)';
-      bars += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2.5" fill="' + fill + '" opacity="' + (item.val > 0 ? '0.92' : '0.55') + '"/>';
+      var cls = 'ledger-bar-col' + (doAnim ? ' anim-in' : '') + (isTodayCol ? ' is-today' : '') + (idx === _ckLedgerChartActiveIdx ? ' is-active' : '');
+      var hitX = (padX + step * idx).toFixed(1);
+      var hitW = step.toFixed(1);
+      var barPart = '<rect class="ledger-bar-rect" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2.5" fill="' + fill + '" opacity="' + (item.val > 0 ? '0.92' : '0.55') + '"/>';
+      var lblPart = '';
       if (n === 7 || idx === 0 || idx === Math.floor(n / 2) || idx === n - 1) {
-        labels += '<text x="' + cx.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="8.5" fill="var(--dim)" font-family="var(--mono)">' + esc(item.short) + '</text>';
+        lblPart += '<text class="ledger-bar-lbl" x="' + cx.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="8.5" fill="var(--dim)" font-family="var(--mono)">' + esc(item.short) + '</text>';
       }
       if (n === 7 && item.val > 0) {
-        labels += '<text x="' + cx.toFixed(1) + '" y="' + Math.max(10, y - 3).toFixed(1) + '" text-anchor="middle" font-size="8" fill="var(--sub)" font-family="var(--mono)">' + esc('$' + item.val.toFixed(item.val >= 10 ? 0 : 1)) + '</text>';
+        lblPart += '<text class="ledger-bar-val" x="' + cx.toFixed(1) + '" y="' + Math.max(13, y - 4).toFixed(1) + '" text-anchor="middle" font-size="8" fill="var(--sub)" font-family="var(--mono)">' + esc('$' + item.val.toFixed(item.val >= 10 ? 0 : 1)) + '</text>';
       }
+      var hitPart = '<rect x="' + hitX + '" y="0" width="' + hitW + '" height="' + H + '" fill="transparent"/>';
+      colsHtml += '<g class="' + cls + '" style="--bar-dly:' + (idx * dlyStep) + 'ms" onclick="onCkLedgerBarTap(' + idx + ')">' +
+        barPart + lblPart + hitPart + '</g>';
     });
     svgWrap.innerHTML = '<svg class="ledger-svg-wrap" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
       '<line x1="' + padX + '" y1="' + (padT + chartH) + '" x2="' + (W - padX) + '" y2="' + (padT + chartH) + '" stroke="var(--hair)" stroke-width="1"/>' +
-      bars + labels + '</svg>';
+      colsHtml + '</svg>';
+    if (doAnim) {
+      clearTimeout(svgWrap._animCleanT);
+      svgWrap._animCleanT = setTimeout(function () {
+        if (!svgWrap.isConnected) return;
+        var animCols = svgWrap.querySelectorAll('.ledger-bar-col.anim-in');
+        for (var k = 0; k < animCols.length; k++) animCols[k].classList.remove('anim-in');
+      }, n * dlyStep + 560);
+    }
   }
 
   /* ---------- 同步 v4.0.42 工具栏状态 ---------- */
