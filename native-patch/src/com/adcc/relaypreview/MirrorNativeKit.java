@@ -720,9 +720,9 @@ public final class MirrorNativeKit {
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.0.51");
-            o.put("versionCode", 4051);
-            o.put("apiLevel", 4051);
+            o.put("versionName", "4.0.55");
+            o.put("versionCode", 4055);
+            o.put("apiLevel", 4055);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -1422,11 +1422,36 @@ public final class MirrorNativeKit {
         enqueueImmediateBgJob(ctx, doCheckin, doRefresh, notify, false);
     }
 
+    public static boolean isDeviceNetworkAvailable(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    ctx.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            if (Build.VERSION.SDK_INT >= 23) {
+                android.net.Network nw = cm.getActiveNetwork();
+                if (nw == null) return false;
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+                return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            }
+            @SuppressWarnings("deprecation")
+            android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     public static void enqueueImmediateBgJob(Context ctx, boolean doCheckin, boolean doRefresh,
                                              boolean notify, boolean userInitiated) {
+        enqueueImmediateBgJobStatus(ctx, doCheckin, doRefresh, notify, userInitiated);
+    }
+
+    public static int enqueueImmediateBgJobStatus(Context ctx, boolean doCheckin, boolean doRefresh,
+                                                  boolean notify, boolean userInitiated) {
         try {
             JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-            if (js == null) return;
+            if (js == null) return 0;
             PersistableBundle pb = new PersistableBundle();
             pb.putInt("doCheckin", doCheckin ? 1 : 0);
             pb.putInt("doRefresh", doRefresh ? 1 : 0);
@@ -1440,9 +1465,12 @@ public final class MirrorNativeKit {
                     b.setExpedited(true);
                 } catch (Exception ignored) {}
             }
-            js.schedule(b.build());
+            int res = js.schedule(b.build());
+            if (res != JobScheduler.RESULT_SUCCESS) return 0;
+            return isDeviceNetworkAvailable(ctx) ? 1 : 2;
         } catch (Exception e) {
             appendDiagLog(ctx, "bg", "enqueue", 0, String.valueOf(e));
+            return 0;
         }
     }
 
@@ -2203,6 +2231,7 @@ public final class MirrorNativeKit {
             boolean isPts = isPointsStation(st);
             boolean isTok = isTokensStation(st);
             String activeAid = st.optString("activeAcctId", "default");
+            boolean stCkDisabled = st.optBoolean("checkinDisabled", false);
             boolean stConn = false, stHasWarn = false, stPrimaryPicked = false, stAnyCkElig = false, stAnyCkTodo = false;
             String stWarnTag = "", stWarnLvl = "err";
             Double stPrimaryBal = null;
@@ -2219,8 +2248,9 @@ public final class MirrorNativeKit {
                 }
                 long wClockOff = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", 0L)) : clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L));
                 String wToday = stationDayAt(System.currentTimeMillis(), wClockOff);
-                boolean ckEligible = "todo".equals(a.optString("checkin", "")) || "done".equals(a.optString("checkin", ""));
-                boolean ckDone = "done".equals(a.optString("checkin", "")) && wToday.equals(a.optString("checkinDay", ""));
+                String wCkState = a.optString("checkin", "");
+                boolean ckEligible = !stCkDisabled && !"none".equals(wCkState) && ("todo".equals(wCkState) || "done".equals(wCkState));
+                boolean ckDone = ckEligible && "done".equals(wCkState) && wToday.equals(a.optString("checkinDay", ""));
                 if (ckEligible) {
                     totalElig++;
                     stAnyCkElig = true;
@@ -2357,6 +2387,7 @@ public final class MirrorNativeKit {
                     boolean isPts = isPointsStation(st);
                     boolean isTok = isTokensStation(st);
                     String activeAid = st.optString("activeAcctId", "default");
+                    boolean stCkDisabled = st.optBoolean("checkinDisabled", false);
                     long stClockOffMs = clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L));
                     boolean stConn = false;
                     boolean stHasWarn = false;
@@ -2454,8 +2485,9 @@ public final class MirrorNativeKit {
 
                             long acctClockOffMs = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", stClockOffMs)) : stClockOffMs;
                             String stToday = stationDayAt(System.currentTimeMillis(), acctClockOffMs);
-                            boolean ckEligible = "todo".equals(a.optString("checkin", "")) || "done".equals(a.optString("checkin", ""));
-                            boolean ckDone = "done".equals(a.optString("checkin", "")) && stToday.equals(a.optString("checkinDay", ""));
+                            String aCkState = a.optString("checkin", "");
+                            boolean ckEligible = !stCkDisabled && !"none".equals(aCkState) && ("todo".equals(aCkState) || "done".equals(aCkState));
+                            boolean ckDone = ckEligible && "done".equals(aCkState) && stToday.equals(a.optString("checkinDay", ""));
                             if (ckEligible) { totalElig++; stAnyCkElig = true; }
                             String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0;
                             if (doCheckin && ckEligible && hasAuth && !isExpired && !ckDone && !st.optBoolean("reloginCk", false)) {
@@ -2823,7 +2855,7 @@ public final class MirrorNativeKit {
                                     JSONObject patch = acctMetaPatches.get(fSid + "|" + fa.optString("id", "default"));
                                     if (patch != null) {
                                         if (patch.has("balance")) fa.put("balance", patch.optDouble("balance"));
-                                        if (patch.optString("checkin", "").equals("done")) {
+                                        if (!fst.optBoolean("checkinDisabled", false) && !"none".equals(fa.optString("checkin", "")) && patch.optString("checkin", "").equals("done")) {
                                             fa.put("checkin", "done");
                                             fa.put("checkinDay", patch.optString("checkinDay", today));
                                         }

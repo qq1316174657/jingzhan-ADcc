@@ -25,14 +25,18 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
             if (!MirrorNativeKit.verifyInternalBroadcast(context, intent, MirrorNativeKit.ACTION_WIDGET_REFRESH)) return;
             if (!MirrorNativeKit.allowWidgetActionNow(context)) return;
             MirrorNativeKit.haptic(context, "tap");
-            updateAllWidgets(context, "刷新中…");
-            MirrorNativeKit.enqueueImmediateBgJob(context, false, true, false, true);
+            int stCode = MirrorNativeKit.enqueueImmediateBgJobStatus(context, false, true, false, true);
+            if (stCode == 1) updateAllWidgets(context, "刷新中…");
+            else if (stCode == 2) updateAllWidgets(context, "等待网络…");
+            else updateAllWidgets(context, null);
         } else if (MirrorNativeKit.ACTION_WIDGET_CHECKIN.equals(act)) {
             if (!MirrorNativeKit.verifyInternalBroadcast(context, intent, MirrorNativeKit.ACTION_WIDGET_CHECKIN)) return;
             if (!MirrorNativeKit.allowWidgetActionNow(context)) return;
             MirrorNativeKit.haptic(context, "medium");
-            updateAllWidgets(context, "签到中…");
-            MirrorNativeKit.enqueueImmediateBgJob(context, true, true, true, true);
+            int stCode = MirrorNativeKit.enqueueImmediateBgJobStatus(context, true, true, true, true);
+            if (stCode == 1) updateAllWidgets(context, "签到中…");
+            else if (stCode == 2) updateAllWidgets(context, "等待网络…");
+            else updateAllWidgets(context, null);
         }
     }
 
@@ -64,6 +68,10 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
 
     public static void refreshAllWidgetsNow(Context context) {
         updateAllWidgets(context, null);
+    }
+
+    public static void setWidgetStatusOverride(Context context, String statusOverride) {
+        updateAllWidgets(context, statusOverride);
     }
 
     private static void updateAllWidgets(Context context, String statusOverride) {

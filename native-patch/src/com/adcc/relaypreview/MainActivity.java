@@ -134,6 +134,7 @@ public class MainActivity extends Activity {
     private String pendingExportWsId = null;
     private String pendingExportWsName = null;
     private String pendingPickChatFilesCb = null;
+    private String pendingPickChatFilesWsId = null;
     private String pendingPickChatImagesCb = null;
     private static final long MAX_APK_BYTES = 64L * 1024L * 1024L;
     private final AtomicBoolean apkDlCancelled = new AtomicBoolean(false);
@@ -3144,7 +3145,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.17 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4051;
+            return 4055;
         }
 
         @JavascriptInterface
@@ -3937,17 +3938,22 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void wsPickAttachFiles(final String callbackId) {
+            wsPickAttachFilesEx("", callbackId);
+        }
+        @JavascriptInterface
+        public void wsPickAttachFilesEx(final String wsId, final String callbackId) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (pendingPickChatFilesCb != null && !pendingPickChatFilesCb.equals(callbackId)) deliverBackupResult("__museWsResult", pendingPickChatFilesCb, "{\"ok\":false,\"cancelled\":true}");
                     pendingPickChatFilesCb = callbackId;
+                    pendingPickChatFilesWsId = wsId;
                     try {
                         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                         intent.addCategory(Intent.CATEGORY_OPENABLE);
                         intent.setType("*/*");
                         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                         startActivityForResult(intent, REQ_PICK_CHAT_FILES);
-                    } catch (Exception e) { pendingPickChatFilesCb = null; deliverBackupResult("__museWsResult", callbackId, "{\"ok\":false,\"error\":\"无法打开系统文件选择器\"}"); }
+                    } catch (Exception e) { pendingPickChatFilesCb = null; pendingPickChatFilesWsId = null; deliverBackupResult("__museWsResult", callbackId, "{\"ok\":false,\"error\":\"无法打开系统文件选择器\"}"); }
                 }
             });
         }
@@ -4483,7 +4489,7 @@ public class MainActivity extends Activity {
                 return Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
             }
         } catch (Exception ignored) {}
-        return 4051L;
+        return 4055L;
     }
 
     @SuppressWarnings("deprecation")
@@ -5456,6 +5462,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        ContinuousTaskService.setAppForeground(true);
         applyFlagSecure();
         if (webView != null) {
             try { webView.onResume(); } catch (Exception ignored) {}
@@ -5478,6 +5485,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        ContinuousTaskService.setAppForeground(false);
         if (activeBioCancel != null) {
             try { activeBioCancel.cancel(); } catch (Exception ignored) {}
             activeBioCancel = null;
@@ -5655,6 +5663,7 @@ public class MainActivity extends Activity {
         }
         if (requestCode == REQ_PICK_CHAT_FILES) {
             final String cb = pendingPickChatFilesCb; pendingPickChatFilesCb = null;
+            final String targetWsId = pendingPickChatFilesWsId; pendingPickChatFilesWsId = null;
             if (cb == null) return;
             if (resultCode != RESULT_OK || data == null) { deliverBackupResult("__museWsResult", cb, "{\"ok\":false,\"cancelled\":true}"); return; }
             final java.util.ArrayList<Uri> uris = new java.util.ArrayList<Uri>();
@@ -5666,7 +5675,7 @@ public class MainActivity extends Activity {
             new Thread(new Runnable() {
                 @Override public void run() {
                     JSONObject out = new JSONObject(); JSONArray arr = new JSONArray();
-                    try { for (Uri u : uris) arr.put(WorkspaceKit.readAttachUri(MainActivity.this, u)); out.put("ok", true); out.put("files", arr); }
+                    try { for (Uri u : uris) arr.put(WorkspaceKit.readAttachUri(MainActivity.this, u, targetWsId)); out.put("ok", true); out.put("files", arr); }
                     catch (Exception e) { try { out.put("ok", false); out.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {} }
                     deliverBackupResult("__museWsResult", cb, out.toString());
                 }

@@ -71,6 +71,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.security.MessageDigest;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -165,6 +166,7 @@ public final class WorkspaceKit {
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(effReadTimeout);
                         conn.setRequestMethod(curMethod);
+                        conn.setRequestProperty("Connection", "close");
                         boolean sameOrig = origOrigin.length() > 0 && (origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl)) || MirrorNativeKit.isSameSiteDomain(origOrigin, curUrl));
                         if (parsedHeaders != null) {
                             Iterator<String> keys = parsedHeaders.keys();
@@ -227,7 +229,7 @@ public final class WorkspaceKit {
                             byte[] raw = carry.toByteArray();
                             int validLen = utf8SafeBoundary(raw);
                             long now = System.currentTimeMillis();
-                            if (validLen > 0 && (validLen >= 512 || now - lastFlushAt >= 32L || hasNewline(raw, validLen))) {
+                            if (validLen > 0 && (validLen >= 2048 || now - lastFlushAt >= 80L)) {
                                 String chunkStr = new String(raw, 0, validLen, "UTF-8");
                                 carry.reset();
                                 if (validLen < raw.length) carry.write(raw, validLen, raw.length - validLen);
@@ -844,12 +846,227 @@ public final class WorkspaceKit {
     // 4. Task Mode Phone File Attachments
     // =========================================================================
 
+    private static boolean isImageFileForAttach(String lowName, String mime) {
+        if (lowName != null && (lowName.endsWith(".svg") || lowName.endsWith(".svgz"))) return false;
+        if (mime != null && mime.toLowerCase(Locale.US).startsWith("image/")) {
+            return !mime.toLowerCase(Locale.US).contains("svg");
+        }
+        if (lowName == null) return false;
+        return lowName.endsWith(".png") || lowName.endsWith(".jpg") || lowName.endsWith(".jpeg")
+                || lowName.endsWith(".webp") || lowName.endsWith(".gif") || lowName.endsWith(".bmp")
+                || lowName.endsWith(".heic") || lowName.endsWith(".heif") || lowName.endsWith(".avif");
+    }
+
+    private static boolean looksLikeBinarySample(byte[] data, int len) {
+        if (data == null || len <= 0) return false;
+        int check = Math.min(len, 8192);
+        int ctrl = 0;
+        for (int i = 0; i < check; i++) {
+            int b = data[i] & 0xFF;
+            if (b == 0) return true;
+            if (b < 0x09 || (b > 0x0D && b < 0x20)) ctrl++;
+        }
+        return check >= 32 && ((ctrl * 100) / check) > 20;
+    }
+
+    private static String bytesToHex(byte[] bytes, int maxLen) {
+        if (bytes == null || bytes.length == 0) return "";
+        int n = Math.min(bytes.length, maxLen);
+        StringBuilder sb = new StringBuilder(n * 2);
+        for (int i = 0; i < n; i++) {
+            int v = bytes[i] & 0xFF;
+            sb.append("0123456789abcdef".charAt(v >>> 4));
+            sb.append("0123456789abcdef".charAt(v & 0x0F));
+        }
+        return sb.toString();
+    }
+
+    private static String formatBytesBriefJava(long sz) {
+        if (sz < 0) return "未知大小";
+        if (sz < 1024L) return sz + " B";
+        if (sz < 1024L * 1024L) return String.format(Locale.US, "%.1f KB", sz / 1024.0);
+        return String.format(Locale.US, "%.2f MB", sz / (1024.0 * 1024.0));
+    }
+
+    private static String inspectZipPreviewText(File zipFile, boolean extractSmallText) {
+        StringBuilder sb = new StringBuilder();
+        ZipInputStream zis = null;
+        try {
+            zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile), 16384));
+            ZipEntry ze;
+            int totalEntries = 0;
+            int listed = 0;
+            int previewedFiles = 0;
+            int previewChars = 0;
+            StringBuilder listSb = new StringBuilder();
+            StringBuilder textSb = new StringBuilder();
+            while ((ze = zis.getNextEntry()) != null) {
+                totalEntries++;
+                String en = ze.getName();
+                if (en != null && !ze.isDirectory() && listed < 50) {
+                    listed++;
+                    listSb.append("  - ").append(en);
+                    if (ze.getSize() >= 0) listSb.append(" (").append(formatBytesBriefJava(ze.getSize())).append(")");
+                    listSb.append('\n');
+                }
+                if (extractSmallText && en != null && !ze.isDirectory()
+                        && !isBinaryFileName(en) && previewedFiles < 5 && previewChars < 16000) {
+                    byte[] raw = readZipEntryBytesLimited(zis, 12288);
+                    if (raw.length > 0 && !looksLikeBinarySample(raw, raw.length)) {
+                        String txt = new String(raw, "UTF-8");
+                        if (txt.length() > 4000) txt = txt.substring(0, 4000) + "\n...[截断]";
+                        textSb.append("\n--- 压缩包内文件: ").append(en).append(" ---\n").append(txt).append('\n');
+                        previewedFiles++;
+                        previewChars += txt.length();
+                    }
+                }
+                zis.closeEntry();
+                if (totalEntries >= 500) break;
+            }
+            sb.append("压缩包内含 ").append(totalEntries).append(totalEntries >= 500 ? "+ 个条目" : " 个条目");
+            if (listSb.length() > 0) {
+                sb.append("，目录清单：\n").append(listSb);
+            }
+            if (textSb.length() > 0) {
+                sb.append(textSb);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (zis != null) try { zis.close(); } catch (Exception ignored) {}
+        }
+        return sb.toString().trim();
+    }
+
+    private static byte[] readZipEntryBytesLimited(ZipInputStream zis, int maxBytes) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        int total = 0;
+        while ((n = zis.read(buf)) != -1) {
+            int allow = Math.min(n, maxBytes - total);
+            if (allow > 0) {
+                bos.write(buf, 0, allow);
+                total += allow;
+            }
+            if (total >= maxBytes) break;
+        }
+        return bos.toByteArray();
+    }
+
+    private static JSONObject saveAnyBinaryAttachToWorkspace(Context ctx, ContentResolver cr, Uri uri, String wsId, String name, String mime, long reportedSize) throws Exception {
+        String targetWsId = DEFAULT_WS_ID;
+        if (wsId != null && wsId.trim().length() > 0) {
+            JSONObject meta = findWorkspaceMeta(ctx, wsId.trim());
+            if (meta != null && "local".equals(meta.optString("kind", ""))) {
+                targetWsId = wsId.trim();
+            }
+        }
+        if (DEFAULT_WS_ID.equals(targetWsId)) {
+            ensureDefaultWorkstation(ctx);
+        }
+        File wsRoot = getPrivateWsDir(ctx, targetWsId);
+        File upDir = new File(wsRoot, "uploads");
+        if (!upDir.exists()) upDir.mkdirs();
+
+        String safeName = sanitizeDownloadName(name, ".bin");
+        File dst = new File(upDir, safeName);
+        if (dst.exists()) {
+            int dot = safeName.lastIndexOf('.');
+            String stem = dot > 0 ? safeName.substring(0, dot) : safeName;
+            String ext = dot > 0 ? safeName.substring(dot) : "";
+            String uniq = Long.toString(System.currentTimeMillis() % 100000L, 36);
+            safeName = stem + "_" + uniq + ext;
+            dst = new File(upDir, safeName);
+        }
+
+        long maxBinBytes = 32L * 1024L * 1024L;
+        InputStream is = cr.openInputStream(uri);
+        if (is == null) throw new Exception("无法打开所选文件");
+        MessageDigest sha = null;
+        try { sha = MessageDigest.getInstance("SHA-256"); } catch (Exception ignored) {}
+        ByteArrayOutputStream headBos = new ByteArrayOutputStream();
+        long savedBytes = 0L;
+        boolean truncated = false;
+        FileOutputStream fos = new FileOutputStream(dst);
+        try {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                if (savedBytes + n > maxBinBytes) {
+                    int allow = (int) Math.max(0L, maxBinBytes - savedBytes);
+                    if (allow > 0) {
+                        fos.write(buf, 0, allow);
+                        if (sha != null) sha.update(buf, 0, allow);
+                        if (headBos.size() < 32) headBos.write(buf, 0, Math.min(allow, 32 - headBos.size()));
+                        savedBytes += allow;
+                    }
+                    truncated = true;
+                    break;
+                }
+                fos.write(buf, 0, n);
+                if (sha != null) sha.update(buf, 0, n);
+                if (headBos.size() < 32) headBos.write(buf, 0, Math.min(n, 32 - headBos.size()));
+                savedBytes += n;
+            }
+            fos.flush();
+        } finally {
+            try { fos.close(); } catch (Exception ignored) {}
+            try { is.close(); } catch (Exception ignored) {}
+        }
+
+        String relPath = "uploads/" + safeName;
+        String effMime = (mime != null && mime.trim().length() > 0) ? mime.trim() : guessMimeByExt(safeName);
+        String shaHex = sha != null ? bytesToHex(sha.digest(), 32) : "";
+        byte[] headBytes = headBos.toByteArray();
+        String headHex = bytesToHex(headBytes, 24);
+        String lowName = safeName.toLowerCase(Locale.US);
+        boolean isPkZip = headBytes.length >= 4 && headBytes[0] == 0x50 && headBytes[1] == 0x4B
+                && (headBytes[2] == 0x03 || headBytes[2] == 0x05);
+        boolean isZipLike = isPkZip && (lowName.endsWith(".zip") || lowName.endsWith(".jar") || lowName.endsWith(".apk") || lowName.endsWith(".epub"));
+
+        StringBuilder summary = new StringBuilder();
+        summary.append("文件名: ").append(name)
+                .append("\n工作区路径: ").append(relPath)
+                .append("\n本地绝对路径: ").append(dst.getAbsolutePath())
+                .append("\n大小: ").append(formatBytesBriefJava(savedBytes))
+                .append(truncated ? "（已截断至 32MB 上限）" : "")
+                .append("\n类型: ").append(effMime);
+        if (shaHex.length() > 0) summary.append("\nSHA-256: ").append(shaHex);
+        if (headHex.length() > 0) summary.append("\n文件头(Hex): ").append(headHex);
+        if (isZipLike) {
+            String zipInfo = inspectZipPreviewText(dst, !lowName.endsWith(".apk"));
+            if (zipInfo.length() > 0) {
+                summary.append("\n\n").append(zipInfo);
+            }
+        }
+
+        JSONObject item = new JSONObject();
+        item.put("ok", true);
+        item.put("isBinary", true);
+        item.put("name", name);
+        item.put("wsPath", relPath);
+        item.put("wsId", targetWsId);
+        item.put("mime", effMime);
+        item.put("docType", isZipLike ? "zip" : "binary");
+        item.put("size", reportedSize >= 0 ? reportedSize : savedBytes);
+        item.put("lines", 0);
+        item.put("truncated", truncated);
+        item.put("content", summary.toString());
+        return item;
+    }
+
     public static JSONObject readAttachUri(Context ctx, Uri uri) {
+        return readAttachUri(ctx, uri, null);
+    }
+
+    public static JSONObject readAttachUri(Context ctx, Uri uri, String wsId) {
         JSONObject item = new JSONObject();
         try {
             ContentResolver cr = ctx.getContentResolver();
-            String name = "file.txt";
+            String name = "file.bin";
             long size = -1L;
+            String mime = null;
+            try { mime = cr.getType(uri); } catch (Exception ignored) {}
             Cursor c = null;
             try {
                 c = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null);
@@ -861,28 +1078,59 @@ public final class WorkspaceKit {
             } catch (Exception ignored) {
             } finally { if (c != null) try { c.close(); } catch (Exception ignored) {} }
             String lowName = name.toLowerCase(Locale.US);
+
+            // 1) 图片文件自动转入视觉识图通道
+            if (isImageFileForAttach(lowName, mime)) {
+                JSONObject imgRes = readImageAttachUri(ctx, uri);
+                if (imgRes != null && imgRes.optBoolean("ok", false)) {
+                    JSONArray imgs = imgRes.optJSONArray("items");
+                    if (imgs != null && imgs.length() > 0) {
+                        item.put("ok", true);
+                        item.put("isImages", true);
+                        item.put("name", name);
+                        item.put("size", size >= 0 ? size : 0);
+                        item.put("images", imgs);
+                        return item;
+                    }
+                }
+            }
+
+            // 2) Office 文档（Word / Excel / PPT）直接提取正文
             if (lowName.endsWith(".docx") || lowName.endsWith(".xlsx") || lowName.endsWith(".pptx")) {
-                String extracted = extractOfficeXmlText(cr, uri, lowName);
-                boolean truncOffice = extracted.length() > 120000;
-                if (truncOffice) extracted = extracted.substring(0, 120000) + "\n...[文档内容已截断]";
-                int lineCount = extracted.length() == 0 ? 0 : extracted.split("\\r?\\n", -1).length;
-                item.put("ok", true);
-                item.put("name", name);
-                item.put("docType", lowName.endsWith(".docx") ? "word" : (lowName.endsWith(".xlsx") ? "excel" : "ppt"));
-                item.put("size", size >= 0 ? size : extracted.length());
-                item.put("lines", lineCount);
-                item.put("truncated", truncOffice);
-                item.put("content", extracted);
-                return item;
+                try {
+                    String extracted = extractOfficeXmlText(cr, uri, lowName);
+                    boolean truncOffice = extracted.length() > 120000;
+                    if (truncOffice) extracted = extracted.substring(0, 120000) + "\n...[文档内容已截断]";
+                    int lineCount = extracted.length() == 0 ? 0 : extracted.split("\\r?\\n", -1).length;
+                    item.put("ok", true);
+                    item.put("name", name);
+                    item.put("docType", lowName.endsWith(".docx") ? "word" : (lowName.endsWith(".xlsx") ? "excel" : "ppt"));
+                    item.put("size", size >= 0 ? size : extracted.length());
+                    item.put("lines", lineCount);
+                    item.put("truncated", truncOffice);
+                    item.put("content", extracted);
+                    return item;
+                } catch (Exception ignoredOffice) {
+                    // 解析失败则无缝兜底按二进制附件存入工作区，绝不报错拦住用户
+                    return saveAnyBinaryAttachToWorkspace(ctx, cr, uri, wsId, name, mime, size);
+                }
             }
-            if (lowName.endsWith(".pdf")) {
-                return renderPdfUriAsAttachments(ctx, cr, uri, name, size);
+
+            // 3) PDF 自动转清晰页图进入视觉分析（若加密或渲染失败则自动兜底直存工作区）
+            if (lowName.endsWith(".pdf") || "application/pdf".equalsIgnoreCase(mime)) {
+                JSONObject pdfRes = renderPdfUriAsAttachments(ctx, cr, uri, name, size);
+                if (pdfRes != null && pdfRes.optBoolean("ok", false)) {
+                    return pdfRes;
+                }
+                return saveAnyBinaryAttachToWorkspace(ctx, cr, uri, wsId, name, mime, size);
             }
+
+            // 4) 已知二进制后缀直接保存到工作区 uploads/ 并附带摘要/ZIP清单
             if (isBinaryFileName(name)) {
-                item.put("ok", false); item.put("name", name);
-                item.put("error", "不支持直接附加二进制文件: " + name);
-                return item;
+                return saveAnyBinaryAttachToWorkspace(ctx, cr, uri, wsId, name, mime, size);
             }
+
+            // 5) 先读入缓冲并嗅探是否实为二进制文件（如无后缀或 .db/.bin/.dat/.doc）
             InputStream is = cr.openInputStream(uri);
             if (is == null) throw new Exception("无法打开所选文件");
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -898,9 +1146,13 @@ public final class WorkspaceKit {
                     bos.write(buf, 0, n); total += n;
                 }
             } finally { try { is.close(); } catch (Exception ignored) {} }
-            String content = new String(bos.toByteArray(), "UTF-8");
+            byte[] rawBytes = bos.toByteArray();
+            if (looksLikeBinarySample(rawBytes, rawBytes.length)) {
+                return saveAnyBinaryAttachToWorkspace(ctx, cr, uri, wsId, name, mime, size);
+            }
+            String content = new String(rawBytes, "UTF-8");
             int lineCount = content.length() == 0 ? 0 : content.split("\\r?\\n", -1).length;
-            item.put("ok", true); item.put("name", name); item.put("size", size >= 0 ? size : bos.size());
+            item.put("ok", true); item.put("name", name); item.put("size", size >= 0 ? size : rawBytes.length);
             item.put("lines", lineCount); item.put("truncated", truncated); item.put("content", content);
         } catch (Exception e) {
             try { item.put("ok", false); item.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
@@ -1809,17 +2061,15 @@ public final class WorkspaceKit {
             String oldText = readWholeTextInternal(ctx, wsId, norm);
             if (oldText == null) throw new Exception("目标文件不存在: " + norm);
             String rep = replaceStr == null ? "" : replaceStr;
-            String working = oldText, needle = searchStr;
             boolean useCrlf = oldText.contains("\r\n");
-            if (!working.contains(needle)) {
-                String normOld = oldText.replace("\r\n", "\n"), normNeedle = searchStr.replace("\r\n", "\n"), normRep = rep.replace("\r\n", "\n");
-                if (!normOld.contains(normNeedle)) throw new Exception("未在 " + norm + " 中找到精确匹配的 SEARCH 片段，请先 read_file 核对行内容");
-                working = normOld; needle = normNeedle; rep = normRep;
-            }
-            int occurrences = countOccurrences(working, needle);
+            String normOld = oldText.replace("\r\n", "\n");
+            String normNeedle = searchStr.replace("\r\n", "\n");
+            String normRep = rep.replace("\r\n", "\n");
+            if (!normOld.contains(normNeedle)) throw new Exception("未在 " + norm + " 中找到精确匹配的 SEARCH 片段，请先 read_file 核对行内容");
+            int occurrences = countOccurrences(normOld, normNeedle);
             if (occurrences > 1 && !replaceAll) throw new Exception("在 " + norm + " 中匹配到 " + occurrences + " 处相同片段，请补充更多上下文行以精确定位");
-            String updated = replaceAll ? working.replace(needle, rep) : replaceFirstLiteral(working, needle, rep);
-            if (useCrlf && !updated.contains("\r\n") && updated.contains("\n")) updated = updated.replace("\n", "\r\n");
+            String updatedNorm = replaceAll ? normOld.replace(normNeedle, normRep) : replaceFirstLiteral(normOld, normNeedle, normRep);
+            String updated = useCrlf ? updatedNorm.replace("\n", "\r\n") : updatedNorm;
             if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChange(ctx, wsId, snapshotId, norm, true, oldText);
             writeWholeTextInternal(ctx, wsId, norm, updated);
             out.put("ok", true); out.put("path", norm); out.put("replacedCount", replaceAll ? occurrences : 1); out.put("snapshotId", snapshotId == null ? "" : snapshotId);
@@ -1855,17 +2105,57 @@ public final class WorkspaceKit {
             JSONObject manifest = new JSONObject(readFileBytesUtf8(manifestFile));
             JSONArray entries = manifest.optJSONArray("entries");
             int restored = 0;
+            int totalEntries = 0;
+            JSONArray remainingEntries = new JSONArray();
+            JSONArray failedErrors = new JSONArray();
             if (entries != null) {
                 for (int i = entries.length() - 1; i >= 0; i--) {
                     JSONObject ent = entries.optJSONObject(i); if (ent == null) continue;
                     String path = ent.optString("path", ""); boolean existed = ent.optBoolean("existed", false); String blobName = ent.optString("blob", "");
                     if (path.length() == 0) continue;
-                    if (existed) { File blob = new File(snapDir, blobName); if (blob.exists()) { writeWholeTextInternal(ctx, wsId, path, readFileBytesUtf8(blob)); restored++; } }
-                    else { try { deleteFileInternal(ctx, wsId, path); restored++; } catch (Exception ignored) {} }
+                    totalEntries++;
+                    try {
+                        if (existed) {
+                            File blob = (blobName != null && blobName.length() > 0) ? new File(snapDir, blobName) : null;
+                            if (blob == null || !blob.exists() || !blob.isFile()) {
+                                throw new Exception("备份文件缺失: " + path);
+                            }
+                            String origData = readFileBytesUtf8(blob);
+                            writeWholeTextInternal(ctx, wsId, path, origData);
+                            restored++;
+                        } else {
+                            deleteFileInternal(ctx, wsId, path);
+                            restored++;
+                        }
+                    } catch (Exception itemEx) {
+                        remainingEntries.put(ent);
+                        failedErrors.put(path + ": " + (itemEx.getMessage() != null ? itemEx.getMessage() : String.valueOf(itemEx)));
+                    }
                 }
             }
-            deleteRecursive(snapDir);
-            out.put("ok", true); out.put("restored", restored);
+            if (totalEntries == 0) {
+                throw new Exception("快照清单为空，无可撤回记录");
+            }
+            if (failedErrors.length() == 0) {
+                deleteRecursive(snapDir);
+                out.put("ok", true);
+                out.put("restored", restored);
+                out.put("total", totalEntries);
+                out.put("failedCount", 0);
+            } else {
+                try {
+                    JSONArray reversedRem = new JSONArray();
+                    for (int ri = remainingEntries.length() - 1; ri >= 0; ri--) reversedRem.put(remainingEntries.get(ri));
+                    manifest.put("entries", reversedRem);
+                    writeFileBytesUtf8(manifestFile, manifest.toString());
+                } catch (Exception ignoredKeep) {}
+                out.put("ok", false);
+                out.put("restored", restored);
+                out.put("total", totalEntries);
+                out.put("failedCount", failedErrors.length());
+                out.put("errors", failedErrors);
+                out.put("error", (restored > 0 ? ("部分撤回失败（已恢复 " + restored + "/" + totalEntries + " 项）：") : "撤回失败：") + failedErrors.optString(0, "文件恢复出错"));
+            }
         } catch (Exception e) {
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
         }
@@ -2147,6 +2437,7 @@ public final class WorkspaceKit {
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(effReadTimeout);
                 conn.setRequestMethod(curMethod);
+                conn.setRequestProperty("Connection", "close");
                 boolean sameOrig = origOrigin.length() > 0 && (origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl)) || MirrorNativeKit.isSameSiteDomain(origOrigin, curUrl));
                 if (parsedHeaders != null) {
                     Iterator<String> keys = parsedHeaders.keys();

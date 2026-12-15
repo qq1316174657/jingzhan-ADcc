@@ -51,6 +51,7 @@ public class BgTaskJobService extends JobService {
                 Thread.interrupted();
                 try {
                     if (myStopped.get()) return;
+                    MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, doCheckin ? "签到中…" : "刷新中…");
                     MirrorNativeKit.runBackgroundSyncAndCheckin(
                             BgTaskJobService.this, doCheckin, doRefresh, notify);
                 } catch (Throwable ex) {
@@ -84,6 +85,7 @@ public class BgTaskJobService extends JobService {
                 stillRunning = !f.isDone();
                 try { f.cancel(true); } catch (Exception ignored) {}
             }
+            MirrorNativeKit.requestWidgetRefreshUI(BgTaskJobService.this);
         }
         return stillRunning;
     }

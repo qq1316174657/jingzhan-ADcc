@@ -38,8 +38,20 @@ public class ContinuousTaskService extends Service {
         void onContinuousAction(String action);
     }
 
+    private static final int STATE_STOPPED = 0;
+    private static final int STATE_STARTING = 1;
+    private static final int STATE_RUNNING = 2;
+    private static final int STATE_STOPPING = 3;
+
     private static volatile ActionListener actionListener = null;
-    private static volatile boolean running = false;
+    private static volatile int svcState = STATE_STOPPED;
+    private static volatile boolean pendingStop = false;
+    private static volatile boolean appInForeground = true;
+    private static volatile ContinuousTaskService activeInstance = null;
+
+    public static void setAppForeground(boolean fg) {
+        appInForeground = fg;
+    }
 
     private PowerManager.WakeLock wakeLock = null;
     private String curTitle = "镜站 · 持续任务运行中";
@@ -52,14 +64,33 @@ public class ContinuousTaskService extends Service {
     }
 
     public static boolean isRunning() {
-        return running;
+        return svcState == STATE_RUNNING || svcState == STATE_STARTING;
     }
 
     public static void startOrUpdate(Context ctx, String title, String detail, int step, boolean paused) {
         if (ctx == null) return;
         try {
+            pendingStop = false;
+            ContinuousTaskService inst = activeInstance;
+            if (svcState == STATE_RUNNING && inst != null) {
+                if (title != null && title.length() > 0) inst.curTitle = title;
+                if (detail != null) inst.curDetail = detail;
+                inst.curStep = step;
+                inst.curPaused = paused;
+                if (paused) inst.releaseWakeLock();
+                else inst.acquireOrRenewWakeLock();
+                inst.updateNotif();
+                return;
+            }
+            if (svcState != STATE_RUNNING && Build.VERSION.SDK_INT >= 31 && !appInForeground) {
+                MirrorNativeKit.appendDiagLogEx(ctx, "INFO", "cont-svc", "skip-bg-start", 0,
+                        "App已在后台且保活未提前启动，跳过 startForegroundService 防系统拦截", false);
+                return;
+            }
+            boolean alreadyRunning = (svcState == STATE_RUNNING);
+            if (!alreadyRunning) svcState = STATE_STARTING;
             Intent i = new Intent(ctx.getApplicationContext(), ContinuousTaskService.class);
-            i.setAction(running ? ACTION_UPDATE : ACTION_START);
+            i.setAction(alreadyRunning ? ACTION_UPDATE : ACTION_START);
             if (title != null && title.length() > 0) i.putExtra(EXTRA_TITLE, title);
             if (detail != null) i.putExtra(EXTRA_DETAIL, detail);
             i.putExtra(EXTRA_STEP, step);
@@ -70,6 +101,7 @@ public class ContinuousTaskService extends Service {
                 ctx.getApplicationContext().startService(i);
             }
         } catch (Throwable e) {
+            if (svcState == STATE_STARTING) svcState = STATE_STOPPED;
             MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "cont-svc", "start", 0,
                     MirrorNativeKit.formatThrowableBrief(e), false);
         }
@@ -77,11 +109,22 @@ public class ContinuousTaskService extends Service {
 
     public static void stopServiceSafe(Context ctx) {
         if (ctx == null) return;
+        pendingStop = true;
+        int st = svcState;
+        if (st == STATE_STOPPED) return;
+        svcState = STATE_STOPPING;
+        ContinuousTaskService inst = activeInstance;
+        if (inst != null) {
+            try { inst.stopSelfSafely(); return; } catch (Throwable ignoredInst) {}
+        }
         try {
-            if (!running) return;
-            Intent i = new Intent(ctx.getApplicationContext(), ContinuousTaskService.class);
-            i.setAction(ACTION_STOP);
-            ctx.getApplicationContext().startService(i);
+            if (st == STATE_RUNNING) {
+                Intent i = new Intent(ctx.getApplicationContext(), ContinuousTaskService.class);
+                i.setAction(ACTION_STOP);
+                ctx.getApplicationContext().startService(i);
+            } else {
+                ctx.getApplicationContext().stopService(new Intent(ctx.getApplicationContext(), ContinuousTaskService.class));
+            }
         } catch (Throwable ignored) {
             try { ctx.getApplicationContext().stopService(new Intent(ctx.getApplicationContext(), ContinuousTaskService.class)); }
             catch (Throwable ignored2) {}
@@ -96,6 +139,7 @@ public class ContinuousTaskService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
         ensureChannel();
     }
 
@@ -131,12 +175,17 @@ public class ContinuousTaskService extends Service {
             curStep = intent.getIntExtra(EXTRA_STEP, curStep);
             curPaused = intent.getBooleanExtra(EXTRA_PAUSED, false);
         }
-        if (startOrUpdateForeground()) {
-            running = true;
+        boolean fgOk = startOrUpdateForeground();
+        if (pendingStop || svcState == STATE_STOPPING) {
+            stopSelfSafely();
+            return START_NOT_STICKY;
+        }
+        if (fgOk) {
+            svcState = STATE_RUNNING;
             if (curPaused) releaseWakeLock();
             else acquireOrRenewWakeLock();
         } else {
-            running = false;
+            svcState = STATE_STOPPED;
             releaseWakeLock();
             stopSelf();
         }
@@ -252,7 +301,9 @@ public class ContinuousTaskService extends Service {
     }
 
     private void stopSelfSafely() {
-        running = false;
+        svcState = STATE_STOPPED;
+        pendingStop = false;
+        if (activeInstance == this) activeInstance = null;
         releaseWakeLock();
         try {
             if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
@@ -267,7 +318,9 @@ public class ContinuousTaskService extends Service {
 
     @Override
     public void onDestroy() {
-        running = false;
+        svcState = STATE_STOPPED;
+        pendingStop = false;
+        if (activeInstance == this) activeInstance = null;
         releaseWakeLock();
         super.onDestroy();
     }

@@ -1508,7 +1508,6 @@ public class LoginActivity extends Activity {
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(popupWebView, true);
-        // Security: NO JavascriptInterface mounted on OAuth popup WebView.
         popupWebView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onCloseWindow(WebView window) {
