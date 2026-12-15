@@ -1627,7 +1627,6 @@
 
   html.fx-simple .liquid-tabbar,
   html.fx-simple .detail-dock,
-  html.fx-simple #toast,
   html.fx-simple .sheet2,
   html.fx-simple #renameSheet,
   html.fx-simple .pop-card {
@@ -3099,10 +3098,13 @@
   .chat-composer-card { padding: 0.4375rem 0.5625rem; gap: 0.375rem; border-color: var(--hair2); }
   html.dark .chat-composer-card { border-color: rgba(255, 255, 255, .09); box-shadow: 0 6px 22px rgba(0, 0, 0, .36); }
   .chat-input { min-height: 2rem; padding: 0.125rem 0.25rem; }
-  .chat-comp-bar { gap: 0.3125rem; }
-  .chat-comp-left { display: inline-flex; align-items: center; gap: 0.2813rem; flex: 1; min-width: 0; padding-right: 0.25rem; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 10px), transparent 100%); mask-image: linear-gradient(90deg, #000 calc(100% - 10px), transparent 100%); }
+  .chat-comp-bar { gap: 0.25rem; }
+  .chat-comp-left { display: inline-flex; align-items: center; gap: 0.22rem; flex: 1 1 auto; min-width: 0; padding-right: 0; overflow: hidden; touch-action: manipulation; -webkit-mask-image: none; mask-image: none; }
+  .chat-comp-custom-row { display: none; align-items: center; gap: 0.2813rem; overflow-x: auto; scrollbar-width: none; padding-top: 0.125rem; }
+  .chat-comp-custom-row::-webkit-scrollbar { display: none; }
+  .chat-comp-custom-row.has-items { display: flex; }
   .chat-comp-custom { display: inline-flex; align-items: center; gap: 0.2813rem; flex: none; }
-  .chat-mode-pill { height: 1.9375rem; padding: 0 0.5625rem; border-color: transparent; background: rgba(128, 138, 160, .10); color: var(--sub); font-weight: 600; transition: background-color .16s ease, color .16s ease, border-color .16s ease, transform .14s ease; }
+  .chat-mode-pill { height: 1.9375rem; padding: 0 0.44rem; font-size: calc(0.6875rem * var(--chrome-font-scale, 1)); white-space: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; border-color: transparent; background: rgba(128, 138, 160, .10); color: var(--sub); font-weight: 600; transition: background-color .16s ease, color .16s ease, border-color .16s ease, transform .14s ease; }
   html.dark .chat-mode-pill { background: rgba(255, 255, 255, .06); }
   .chat-mode-pill:active { transform: scale(.96); }
   .chat-mode-pill .pill-caret { font-size: 0.625em; opacity: .7; margin-left: 1px; transition: transform .18s ease; display: inline-block; }
@@ -3349,6 +3351,205 @@
   .chat-tool-card.phone-card .chat-img-grid { grid-template-columns: minmax(0, 11.5rem); }
   .chat-tool-card.phone-card .chat-img-tile img { height: auto; max-height: 14rem; object-fit: cover; object-position: top center; }
 
+
+  /* ================= v4.0.55 单站签到开关 · 主页备注栏 · 醒目弹窗与黄金视线区 ================= */
+  .ar-sw.sm { width: 2.5rem; height: 1.5rem; }
+  .ar-sw.sm input { width: 2.5rem; height: 1.5rem; }
+  .ar-sw.sm input::after { width: 1.25rem; height: 1.25rem; }
+  .ar-sw.sm input:checked::after { transform: translate3d(16px, 0, 0); }
+  html:not(.fx-simple) .ar-sw.sm input:active::after { width: 1.4375rem; }
+  html:not(.fx-simple) .ar-sw.sm input:checked:active::after { transform: translate3d(13px, 0, 0); }
+  .dock-btn.ck-off {
+    flex: 1.2; background: var(--bg-sub); border-color: var(--hair);
+    color: var(--dim); font-weight: 600;
+  }
+  html.dark .dock-btn.ck-off { background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .10); color: var(--dim); }
+  .mini-act.ck-off-btn { background: var(--amber-bg); border-color: transparent; color: var(--amber); }
+  .mini-act.ck-on-btn { background: var(--livebg); border-color: transparent; color: var(--green); }
+  .ck-row.ck-disabled { opacity: .76; }
+
+  /* 站点详情页紧凑备注卡片 */
+  .det-remark-card {
+    margin-top: 0.625rem; padding: 0.6875rem 0.875rem 0.75rem;
+    border-radius: 0.9375rem; border: 1px solid var(--hair); background: var(--card);
+    display: flex; flex-direction: column; gap: 0.4375rem;
+  }
+  html:not(.fx-simple) .det-remark-card {
+    background: var(--card-glass);
+    box-shadow: inset 0 1px 0 var(--card-spec), 0 4px 16px rgba(36, 42, 98, .045);
+  }
+  html.dark:not(.fx-simple) .det-remark-card {
+    border-color: rgba(255, 255, 255, .13);
+    box-shadow: inset 0 1px 0 var(--card-spec), 0 6px 20px rgba(0, 0, 0, .30);
+  }
+  .det-remark-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  }
+  .det-remark-title {
+    font-size: calc(0.75rem * var(--font-scale, 1)); font-weight: 700; color: var(--sub);
+    display: inline-flex; align-items: center; gap: 0.25rem; flex: none;
+  }
+  .det-remark-tags {
+    display: flex; align-items: center; gap: 0.25rem; overflow-x: auto; scrollbar-width: none;
+    min-width: 0; justify-content: flex-end;
+  }
+  .det-remark-tags::-webkit-scrollbar { display: none; }
+  .det-remark-chip {
+    position: relative; flex: none; height: 1.5rem; padding: 0 0.4688rem; border-radius: 999px;
+    border: 1px solid var(--hair); background: var(--bg-sub); color: var(--blue);
+    font-family: inherit; font-size: calc(0.6563rem * var(--chrome-font-scale, 1)); font-weight: 650;
+    cursor: pointer; white-space: nowrap;
+  }
+  .det-remark-chip::after { content: ""; position: absolute; inset: -0.375rem -0.125rem; }
+  .det-remark-chip:active { transform: scale(.93); background: var(--blue-soft); }
+  .det-remark-inp {
+    width: 100%; height: 2.375rem; padding: 0 0.75rem; border-radius: 0.6875rem;
+    border: 1px solid var(--hair); background: var(--bg-sub); color: var(--ink);
+    font-family: inherit; font-size: calc(0.8438rem * var(--font-scale, 1)); outline: none;
+    transition: border-color .16s ease, background-color .16s ease;
+  }
+  .det-remark-inp:focus { border-color: var(--blue); background: var(--card); }
+  .det-remark-inp::placeholder { color: var(--dim); font-size: calc(0.7813rem * var(--font-scale, 1)); }
+
+  /* 首页站点列表卡片醒目精简备注行 */
+  .m-remark {
+    margin-top: 0.25rem; padding: 0.125rem 0.4375rem; border-radius: 0.375rem;
+    background: var(--blue-soft); color: var(--blue);
+    font-size: calc(0.6875rem * var(--font-scale, 1)); font-weight: 600; line-height: 1.38;
+    display: inline-block; max-width: 100%;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  html.dark .m-remark {
+    background: rgba(0, 229, 176, .13); color: #34f5c5;
+  }
+
+  /* #toast 黄金视线区（中下部，避开顶栏抬头看 + 聊天输入自动避让）与四套高饱和渐变实色主题 */
+  #toast {
+    top: auto !important;
+    bottom: calc(6.25rem + var(--safe-b)) !important;
+    padding: 0.625rem 1.0625rem 0.625rem 0.75rem !important;
+    border-radius: 1.375rem !important;
+    color: #ffffff !important;
+    border: 1px solid rgba(255, 255, 255, .28) !important;
+    background: linear-gradient(135deg, #4f46e5 0%, #2563eb 100%) !important;
+    box-shadow: 0 12px 30px rgba(37, 99, 235, .36), 0 3px 10px rgba(15, 23, 42, .18), inset 0 1px 0 rgba(255, 255, 255, .32) !important;
+    transform: translate3d(-50%, 18px, 0) scale3d(.90, .90, 1) !important;
+  }
+  body.detail-open #toast {
+    bottom: calc(5.75rem + var(--safe-b)) !important;
+  }
+  body.chat-typing #toast {
+    bottom: calc(10.5rem + var(--safe-b)) !important;
+  }
+  #toast.show {
+    transform: translate3d(-50%, 0, 0) scale3d(1, 1, 1) !important;
+  }
+  #toast.t-ok, html.dark #toast.t-ok {
+    background: linear-gradient(135deg, #059669 0%, #10b981 100%) !important;
+    border-color: rgba(255, 255, 255, .30) !important;
+    box-shadow: 0 12px 30px rgba(5, 150, 105, .38), 0 3px 10px rgba(15, 23, 42, .18), inset 0 1px 0 rgba(255, 255, 255, .32) !important;
+  }
+  #toast.t-err, html.dark #toast.t-err {
+    background: linear-gradient(135deg, #dc2626 0%, #f43f5e 100%) !important;
+    border-color: rgba(255, 255, 255, .30) !important;
+    box-shadow: 0 12px 30px rgba(220, 38, 38, .40), 0 3px 10px rgba(15, 23, 42, .20), inset 0 1px 0 rgba(255, 255, 255, .30) !important;
+  }
+  #toast.t-warn, html.dark #toast.t-warn {
+    background: linear-gradient(135deg, #d97706 0%, #f97316 100%) !important;
+    border-color: rgba(255, 255, 255, .30) !important;
+    box-shadow: 0 12px 30px rgba(217, 119, 6, .38), 0 3px 10px rgba(15, 23, 42, .18), inset 0 1px 0 rgba(255, 255, 255, .32) !important;
+  }
+  #toast.t-info, html.dark #toast.t-info {
+    background: linear-gradient(135deg, #4f46e5 0%, #2563eb 100%) !important;
+    border-color: rgba(255, 255, 255, .30) !important;
+    box-shadow: 0 12px 30px rgba(79, 70, 229, .38), 0 3px 10px rgba(15, 23, 42, .18), inset 0 1px 0 rgba(255, 255, 255, .32) !important;
+  }
+  #toastText { color: #ffffff !important; text-shadow: 0 1px 2px rgba(0, 0, 0, .14); }
+  .toast-dot {
+    width: 1.25rem !important; height: 1.25rem !important; border-radius: 50% !important;
+    background: rgba(255, 255, 255, .24) !important; color: #ffffff !important;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 0.75rem; font-weight: 800; line-height: 1; flex: none;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .26);
+  }
+
+  /* 批量检测 / 签到 / 重登 / 测速等弹窗（.pop-root）下移至中下部黄金视线与单手操作区 */
+  .pop-root {
+    align-items: flex-end;
+    padding: 1rem 0.875rem calc(1.75rem + var(--safe-b));
+  }
+  .pop-card {
+    max-height: 78dvh;
+    transform: translate3d(0, 24px, 0) scale3d(.94, .94, 1);
+  }
+  .pop-root.open .pop-card {
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+  /* 弹窗按功能定制醒目顶栏色带与专属进度条配色 */
+  #ckOverlay .pop-card, #ckHubOverlay .pop-card, #ckLedgerOverlay .pop-card,
+  #connOverlay .pop-card, #latOverlay .pop-card,
+  #reloginOverlay .pop-card,
+  #keysOverlay .pop-card, #modelsBatchOverlay .pop-card, #modelOverlay .pop-card, #chatModelOverlay .pop-card {
+    border-top-width: 4px;
+    border-top-style: solid;
+  }
+  /* 签到系：翡翠绿 */
+  #ckOverlay .pop-card, #ckHubOverlay .pop-card, #ckLedgerOverlay .pop-card { border-top-color: #10b981; }
+  #ckOverlay .mo-head, #ckHubOverlay .mo-head, #ckLedgerOverlay .mo-head {
+    background: linear-gradient(135deg, rgba(16, 185, 129, .14) 0%, rgba(5, 150, 105, .04) 100%);
+  }
+  #ckOverlay .mo-title, #ckHubOverlay .mo-title, #ckLedgerOverlay .mo-title { color: #047857; }
+  html.dark #ckOverlay .mo-title, html.dark #ckHubOverlay .mo-title, html.dark #ckLedgerOverlay .mo-title { color: #34d399; }
+  #ckOverlay .prog-fill { background: linear-gradient(90deg, #059669, #10b981, #34d399); }
+  #ckOverlay .prog-meta b { color: #059669; }
+  html.dark #ckOverlay .prog-meta b { color: #34d399; }
+
+  /* 连通 / 测速检测系：高亮钴蓝 */
+  #connOverlay .pop-card, #latOverlay .pop-card { border-top-color: #2563eb; }
+  #connOverlay .mo-head, #latOverlay .mo-head {
+    background: linear-gradient(135deg, rgba(37, 99, 235, .14) 0%, rgba(6, 182, 212, .05) 100%);
+  }
+  #connOverlay .mo-title, #latOverlay .mo-title { color: #1d4ed8; }
+  html.dark #connOverlay .mo-title, html.dark #latOverlay .mo-title { color: #60a5fa; }
+  #connOverlay .prog-fill, #latOverlay .prog-fill { background: linear-gradient(90deg, #2563eb, #06b6d4); }
+  #connOverlay .prog-meta b, #latOverlay .prog-meta b { color: #2563eb; }
+  html.dark #connOverlay .prog-meta b, html.dark #latOverlay .prog-meta b { color: #38bdf8; }
+
+  /* 重登恢复系：暖琥珀橙 */
+  #reloginOverlay .pop-card { border-top-color: #f59e0b; }
+  #reloginOverlay .mo-head {
+    background: linear-gradient(135deg, rgba(245, 158, 11, .16) 0%, rgba(249, 115, 22, .05) 100%);
+  }
+  #reloginOverlay .mo-title { color: #b45309; }
+  html.dark #reloginOverlay .mo-title { color: #fbbf24; }
+  #reloginOverlay .prog-fill { background: linear-gradient(90deg, #d97706, #f59e0b, #fb923c); }
+  #reloginOverlay .prog-meta b { color: #d97706; }
+  html.dark #reloginOverlay .prog-meta b { color: #fbbf24; }
+
+  /* 密钥 / 模型系：电光紫 */
+  #keysOverlay .pop-card, #modelsBatchOverlay .pop-card, #modelOverlay .pop-card, #chatModelOverlay .pop-card { border-top-color: #7c3aed; }
+  #keysOverlay .mo-head, #modelsBatchOverlay .mo-head, #modelOverlay .mo-head, #chatModelOverlay .mo-head {
+    background: linear-gradient(135deg, rgba(124, 58, 237, .14) 0%, rgba(99, 102, 241, .05) 100%);
+  }
+  #keysOverlay .mo-title, #modelsBatchOverlay .mo-title, #modelOverlay .mo-title, #chatModelOverlay .mo-title { color: #6d28d9; }
+  html.dark #keysOverlay .mo-title, html.dark #modelsBatchOverlay .mo-title, html.dark #modelOverlay .mo-title, html.dark #chatModelOverlay .mo-title { color: #c4b5fd; }
+  #keysOverlay .prog-fill, #modelsBatchOverlay .prog-fill { background: linear-gradient(90deg, #6d28d9, #8b5cf6, #a855f7); }
+  #keysOverlay .prog-meta b, #modelsBatchOverlay .prog-meta b { color: #7c3aed; }
+  html.dark #keysOverlay .prog-meta b, html.dark #modelsBatchOverlay .prog-meta b { color: #c4b5fd; }
+
+  /* 首页刷新条与详情页检测条高对比度升级 */
+  #ovRefreshProg .live-prog-inner, #detailConnProg .live-prog-inner {
+    background: linear-gradient(135deg, rgba(37, 99, 235, .10) 0%, rgba(99, 102, 241, .08) 100%);
+    border: 1px solid rgba(59, 130, 246, .34);
+    box-shadow: 0 4px 16px rgba(37, 99, 235, .10);
+  }
+  html.dark #ovRefreshProg .live-prog-inner, html.dark #detailConnProg .live-prog-inner {
+    background: linear-gradient(135deg, rgba(37, 99, 235, .20) 0%, rgba(6, 182, 212, .14) 100%);
+    border-color: rgba(56, 189, 248, .38);
+  }
+  #ovRefreshProg .prog-meta, #detailConnProg .prog-meta { color: var(--ink); font-weight: 650; }
+  #ovRefreshProg .prog-track, #detailConnProg .prog-track { height: 0.4375rem; background: rgba(59, 130, 246, .16); }
+  #ovRefreshProg .prog-fill, #detailConnProg .prog-fill { background: linear-gradient(90deg, #2563eb, #06b6d4); }
 </style>
 </head>
 <body>
@@ -3451,14 +3652,15 @@
         <div class="chat-composer-card">
           <textarea id="chatInput" class="chat-input" rows="1" placeholder="发消息给镜站…" oninput="onChatInputResize(this);if(typeof updateChatDrawRatioLiveHint==='function')updateChatDrawRatioLiveHint();" onfocus="onChatInputFocus(true);if(typeof closeChatUpBar==='function')closeChatUpBar();" onblur="onChatInputFocus(false)"></textarea>
           <input type="file" id="chatImgFileInput" accept="image/*" multiple style="display:none" onchange="onChatBrowserImagesPicked(this)">
+          <input type="file" id="chatAnyFileInput" multiple style="display:none" onchange="onChatBrowserFilesPicked(this)">
+          <div class="chat-comp-custom-row" id="chatCompCustomRow"><span class="chat-comp-custom" id="chatCompCustom"></span></div>
           <div class="chat-comp-bar">
             <div class="chat-comp-left" id="chatCompLeft">
               <button type="button" class="chat-mode-pill on" id="chatModeBtn" onclick="toggleChatUpBar('mode')">任务<span class="pill-caret">▴</span></button>
               <button type="button" class="chat-mode-pill" id="chatThinkBtn" onclick="toggleChatUpBar('think')">思考:自动<span class="pill-caret">▴</span></button>
               <button type="button" class="chat-mode-pill" id="chatWebBtn" onclick="toggleChatWebSearch()">🌐 联网</button>
-              <span class="chat-comp-custom" id="chatCompCustom"></span>
             </div>
-            <button type="button" class="chat-img-quick-btn" id="chatImgQuickBtn" onclick="pickChatImages()" aria-label="添加图片识图" title="添加图片识图">🖼</button>
+            <button type="button" class="chat-img-quick-btn" id="chatAttachQuickBtn" onclick="toggleChatUpBar('attach')" aria-label="添加照片或文件" title="添加照片或文件">📎</button>
             <button type="button" class="chat-more-btn" id="chatToolMoreBtn" onclick="toggleChatUpBar('more')" aria-label="更多功能与自定义工具栏">＋</button>
             <button type="button" class="chat-send-btn" id="chatSendBtn" onclick="onChatSendOrStop()">发送</button>
           </div>
@@ -3541,6 +3743,10 @@
     <input id="fUrl" class="f-input" type="url" placeholder="https://example.com" autocomplete="off">
   </div>
   <div class="f-row">
+    <div class="f-label lab">站点备注（选填）</div>
+    <input id="fRemark" class="f-input" type="text" maxlength="120" placeholder="记录赠送 / 充值 / 活动 / 限速等信息" autocomplete="off">
+  </div>
+  <div class="f-row">
     <div class="f-label lab">接入类型</div>
     <div class="chip-row" id="fTypeRow">
       <button type="button" class="chip" data-t="newapi" onclick="pickType('newapi')">常规令牌</button>
@@ -3569,6 +3775,10 @@
       <div class="f-row" id="fWebRow">
         <div class="f-label lab">网页登录取数</div>
         <label class="switch-row"><input type="checkbox" id="fWebLogin"><span class="sw-tx">启用网页登录</span></label>
+      </div>
+      <div class="f-row">
+        <div class="f-label lab">签到功能开关</div>
+        <label class="switch-row"><input type="checkbox" id="fCkDisabled"><span class="sw-tx">关闭本站签到（不需要签到的站可关闭，杜绝异常提示）</span></label>
       </div>
       <div class="f-row">
         <div class="f-label lab">签到页地址</div>
@@ -3702,6 +3912,9 @@
 <div id="ckCfgSheet" class="sheet2" role="dialog" aria-label="签到页与按钮设置">
   <div class="pop-head"><div class="rename-title" id="ckCfgTitle">签到页与签到按钮</div><button class="mo-close" onclick="closeCkCfg()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
+    <div class="f-row">
+      <label class="switch-row compact"><input type="checkbox" id="ckCfgEnabled" checked><span class="sw-tx">开启本站签到（不需要签到的站取消勾选即可关闭）</span></label>
+    </div>
     <div class="f-row">
       <button type="button" class="btn btn-primary btn-block" onclick="pickCkPageManual()">打开站点 · 可视化定位签到按钮</button>
       <div class="f-cred-hint">单页直接点签到按钮；多级菜单点底部「+ 标记第 1 步 / 第 2 步…」再点签到按钮</div>
@@ -4213,7 +4426,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.0.51</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.0.55</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -4550,7 +4763,7 @@
 
 <div id="chatFilesOverlay" class="pop-root" role="dialog" aria-label="工作区文件与任务附件" onclick="if(event.target===this)closeChatFilesOverlay()">
   <div class="pop-card">
-    <div class="mo-head"><div><div class="mo-title" id="chatFilesTitle">工作站文件</div><div class="mo-sub lab" id="chatFilesSub">直读 Word/Excel/PPT/PDF · 挂载 @文件 · 内置运行</div></div><div class="mo-head-ops"><button type="button" class="mini-act" onclick="refreshChatFilesList()">刷新</button><button class="mo-close" onclick="closeChatFilesOverlay()" aria-label="关闭">✕</button></div></div>
+    <div class="mo-head"><div><div class="mo-title" id="chatFilesTitle">工作站文件</div><div class="mo-sub lab" id="chatFilesSub">支持任意格式文件直传 · 照片/文档/压缩包/二进制均可直接添加</div></div><div class="mo-head-ops"><button type="button" class="mini-act" onclick="refreshChatFilesList()">刷新</button><button class="mo-close" onclick="closeChatFilesOverlay()" aria-label="关闭">✕</button></div></div>
     <div style="padding:8px 14px 4px;display:flex;gap:8px;flex-wrap:wrap">
       <button type="button" class="btn btn-primary" style="flex:1;min-height:38px" onclick="chatPickPhoneFiles()">📱 从手机添加文件</button>
       <button type="button" class="btn btn-soft" style="flex:1;min-height:38px" onclick="togglePasteSnippetBox()">📋 粘贴代码片段</button>
@@ -4769,8 +4982,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.0.51';
-  var APP_VERSION_CODE = 4051;
+  var APP_VERSION = 'v4.0.55';
+  var APP_VERSION_CODE = 4055;
   var _uidSeq = 0;
   function genUniqueId(prefix) {
     _uidSeq = (_uidSeq + 1) % 1000000;
@@ -5118,7 +5331,7 @@
     'quotaPerUnit', 'quotaDay', 'dispType', 'usdRate', 'customSymbol', 'customRate',
     'voCurrency', 'probeShape', 'probeDialect', 'probePath', 'probeStream', 'probeCompat', 'probeUa', 'probeCache', 'customHeaders', 'lastOkModel',
     'ckFound', 'ckTriedAt', 'ckAbsentDay', 'ckApi', 'ckNeedVisible', 'ckBtnAnchor',
-    'visitCk', 'genStyle', 'loginPath'
+    'visitCk', 'genStyle', 'loginPath', 'checkinDisabled', 'remark'
   ];
   function credKeyOf(st, acct) {
     if (!st) return 'cred_unknown';
@@ -5295,14 +5508,84 @@
     return !!(a && a.checkin === 'done' && a.checkinDay === day);
   }
   /* 全站唯一签到状态口径（总览待签栏 / 迷你行 / 详情页 / 工具页今日签到 & 签到状态完全共用） */
+  function isCheckinDisabled(st, acct) {
+    if (st && (st.checkinDisabled === true || st.checkin === 'none')) return true;
+    var a = acct || (st ? activeAcctOf(st) : null);
+    if (a && a.checkin === 'none') return true;
+    return false;
+  }
+  function normalizeRemark(val) {
+    return String(val == null ? '' : val).replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 120);
+  }
+  function setStationCheckinDisabled(id, disabled, silent) {
+    var st = byId(id);
+    if (!st) return false;
+    syncActiveToAccount(st);
+    var dis = !!disabled;
+    st.checkinDisabled = dis;
+    if (dis) {
+      st.checkin = 'none';
+      delete st.ckTriggerDiag;
+      clearStaleCkBatchEntry(st);
+      ensureAccounts(st).forEach(function (a) {
+        a.checkin = 'none';
+        delete a.ckTriggerDiag;
+        if (typeof ckBatch !== 'undefined' && ckBatch && ckBatch.per) {
+          delete ckBatch.per[acctKeyOf(st, a)];
+        }
+      });
+    } else {
+      var nextState = stationConnected(st) ? 'todo' : 'pending';
+      if (st.checkin === 'none' || !st.checkin) st.checkin = nextState;
+      ensureAccounts(st).forEach(function (a) {
+        if (a.checkin === 'none' || !a.checkin) a.checkin = acctConnected(st, a) ? 'todo' : 'pending';
+      });
+    }
+    hydrateAccountToStation(st, activeAcctOf(st));
+    saveStations('now');
+    if (typeof recomputeDailySummary === 'function') {
+      try { recomputeDailySummary(); } catch (e) {}
+    }
+    if (typeof syncCkTriggerViews === 'function') syncCkTriggerViews(st.id);
+    if (!silent) tipMsg(dis ? (st.name + ' · 已关闭签到，不再参与签到与检测') : (st.name + ' · 已重新开启签到'));
+    return true;
+  }
+  function saveStationRemark(id, rawVal, silent) {
+    var st = byId(id);
+    if (!st) return false;
+    var clean = normalizeRemark(rawVal);
+    var prev = normalizeRemark(st.remark || '');
+    if (clean === prev) return false;
+    if (clean) st.remark = clean;
+    else delete st.remark;
+    saveStations('now');
+    if (activeTab === 'stations') syncOverviewInPlace(true); else _ovDirty = true;
+    if (!silent) tipMsg(clean ? '已保存站点备注' : '已清空站点备注');
+    return true;
+  }
+  function appendStationRemarkTag(id, tagText) {
+    var st = byId(id);
+    if (!st) return;
+    var inp = document.getElementById('detRemarkInp');
+    var cur = normalizeRemark(inp ? inp.value : (st.remark || ''));
+    var t = String(tagText || '').trim();
+    if (!t) return;
+    var next = cur ? (cur.indexOf(t) >= 0 ? cur : (cur + ' · ' + t)) : t;
+    next = next.slice(0, 120);
+    if (inp) {
+      inp.value = next;
+      try { inp.focus(); inp.setSelectionRange(next.length, next.length); } catch (e) {}
+    }
+    saveStationRemark(id, next, true);
+  }
   function acctCheckinEligible(st, acct) {
     var a = acct || activeAcctOf(st);
-    if (!a || a.checkin === 'off') return false;
+    if (!a || isCheckinDisabled(st, a) || a.checkin === 'off') return false;
     return a.checkin === 'todo' || a.checkin === 'done';
   }
   function acctCheckinTodo(st, acct) {
     var a = acct || activeAcctOf(st);
-    if (!a || a.checkin === 'off') return false;
+    if (!a || isCheckinDisabled(st, a) || a.checkin === 'off') return false;
     if (acctCheckinToday(st, a)) return false;
     return a.checkin === 'todo' || a.checkin === 'done';
   }
@@ -5332,7 +5615,9 @@
     var total = 0, tested = 0, ok = 0, bad = 0, badNames = [];
     stations.forEach(function (st) {
       syncActiveToAccount(st);
+      if (isCheckinDisabled(st)) return;
       ensureAccounts(st).forEach(function (a) {
+        if (isCheckinDisabled(st, a)) return;
         total++;
         var dg = a.ckTriggerDiag;
         if (dg && dg.at) {
@@ -5948,7 +6233,6 @@
       if (st.id === 'casa') { st.checkinPath = '/redeem'; st.webLogin = true; }
       if (st.id === 'freegg') { st.checkinPath = '/dashboard/overview'; st.webLogin = true; }
       if (st.id === 'agentrouter') { st.checkinPath = '/login'; st.webLogin = true; }
-      /* v4.0.51 启动自愈：解除此前因短暂波动落入 generic/webonly 导致的余额消失与判型锁死 */
       if (st.adapterResolved === 'generic' && st.genStyle !== 'chatgpt2api' && st.genStyle !== 'profile') {
         st.adapterResolved = null;
         if (st.genStyle === 'webonly') st.genStyle = null;
@@ -6317,6 +6601,7 @@
     }
   }
   function markCheckinDone(st) {
+    if (!st || isCheckinDisabled(st)) return;
     st.checkin = 'done';
     st.checkinDay = stationTodayStr(st);
     clearStaleCkBatchEntry(st);
@@ -6331,9 +6616,11 @@
      写 done（那是 markCheckinDone 的专属、连日期戳原子落）、绝不
      把 done/todo 往回打、绝不碰 checkinDay。 */
   function markCheckinWired(st) {
+    if (!st || isCheckinDisabled(st)) return;
     if (st.checkin === 'pending') st.checkin = 'todo';
   }
   function checkinToday(st) {
+    if (!st || isCheckinDisabled(st)) return false;
     return st.checkin === 'done' && st.checkinDay === stationTodayStr(st);
   }
   /* v2.5.3 诚信硬规矩（2026-12-07 真机实报）：重登型站
@@ -6424,6 +6711,7 @@
     noteCheckinFromUser(st, o);
   }
   function checkinHtml(st) {
+    if (isCheckinDisabled(st)) return '已关签到';
     if (checkinToday(st)) return '<span class="ok">已签到</span>';
     if (st.checkin === 'todo' || st.checkin === 'done') return '<span class="warn">待签到</span>';
     return '待接入';
@@ -7177,7 +7465,7 @@ function buildMini(st, pageIdx) {
   if (isMulti) {
     var doneCkA = 0, eligA = 0, anyBadA = false;
     accts.forEach(function (a) {
-      if (a.checkin === 'todo' || a.checkin === 'done') {
+      if (acctCheckinEligible(st, a)) {
         eligA++;
         if (acctCheckinToday(st, a)) doneCkA++;
       }
@@ -7198,6 +7486,7 @@ function buildMini(st, pageIdx) {
     connPill = '';
   } else {
     if (st.state === 'needlogin') ckPill = '<span class="mini-pill warn">需重登</span>';
+    else if (isCheckinDisabled(st)) ckPill = '';
     else if (checkinToday(st)) ckPill = '<span class="mini-pill ok">已签</span>';
     else if (st.checkin === 'todo' || st.checkin === 'done') ckPill = '<span class="mini-pill">待签</span>';
     if (connPill && ckPill) { ckPill = connPill; connPill = ''; }
@@ -7223,11 +7512,14 @@ function buildMini(st, pageIdx) {
       balTagCls = ' cost';
     }
   }
+  var remarkText = normalizeRemark(st.remark || '');
+  var remarkHtml = remarkText ? ('<div class="m-remark" title="' + esc(remarkText) + '">📝 ' + esc(remarkText) + '</div>') : '';
   return '<div class="mini" data-stid="' + esc(st.id) + '" onclick="onMiniRowClick(' + pageIdx + ')">' +
     '<span class="dot' + (dotCls ? ' ' + dotCls : '') + '"></span>' +
     '<div class="m-main">' +
       '<div class="m-name-line"><div class="m-name">' + esc(st.name) + '</div>' + acctPill + connPill + ckPill + '</div>' +
       '<div class="m-status">' + statusHtml + '</div>' +
+      remarkHtml +
     '</div>' +
     '<div class="st-right">' +
       '<div>' + bal + (balTagText ? '<div class="st-bal-tag' + balTagCls + '">' + esc(balTagText) + '</div>' : '') + '</div>' +
@@ -7513,7 +7805,60 @@ var ckLedger = [];
     }
   } catch (e) {}
 })();
+var CK_LEDGER_AGG_LS = 'relayCkLedgerAggV1';
+var ckLedgerAgg = { days: {}, seen: {} };
+(function () {
+  try {
+    var rawA = localStorage.getItem(CK_LEDGER_AGG_LS);
+    if (rawA) {
+      var pa = JSON.parse(rawA);
+      if (pa && typeof pa === 'object') {
+        ckLedgerAgg = { days: (pa.days && typeof pa.days === 'object') ? pa.days : {}, seen: (pa.seen && typeof pa.seen === 'object') ? pa.seen : {} };
+      }
+    }
+  } catch (e) {}
+  if (Array.isArray(ckLedger) && ckLedger.length) {
+    ckLedger.forEach(function (it) {
+      if (!it || !it.day || !(it.usd > 0)) return;
+      var dk = (it.acctKey || it.stId || it.stName || 'u') + '|' + it.day;
+      if (ckLedgerAgg.seen[dk]) return;
+      var isNonUsd = !!(it.tokens || it.points);
+      var b = ckLedgerAgg.days[it.day];
+      if (!b) { b = { usd: 0, cnt: 0, allCnt: 0 }; ckLedgerAgg.days[it.day] = b; }
+      b.allCnt = (b.allCnt || 0) + 1;
+      if (!isNonUsd) { b.usd = Number(((b.usd || 0) + Number(it.usd)).toFixed(6)); b.cnt = (b.cnt || 0) + 1; }
+      ckLedgerAgg.seen[dk] = { day: it.day, usd: isNonUsd ? 0 : Number(it.usd), nonUsd: isNonUsd };
+    });
+  }
+})();
+function saveCkLedgerAgg() {
+  try { localStorage.setItem(CK_LEDGER_AGG_LS, JSON.stringify(ckLedgerAgg)); return true; }
+  catch (e) { return false; }
+}
+function upsertCkLedgerAggEntry(entry) {
+  if (!entry || !entry.day || !(entry.usd > 0)) return;
+  var dk = (entry.acctKey || entry.stId || entry.stName || 'u') + '|' + entry.day;
+  var isNonUsd = !!(entry.tokens || entry.points);
+  var newUsd = isNonUsd ? 0 : Number(entry.usd);
+  var prev = ckLedgerAgg.seen[dk];
+  var b = ckLedgerAgg.days[entry.day];
+  if (!b) { b = { usd: 0, cnt: 0, allCnt: 0 }; ckLedgerAgg.days[entry.day] = b; }
+  if (prev) {
+    if (!prev.nonUsd) {
+      b.usd = Math.max(0, Number(((b.usd || 0) - (Number(prev.usd) || 0)).toFixed(6)));
+      b.cnt = Math.max(0, (b.cnt || 0) - 1);
+    }
+    b.allCnt = Math.max(0, (b.allCnt || 0) - 1);
+  }
+  b.allCnt = (b.allCnt || 0) + 1;
+  if (!isNonUsd) {
+    b.usd = Number(((b.usd || 0) + newUsd).toFixed(6));
+    b.cnt = (b.cnt || 0) + 1;
+  }
+  ckLedgerAgg.seen[dk] = { day: entry.day, usd: newUsd, nonUsd: isNonUsd };
+}
 function saveCkLedger() {
+  saveCkLedgerAgg();
   try { localStorage.setItem(CK_LEDGER_LS, JSON.stringify(ckLedger.slice(-200))); return true; }
   catch (e) { pushLocalDiag('storage-err', CK_LEDGER_LS, 0, '签到收益账本写入失败: ' + String(e), 'ERR'); return false; }
 }
@@ -7529,9 +7874,9 @@ function recordCkIncome(st, usdAmt, src, overrideDay) {
   var isVoCny = !!(root && root.voCurrency && String(root.voCurrency).toUpperCase() === 'CNY');
   var rawAmt = Number(usdAmt);
   var isBgSrc = (src === 'bg');
-  /* v4.0.27 D4/D5：本币(VoAPI CNY)前台进账统一按 7.2 折美元汇总，后台 bg 已折美元则反推展示原币；积分/Token 不计入美元汇总 */
   var dispAmt = (isVoCny && isBgSrc && !c.tokens && !c.points) ? (rawAmt * 7.2) : rawAmt;
   var usdVal = (c.tokens || c.points) ? rawAmt : ((isVoCny && !isBgSrc) ? (rawAmt / 7.2) : rawAmt);
+  var curIso = c.points ? 'PTS' : (c.tokens ? 'TOK' : (isVoCny ? 'CNY' : 'USD'));
   var entry = {
     id: genUniqueId('lg'),
     stId: root.id,
@@ -7540,6 +7885,9 @@ function recordCkIncome(st, usdAmt, src, overrideDay) {
     day: day,
     month: month,
     usd: usdVal,
+    origAmt: dispAmt,
+    currency: curIso,
+    fxRate: isVoCny ? 7.2 : 1,
     dispText: fmtMoneyDelta(st, dispAmt),
     tokens: !!(c.tokens || c.points),
     points: !!c.points,
@@ -7549,6 +7897,7 @@ function recordCkIncome(st, usdAmt, src, overrideDay) {
   var prevLedger = ckLedger.slice(), replaced = false;
   for (var i = ckLedger.length - 1; i >= 0; i--) { if (ckLedger[i] && ckLedger[i].acctKey === ak && ckLedger[i].day === day) { ckLedger[i] = entry; replaced = true; break; } }
   if (!replaced) ckLedger.push(entry); if (ckLedger.length > 200) ckLedger = ckLedger.slice(-200);
+  upsertCkLedgerAggEntry(entry);
   if (!saveCkLedger()) { ckLedger = prevLedger; return false; }
   if (activeTab === 'tools') syncToolsLeftCardInPlace(false);
   if (document.getElementById('ckLedgerOverlay') && document.getElementById('ckLedgerOverlay').classList.contains('open')) renderCkLedger();
@@ -7602,17 +7951,35 @@ function aggregateCkIncome() {
   var today = todayStr();
   var month = today.slice(0, 7);
   var todayUsd = 0, todayCnt = 0, monthUsd = 0, monthCnt = 0, totalUsd = 0, totalCnt = 0;
-  for (var i = 0; i < ckLedger.length; i++) {
-    var it = ckLedger[i];
-    if (!it || it.tokens || it.points || !(it.usd > 0)) continue;
-    totalUsd += it.usd; totalCnt++;
-    if (it.month === month) { monthUsd += it.usd; monthCnt++; }
-    if (it.day === today) { todayUsd += it.usd; todayCnt++; }
+  var todayAllCnt = 0, monthAllCnt = 0, totalAllCnt = 0;
+  var daysMap = (ckLedgerAgg && ckLedgerAgg.days) ? ckLedgerAgg.days : {};
+  var dayKeys = Object.keys(daysMap);
+  if (dayKeys.length) {
+    for (var dIdx = 0; dIdx < dayKeys.length; dIdx++) {
+      var dk = dayKeys[dIdx], b = daysMap[dk];
+      if (!b) continue;
+      var u = Number(b.usd) || 0, cUsd = Number(b.cnt) || 0, cAll = Number(b.allCnt != null ? b.allCnt : cUsd) || 0;
+      totalUsd += u; totalCnt += cUsd; totalAllCnt += cAll;
+      if (dk.slice(0, 7) === month) { monthUsd += u; monthCnt += cUsd; monthAllCnt += cAll; }
+      if (dk === today) { todayUsd += u; todayCnt += cUsd; todayAllCnt += cAll; }
+    }
+  } else {
+    for (var i = 0; i < ckLedger.length; i++) {
+      var it = ckLedger[i];
+      if (!it || !(it.usd > 0)) continue;
+      totalAllCnt++;
+      if (it.month === month) monthAllCnt++;
+      if (it.day === today) todayAllCnt++;
+      if (it.tokens || it.points) continue;
+      totalUsd += it.usd; totalCnt++;
+      if (it.month === month) { monthUsd += it.usd; monthCnt++; }
+      if (it.day === today) { todayUsd += it.usd; todayCnt++; }
+    }
   }
   return {
-    todayUsd: todayUsd, todayCnt: todayCnt,
-    monthUsd: monthUsd, monthCnt: monthCnt,
-    totalUsd: totalUsd, totalCnt: totalCnt
+    todayUsd: todayUsd, todayCnt: todayCnt, todayAllCnt: todayAllCnt,
+    monthUsd: monthUsd, monthCnt: monthCnt, monthAllCnt: monthAllCnt,
+    totalUsd: totalUsd, totalCnt: totalCnt, totalAllCnt: totalAllCnt
   };
 }
 /* v3.9.28 节点延迟后台并发测速引擎（纯网络 RTT 口径隔离 + 原地进度动画 + 全局跟随） */
@@ -8038,7 +8405,7 @@ function reRunLatFromOverlay() {
 }
 function openCkResultView() {
   if (!ckBatch.running && (!ckBatch.per || !Object.keys(ckBatch.per).length)) {
-    var rows = buildBatchAcctRows().filter(function (r) { return !r.head; });
+    var rows = buildBatchAcctRows().filter(function (r) { return !r.head && !isCheckinDisabled(r.st, r.acct); });
     rows.forEach(function (r) {
       var done = acctCheckinToday(r.st, r.acct);
       var elig = acctCheckinEligible(r.st, r.acct);
@@ -8140,7 +8507,13 @@ function toggleCkLedgerAcct(idx) {
 }
 function fmtLedgerGroupTotal(g) {
   var st = g.stId ? byId(g.stId) : null;
-  if (st) return fmtMoneyDelta(st, g.usdSum);
+  if (g.sameCurrency && g.origSum > 0) {
+    if (g.currency === 'CNY') return '+¥' + fmtNum(g.origSum, 2, '', '');
+    if (g.currency === 'USD') return '+$' + fmtNum(g.origSum, 2, '', '');
+    if (g.currency === 'PTS') return '+' + Math.round(g.origSum) + ' 积分';
+    if (g.currency === 'TOK') return '+' + Math.round(g.origSum) + ' tokens';
+    if (st) return fmtMoneyDelta(st, g.origSum);
+  }
   var pfx = null, numSum = 0, okParse = true;
   for (var i = 0; i < g.items.length; i++) {
     var dt = String((g.items[i] && g.items[i].dispText) || '').trim();
@@ -8152,8 +8525,12 @@ function fmtLedgerGroupTotal(g) {
     numSum += parseFloat(m[2].replace(/,/g, '')) || 0;
   }
   if (okParse && pfx) {
-    if (pfx.suf && pfx.suf.indexOf('tokens') >= 0) return pfx.pre + Math.round(numSum) + pfx.suf;
+    if (pfx.suf && (pfx.suf.indexOf('tokens') >= 0 || pfx.suf.indexOf('积分') >= 0)) return pfx.pre + Math.round(numSum) + pfx.suf;
     return pfx.pre + fmtNum(numSum, 2, '', '') + pfx.suf;
+  }
+  if (st) {
+    var isStCny = !!(st.voCurrency && String(st.voCurrency).toUpperCase() === 'CNY');
+    return fmtMoneyDelta(st, isStCny ? (g.usdSum * 7.2) : g.usdSum);
   }
   return fmtUsdCompact(g.usdSum);
 }
@@ -8180,15 +8557,15 @@ function renderCkLedger() {
   if (sumEl) {
     sumEl.innerHTML =
       '<button type="button" class="ledger-box is-today' + (ckLedgerBranch === 'today' ? ' on' : '') + '" onclick="setCkLedgerBranch(\'today\')" aria-pressed="' + (ckLedgerBranch === 'today' ? 'true' : 'false') + '">' +
-        '<span class="lk"><span>今日收益</span><span class="lcnt">' + inc.todayCnt + '笔</span></span>' +
+        '<span class="lk"><span>今日收益</span><span class="lcnt">' + inc.todayAllCnt + '笔</span></span>' +
         '<span class="lv ok">' + fmtUsdCompact(inc.todayUsd) + '</span>' +
       '</button>' +
       '<button type="button" class="ledger-box' + (ckLedgerBranch === 'month' ? ' on' : '') + '" onclick="setCkLedgerBranch(\'month\')" aria-pressed="' + (ckLedgerBranch === 'month' ? 'true' : 'false') + '">' +
-        '<span class="lk"><span>本月收益</span><span class="lcnt">' + inc.monthCnt + '笔</span></span>' +
+        '<span class="lk"><span>本月收益</span><span class="lcnt">' + inc.monthAllCnt + '笔</span></span>' +
         '<span class="lv blue">' + fmtUsdCompact(inc.monthUsd) + '</span>' +
       '</button>' +
       '<button type="button" class="ledger-box' + (ckLedgerBranch === 'total' ? ' on' : '') + '" onclick="setCkLedgerBranch(\'total\')" aria-pressed="' + (ckLedgerBranch === 'total' ? 'true' : 'false') + '">' +
-        '<span class="lk"><span>累计收益</span><span class="lcnt">' + inc.totalCnt + '笔</span></span>' +
+        '<span class="lk"><span>累计收益</span><span class="lcnt">' + inc.totalAllCnt + '笔</span></span>' +
         '<span class="lv">' + fmtUsdCompact(inc.totalUsd) + '</span>' +
       '</button>';
   }
@@ -8205,6 +8582,8 @@ function renderCkLedger() {
   for (var j = filtered.length - 1; j >= 0; j--) {
     var rec = filtered[j];
     var gk = rec.acctKey || rec.stName || rec.stId || ('u' + j);
+    var recCur = rec.currency || (rec.points ? 'PTS' : (rec.tokens ? 'TOK' : ((String(rec.dispText || '').indexOf('¥') >= 0) ? 'CNY' : 'USD')));
+    var recOrig = (typeof rec.origAmt === 'number' && isFinite(rec.origAmt)) ? rec.origAmt : (recCur === 'CNY' ? ((Number(rec.usd) || 0) * (Number(rec.fxRate) || 7.2)) : (Number(rec.usd) || 0));
     var g = groupMap[gk];
     if (!g) {
       g = {
@@ -8212,6 +8591,9 @@ function renderCkLedger() {
         stId: rec.stId || '',
         name: liveLedgerAcctName(rec),
         usdSum: 0,
+        origSum: 0,
+        currency: recCur,
+        sameCurrency: true,
         count: 0,
         lastDay: rec.day || '',
         lastAt: rec.at || 0,
@@ -8221,6 +8603,8 @@ function renderCkLedger() {
       groups.push(g);
     }
     g.usdSum += Number(rec.usd) || 0;
+    if (g.currency !== recCur) g.sameCurrency = false;
+    g.origSum += recOrig;
     g.count++;
     if ((rec.at || 0) > g.lastAt) {
       g.lastAt = rec.at || 0;
@@ -8236,10 +8620,10 @@ function renderCkLedger() {
   if (subEl) {
     subEl.textContent = filtered.length
       ? (bTitle + ' · ' + groups.length + ' 个账号总和 · 共 ' + filtered.length + ' 笔')
-      : (inc.totalCnt ? (bTitle + ' · 暂无记录') : '签到领额自动记账');
+      : ((inc.totalAllCnt > 0) ? (bTitle + ' · 暂无记录') : '签到领额自动记账');
   }
   if (typeof renderCkLedgerTrendChart === 'function') renderCkLedgerTrendChart();
-  if (footEl) footEl.classList.toggle('show', inc.totalCnt > 0);
+  if (footEl) footEl.classList.toggle('show', ckLedger.length > 0 || inc.totalAllCnt > 0);
   if (!listEl) return;
   if (!ckLedger.length) {
     listEl.innerHTML = '<div class="mo-empty">暂无收益记录<br>签到领到额度后会自动记入账本</div>';
@@ -8297,6 +8681,7 @@ function closeCkLedger() {
 }
 function clearCkLedger() {
   ckLedger = [];
+  ckLedgerAgg = { days: {}, seen: {} };
   saveCkLedger();
   renderCkLedger();
   syncToolsLeftCardInPlace(false);
@@ -8483,7 +8868,7 @@ function buildDetailInner(st) {
         else if (a.state === 'needlogin' || (acs && !acs.ok)) dCls = 'warn';
         else if (a.live || (acs && acs.ok)) dCls = 'live';
         var aCkOk = acctCheckinToday(st, a);
-        var aCkTag = aCkOk ? ' ✓' : ((a.checkin === 'todo' || a.checkin === 'done') ? ' ·待签' : '');
+        var aCkTag = isCheckinDisabled(st, a) ? '' : (aCkOk ? ' ✓' : ((a.checkin === 'todo' || a.checkin === 'done') ? ' ·待签' : ''));
         return '<button type="button" class="acct-pill' + (a.id === actA.id ? ' on' : '') +
           '" data-aid="' + esc(a.id) + '" onclick="switchStationAccount(\'' + esc(st.id) + '\',\'' + esc(a.id) + '\')">' +
           '<i class="ap-dot' + (dCls ? ' ' + dCls : '') + '"></i>' +
@@ -8586,11 +8971,17 @@ function buildDetailInner(st) {
     '<span class="v ' + sessCls + '" style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end">' +
     '<span class="v-text">' + esc(sessTxt) + '</span>' + loginChkBtnHtml + '</span></div>';
 
-  var ckDoneToday = checkinToday(st);
-  var ckCls = ckDoneToday ? 'ok' : ((st.checkin === 'todo' || st.checkin === 'done') ? 'warn' : 'pending');
-  var ckText = ckDoneToday ? '已签到' : ((st.checkin === 'todo' || st.checkin === 'done') ? '待签到' : '待接入');
-  if (st.id === 'xingchi' && !st.live && st.dataKind === 'demo') ckText += '（示例）';
-  rowsRO += sessRow('签到状态', 'CHECK-IN', ckCls, '', ckText);
+  var ckDis = isCheckinDisabled(st);
+  var ckDoneToday = !ckDis && checkinToday(st);
+  var ckCls = ckDis ? 'pending' : (ckDoneToday ? 'ok' : ((st.checkin === 'todo' || st.checkin === 'done') ? 'warn' : 'pending'));
+  var ckText = ckDis ? '已关签到' : (ckDoneToday ? '已签到' : ((st.checkin === 'todo' || st.checkin === 'done') ? '待签到' : '待接入'));
+  if (!ckDis && st.id === 'xingchi' && !st.live && st.dataKind === 'demo') ckText += '（示例）';
+  rowsRO += '<div class="sess-row"><span class="k">签到状态</span>' +
+    '<span class="v ' + ckCls + '" style="display:inline-flex;align-items:center;gap:8px;justify-content:flex-end">' +
+    '<span class="v-text">' + esc(ckText) + '</span>' +
+    '<label class="ar-sw sm" title="' + (ckDis ? '开启本站签到' : '关闭本站签到') + '" onclick="event.stopPropagation()">' +
+    '<input type="checkbox"' + (!ckDis ? ' checked' : '') + ' onchange="setStationCheckinDisabled(\'' + esc(st.id) + '\', !this.checked)">' +
+    '</label></span></div>';
   var rawWebUrl = stationWebUrl(st);
   var safeWebUrl = /^https?:\/\//i.test(rawWebUrl) ? rawWebUrl : '#';
   rowsCfg += '<div class="sess-row link-row key-link" onclick="openKeyEdit(\'' + esc(st.id) + '\')">' +
@@ -8605,20 +8996,21 @@ function buildDetailInner(st) {
     '</div>';
   }
   var rowsMore = '';
-  var ckDiag = st.ckTriggerDiag;
+  var ckDiag = ckDis ? null : st.ckTriggerDiag;
   var ckStepN = hasCkSteps(st) ? st.ckSteps.length : 0;
   var ckAnc0 = normalizeCkAnchor(st.ckBtnAnchor);
   var pickedBtnTag = st.ckBtnText ? ('按钮「' + String(st.ckBtnText).slice(0, 10) + '」' + (ckStepN ? ('(' + ckStepN + '步)') : ''))
     : (st.ckBtnSelector ? ('已选按钮' + (ckStepN ? ('(' + ckStepN + '步)') : ''))
       : (ckAnc0 && ckAnc0.kw ? ('词「' + ckAnc0.kw.slice(0, 10) + '」' + (ckStepN ? ('(' + ckStepN + '步)') : ''))
         : (ckStepN ? (ckStepN + '步菜单') : '')));
-  var ckCfgLabel = isReloginCk(st) ? '重登 GitHub 签到'
-    : (isVisitCk(st) ? '首登/访问即领'
-      : (st.ckApi && st.ckApi.url ? '已录接口 · 直调'
-        : (pickedBtnTag ? ('已设 · ' + pickedBtnTag)
-          : (st.ckPage ? ('已设 · ' + st.ckPage) : '自动发现'))));
-  var ckCfgCls = pickedBtnTag ? ' ok' : '';
-  if (ckDiag && ckDiag.at) {
+  var ckCfgLabel = ckDis ? '已关签到'
+    : (isReloginCk(st) ? '重登 GitHub 签到'
+      : (isVisitCk(st) ? '首登/访问即领'
+        : (st.ckApi && st.ckApi.url ? '已录接口 · 直调'
+          : (pickedBtnTag ? ('已设 · ' + pickedBtnTag)
+            : (st.ckPage ? ('已设 · ' + st.ckPage) : '自动发现')))));
+  var ckCfgCls = ckDis ? ' pending' : (pickedBtnTag ? ' ok' : '');
+  if (!ckDis && ckDiag && ckDiag.at) {
     if (ckDiag.ok) {
       ckCfgLabel = pickedBtnTag ? (pickedBtnTag + ' · 可触发') : ((st.ckPage ? '已设 · ' : '') + '可触发');
       ckCfgCls = ' ok';
@@ -8695,13 +9087,15 @@ function buildDetailInner(st) {
   else if (guideHtml) { bannerHtml = guideHtml; note = ''; }
 
   var everLogged = !!(cred0 && (cred0.sessionOk || cred0.sessionAt));
-  var pendingCk = (st.checkin === 'todo' || st.checkin === 'done') && !ckDoneToday;
+  var pendingCk = !ckDis && (st.checkin === 'todo' || st.checkin === 'done') && !ckDoneToday;
   var mainBtn;
   if (ckSingleRunningFor(st)) {
     mainBtn = '<button class="dock-btn btn primary" disabled><i class="mini-spin dock-spin"></i>签到中…</button>';
   } else if (st.webLogin && !sessOk && !(cred0 && cred0.webToken)) {
     if (pendingCk) mainBtn = '<button class="dock-btn btn warn" onclick="doLoginThenCheckin(\'' + esc(st.id) + '\')">' + (everLogged ? '重新登录并签到' : '登录并签到') + '</button>';
     else mainBtn = '<button class="dock-btn btn warn" onclick="doLogin(\'' + esc(st.id) + '\')">' + (everLogged ? '重新登录' : '登录') + '</button>';
+  } else if (ckDis) {
+    mainBtn = '<button class="dock-btn btn ck-off" onclick="tipMsg(\'本站已关闭签到 · 可在上方「签到状态」行重新开启\')">已关签到</button>';
   } else if (pendingCk) {
     mainBtn = '<button class="dock-btn btn primary" onclick="doCheckin(\'' + esc(st.id) + '\')">去签到</button>';
   } else if (ckDoneToday) {
@@ -8739,6 +9133,19 @@ function buildDetailInner(st) {
         '<div class="' + tag.cls + '" id="detailSiteTag">' + tag.text + '</div></div>' +
         '<div id="detailBalWrap">' + balHtml + '</div>' + propHtml + '</div><div id="detailGridWrap">' + grid + '</div>' +
       '</section>' +
+      '<div class="det-remark-card" id="detailRemarkCard">' +
+        '<div class="det-remark-head">' +
+          '<span class="det-remark-title">📝 站点备注</span>' +
+          '<div class="det-remark-tags">' +
+            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + esc(st.id) + '\',\'赠送：\')">+赠送</button>' +
+            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + esc(st.id) + '\',\'充值：\')">+充值</button>' +
+            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + esc(st.id) + '\',\'活动：\')">+活动</button>' +
+            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + esc(st.id) + '\',\'公益\')">+公益</button>' +
+            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + esc(st.id) + '\',\'限速\')">+限速</button>' +
+          '</div>' +
+        '</div>' +
+        '<input id="detRemarkInp" class="det-remark-inp" type="text" maxlength="120" value="' + esc(st.remark || '') + '" placeholder="记录赠送 / 充值 / 活动信息，回车或离开自动保存…" onblur="saveStationRemark(\'' + esc(st.id) + '\',this.value)" onkeydown="if(event.key===\'Enter\'){event.preventDefault();this.blur();}">' +
+      '</div>' +
       '<div id="detailBanner">' + bannerHtml + '</div>' +
       '<div class="d-card sess" id="detailRO">' + rowsRO + '</div>' +
       '<div class="d-card cfg-card" id="detailCfg">' + rowsCfg + '</div>' +
@@ -8772,7 +9179,7 @@ function buildManageRow(st, idx) {
   var d = effData(st);
   var balTxt = d.balance == null ? '待接入' : fmtMoney(st, d.balance);
   var isEditing = editingManageId === st.id;
-  var ckOn = st.checkin !== 'none';
+  var ckOn = !isCheckinDisabled(st);
   var editHtml = '';
   if (isEditing) {
     var curUrl = st.webUrl || st.siteUrl || '';
@@ -8785,6 +9192,10 @@ function buildManageRow(st, idx) {
         '<div class="mg-edit-field">' +
           '<span class="mg-edit-lbl">网址</span>' +
           '<input type="url" class="mg-edit-inp mono" id="mgEditUrl_' + esc(st.id) + '" value="' + esc(curUrl) + '" placeholder="https://example.com" onkeydown="if(event.key===\'Enter\')saveInlineEdit(\'' + esc(st.id) + '\')">' +
+        '</div>' +
+        '<div class="mg-edit-field">' +
+          '<span class="mg-edit-lbl">备注</span>' +
+          '<input type="text" class="mg-edit-inp" id="mgEditRemark_' + esc(st.id) + '" maxlength="120" value="' + esc(st.remark || '') + '" placeholder="赠送 / 充值 / 活动备注（选填）" onkeydown="if(event.key===\'Enter\')saveInlineEdit(\'' + esc(st.id) + '\')">' +
         '</div>' +
       '</div>' +
       '<div class="mg-edit-foot">' +
@@ -8849,6 +9260,7 @@ function saveInlineEdit(id) {
   if (!st) return;
   var nameEl = document.getElementById('mgEditName_' + id);
   var urlEl = document.getElementById('mgEditUrl_' + id);
+  var remarkEl = document.getElementById('mgEditRemark_' + id);
   var ckEl = document.getElementById('mgEditCk_' + id);
   var name = nameEl ? nameEl.value.trim() : '';
   var url = urlEl ? urlEl.value.trim() : '';
@@ -8867,19 +9279,26 @@ function saveInlineEdit(id) {
   var oldEffBase = effApiBase(st);
   var originChanged = oldOrigin !== normOrigin;
   var prevSnap = {
-    name: st.name, siteUrl: st.siteUrl, webUrl: st.webUrl, checkin: st.checkin
+    name: st.name, siteUrl: st.siteUrl, webUrl: st.webUrl,
+    checkin: st.checkin, checkinDisabled: !!st.checkinDisabled, remark: st.remark || null
   };
   st.name = name;
   st.siteUrl = normOrigin;
   st.webUrl = webUrl;
+  if (remarkEl) {
+    var cleanRm = normalizeRemark(remarkEl.value);
+    if (cleanRm) st.remark = cleanRm; else delete st.remark;
+  }
   if (ckEl) {
     var wantCk = ckEl.getAttribute('data-ck') === '1';
+    st.checkinDisabled = !wantCk;
     if (wantCk && st.checkin === 'none') {
-      st.checkin = 'todo';
-      ensureAccounts(st).forEach(function (a) { if (a.checkin === 'none') a.checkin = 'todo'; });
+      st.checkin = stationConnected(st) ? 'todo' : 'pending';
+      ensureAccounts(st).forEach(function (a) { if (a.checkin === 'none') a.checkin = acctConnected(st, a) ? 'todo' : 'pending'; });
     } else if (!wantCk) {
       st.checkin = 'none';
-      ensureAccounts(st).forEach(function (a) { a.checkin = 'none'; });
+      delete st.ckTriggerDiag;
+      ensureAccounts(st).forEach(function (a) { a.checkin = 'none'; delete a.ckTriggerDiag; });
     }
   }
   if (originChanged || effApiBase(st) !== oldEffBase) {
@@ -8890,6 +9309,8 @@ function saveInlineEdit(id) {
     st.siteUrl = prevSnap.siteUrl;
     st.webUrl = prevSnap.webUrl;
     st.checkin = prevSnap.checkin;
+    st.checkinDisabled = prevSnap.checkinDisabled;
+    if (prevSnap.remark) st.remark = prevSnap.remark; else delete st.remark;
     tipMsg('保存失败 · 请检查本地存储空间后重试');
     return;
   }
@@ -9313,7 +9734,8 @@ function syncDetailInPlace(id) {
   var gwO = host.querySelector('#detailGridWrap'), gwN = tmp.querySelector('#detailGridWrap');
   if (gwO && gwN && gwO.innerHTML !== gwN.innerHTML) gwO.innerHTML = gwN.innerHTML;
 
-  ['detailBanner', 'detailRO', 'detailCfg', 'detailMore', 'detailNotes', 'detailDock'].forEach(function (cid) {
+  ['detailRemarkCard', 'detailBanner', 'detailRO', 'detailCfg', 'detailMore', 'detailNotes', 'detailDock'].forEach(function (cid) {
+    if (cid === 'detailRemarkCard' && document.activeElement && document.activeElement.id === 'detRemarkInp') return;
     var o = document.getElementById(cid), n = tmp.querySelector('#' + cid);
     if (o && n && o.innerHTML !== n.innerHTML) {
       o.innerHTML = n.innerHTML;
@@ -10487,7 +10909,6 @@ function refreshUiSync() {
       };
     }
     if (strongNeedLogin) throw strongNeedLogin;
-    /* 3) 纯 Cookie / 会话网页站兜底：严禁对已知 API 家族（newapi/sub2/voapi）或已有余额站点误落 webonly 覆写余额 */
     var allowWebOnly = !(opts && opts.noWebOnlyFallback)
       && st.adapterResolved !== 'newapi' && st.adapterResolved !== 'sub2' && st.adapterResolved !== 'voapi'
       && !(st.live && st.live.balance != null);
@@ -13592,6 +14013,10 @@ function renderKeysList() {
       text: '无法触发 · 未找到可点签到按钮（当前落页 ' + (r.url || url) + '）', at: Date.now() };
   }
   async function testCheckinTriggerOne(st, overrideCfg, triggerOnly) {
+    var wantDisabled = (overrideCfg && overrideCfg.disabled !== undefined) ? !!overrideCfg.disabled : isCheckinDisabled(st);
+    if (wantDisabled) {
+      return { ok: true, kind: 'disabled', mode: 'none', text: '已关闭签到 · 自动跳过', at: Date.now() };
+    }
     var cred = getCred(st) || {};
     var hasToken = st.type === 'newapi' && cred.token && cred.userId;
     var hasSession = !!(cred.sessionOk || cred.webToken);
@@ -13810,6 +14235,8 @@ function renderKeysList() {
     if (vsCb) vsCb.checked = isVisitCk(st);
     var visCb = document.getElementById('ckCfgVisible');
     if (visCb) visCb.checked = !!st.ckNeedVisible;
+    var enCb = document.getElementById('ckCfgEnabled');
+    if (enCb) enCb.checked = !isCheckinDisabled(st);
     var hint = document.getElementById('ckCfgBtnHint');
     if (hint) {
       if (st.ckBtnText && st.ckBtnSelector) {
@@ -13952,12 +14379,17 @@ function renderKeysList() {
     if (vsCb2) st.visitCk = !!vsCb2.checked;
     var visCb2 = document.getElementById('ckCfgVisible');
     if (visCb2) st.ckNeedVisible = !!visCb2.checked;
+    var enCb2 = document.getElementById('ckCfgEnabled');
+    var wantDis2 = enCb2 ? !enCb2.checked : isCheckinDisabled(st);
+    setStationCheckinDisabled(st.id, wantDis2, true);
     delete st.ckTriggerDiag;
-    saveStations();
+    saveStations('now');
     closeCkCfg();
     if (!syncDetailInPlace(st.id)) renderAll(st.id);
     syncToolsBodyInPlace();
-    if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.visitCk || st.ckNeedVisible) {
+    if (wantDis2) {
+      tipMsg(st.name + ' · 已关闭签到');
+    } else if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.visitCk || st.ckNeedVisible) {
       autoVerifyCkTrigger(st, false);
     } else {
       tipMsg('已保存签到页设置');
@@ -14012,42 +14444,53 @@ function renderKeysList() {
   var ckHubTestingId = null;
   var ckHubTestingIds = {};
   var ckHubTestingAll = false;
+  function ckHubToggleDisabled(id) {
+    var st = byId(id);
+    if (!st) return;
+    setStationCheckinDisabled(id, !isCheckinDisabled(st));
+  }
   function renderCkHub() {
     var el = document.getElementById('ckHubList');
     if (!el) return;
-    var customN = 0, okTrigN = 0;
+    var customN = 0, okTrigN = 0, activeN = 0, offN = 0;
     el.innerHTML = stations.map(function (st) {
+      var dis = isCheckinDisabled(st);
+      if (dis) offN++; else activeN++;
       var hasCustom = !!(st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || (st.ckApi && st.ckApi.url) || st.reloginCk);
-      if (hasCustom) customN++;
-      var diag = st.ckTriggerDiag;
-      if (diag && diag.ok) okTrigN++;
-      var desc = isReloginCk(st) ? '重登 GitHub 签到'
-        : ((st.ckApi && st.ckApi.url) ? '已录接口 · 直调' : (st.ckPage ? ('页：' + st.ckPage) : '自动发现'));
-      if (st.ckPage && (st.ckApi && st.ckApi.url)) desc += ' · 页：' + st.ckPage;
-      if (hasCkSteps(st)) desc += ' · 路径：' + st.ckSteps.length + '步';
-      if (st.ckBtnText || st.ckBtnSelector) desc += ' · 钮：' + (st.ckBtnText || st.ckBtnSelector);
+      if (!dis && hasCustom) customN++;
+      var diag = dis ? null : st.ckTriggerDiag;
+      if (!dis && diag && diag.ok) okTrigN++;
+      var desc = dis ? '已关闭签到 · 自动跳过检测与一键签到'
+        : (isReloginCk(st) ? '重登 GitHub 签到'
+          : ((st.ckApi && st.ckApi.url) ? '已录接口 · 直调' : (st.ckPage ? ('页：' + st.ckPage) : '自动发现')));
+      if (!dis) {
+        if (st.ckPage && (st.ckApi && st.ckApi.url)) desc += ' · 页：' + st.ckPage;
+        if (hasCkSteps(st)) desc += ' · 路径：' + st.ckSteps.length + '步';
+        if (st.ckBtnText || st.ckBtnSelector) desc += ' · 钮：' + (st.ckBtnText || st.ckBtnSelector);
+      }
       var trigHtml = '';
-      if (ckHubTestingId === st.id || ckHubTestingIds[st.id]) {
+      if (!dis && (ckHubTestingId === st.id || ckHubTestingIds[st.id])) {
         trigHtml = '<div class="m-status ck-sub-line warn"><i class="mini-spin"></i>正在检测能否触发…</div>';
-      } else if (diag && diag.text) {
+      } else if (!dis && diag && diag.text) {
         var tc = diag.ok ? 'ok' : (diag.kind === 'expired' || diag.kind === 'nologin' ? 'err' : 'warn');
         trigHtml = '<div class="m-status ck-sub-line"><span class="' + tc + '">' + esc(diag.text) + '</span></div>';
       }
-      return '<div class="ck-row">' +
+      return '<div class="ck-row' + (dis ? ' ck-disabled' : '') + '">' +
         '<div class="ck-main">' +
           '<div class="ck-name">' + esc(st.name) + '</div>' +
           '<div class="m-status ck-sub-line">' + esc(desc) + '</div>' +
           trigHtml +
         '</div>' +
         '<div class="mo-ops">' +
-          '<button type="button" class="mini-act" onclick="ckHubTestOne(\'' + esc(st.id) + '\')"' + (ckHubTestingAll ? ' disabled' : '') + '>测触发</button>' +
-          '<button type="button" class="mini-act on" onclick="ckHubPickPage(\'' + esc(st.id) + '\')">选页</button>' +
+          '<button type="button" class="mini-act ' + (dis ? 'ck-on-btn' : 'ck-off-btn') + '" onclick="ckHubToggleDisabled(\'' + esc(st.id) + '\')">' + (dis ? '开签' : '关签') + '</button>' +
+          '<button type="button" class="mini-act" onclick="ckHubTestOne(\'' + esc(st.id) + '\')"' + ((ckHubTestingAll || dis) ? ' disabled' : '') + '>测触发</button>' +
+          '<button type="button" class="mini-act on" onclick="ckHubPickPage(\'' + esc(st.id) + '\')"' + (dis ? ' disabled' : '') + '>选页</button>' +
           '<button type="button" class="mini-act" onclick="ckHubOpenCfg(\'' + esc(st.id) + '\')">设置</button>' +
         '</div>' +
       '</div>';
     }).join('');
     var sub = document.getElementById('ckHubSub');
-    if (sub) sub.textContent = '已自定义 ' + customN + ' 家 · 可触发 ' + okTrigN + '/' + stations.length;
+    if (sub) sub.textContent = '可触发 ' + okTrigN + '/' + activeN + (offN ? (' · 已关签 ' + offN + ' 家') : (' · 自定义 ' + customN + ' 家'));
     var ab = document.getElementById('ckHubTestAllBtn');
     if (ab) {
       ab.disabled = false;
@@ -14068,6 +14511,7 @@ function renderKeysList() {
   async function ckHubTestOne(id) {
     var st = byId(id);
     if (!st || ckHubTestingAll || ckHubTestingId) return;
+    if (isCheckinDisabled(st)) { tipMsg(st.name + ' 已关闭签到'); return; }
     ckHubTestingId = id;
     renderCkHub();
     try {
@@ -14100,7 +14544,12 @@ function renderKeysList() {
     ckHubTestingIds = {};
     renderCkHub();
     var okCnt = 0;
-    var taskRows = buildBatchAcctRows().filter(function (r) { return !r.head; });
+    var taskRows = buildBatchAcctRows().filter(function (r) { return !r.head && !isCheckinDisabled(r.st, r.acct); });
+    if (!taskRows.length) {
+      ckHubTestingAll = false; ckHubAbort = null; renderCkHub();
+      tipMsg('所有站点均已关闭签到，无需检测');
+      return;
+    }
     taskRows.sort(function (a, b) {
       var pa = (a.st.ckPage || a.st.ckBtnText || a.st.ckBtnSelector || hasCkSteps(a.st)) ? 1 : 0;
       var pb = (b.st.ckPage || b.st.ckBtnText || b.st.ckBtnSelector || hasCkSteps(b.st)) ? 1 : 0;
@@ -14164,6 +14613,7 @@ function renderKeysList() {
   async function doCheckin(id, opts) {
     opts = opts || {}; var force = !!opts.force;
     var st = byId(id); if (!st) return;
+    if (isCheckinDisabled(st)) { tipMsg(st.name + ' · 已关闭签到，可在「签到状态」行重新开启'); return; }
     var actA = activeAcctOf(st), ak = acctKeyOf(st, actA);
     if (ckSingles[ak]) return;
     if (!force && checkinToday(st)) { tipMsg('今日已签到 · 点按钮可强制重签核验'); return; }
@@ -14562,6 +15012,7 @@ function renderKeysList() {
     syncAutoRefRow();
   }
   function autoRefBusy() {
+    if (typeof getRunningSessionsCount === 'function' && getRunningSessionsCount() > 0) return true;
     if (refreshing || ckBatch.running || keyBatch.running || connBatch.running || anyConnSingleRunning() || anyRefreshOneRunning() || anyCkSingleRunning() || ckStatBatch.running || ckTriggerBusy || ckHubTestingAll || reloginDraining || (typeof latBatch !== 'undefined' && latBatch.running) || (typeof modelsBatch !== 'undefined' && modelsBatch.running)) return true;
     if (Object.keys(webCallbacks).length) return true; /* 登录窗/网页动作还没回 */
     if (Object.keys(loginCallbacks).length) return true; /* 静默重登进行中 */
@@ -15916,6 +16367,9 @@ function renderKeysList() {
   /* ---------- 单站自动签到调度 ---------- */
   async function autoCheckin(st, opts) {
     var force = !!(opts && opts.force);
+    if (isCheckinDisabled(st)) {
+      return { kind: 'skip', skipped: true, text: '已关签到 · 已跳过' };
+    }
     if (!force && checkinToday(st)) {
       return { kind: 'already', skipped: true, text: '今日已签 · 已跳过' };
     }
@@ -16113,6 +16567,7 @@ function renderKeysList() {
     }
   }
   async function probeCheckinStatusOne(st) {
+    if (isCheckinDisabled(st)) return { kind: 'off' };
     var cred = getCred(st) || {};
     var hasToken = st.type === 'newapi' && cred.token && cred.userId;
     var hasSession = !!(cred.sessionOk || cred.webToken);
@@ -16253,7 +16708,8 @@ function renderKeysList() {
   async function checkAllCheckinStatus() {
     if (ckStatBatch.running) { stopCheckinStatusBatch(); return; }
     if (ckBatch.running) { tipMsg('签到进行中 · 稍等'); return; }
-    var taskRows = buildBatchAcctRows().filter(function (r) { return !r.head; });
+    var taskRows = buildBatchAcctRows().filter(function (r) { return !r.head && !isCheckinDisabled(r.st, r.acct); });
+    if (!taskRows.length) { tipMsg('暂无开启签到的站点'); return; }
     taskRows.sort(function (a, b) {
       var pa = (a.st.ckPage || a.st.ckBtnText || a.st.ckBtnSelector || hasCkSteps(a.st)) ? 1 : 0;
       var pb = (b.st.ckPage || b.st.ckBtnText || b.st.ckBtnSelector || hasCkSteps(b.st)) ? 1 : 0;
@@ -16362,7 +16818,7 @@ function buildBatchAcctRows() {
 function renderCkList() {
   var el = document.getElementById('ckList');
   if (!el) return;
-  var rows = buildBatchAcctRows();
+  var rows = buildBatchAcctRows().filter(function (r) { return !isCheckinDisabled(r.st, r.head ? null : r.acct); });
   var taskRows = rows.filter(function (r) { return !r.head; });
   var sig = rows.map(function (r) { return r.key + ':' + r.label + (r.head ? '/h' : ''); }).join('|');
   if (el.getAttribute('data-ids') !== sig) {
@@ -16451,7 +16907,8 @@ function syncCkUi() {
     if (ckStatBatch.running) { tipMsg('正在核验签到状态 · 稍等再签到'); return; }
     if (modelsBatch.running) { tipMsg('正在拉取模型 · 稍等再签到'); return; }
     if (reloginBatch.running) { tipMsg('正在重登恢复 · 稍等再签到'); return; }
-    var taskRows = buildBatchAcctRows().filter(function (r) { return !r.head; });
+    var taskRows = buildBatchAcctRows().filter(function (r) { return !r.head && !isCheckinDisabled(r.st, r.acct); });
+    if (!taskRows.length) { tipMsg('暂无开启签到的站点'); return; }
     var doneCnt = 0;
     taskRows.forEach(function (r) { if (acctCheckinToday(r.st, r.acct)) doneCnt++; });
     var todoCnt = Math.max(0, taskRows.length - doneCnt);
@@ -16548,7 +17005,12 @@ function syncCkUi() {
     syncCkUi();
     var okN = 0, alreadyN = 0, skipN = 0, failN = 0;
     var verifyQueue = [];
-    var taskRows = buildBatchAcctRows().filter(function (r) { return !r.head; });
+    var taskRows = buildBatchAcctRows().filter(function (r) { return !r.head && !isCheckinDisabled(r.st, r.acct); });
+    if (!taskRows.length) {
+      ckBatch.running = false; ckBatch.abort = null; syncCkUi();
+      if (!silent) { closeCkOverlay(); tipMsg('暂无开启签到的站点'); }
+      return;
+    }
     try {
       await runAcctTasksByStationPool(taskRows, 4, async function (tr) {
         var st = tr.st, acct = tr.acct, rk = tr.key;
@@ -18820,10 +19282,10 @@ function renderConnList() {
         } else if (e.kind === 'skipped') {
           skipN++;
           right = '<span class="ck-st">' + esc(e.text) + '</span>' +
-            (reloginBatch.running ? '' : ('<button type="button" class="ck-act" onclick="rlRowManualLogin(\'' + it.stId + '\',\'' + it.acctId + '\')">手动登录</button>'));
+            (reloginBatch.running ? '' : ('<button type="button" class="ck-act" onclick="rlRowManualLogin(\'' + esc(it.stId) + '\',\'' + esc(it.acctId) + '\')">手动登录</button>'));
         } else {
           right = '<span class="ck-st warn" title="' + esc(e.text) + '">' + esc(e.text) + '</span>' +
-            (reloginBatch.running ? '' : ('<button type="button" class="ck-act" onclick="rlRowManualLogin(\'' + it.stId + '\',\'' + it.acctId + '\')">手动登录</button>'));
+            (reloginBatch.running ? '' : ('<button type="button" class="ck-act" onclick="rlRowManualLogin(\'' + esc(it.stId) + '\',\'' + esc(it.acctId) + '\')">手动登录</button>'));
         }
       }
       ckSetRight(row, right);
@@ -19682,7 +20144,7 @@ function handleNativeBack() {
       if (acs && acs.ok) stPill = '<span class="mini-pill ok">正常</span>';
       else if (acs && !acs.ok && !acs.noKey) stPill = '<span class="mini-pill err">不通</span>';
       else if (a.state === 'needlogin') stPill = '<span class="mini-pill warn">待登录</span>';
-      var ckTxt = acctCheckinToday(st, a) ? '今日已签' : ((a.checkin === 'todo' || a.checkin === 'done') ? '待签到' : '待接入');
+      var ckTxt = isCheckinDisabled(st, a) ? '已关签到' : (acctCheckinToday(st, a) ? '今日已签' : ((a.checkin === 'todo' || a.checkin === 'done') ? '待签到' : '待接入'));
       var aCred = getCredFor(st, a) || {};
       var kCnt = keysOf(aCred).length;
       var idTag = formatAcctIdentityTag(aCred);
@@ -20031,6 +20493,7 @@ function handleNativeBack() {
     if (st.proxy && st.proxy.mode && st.proxy.mode !== 'system') {
       parts.push('代理: ' + (st.proxy.mode === 'direct' ? '直连' : st.proxy.mode.toUpperCase()));
     }
+    if (isCheckinDisabled(st)) parts.push('已关签到');
     if (st.ckPage) parts.push('自定义签到页');
     if (st.keyPage) parts.push('自定义密钥页');
     if (st.apiBase) parts.push('自定义基址');
@@ -20042,6 +20505,8 @@ function handleNativeBack() {
     document.getElementById('editTitle').textContent = '添加中转站';
     document.getElementById('fName').value = '';
     document.getElementById('fUrl').value = '';
+    var rmAdd = document.getElementById('fRemark'); if (rmAdd) rmAdd.value = '';
+    var ckDisAdd = document.getElementById('fCkDisabled'); if (ckDisAdd) ckDisAdd.checked = false;
     document.getElementById('fCkPage').value = '';
     var kpAdd = document.getElementById('fKeyPage'); if (kpAdd) kpAdd.value = '';
     document.getElementById('fBase').value = '';
@@ -20068,6 +20533,8 @@ function handleNativeBack() {
     document.getElementById('editTitle').textContent = '编辑站点' + _ae;
     document.getElementById('fName').value = st.name;
     document.getElementById('fUrl').value = st.webUrl || st.siteUrl;
+    var rmEd = document.getElementById('fRemark'); if (rmEd) rmEd.value = st.remark || '';
+    var ckDisEd = document.getElementById('fCkDisabled'); if (ckDisEd) ckDisEd.checked = isCheckinDisabled(st);
     document.getElementById('fCkPage').value = st.ckPage
       ? (/^https?:\/\//i.test(st.ckPage) ? st.ckPage : siteOrigin(st) + st.ckPage) : '';
     var kpEd = document.getElementById('fKeyPage');
@@ -20166,7 +20633,9 @@ function handleNativeBack() {
       if (!st) { closeEdit(); return; }
       editSnap = {
         name: st.name, siteUrl: st.siteUrl, webUrl: st.webUrl, type: st.type,
-        webLogin: st.webLogin, proxy: st.proxy, ckPage: st.ckPage,
+        webLogin: st.webLogin, proxy: st.proxy, ckPage: st.ckPage, keyPage: st.keyPage,
+        customHeaders: st.customHeaders, remark: st.remark || null,
+        checkinDisabled: !!st.checkinDisabled, checkin: st.checkin,
         ckFound: st.ckFound, ckTriedAt: st.ckTriedAt
       };
       typeChanged = (st.type !== formType);
@@ -20182,6 +20651,20 @@ function handleNativeBack() {
       st.webLogin = webLogin;
       st.proxy = readProxyFromForm();
       st.customHeaders = formCustomHeaders;
+      var rmInEl = document.getElementById('fRemark');
+      var rmIn = rmInEl ? normalizeRemark(rmInEl.value) : '';
+      if (rmIn) st.remark = rmIn; else delete st.remark;
+      var ckDisInEl = document.getElementById('fCkDisabled');
+      var wantCkDis = !!(ckDisInEl && ckDisInEl.checked);
+      st.checkinDisabled = wantCkDis;
+      if (wantCkDis) {
+        st.checkin = 'none';
+        delete st.ckTriggerDiag;
+        ensureAccounts(st).forEach(function (a) { a.checkin = 'none'; delete a.ckTriggerDiag; });
+      } else if (st.checkin === 'none') {
+        st.checkin = stationConnected(st) ? 'todo' : 'pending';
+        ensureAccounts(st).forEach(function (a) { if (a.checkin === 'none') a.checkin = acctConnected(st, a) ? 'todo' : 'pending'; });
+      }
       /* v2.5.3：签到页地址——同源存路径、跨源存全址、清空即删 */
       var ckIn = document.getElementById('fCkPage').value.trim();
       var ckPrev = st.ckPage || null;
@@ -20206,8 +20689,11 @@ function handleNativeBack() {
         addedAt: Date.now(),
         state: 'idle', live: null, models: null, quotaPerUnit: null,
         proxy: readProxyFromForm(),
-        customHeaders: formCustomHeaders
+        customHeaders: formCustomHeaders,
+        remark: (function () { var el = document.getElementById('fRemark'); return el ? (normalizeRemark(el.value) || null) : null; })(),
+        checkinDisabled: !!(document.getElementById('fCkDisabled') && document.getElementById('fCkDisabled').checked)
       };
+      if (st.checkinDisabled) st.checkin = 'none';
       var ckInN = document.getElementById('fCkPage').value.trim();
       if (ckInN) st.ckPage = normalizeCkPageInput(ckInN, url);
       var kpInNEl = document.getElementById('fKeyPage');
@@ -21008,11 +21494,18 @@ function handleNativeBack() {
     if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
     var tx = document.getElementById('toastText');
     var dot = document.getElementById('toastDot');
-    if (tx) tx.textContent = msg; else t.textContent = msg;
+    var msgStr = String(msg == null ? '' : msg);
+    if (tx) tx.textContent = msgStr; else t.textContent = msgStr;
+    var isProg = /正在|检测中|刷新中|签到中|拉取中|获取中|重登中|同步中|加载中|处理中|准备/.test(msgStr);
+    var isErr = !isProg && /不通|失败|报错|失效|掉线|被拒|异常|错误|无效|拦截|崩溃|损坏|超时/.test(msgStr);
+    var isWarn = !isProg && !isErr && /先登录|需手动|需本人|跳过|已停止|已取消|未检测到|未进账|没完成|请|提醒|卡住|稍等|已关闭签到|已关签到|暂无|不能为空/.test(msgStr);
+    var isOk = !isProg && !isErr && !isWarn && /已更新|已完成|已刷新|已签到|签到成功|连通正常|连通|成功|已保存|已复制|已读取|已记住|已选中|已绑定|已拉取|已添加|已切换|已清除|已清空|已自动恢复|已重新开启|正常|可正常签到|可签|检测完成|刷新完成|签到完成/.test(msgStr);
+    var tCls = isErr ? 't-err' : (isWarn ? 't-warn' : (isOk ? 't-ok' : 't-info'));
+    var wasShow = t.classList.contains('show');
+    t.className = tCls + (wasShow ? ' show' : '');
     if (dot) {
-      var warn = /失败|异常|失效|被拒|先登录|没完成|未检测到|需本人|需手动|请|提醒|卡住/.test(msg);
-      var ok = !warn && /已更新|已完成|已刷新|已签到|连通|成功|已保存|已复制|已读取|已记住|已选中|已绑定|已拉取|已添加|已切换|已清除|已自动恢复|正常|可正常签到|可签/.test(msg);
-      dot.className = 'toast-dot' + (ok ? ' ok' : (warn ? ' warn' : ''));
+      dot.className = 'toast-dot';
+      dot.textContent = isErr ? '✕' : (isWarn ? '!' : (isOk ? '✓' : '✦'));
     }
     var ms = (typeof dur === 'number' && dur > 0) ? dur : 2400;
     toastHideAt = Date.now() + ms;
@@ -22288,7 +22781,7 @@ function goHome() { if (current !== 0) goPage(0); }
             activeAcctId: st.activeAcctId || 'default',
             type: st.type || 'newapi', adapterResolved: st.adapterResolved || '',
             veloera: !!st.veloera, quotaPerUnit: st.quotaPerUnit || 500000,
-            reloginCk: isReloginCk(st), ckApi: st.ckApi || null,
+            reloginCk: isReloginCk(st), checkinDisabled: isCheckinDisabled(st), ckApi: st.ckApi || null,
             sub2NoRefresh: !!st.sub2NoRefresh,
             srvClockOffsetMs: stationClockOffsetMs(st),
             voCny: isVoCny,
@@ -22336,7 +22829,7 @@ function goHome() { if (current !== 0) goPage(0); }
                 acctKey: acctKeyOf(st, a),
                 state: a.state || 'idle',
                 connState: cState,
-                checkin: a.checkin || 'pending',
+                checkin: isCheckinDisabled(st, a) ? 'none' : (a.checkin || 'pending'),
                 checkinDay: a.checkinDay || '',
                 srvClockOffsetMs: stationClockOffsetMs(a && a._srvMs ? a : st),
                 balance: bal
@@ -22445,7 +22938,7 @@ function goHome() { if (current !== 0) goPage(0); }
             vst.live.updatedAt = upBalAt || Date.now(); if (!up.expired && !up.netError) vst.state = 'ok'; recNeedsStation = true;
           }
           var resolvedCkDay = null;
-          if (up.checkinDone) {
+          if (up.checkinDone && !isCheckinDisabled(st, acct)) {
             var rawCkDay = (typeof up.checkinDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(up.checkinDay)) ? up.checkinDay : '';
             resolvedCkDay = resolveBgRecordBizDay(vst, up, rawCkDay, Number(up.checkinAt || up.at) || 0);
             if (!vst.checkinDay || resolvedCkDay >= vst.checkinDay) { vst.checkin = 'done'; vst.checkinDay = resolvedCkDay; recNeedsStation = true; }
@@ -23479,7 +23972,7 @@ function goHome() { if (current !== 0) goPage(0); }
       return;
     }
     _suppressLockUntil = 0;
-    if (pausedMs > 30000) {
+    if (pausedMs > 30000 && !(typeof getRunningSessionsCount === 'function' && getRunningSessionsCount() > 0)) {
       maybeShowLaunchLock();
     }
   };
@@ -23538,6 +24031,9 @@ function goHome() { if (current !== 0) goPage(0); }
           ckSteps: hasCkSteps(st) ? normalizeCkSteps(st.ckSteps) : null,
           ckBtnAnchor: normalizeCkAnchor(st.ckBtnAnchor) || null,
           ckApi: st.ckApi || null, reloginCk: !!st.reloginCk, visitCk: st.visitCk === true ? true : (st.visitCk === false ? false : null), ckNeedVisible: !!st.ckNeedVisible,
+          checkinDisabled: isCheckinDisabled(st),
+          remark: normalizeRemark(st.remark || '') || null,
+          customHeaders: sanitizeCustomHeaders(st.customHeaders) || null,
           proxy: st.proxy || null, addedAt: st.addedAt || Date.now(),
           activeAcctId: st.activeAcctId || (activeAcctOf(st) && activeAcctOf(st).id) || 'default',
           activeAcctLabel: (activeAcctOf(st) && activeAcctOf(st).label) || '主号',
@@ -23555,7 +24051,10 @@ function goHome() { if (current !== 0) goPage(0); }
         };
       })
     };
-    if (opts.includeLedger && Array.isArray(ckLedger) && ckLedger.length) payload.ledger = ckLedger.slice(-200);
+    if (opts.includeLedger) {
+      if (Array.isArray(ckLedger) && ckLedger.length) payload.ledger = ckLedger.slice(-200);
+      if (ckLedgerAgg && ckLedgerAgg.days && Object.keys(ckLedgerAgg.days).length) payload.ledgerAgg = ckLedgerAgg;
+    }
     return { payload: payload, vaultKeys: vaultKeys, credCount: credCount };
   }
   function refreshBackupPreview() {
@@ -23893,6 +24392,14 @@ function goHome() { if (current !== 0) goPage(0); }
         if (item.reloginCk) exist.reloginCk = true;
         if (typeof item.visitCk === 'boolean' && exist.visitCk === undefined) exist.visitCk = item.visitCk;
         if (item.ckNeedVisible) exist.ckNeedVisible = true;
+        if (item.checkinDisabled === true) {
+          exist.checkinDisabled = true; exist.checkin = 'none'; delete exist.ckTriggerDiag;
+          ensureAccounts(exist).forEach(function (a) { a.checkin = 'none'; delete a.ckTriggerDiag; });
+        }
+        var impRmExist = normalizeRemark(item.remark || '');
+        if (impRmExist && !normalizeRemark(exist.remark || '')) exist.remark = impRmExist;
+        var impHdrExist = sanitizeCustomHeaders(item.customHeaders);
+        if (impHdrExist && (!exist.customHeaders || !Object.keys(exist.customHeaders).length)) exist.customHeaders = impHdrExist;
         if (cleanProxy && !exist.proxy) exist.proxy = cleanProxy;
         if (Array.isArray(item.accounts) && item.accounts.length) {
           var exAccts = ensureAccounts(exist);
@@ -23930,7 +24437,10 @@ function goHome() { if (current !== 0) goPage(0); }
           ckBtnAnchor: normalizeCkAnchor(item.ckBtnAnchor) || null,
           ckApi: cleanCkApi,
           reloginCk: !!item.reloginCk, visitCk: typeof item.visitCk === 'boolean' ? item.visitCk : undefined, ckNeedVisible: !!item.ckNeedVisible,
-          proxy: cleanProxy, dataKind: 'none', checkin: 'pending', note: null,
+          checkinDisabled: !!item.checkinDisabled,
+          remark: normalizeRemark(item.remark || '') || null,
+          customHeaders: sanitizeCustomHeaders(item.customHeaders) || null,
+          proxy: cleanProxy, dataKind: 'none', checkin: item.checkinDisabled ? 'none' : 'pending', note: null,
           seed: null, extraRows: null, addedAt: Number(item.addedAt) || Date.now(),
           state: 'idle', live: null, models: null, quotaPerUnit: null
         };
@@ -24010,7 +24520,9 @@ function goHome() { if (current !== 0) goPage(0); }
         var dk = newAk + '|' + it.day;
         if (newAk && seenLg[dk]) return;
         seenLg[dk] = true;
-        ckLedger.push(Object.assign({}, it, { id: genUniqueId('lg'), acctKey: newAk, stId: newStId }));
+        var clonedLg = Object.assign({}, it, { id: genUniqueId('lg'), acctKey: newAk, stId: newStId });
+        ckLedger.push(clonedLg);
+        upsertCkLedgerAggEntry(clonedLg);
         restoredLedger++;
       });
       if (restoredLedger) {
@@ -24018,6 +24530,23 @@ function goHome() { if (current !== 0) goPage(0); }
         if (ckLedger.length > 200) ckLedger = ckLedger.slice(-200);
         saveCkLedger();
       }
+    }
+    if (data.ledgerAgg && data.ledgerAgg.seen && typeof data.ledgerAgg.seen === 'object') {
+      var aggChanged = false;
+      Object.keys(data.ledgerAgg.seen).forEach(function (dk) {
+        var sv = data.ledgerAgg.seen[dk];
+        if (!sv || !sv.day || ckLedgerAgg.seen[dk]) return;
+        ckLedgerAgg.seen[dk] = sv;
+        var b = ckLedgerAgg.days[sv.day];
+        if (!b) { b = { usd: 0, cnt: 0, allCnt: 0 }; ckLedgerAgg.days[sv.day] = b; }
+        b.allCnt = (b.allCnt || 0) + 1;
+        if (!sv.nonUsd && sv.usd > 0) {
+          b.usd = Number(((b.usd || 0) + Number(sv.usd)).toFixed(6));
+          b.cnt = (b.cnt || 0) + 1;
+        }
+        aggChanged = true;
+      });
+      if (aggChanged) saveCkLedgerAgg();
     }
     if (data.prefs && typeof data.prefs === 'object') {
       if (data.prefs.themeMode) setThemeMode(data.prefs.themeMode);
@@ -24258,7 +24787,7 @@ function goHome() { if (current !== 0) goPage(0); }
     crossSessMemoryDefault: true,
     phoneControlEnable: true,
     phoneControlAuto: false,
-    cfgVer: 4051
+    cfgVer: 4055
   };
   try {
     var _cRaw = localStorage.getItem(CHAT_CFG_LS) || localStorage.getItem('relayChatCfg_v2') || localStorage.getItem('relayChatCfg_v1');
@@ -24291,7 +24820,12 @@ function goHome() { if (current !== 0) goPage(0); }
         if (chatCfg.crossSessMemoryDefault == null) chatCfg.crossSessMemoryDefault = true;
         if (chatCfg.phoneControlEnable == null) chatCfg.phoneControlEnable = true;
         if (chatCfg.phoneControlAuto == null) chatCfg.phoneControlAuto = false;
-        chatCfg.cfgVer = 4051;
+        if ((Number(chatCfg.cfgVer) || 0) < 4055) {
+      if (Array.isArray(chatCfg.customTools) && chatCfg.customTools.length === 2 && chatCfg.customTools[0] === 'draw' && chatCfg.customTools[1] === 'img') {
+        chatCfg.customTools = [];
+      }
+    }
+    chatCfg.cfgVer = 4055;
         try { localStorage.setItem(CHAT_CFG_LS, JSON.stringify(chatCfg)); } catch (eMig) {}
       }
     }
@@ -24763,9 +25297,10 @@ function goHome() { if (current !== 0) goPage(0); }
       if (Array.isArray(parsed.sessions) && parsed.sessions.length) {
         var existingIds = {};
         chatSessions.forEach(function (s) { if (s && s.id) existingIds[s.id] = true; });
+        var delMap = (typeof _deletedSessIdsByWs !== 'undefined' && _deletedSessIdsByWs[wid]) ? _deletedSessIdsByWs[wid] : null;
         var addedAny = false;
         parsed.sessions.forEach(function (ps) {
-          if (!ps || !ps.id || existingIds[ps.id]) return;
+          if (!ps || !ps.id || existingIds[ps.id] || (delMap && delMap[ps.id])) return;
           ps.wsId = wid;
           if (!ps.mode) ps.mode = (ps.agentMode === false) ? 'chat' : 'task';
           if (Array.isArray(ps.messages)) {
@@ -24962,11 +25497,29 @@ function goHome() { if (current !== 0) goPage(0); }
       delete _latestDraftBySessId[sessId];
       if (!latest) return;
       try {
-        var payload = JSON.stringify(latest);
+        var safeObj = Object.assign({}, latest);
         if (window.MuseBridge && typeof MuseBridge.chatDraftSave === 'function') {
-          MuseBridge.chatDraftSave(sessId, payload);
+          MuseBridge.chatDraftSave(sessId, JSON.stringify(safeObj));
         } else {
-          localStorage.setItem('relayChatDraft_' + sessId, payload.slice(0, 120000));
+          var maxLocalChars = 110000;
+          var payload = JSON.stringify(safeObj);
+          if (payload.length > maxLocalChars) {
+            var pt = String(safeObj.partialText || '');
+            var pr = String(safeObj.partialReasoning || '');
+            var budget = Math.max(4000, Math.floor(maxLocalChars * 0.42));
+            if (pr.length > Math.floor(budget * 0.4)) safeObj.partialReasoning = pr.slice(-Math.floor(budget * 0.4));
+            if (pt.length > budget) safeObj.partialText = pt.slice(-budget);
+            safeObj._truncatedForLocal = true;
+            payload = JSON.stringify(safeObj);
+            if (payload.length > maxLocalChars) {
+              safeObj.partialReasoning = '';
+              safeObj.partialText = String(safeObj.partialText || '').slice(-Math.max(2000, Math.floor(maxLocalChars * 0.35)));
+              payload = JSON.stringify(safeObj);
+            }
+          }
+          if (payload.length <= 120000) {
+            localStorage.setItem('relayChatDraft_' + sessId, payload);
+          }
         }
       } catch (e) {}
     }
@@ -24976,7 +25529,7 @@ function goHome() { if (current !== 0) goPage(0); }
       return;
     }
     if (_draftSaveTimers[sessId]) return;
-    _draftSaveTimers[sessId] = setTimeout(doWrite, 400);
+    _draftSaveTimers[sessId] = setTimeout(doWrite, 1200);
   }
   function clearChatDraftNative(sessId) {
     if (!sessId) return;
@@ -25023,16 +25576,49 @@ function goHome() { if (current !== 0) goPage(0); }
   }
   function restoreUnfinishedChatDraft() {
     var d = chatPendingDraftBanner; if (!d || !d.sessId) return;
+    var targetWsId = d.wsId || '';
+    if (!targetWsId) {
+      for (var fi = 0; fi < chatSessions.length; fi++) {
+        if (chatSessions[fi] && chatSessions[fi].id === d.sessId) { targetWsId = chatSessions[fi].wsId || 'ws_workstation'; break; }
+      }
+    }
+    targetWsId = targetWsId || 'ws_workstation';
+    if (targetWsId !== getCurrentWsId()) {
+      refreshLocalWorkspacesList();
+      var targetWs = null;
+      if (targetWsId === 'ws_workstation') {
+        targetWs = ensureDefaultWorkstationActive(false);
+      } else {
+        for (var wi = 0; wi < chatWorkspaces.length; wi++) {
+          if (chatWorkspaces[wi] && chatWorkspaces[wi].id === targetWsId) { targetWs = chatWorkspaces[wi]; break; }
+        }
+      }
+      if (!targetWs) {
+        tipMsg('草稿所属工作区已不存在，无法跨工作区恢复');
+        return;
+      }
+      var oldWsId = getCurrentWsId();
+      if (oldWsId && activeChatId) {
+        if (!chatWsMeta[oldWsId]) chatWsMeta[oldWsId] = {};
+        chatWsMeta[oldWsId].lastSessId = activeChatId;
+        scheduleSaveWorkspaceArchive(oldWsId, true);
+      }
+      chatActiveWs = targetWs;
+      chatCfg.activeWsId = targetWsId;
+      saveChatCfgOnly();
+      hydrateWorkspaceFromNativeArchive(targetWsId);
+    }
     chatPendingDraftBanner = null; syncChatResumeBanner();
     var idx = -1;
-    for (var i = 0; i < chatSessions.length; i++) if (chatSessions[i].id === d.sessId) { idx = i; break; }
+    for (var i = 0; i < chatSessions.length; i++) if (chatSessions[i] && chatSessions[i].id === d.sessId) { idx = i; break; }
     var s = idx >= 0 ? chatSessions[idx] : null;
     if (!s) {
-      s = { id: d.sessId, title: d.title || '恢复的会话', stId: d.stId || '', acctId: d.acctId || 'default', model: d.model || '', wsId: d.wsId || 'ws_workstation', mode: d.mode || 'continuous', plan: Array.isArray(d.plan) ? d.plan : [], createdAt: d.at || Date.now(), updatedAt: Date.now(), messages: [] };
+      s = { id: d.sessId, title: d.title || '恢复的会话', stId: d.stId || '', acctId: d.acctId || 'default', model: d.model || '', wsId: targetWsId, mode: d.mode || 'continuous', plan: Array.isArray(d.plan) ? d.plan : [], createdAt: d.at || Date.now(), updatedAt: Date.now(), messages: [] };
       if (d.lastUserText) s.messages.push({ role: 'user', content: d.lastUserText, at: d.at || Date.now() });
       s.messages.push({ role: 'assistant', content: d.partialText || '', reasoning: d.partialReasoning || '', cards: [], stId: d.stId || '', stName: d.stName || '', model: d.model || '', streaming: false, interrupted: !d.bgResponseId, error: d.bgResponseId ? '' : '上次会话意外中断，已恢复半截草稿', at: Date.now() });
       chatSessions.unshift(s);
     } else {
+      s.wsId = targetWsId;
       var lastM = s.messages && s.messages.length ? s.messages[s.messages.length - 1] : null;
       if (lastM && lastM.role === 'assistant') {
         if ((d.partialText || '').length > (lastM.content || '').length) lastM.content = d.partialText;
@@ -25043,9 +25629,12 @@ function goHome() { if (current !== 0) goPage(0); }
       if (Array.isArray(d.plan) && d.plan.length) s.plan = d.plan;
     }
     activeChatId = s.id;
+    if (!chatWsMeta[targetWsId]) chatWsMeta[targetWsId] = {};
+    chatWsMeta[targetWsId].lastSessId = s.id;
+    saveChatWsMeta();
     setChatModeInternal(s.mode || (s.agentMode === false ? 'chat' : 'task'), false);
     chatCurrentPlan = Array.isArray(s.plan) ? s.plan : [];
-    saveChatSessions(); syncChatTopbar(); renderChatPlanBox(); renderChatMessages(true);
+    saveChatSessions(targetWsId); syncChatTopbar(); renderChatPlanBox(); renderChatMessages(true); refreshChatFilesList(true);
     if (d.bgResponseId && typeof resumeOfficialBackgroundDraft === 'function') {
       resumeOfficialBackgroundDraft(d, s);
       return;
@@ -25314,7 +25903,7 @@ function goHome() { if (current !== 0) goPage(0); }
     if (modeBtn) {
       modeBtn.classList.toggle('on', chatMode === 'task');
       modeBtn.classList.toggle('cont-on', chatMode === 'continuous');
-      var mTxt = chatMode === 'continuous' ? (isNativeReady ? '持续·原生' : '持续') : (chatMode === 'task' ? '任务' : '对话');
+      var mTxt = chatMode === 'continuous' ? '持续' : (chatMode === 'task' ? '任务' : '对话');
       modeBtn.innerHTML = esc(mTxt) + '<span class="pill-caret">▴</span>';
     }
     var thinkBtn = document.getElementById('chatThinkBtn');
@@ -25534,9 +26123,30 @@ function goHome() { if (current !== 0) goPage(0); }
   function ensurePyIframeBooted() {
     return new Promise(function (resolve) {
       if (_pyIframeEl && _pyIframeEl.isConnected && _pyIframeReady) { resolve(_pyIframeEl); return; }
-      _pyInitQueue.push(function () { resolve(_pyIframeEl); });
+      var settled = false;
+      var bootTimer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        try { if (_pyIframeEl) _pyIframeEl.remove(); } catch (e) {}
+        _pyIframeEl = null; _pyIframeReady = false;
+        var q = _pyInitQueue.slice(); _pyInitQueue = [];
+        q.forEach(function (fn) { try { fn(null); } catch (e) {} });
+        resolve(null);
+      }, 30000);
+      _pyInitQueue.push(function (frame) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(bootTimer);
+        resolve(frame !== undefined ? frame : _pyIframeEl);
+      });
       if (_pyIframeEl && _pyIframeEl.isConnected) return;
       var host = document.getElementById('jzRunnerHost');
+      if (!host) {
+        settled = true; clearTimeout(bootTimer);
+        _pyInitQueue = [];
+        resolve(null);
+        return;
+      }
       _pyIframeReady = false;
       var iframe = document.createElement('iframe');
       iframe.id = 'jzPyRunnerFrame';
@@ -25595,7 +26205,7 @@ function goHome() { if (current !== 0) goPage(0); }
   async function runBuiltInPythonSandbox(code, entryPath, wsFiles, args, onLog, ownerSessId) {
     var iframe = await ensurePyIframeBooted();
     if (!iframe || !iframe.contentWindow) {
-      return { ok: false, aborted: true, exitCode: 130, stdout: '', stderr: '用户已手动停止运行', changedFiles: {}, deletedFiles: [] };
+      return { ok: false, aborted: false, exitCode: 124, stdout: '', stderr: 'Python 内置沙盒启动超时或已停止，请检查网络后重试', changedFiles: {}, deletedFiles: [] };
     }
     return await new Promise(function (resolve) {
       var runId = 'py_' + (++chatSeq);
@@ -26560,12 +27170,13 @@ function goHome() { if (current !== 0) goPage(0); }
     if (stgBox) stgBox.style.display = (chatActiveWs && chatActiveWs.kind === 'git' && stgKeys.length) ? '' : 'none';
     if (stgInfo) stgInfo.textContent = '已暂存 ' + stgKeys.length + ' 个改动：' + stgKeys.slice(0, 4).join(', ') + (stgKeys.length > 4 ? '…' : '');
   }
-  function selectChatWorkspace(wsObj) {
+  function selectChatWorkspace(wsObj, opts) {
+    opts = opts || {};
     var oldWsId = getCurrentWsId();
-    if (oldWsId && activeChatId) {
+    if (!opts.skipOldArchive && oldWsId && activeChatId) {
       if (!chatWsMeta[oldWsId]) chatWsMeta[oldWsId] = {};
       chatWsMeta[oldWsId].lastSessId = activeChatId;
-      scheduleSaveWorkspaceArchive(oldWsId);
+      scheduleSaveWorkspaceArchive(oldWsId, true);
     }
     chatActiveWs = wsObj || ensureDefaultWorkstationActive(false);
     var newWsId = getCurrentWsId();
@@ -26714,12 +27325,28 @@ function goHome() { if (current !== 0) goPage(0); }
   function deleteLocalWsByIdx(idx) {
     var w = chatWorkspaces[idx]; if (!w || w.isDefault) return;
     if (!window.confirm('删除工作区「' + w.name + '」及其全部会话与记忆？其他工作区不受影响。')) return;
-    // Stop running sessions in this workspace & collect attachments for GC
+    var delId = w.id;
+    var wasActive = (getCurrentWsId() === delId) || !!(chatActiveWs && chatActiveWs.id === delId);
+    if (hasWsNative()) {
+      var delRes = null;
+      try {
+        var rawDel = MuseBridge.wsDelete(delId);
+        delRes = (typeof rawDel === 'string') ? JSON.parse(rawDel || '{}') : rawDel;
+      } catch (eDel) {
+        tipMsg('删除工作区失败：' + String((eDel && eDel.message) || eDel || '原生接口异常'));
+        return;
+      }
+      if (!delRes || !delRes.ok) {
+        tipMsg('删除工作区失败：' + ((delRes && delRes.error) || '原生存档未能删除'));
+        return;
+      }
+    }
+    if (_wsArchiveTimers[delId]) { clearTimeout(_wsArchiveTimers[delId]); delete _wsArchiveTimers[delId]; }
     var candidateIds = {};
     var kept = [];
     chatSessions.forEach(function (s) {
       if (!s) return;
-      if ((s.wsId || 'ws_workstation') === w.id) {
+      if ((s.wsId || 'ws_workstation') === delId) {
         if (getSessionRunState(s.id).running) stopChatRun(s.id);
         delete _chatRunsBySessId[s.id];
         clearChatDraftNative(s.id);
@@ -26734,34 +27361,62 @@ function goHome() { if (current !== 0) goPage(0); }
     });
     chatSessions = kept;
     gcOrphanChatAttachments(candidateIds);
-    delete chatWsMemories[w.id];
-    delete chatWsMeta[w.id];
+    delete chatWsMemories[delId];
+    delete chatWsMeta[delId];
     saveChatWsMemories();
     saveChatWsMeta();
     if (hasWsNative()) {
-      try { MuseBridge.wsDelete(w.id); } catch (e) {}
       refreshLocalWorkspacesList();
     } else {
-      chatWorkspaces.splice(idx, 1);
+      chatWorkspaces = chatWorkspaces.filter(function (x) { return x && x.id !== delId; });
     }
-    if (chatActiveWs && chatActiveWs.id === w.id) {
-      ensureDefaultWorkstationActive(false);
-      selectChatWorkspace(chatActiveWs);
+    if (wasActive) {
+      var defWs = ensureDefaultWorkstationActive(false);
+      chatActiveWs = defWs;
+      chatCfg.activeWsId = defWs.id;
+      saveChatCfgOnly();
+      selectChatWorkspace(defWs, { skipOldArchive: true });
+      saveChatSessions(defWs.id);
     } else {
-      saveChatSessions();
+      var curWid = getCurrentWsId();
+      saveChatSessions(curWid);
       renderChatWsModal();
       syncChatTopbar();
     }
     tipMsg('已移除工作区及专属会话：' + w.name);
   }
 
-  /* ---------- 4. 任务文件管理 + 一键内置运行 PY/JS/HTML ---------- */
+  /* ---------- 4. 极简一键添加任意文件 / 照片分析 ---------- */
+  function formatAttachSizeBrief(sz) {
+    var n = Number(sz) || 0;
+    if (n <= 0) return '';
+    if (n < 1024) return n + 'B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + 'KB';
+    return (n / (1024 * 1024)).toFixed(2) + 'MB';
+  }
   async function chatPickPhoneFiles() {
-    var r = await callWsNative('wsPickAttachFiles', []); if (!r || r.cancelled) return;
-    if (!r.ok || !Array.isArray(r.files)) { tipMsg((r && r.error) || '读取文件失败'); return; }
-    var added = 0, pdfImgs = 0, errs = [];
+    if (typeof closeChatUpBar === 'function') closeChatUpBar();
+    if (!window.MuseBridge || (typeof MuseBridge.wsPickAttachFilesEx !== 'function' && typeof MuseBridge.wsPickAttachFiles !== 'function')) {
+      var anyInp = document.getElementById('chatAnyFileInput');
+      if (anyInp) { anyInp.value = ''; anyInp.click(); return; }
+      tipMsg('当前环境不支持选择本地文件');
+      return;
+    }
+    var wsIdArg = (chatActiveWs && chatActiveWs.kind === 'local' && chatActiveWs.id) ? chatActiveWs.id : '';
+    var r = (typeof MuseBridge.wsPickAttachFilesEx === 'function')
+      ? await callWsNative('wsPickAttachFilesEx', [wsIdArg])
+      : await callWsNative('wsPickAttachFiles', []);
+    if (!r || r.cancelled) return;
+    if (!r.ok || !Array.isArray(r.files)) { tipMsg((r && r.error) || '添加文件失败'); return; }
+    var addedFiles = 0, addedImgs = 0, pdfImgs = 0, savedBin = false, errs = [];
     r.files.forEach(function (f) {
       if (!f || !f.ok) { if (f && f.error) errs.push(f.error); return; }
+      if (f.isImages && Array.isArray(f.images) && f.images.length) {
+        f.images.forEach(function (im) {
+          if (chatAttachedImages.length < 6) { chatAttachedImages.push(im); addedImgs++; }
+        });
+        return;
+      }
       if (f.isPdfImages && Array.isArray(f.images) && f.images.length) {
         f.images.forEach(function (im) {
           if (chatAttachedImages.length < 6) { chatAttachedImages.push(im); pdfImgs++; }
@@ -26769,17 +27424,67 @@ function goHome() { if (current !== 0) goPage(0); }
         return;
       }
       if (chatAttachedFiles.length >= 8) return;
-      chatAttachedFiles.push({ id: genUniqueId('af'), name: f.name || 'file.txt', content: f.content || '', lines: f.lines || 0, size: f.size || 0, docType: f.docType || '' });
-      added++;
+      if (f.isBinary) savedBin = true;
+      chatAttachedFiles.push({
+        id: genUniqueId('af'),
+        name: f.name || 'file',
+        content: f.content || '',
+        lines: f.lines || 0,
+        size: f.size || 0,
+        docType: f.docType || '',
+        isBinary: !!f.isBinary,
+        wsPath: f.wsPath || '',
+        mime: f.mime || ''
+      });
+      addedFiles++;
     });
-    if (added || pdfImgs) {
-      chatAgentMode = true; syncChatTopbar(); syncChatPinnedChips(); closeChatFilesOverlay();
+    if (addedFiles || addedImgs || pdfImgs) {
+      if (savedBin) { chatAgentMode = true; try { refreshChatFilesList(true); } catch (eRf) {} }
+      syncChatTopbar(); syncChatPinnedChips();
+      if (document.getElementById('chatFilesOverlay') && document.getElementById('chatFilesOverlay').classList.contains('open')) closeChatFilesOverlay();
       var parts = [];
-      if (added) parts.push('已直读 ' + added + ' 份文档/代码');
-      if (pdfImgs) parts.push('PDF 已渲染 ' + pdfImgs + ' 页进入视觉识图');
-      if (errs.length) parts.push('跳过 ' + errs.length + ' 个不支持文件');
-      tipMsg('✓ ' + parts.join(' · '));
-    } else if (errs.length) tipMsg(errs[0]);
+      if (addedFiles) parts.push('已添加 ' + addedFiles + ' 个文件');
+      if (addedImgs) parts.push('已添加 ' + addedImgs + ' 张照片');
+      if (pdfImgs) parts.push('PDF 已转 ' + pdfImgs + ' 页识图');
+      tipMsg('✓ ' + parts.join(' · ') + '，直接点发送即可分析');
+    } else if (errs.length) {
+      tipMsg(errs[0]);
+    }
+  }
+  function onChatBrowserFilesPicked(inp) {
+    if (!inp || !inp.files || !inp.files.length) return;
+    Array.prototype.slice.call(inp.files, 0, 8).forEach(function (fl) {
+      if (!fl) return;
+      if (/^image\//i.test(fl.type || '') && !/svg/i.test(fl.type || '')) {
+        attachBrowserImageFileObj(fl);
+        return;
+      }
+      if (chatAttachedFiles.length >= 8) return;
+      var rd = new FileReader();
+      rd.onload = function () {
+        var buf = rd.result;
+        var u8 = new Uint8Array(buf || new ArrayBuffer(0));
+        var hasNul = false;
+        for (var i = 0; i < Math.min(u8.length, 4096); i++) { if (u8[i] === 0) { hasNul = true; break; } }
+        if (hasNul) {
+          chatAttachedFiles.push({
+            id: genUniqueId('af'), name: fl.name || 'file.bin', isBinary: true, docType: 'binary',
+            size: fl.size || u8.length, lines: 0, mime: fl.type || 'application/octet-stream',
+            content: '文件名: ' + (fl.name || 'file.bin') + '\n大小: ' + formatAttachSizeBrief(fl.size || u8.length) + '\n类型: ' + (fl.type || 'application/octet-stream')
+          });
+        } else {
+          var txt = '';
+          try { txt = new TextDecoder('utf-8').decode(u8.slice(0, 524288)); } catch (eDec) { txt = ''; }
+          chatAttachedFiles.push({
+            id: genUniqueId('af'), name: fl.name || 'file.txt', isBinary: false, docType: '',
+            size: fl.size || u8.length, lines: txt ? txt.split(/\r?\n/).length : 0, content: txt
+          });
+        }
+        syncChatPinnedChips();
+        tipMsg('✓ 已添加文件：' + (fl.name || '文件'));
+      };
+      rd.readAsArrayBuffer(fl);
+    });
   }
   function togglePasteSnippetBox() { var b = document.getElementById('chatPasteBox'); if (b) b.style.display = (b.style.display === 'none' || !b.style.display) ? 'block' : 'none'; }
   async function confirmPasteSnippetFile(saveToWs) {
@@ -26812,7 +27517,7 @@ function goHome() { if (current !== 0) goPage(0); }
   function renderChatFilesList() {
     var el = document.getElementById('chatFilesList'); if (!el) return;
     var q = (document.getElementById('chatFilesSearch') ? document.getElementById('chatFilesSearch').value : '').trim().toLowerCase();
-    _chatFilePickerList = chatWsFilesCache.filter(function (f) { return !f.binary && (!q || f.path.toLowerCase().indexOf(q) >= 0); }).slice(0, 180);
+    _chatFilePickerList = chatWsFilesCache.filter(function (f) { return !q || f.path.toLowerCase().indexOf(q) >= 0; }).slice(0, 180);
     if (!_chatFilePickerList.length) { el.innerHTML = '<div class="mo-empty">工作站目前为空<br>让助手编写 Python / JS / HTML 程序，或点上方「从手机添加文件」导入代码</div>'; return; }
     el.innerHTML = _chatFilePickerList.map(function (f, i) {
       var pinned = chatPinnedFiles.indexOf(f.path) >= 0;
@@ -26886,7 +27591,7 @@ function goHome() { if (current !== 0) goPage(0); }
         var added = 0;
         r.images.forEach(function (im) { if (chatAttachedImages.length < 4) { chatAttachedImages.push(im); added++; } });
         syncChatPinnedChips();
-        tipMsg('✓ 已附加 ' + added + ' 张图片（智能保清缩放）');
+        tipMsg('✓ 已添加 ' + added + ' 张照片，直接点发送即可分析');
         return;
       }
       var errTxt = (r && r.error) ? String(r.error) : '';
@@ -26926,20 +27631,24 @@ function goHome() { if (current !== 0) goPage(0); }
     });
   })();
   function syncChatPinnedChips() {
-    var qb = document.getElementById('chatImgQuickBtn');
-    if (qb) {
-      var cnt = chatAttachedImages.length;
-      qb.classList.toggle('has-img', cnt > 0);
-      qb.innerHTML = cnt > 0 ? ('🖼<span class="chat-img-quick-cnt">' + cnt + '</span>') : '🖼';
+    var ab = document.getElementById('chatAttachQuickBtn');
+    if (ab) {
+      var totalCnt = chatAttachedImages.length + chatAttachedFiles.length + chatPinnedFiles.length;
+      ab.classList.toggle('has-img', totalCnt > 0);
+      ab.innerHTML = totalCnt > 0 ? ('📎<span class="chat-img-quick-cnt">' + totalCnt + '</span>') : '📎';
     }
     if (typeof renderChatCustomToolsBar === 'function') renderChatCustomToolsBar();
     var row = document.getElementById('chatCtxChips'); if (!row) return;
     if (!chatPinnedFiles.length && !chatAttachedFiles.length && !chatAttachedImages.length) { row.style.display = 'none'; row.innerHTML = ''; return; }
     row.style.display = 'flex';
     row.innerHTML = chatAttachedImages.map(function (im, i) {
-      return '<button type="button" class="chat-img-chip" onclick="removeAttachedChatImage(' + i + ')">' + (im.thumb ? '<img src="' + esc(im.thumb) + '" alt="">' : '🖼') + '<span>' + esc((im.name || '图片').slice(0, 14)) + ' ✕</span></button>';
+      return '<button type="button" class="chat-img-chip" onclick="removeAttachedChatImage(' + i + ')">' + (im.thumb ? '<img src="' + esc(im.thumb) + '" alt="">' : '🖼') + '<span>' + esc((im.name || '照片').slice(0, 14)) + ' ✕</span></button>';
     }).join('') +
-      chatAttachedFiles.map(function (af, i) { return '<button type="button" class="chat-ctx-chip local" onclick="removeAttachedChatFile(' + i + ')">📄 ' + esc(af.name) + ' (' + af.lines + '行) ✕</button>'; }).join('') +
+      chatAttachedFiles.map(function (af, i) {
+        var icon = af.docType === 'zip' ? '📦' : (af.isBinary ? '📎' : '📄');
+        var meta = af.isBinary ? formatAttachSizeBrief(af.size) : (af.lines ? (af.lines + '行') : formatAttachSizeBrief(af.size));
+        return '<button type="button" class="chat-ctx-chip local" onclick="removeAttachedChatFile(' + i + ')">' + icon + ' ' + esc(af.name) + (meta ? (' (' + esc(meta) + ')') : '') + ' ✕</button>';
+      }).join('') +
       chatPinnedFiles.map(function (p, i) { return '<button type="button" class="chat-ctx-chip" onclick="removePinnedChatFile(' + i + ')">@' + esc(p.split('/').pop()) + ' ✕</button>'; }).join('');
   }
 
@@ -27200,6 +27909,9 @@ function goHome() { if (current !== 0) goPage(0); }
         if (m && Array.isArray(m.images)) m.images.forEach(function (im) { if (im && im.id) candidateIds[im.id] = true; });
       });
     }
+    if (typeof _deletedSessIdsByWs === 'undefined') window._deletedSessIdsByWs = {};
+    if (!_deletedSessIdsByWs[sWsId]) _deletedSessIdsByWs[sWsId] = {};
+    _deletedSessIdsByWs[sWsId][s.id] = true;
     clearChatDraftNative(s.id);
     chatSessions.splice(idx, 1);
     gcOrphanChatAttachments(candidateIds);
@@ -27219,6 +27931,7 @@ function goHome() { if (current !== 0) goPage(0); }
     }
     if (typeof resetChatAutoFollow === 'function') resetChatAutoFollow(true);
     saveChatSessions(sWsId);
+    scheduleSaveWorkspaceArchive(sWsId, true);
     renderChatSessList();
     syncChatTopbar();
     renderChatPlanBox();
@@ -27515,7 +28228,7 @@ function goHome() { if (current !== 0) goPage(0); }
     // 1) Inline code
     s = s.replace(/`([^`\n]+)`/g, function (_, c) { return stash('<code class="md-inline">' + c + '</code>'); });
     // 2) Markdown images ![alt](https://... | data:image/...)
-    s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+|data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\r\n]+)\)/g, function (_, alt, rawU) {
+    s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+|data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,[A-Za-z0-9+/=\r\n]+)\)/g, function (_, alt, rawU) {
       var u = rawU.replace(/&amp;/g, '&').replace(/[\r\n]+/g, '');
       var isHttp = /^https?:\/\//i.test(u);
       if (isHttp && typeof chatActiveSessId === 'string' && isSessionCredExposed(chatActiveSessId) && detectSecretLeakInText(u, chatActiveSessId)) {
@@ -28096,6 +28809,26 @@ function goHome() { if (current !== 0) goPage(0); }
     syncChatTopbar();
     tipMsg('修改后点「重发」，将从该节点重新生成');
   }
+  function preflightChatSendReady(sess, overrideTarget) {
+    var hasExplicit = !!(overrideTarget && overrideTarget.stId && overrideTarget.model);
+    if (!hasExplicit && chatCfg.autoSelectModel) {
+      var anyKeyed = Array.isArray(stations) && stations.some(function (st) {
+        if (!st) return false;
+        return ensureAccounts(st).some(function (a) { return keysOf(getCredFor(st, a) || {}).length > 0; });
+      });
+      if (!anyKeyed) return { ok: false, openModel: true, reason: '请先在站点页配置密钥或手动选择一个模型' };
+      return { ok: true };
+    }
+    var stId = (overrideTarget && overrideTarget.stId) || (sess && sess.stId);
+    var acctId = (overrideTarget && overrideTarget.acctId) || (sess && sess.acctId) || 'default';
+    var model = (overrideTarget && overrideTarget.model) || (sess && sess.model);
+    var st = stId ? byId(stId) : null;
+    if (!st || !model) return { ok: false, openModel: true, reason: '请先在站点页配置密钥或手动选择一个模型' };
+    var acct = acctByIdExact(st, acctId) || activeAcctOf(st);
+    var cred = getCredFor(st, acct) || {};
+    if (!keysOf(cred).length) return { ok: false, openModel: false, reason: st.name + ' 未检测到 API 密钥' };
+    return { ok: true };
+  }
   function regenerateChatMsg(idx) {
     if (chatRunState.running) return;
     var s = activeChatSess(); if (!s || !Array.isArray(s.messages) || !s.messages[idx]) return;
@@ -28105,14 +28838,23 @@ function goHome() { if (current !== 0) goPage(0); }
     var uMsg = s.messages[userIdx];
     var origA = s.messages[idx];
     var isDrawRetry = !!(origA && origA.isDrawMsg);
-    s.messages.splice(userIdx + 1);
-    saveChatSessions(); renderChatMessages(true);
+    if (!isDrawRetry) {
+      var chk = preflightChatSendReady(s, null);
+      if (!chk.ok) {
+        if (chk.openModel) openChatModelOverlay();
+        tipMsg(chk.reason);
+        return;
+      }
+    }
+    var msgSnap = s.messages.slice();
     if (isDrawRetry) {
+      s.messages.splice(userIdx + 1);
+      saveChatSessions(s.wsId); renderChatMessages(true);
       var rawPrompt = String(uMsg.rawDrawPrompt || uMsg.content || '').replace(/^🎨\s*(?:\[[^\]]+\]\s*)?/, '');
       sendChatDrawPrompt(rawPrompt, uMsg.images || [], origA.drawRatioReq || chatDrawRatio || 'auto', { reuseUserMsg: true });
       return;
     }
-    sendChatPrompt(uMsg.content || '', { reuseUserMsg: true, images: uMsg.images || [] });
+    sendChatPrompt(uMsg.content || '', { reuseUserMsg: true, truncateAfterIdx: userIdx, origMessagesSnap: msgSnap, images: uMsg.images || [] });
   }
 
   /* ---------- 8. 全能工具定义（14 大工具：内置 run_code + 联网 web_search/fetch_url + 搜图 image_search + Codex 工程工具） ---------- */
@@ -28249,9 +28991,19 @@ function goHome() { if (current !== 0) goPage(0); }
   function sanitizeMessagesForTarget(apiMessages, targetModel) {
     var visionOk = isVisionCapableModel(targetModel);
     var downgradedImages = false;
+    var isGemTarget = detectModelFamily(targetModel) === 'gemini';
     var out = normalizeApiMessages(apiMessages).map(function (m) {
       var c = Object.assign({}, m);
-      delete c.signature; delete c.thoughtSignature; delete c.previous_response_id; delete c.response_id;
+      delete c.signature; delete c.previous_response_id; delete c.response_id;
+      if (!isGemTarget) {
+        delete c.thoughtSignature;
+        if (Array.isArray(c.tool_calls)) {
+          c.tool_calls = c.tool_calls.map(function (tc) {
+            if (!tc || !tc.thoughtSignature) return tc;
+            var tc2 = Object.assign({}, tc); delete tc2.thoughtSignature; return tc2;
+          });
+        }
+      }
       if (Array.isArray(c.images) && c.images.length && !visionOk) {
         downgradedImages = true;
         var ph = c.images.map(function (im) { return '[图片附件: ' + (im.name || 'image.jpg') + '（当前模型不支持识图，已自动降级为文本占位）]'; }).join('\n');
@@ -28337,11 +29089,13 @@ function goHome() { if (current !== 0) goPage(0); }
     var thinkLvl = opts.stripThinking ? 'auto' : (chatCfg.thinkingLevel || 'auto');
     var activeTools = [];
     if (!opts.stripTools) {
-      var allowPhone = chatCfg.phoneControlEnable !== false;
+      var allowPhone = (chatCfg.phoneControlEnable !== false) && (opts.needPhoneTools !== false);
+      var allowStation = (opts.needStationTools !== false);
       if (toolMode === 'task' || toolMode === 'continuous' || toolMode === 'codex') {
         activeTools = CODEX_TOOLS_OPENAI.filter(function (t) {
           var n = t.function.name;
           if (PHONE_TOOL_NAMES[n]) return allowPhone;
+          if (STATION_TOOL_NAMES[n]) return allowStation;
           if (n === 'run_shell') return !!chatCfg.shellEnable;
           if (n === 'update_plan' && opts.suppressPlanTool) return false;
           if ((n === 'web_search' || n === 'fetch_url' || n === 'image_search') && !allowNet) return false;
@@ -28350,31 +29104,55 @@ function goHome() { if (current !== 0) goPage(0); }
       } else if (toolMode === 'web') {
         activeTools = CODEX_TOOLS_OPENAI.filter(function (t) {
           var n = t.function.name;
-          return !!STATION_TOOL_NAMES[n] || (allowPhone && !!PHONE_TOOL_NAMES[n]) || n === 'save_memory' || (allowNet && (n === 'web_search' || n === 'fetch_url' || n === 'image_search'));
+          return (allowStation && !!STATION_TOOL_NAMES[n]) || (allowPhone && !!PHONE_TOOL_NAMES[n]) || n === 'save_memory' || (allowNet && (n === 'web_search' || n === 'fetch_url' || n === 'image_search'));
         });
       } else if (toolMode === 'station') {
         activeTools = CODEX_TOOLS_OPENAI.filter(function (t) {
           var n = t.function.name;
-          return !!STATION_TOOL_NAMES[n] || (allowPhone && !!PHONE_TOOL_NAMES[n]) || n === 'save_memory';
+          return (allowStation && !!STATION_TOOL_NAMES[n]) || (allowPhone && !!PHONE_TOOL_NAMES[n]) || n === 'save_memory';
         });
       }
     }
 
-    var normMsgs = normalizeApiMessages(apiMessages);
+    var downgradeHistTools = !!opts.stripTools || !!opts.responsesTextFallback;
+    var prepMsgs = downgradeHistTools ? (Array.isArray(apiMessages) ? apiMessages : []).map(function (m) {
+      if (!m) return m;
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        var csTxt = m.tool_calls.map(function (tc) { return '[已调用工具 ' + (tc.function && tc.function.name || 'tool') + '] 参数: ' + String((tc.function && tc.function.arguments) || '{}').slice(0, 600); }).join('\n');
+        return { role: 'assistant', content: (m.content ? (m.content + '\n') : '') + csTxt };
+      }
+      if (m.role === 'tool') {
+        return { role: 'user', content: '[工具 ' + (m.name || '') + ' 执行结果]\n' + String(m.content || '').slice(0, 4000) };
+      }
+      return m;
+    }) : apiMessages;
+    var normMsgs = normalizeApiMessages(prepMsgs);
 
     if (shape === 'messages') {
       var cMsgs = [];
+      function pushClaudeMsg(role, contentVal) {
+        var prev = cMsgs.length ? cMsgs[cMsgs.length - 1] : null;
+        if (prev && prev.role === role) {
+          if (typeof prev.content === 'string' && typeof contentVal === 'string') {
+            prev.content += '\n\n' + contentVal;
+          } else {
+            var arrPrev = Array.isArray(prev.content) ? prev.content : (prev.content ? [{ type: 'text', text: String(prev.content) }] : []);
+            var arrCur = Array.isArray(contentVal) ? contentVal : (contentVal ? [{ type: 'text', text: String(contentVal) }] : []);
+            prev.content = arrPrev.concat(arrCur);
+          }
+        } else {
+          cMsgs.push({ role: role, content: contentVal });
+        }
+      }
       normMsgs.forEach(function (m) {
         if (m.role === 'system') return;
         if (m.role === 'tool') {
           var trBlk = { type: 'tool_result', tool_use_id: m.tool_call_id || 't1', content: String(m.content || '') };
-          var prev = cMsgs.length ? cMsgs[cMsgs.length - 1] : null;
-          if (prev && prev.role === 'user' && Array.isArray(prev.content)) prev.content.push(trBlk);
-          else cMsgs.push({ role: 'user', content: [trBlk] });
+          pushClaudeMsg('user', [trBlk]);
         } else if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
-          var blks = []; if (m.content) blks.push({ type: 'text', text: m.content });
-          m.tool_calls.forEach(function (tc) { var inp = {}; try { inp = JSON.parse(tc.function.arguments || '{}'); } catch (e) {} blks.push({ type: 'tool_use', id: tc.id || 't1', name: tc.function.name, input: inp }); });
-          cMsgs.push({ role: 'assistant', content: blks });
+          var blks = []; if (m.content) blks.push({ type: 'text', text: String(m.content) });
+          m.tool_calls.forEach(function (tc) { var inp = {}; try { inp = JSON.parse(tc.function.arguments || '{}'); } catch (e) {} blks.push({ type: 'tool_use', id: tc.id || 't1', name: tc.function.name, input: (inp && typeof inp === 'object' && !Array.isArray(inp)) ? inp : {} }); });
+          pushClaudeMsg('assistant', blks);
         } else {
           var imgs = Array.isArray(m.images) ? m.images : [];
           if (imgs.length && m.role === 'user') {
@@ -28384,11 +29162,10 @@ function goHome() { if (current !== 0) goPage(0); }
               if (b64) uBlks.push({ type: 'image', source: { type: 'base64', media_type: im.mime || 'image/jpeg', data: b64 } });
             });
             uBlks.push({ type: 'text', text: String(m.content || '请分析这张图片') });
-            cMsgs.push({ role: 'user', content: uBlks });
+            pushClaudeMsg('user', uBlks);
           } else {
-            var txtM = String(m.content || ' '), prev2 = cMsgs.length ? cMsgs[cMsgs.length - 1] : null;
-            if (prev2 && prev2.role === (m.role === 'assistant' ? 'assistant' : 'user') && typeof prev2.content === 'string') prev2.content += '\n\n' + txtM;
-            else cMsgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: txtM });
+            var txtM = String(m.content || ' ');
+            pushClaudeMsg(m.role === 'assistant' ? 'assistant' : 'user', txtM);
           }
         }
       });
@@ -28469,17 +29246,34 @@ function goHome() { if (current !== 0) goPage(0); }
 
     if (shape === 'gemini') {
       var gContents = [];
+      function pushGemContent(role, parts) {
+        if (!Array.isArray(parts) || !parts.length) return;
+        var prevG = gContents.length ? gContents[gContents.length - 1] : null;
+        if (prevG && prevG.role === role && Array.isArray(prevG.parts)) {
+          prevG.parts = prevG.parts.concat(parts);
+        } else {
+          gContents.push({ role: role, parts: parts });
+        }
+      }
       normMsgs.forEach(function (m) {
         if (m.role === 'system') return;
         if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
           var partsA = []; if (m.content) partsA.push({ text: String(m.content) });
-          m.tool_calls.forEach(function (tc) { var aObj = {}; try { aObj = JSON.parse(tc.function.arguments || '{}'); } catch (e) {} partsA.push({ functionCall: { name: tc.function.name, args: aObj } }); });
-          gContents.push({ role: 'model', parts: partsA });
+          m.tool_calls.forEach(function (tc) {
+            var aObj = {};
+            try { var pA = JSON.parse(tc.function.arguments || '{}'); if (pA && typeof pA === 'object' && !Array.isArray(pA)) aObj = pA; } catch (e) {}
+            var fcPart = { functionCall: { name: tc.function.name, args: aObj } };
+            if (tc.thoughtSignature) fcPart.thoughtSignature = tc.thoughtSignature;
+            partsA.push(fcPart);
+          });
+          pushGemContent('model', partsA);
         } else if (m.role === 'tool') {
-          var rObj = {}; try { rObj = JSON.parse(m.content || '{}'); } catch (e) { rObj = { result: String(m.content || '') }; }
-          var frPart = { functionResponse: { name: m.name || 'tool', response: rObj } }, prevG = gContents.length ? gContents[gContents.length - 1] : null;
-          if (prevG && prevG.role === 'user' && Array.isArray(prevG.parts) && prevG.parts[0] && prevG.parts[0].functionResponse) prevG.parts.push(frPart);
-          else gContents.push({ role: 'user', parts: [frPart] });
+          var rObj = null;
+          try { rObj = JSON.parse(m.content || '{}'); } catch (e) { rObj = { result: String(m.content || '') }; }
+          if (!rObj || typeof rObj !== 'object' || Array.isArray(rObj)) {
+            rObj = { result: (rObj !== null && rObj !== undefined) ? rObj : String(m.content || '') };
+          }
+          pushGemContent('user', [{ functionResponse: { name: m.name || 'tool', response: rObj } }]);
         } else {
           var gParts = [];
           if (m.role === 'user' && Array.isArray(m.images) && m.images.length) {
@@ -28489,7 +29283,7 @@ function goHome() { if (current !== 0) goPage(0); }
             });
           }
           gParts.push({ text: String(m.content || '') });
-          gContents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: gParts });
+          pushGemContent(m.role === 'assistant' ? 'model' : 'user', gParts);
         }
       });
       var genCfg = {};
@@ -28580,12 +29374,25 @@ function goHome() { if (current !== 0) goPage(0); }
             if (typeof d.reasoning_content === 'string' && d.reasoning_content) thinkAcc += d.reasoning_content;
             if (typeof d.reasoning === 'string' && d.reasoning) thinkAcc += d.reasoning;
             if (typeof d.content === 'string' && d.content) textAcc += d.content;
+            else if (Array.isArray(d.content)) {
+              d.content.forEach(function (cBlk) {
+                if (typeof cBlk === 'string') textAcc += cBlk;
+                else if (cBlk && (cBlk.type === 'text' || cBlk.type === 'output_text') && typeof cBlk.text === 'string') textAcc += cBlk.text;
+              });
+            }
             if (Array.isArray(d.tool_calls)) {
               d.tool_calls.forEach(function (tc, ti) {
                 var k = 'oa_' + (tc.index != null ? tc.index : ti);
                 if (!toolMap[k]) toolMap[k] = { id: tc.id || ('call_' + k), name: '', args: '' };
                 if (tc.id) toolMap[k].id = tc.id;
-                if (tc.function && tc.function.name) toolMap[k].name += tc.function.name;
+                if (tc.function && tc.function.name) {
+                  var fnPart = String(tc.function.name);
+                  if (!toolMap[k].name) toolMap[k].name = fnPart;
+                  else if (fnPart !== toolMap[k].name) {
+                    if (fnPart.indexOf(toolMap[k].name) === 0) toolMap[k].name = fnPart;
+                    else if (toolMap[k].name.indexOf(fnPart) !== 0) toolMap[k].name += fnPart;
+                  }
+                }
                 if (tc.function && typeof tc.function.arguments === 'string') toolMap[k].args += tc.function.arguments;
               });
             }
@@ -28643,13 +29450,29 @@ function goHome() { if (current !== 0) goPage(0); }
         return;
       }
       if (Array.isArray(j.candidates)) {
-        j.candidates.forEach(function (c) { var parts = c && c.content && Array.isArray(c.content.parts) ? c.content.parts : []; parts.forEach(function (pt, pi) { if (!pt) return; if (typeof pt.text === 'string') { if (pt.thought) thinkAcc += pt.text; else textAcc += pt.text; } else if (pt.functionCall && pt.functionCall.name) { var gk = 'gm_' + Object.keys(toolMap).length + '_' + pi; toolMap[gk] = { id: gk, name: pt.functionCall.name, args: JSON.stringify(pt.functionCall.args || {}) }; } }); });
+        j.candidates.forEach(function (c) {
+          var parts = c && c.content && Array.isArray(c.content.parts) ? c.content.parts : [];
+          parts.forEach(function (pt, pi) {
+            if (!pt) return;
+            if (typeof pt.text === 'string') { if (pt.thought) thinkAcc += pt.text; else textAcc += pt.text; }
+            else if (pt.functionCall && pt.functionCall.name) {
+              var gk = 'gm_' + Object.keys(toolMap).length + '_' + pi;
+              var tSig = pt.thoughtSignature || pt.thought_signature || '';
+              toolMap[gk] = { id: gk, name: pt.functionCall.name, args: JSON.stringify(pt.functionCall.args || {}), thoughtSignature: tSig };
+            }
+          });
+        });
         emitProgress(); return;
       }
       if (Array.isArray(j.content)) { j.content.forEach(function (blk, bi) { if (blk.type === 'text' && blk.text) textAcc += blk.text; else if (blk.type === 'thinking' && blk.thinking) thinkAcc += blk.thinking; else if (blk.type === 'tool_use') toolMap['clf_' + bi] = { id: blk.id || ('clf_' + bi), name: blk.name || '', args: JSON.stringify(blk.input || {}) }; }); emitProgress(); }
     }
     function finalize() {
-      var toolCalls = Object.keys(toolMap).map(function (k) { var t = toolMap[k]; return { id: t.id, type: 'function', function: { name: t.name, arguments: t.args || '{}' } }; }).filter(function (tc) { return !!tc.function.name; });
+      var toolCalls = Object.keys(toolMap).map(function (k) {
+        var t = toolMap[k];
+        var item = { id: t.id, type: 'function', function: { name: t.name, arguments: t.args || '{}' } };
+        if (t.thoughtSignature) item.thoughtSignature = t.thoughtSignature;
+        return item;
+      }).filter(function (tc) { return !!tc.function.name; });
       return { text: textAcc, reasoning: thinkAcc, toolCalls: toolCalls, streamErr: streamErr, usage: usageObj, firstTokenAt: firstTokenAt, emittedAny: (textAcc.length > 0 || toolCalls.length > 0) };
     }
     return { handleJsonEvent: handleJsonEvent, finalize: finalize };
@@ -28711,9 +29534,29 @@ function goHome() { if (current !== 0) goPage(0); }
 
     return new Promise(function (resolve) {
       var sid = 'st_' + (++chatSeq); runCtx.streamId = sid;
-      var rawNonSse = '', sseCarry = '', httpStatus = 0, isSse = true, retryAfter = '', isNetErr = false;
+      var rawNonSse = '', sseCarry = '', httpStatus = 0, isSse = true, retryAfter = '', isNetErr = false, settled = false;
+      var idleTimer = null;
+      var IDLE_WATCHDOG_MS = 45000;
+      function clearIdleWatchdog() { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } }
+      function bumpIdleWatchdog() {
+        clearIdleWatchdog();
+        if (settled) return;
+        idleTimer = setTimeout(function () {
+          if (settled) return;
+          isNetErr = true;
+          try { if (window.MuseBridge && typeof MuseBridge.httpStreamCancel === 'function') MuseBridge.httpStreamCancel(sid); } catch (e) {}
+          try { if (runCtx.browserAbort) runCtx.browserAbort.abort(); } catch (e2) {}
+          finishTurn(false, '流式连接超过 45 秒无字节响应（已自动断开重连）', false);
+        }, IDLE_WATCHDOG_MS);
+      }
       function consumeChunk(str, isEof) {
-        if (str) { rawNonSse += str; if (!isSse) return; sseCarry += str; }
+        if (str) {
+          bumpIdleWatchdog();
+          var rawCap = isSse ? 16384 : 524288;
+          if (rawNonSse.length < rawCap) rawNonSse += str.slice(0, rawCap - rawNonSse.length);
+          if (!isSse) return;
+          sseCarry += str;
+        }
         if (!isSse) return;
         var tailCr = (!isEof && sseCarry.length > 0 && sseCarry.charAt(sseCarry.length - 1) === '\r') ? '\r' : '';
         var work = tailCr ? sseCarry.slice(0, -1) : sseCarry;
@@ -28724,11 +29567,23 @@ function goHome() { if (current !== 0) goPage(0); }
           var blk = work.slice(0, idx); work = work.slice(idx + 2); var dataLines = [];
           blk.split('\n').forEach(function (ln) { var tr = ln.trim(); if (tr.indexOf('data:') === 0) { var v = ln.slice(ln.indexOf('data:') + 5); if (v.charAt(0) === ' ') v = v.slice(1); dataLines.push(v); } });
           var payload = dataLines.join('\n').trim(); if (!payload || payload === '[DONE]') continue;
-          try { parser.handleJsonEvent(JSON.parse(payload), httpStatus); } catch (e) {}
+          try { parser.handleJsonEvent(JSON.parse(payload), httpStatus); }
+          catch (e) {
+            if (dataLines.length > 1) {
+              dataLines.forEach(function (dl) {
+                var p2 = String(dl || '').trim();
+                if (!p2 || p2 === '[DONE]') return;
+                try { parser.handleJsonEvent(JSON.parse(p2), httpStatus); } catch (e2) {}
+              });
+            }
+          }
         }
         sseCarry = work + tailCr;
       }
       function finishTurn(ok, errMsg, cancelled) {
+        if (settled) return;
+        settled = true;
+        clearIdleWatchdog();
         delete chatStreamCbs[sid]; if (runCtx.streamId === sid) runCtx.streamId = null;
         if (ok && !cancelled) consumeChunk('', true);
         var fin0 = parser.finalize();
@@ -28748,8 +29603,10 @@ function goHome() { if (current !== 0) goPage(0); }
           emittedAny: fin.emittedAny, ttftMs: ttftMs, totalMs: totalMs, rawBody: rawNonSse.slice(0, 1200), error: finalErr
         });
       }
+      bumpIdleWatchdog();
       chatStreamCbs[sid] = function (ev) {
         if (ev.type === 'open') {
+          bumpIdleWatchdog();
           httpStatus = ev.status || 0; retryAfter = ev.retryAfter || '';
           var ct = String(ev.contentType || '').toLowerCase();
           if (httpStatus >= 400 || (ct && ct.indexOf('json') >= 0 && ct.indexOf('event-stream') < 0)) isSse = false;
@@ -28784,25 +29641,28 @@ function goHome() { if (current !== 0) goPage(0); }
     var opts = {
       runCtx: runCtx,
       forceShape: extraOpts.forceShape || cached.shape || '',
-      stripTools: !!cached.noTools || !!extraOpts.stripTools,
+      stripTools: !!extraOpts.stripTools,
       stripTemp: !!cached.noTemp || !!extraOpts.stripTemp,
       stripStreamOpts: !!cached.noStreamOpts,
       stripThinking: !!cached.noThinking,
       responsesTextFallback: !!extraOpts.responsesTextFallback,
       suppressPlanTool: !!extraOpts.suppressPlanTool,
+      needStationTools: extraOpts.needStationTools,
+      needPhoneTools: extraOpts.needPhoneTools,
       stream: cached.nonStream ? false : true
     };
     var healNotes = [];
     var lastTurn = null;
     var triedShapes = {};
+    var transientRetries = 0;
 
-    for (var stage = 0; stage < 5 && !runCtx.aborted; stage++) {
+    for (var stage = 0; stage < 6 && !runCtx.aborted; stage++) {
       var turn = await runSingleStreamTurn(st, cred, model, sysPrompt, apiMessages, toolMode, onDelta, opts);
       lastTurn = turn;
       if (turn.ok || turn.cancelled || runCtx.aborted) {
         if (turn.ok) {
           saveModelRouteCache(st, model, {
-            shape: turn.shape, noTools: opts.stripTools, noTemp: opts.stripTemp,
+            shape: turn.shape, noTemp: opts.stripTemp,
             noStreamOpts: opts.stripStreamOpts, noThinking: opts.stripThinking, nonStream: !opts.stream
           });
           if (healNotes.length) turn.healNotice = healNotes.join(' · ');
@@ -28811,6 +29671,28 @@ function goHome() { if (current !== 0) goPage(0); }
       }
       triedShapes[turn.shape] = true;
       if (turn.emittedAny) {
+        if (!extraOpts._isAutoCont && turn.text && turn.text.trim().length > 0 && (!turn.toolCalls || !turn.toolCalls.length) && !runCtx.aborted) {
+          var baseTxt = turn.text;
+          var baseThink = turn.reasoning || '';
+          var anchor = baseTxt.slice(-240);
+          var inFence = hasUnclosedCodeFence(baseTxt);
+          var contPrompt = '上一段输出因网络波动中断。请紧接以下末尾内容继续写完剩余部分，不要重复前面已写内容' + (inFence ? '（当前处于未闭合代码块内，请直接续写并在结束时补齐 ```）' : '') + '：\n【已输出末尾锚点】\n' + anchor;
+          var contMsgs = apiMessages.concat([{ role: 'assistant', content: baseTxt }, { role: 'user', content: contPrompt }]);
+          await new Promise(function (r) { setTimeout(r, 600); });
+          if (!runCtx.aborted) {
+            var contTurn = await runSingleStreamTurn(st, cred, model, sysPrompt, contMsgs, 'none', function (dTxt, dThink, ttft) {
+              if (onDelta) onDelta(mergeContinuationOverlap(baseTxt, dTxt), baseThink ? (baseThink + (dThink ? ('\n' + dThink) : '')) : dThink, turn.ttftMs || ttft);
+            }, Object.assign({}, opts, { stripTools: true }));
+            if (contTurn && contTurn.ok) {
+              contTurn.text = mergeContinuationOverlap(baseTxt, contTurn.text || '');
+              contTurn.reasoning = baseThink ? (baseThink + (contTurn.reasoning ? ('\n' + contTurn.reasoning) : '')) : (contTurn.reasoning || '');
+              contTurn.ttftMs = turn.ttftMs || contTurn.ttftMs;
+              contTurn.totalMs = (turn.totalMs || 0) + (contTurn.totalMs || 0);
+              contTurn.healNotice = (healNotes.concat(['断流已自动静默续写补全'])).join(' · ');
+              return contTurn;
+            }
+          }
+        }
         turn.partialInterrupted = true;
         return turn;
       }
@@ -28819,6 +29701,12 @@ function goHome() { if (current !== 0) goPage(0); }
       if (code === 401 || code === 402 || code === 429) return turn;
       if (/model_not_found|model not found|does not exist|no available channel|no_available_channel|无可用渠道|无权使用|无权访问|not allowed|permission denied|insufficient_quota|余额不足|quota exceeded|invalid_api_key|api key.*invalid|model.*unavailable|unsupported model|该模型/.test(errLow)) {
         return turn;
+      }
+      if ((turn.isNetworkErr || code === 0 || code === 502 || code === 503 || code === 504) && transientRetries < 2) {
+        transientRetries++;
+        healNotes.push('瞬时连接波动已自动重试(' + transientRetries + ')');
+        await new Promise(function (r) { setTimeout(r, 700 * transientRetries); });
+        continue;
       }
 
       if (!opts.stripStreamOpts && /stream_options|include_usage/.test(errLow)) {
@@ -28900,8 +29788,13 @@ function goHome() { if (current !== 0) goPage(0); }
       foundCard.rolledBack = true; saveChatSessions(); syncChatTopbar(); renderChatMessages(false); tipMsg('已撤回暂存改动：' + foundCard.path); return;
     }
     var r = await callWsNative('wsRollback', [foundCard.wsId, foundCard.snapshotId]);
-    if (r && r.ok) { foundCard.rolledBack = true; saveChatSessions(); renderChatMessages(false); tipMsg('✓ 已撤回修改（恢复 ' + (r.restored || 1) + ' 项）'); }
-    else tipMsg('撤回失败：' + ((r && r.error) || '未知错误'));
+    if (r && r.ok) {
+      var restoredN = (typeof r.restored === 'number' && isFinite(r.restored)) ? r.restored : 0;
+      foundCard.rolledBack = true; saveChatSessions(); renderChatMessages(false);
+      tipMsg('✓ 已撤回修改（恢复 ' + restoredN + ' 项）');
+    } else {
+      tipMsg('撤回失败：' + ((r && r.error) || '未知错误'));
+    }
   }
   function runShellStreamPromise(cmd, wsId, useRoot, onChunk, runCtx) {
     var rc = runCtx || chatRunState;
@@ -28979,8 +29872,9 @@ function goHome() { if (current !== 0) goPage(0); }
     var actKeys = keysOf(actCred);
     var bal = readLiveBal(st);
     var balText = (bal != null && !isNaN(bal)) ? fmtMoney(st, bal) : '未知/未刷新';
-    var ckEligible = (st.checkin === 'todo' || st.checkin === 'done' || !!st.ckPage || !!st.webLogin);
-    var ckDone = checkinToday(st);
+    var ckDis = isCheckinDisabled(st);
+    var ckEligible = !ckDis && (st.checkin === 'todo' || st.checkin === 'done' || !!st.ckPage || !!st.webLogin);
+    var ckDone = !ckDis && checkinToday(st);
     var cs = connSummaryFor(st, actA);
     var connText = cs ? (cs.ok ? ('畅通' + (cs.ms ? (' ' + cs.ms + 'ms') : '')) : (cs.noKey ? '无密钥' : (cs.text || '不通'))) : '未测';
     var acctRows = accts.map(function (a) {
@@ -29013,9 +29907,11 @@ function goHome() { if (current !== 0) goPage(0); }
       webLogin: !!st.webLogin,
       state: st.state || 'idle',
       balance: balText,
+      checkinDisabled: ckDis,
       checkinEligible: ckEligible,
       checkedInToday: ckDone,
-      checkinStatus: ckDone ? '今日已签' : (st.checkin === 'todo' ? '今日待签' : (st.checkin === 'none' ? '无签到' : '待检测')),
+      checkinStatus: ckDis ? '已关签到' : (ckDone ? '今日已签' : (st.checkin === 'todo' ? '今日待签' : '待检测')),
+      remark: normalizeRemark(st.remark || ''),
       ckPage: st.ckPage || '',
       connStatus: connText,
       keyCount: actKeys.length,
@@ -29037,7 +29933,7 @@ function goHome() { if (current !== 0) goPage(0); }
     return out;
   }
 
-  function buildLiveStationsContextPrompt() {
+  function buildLiveStationsContextPrompt(compactOnly) {
     if (!Array.isArray(stations)) return '';
     var total = stations.length;
     var totalAccts = 0, keyStations = 0, ckDoneN = 0, ckTodoN = 0, totalUsdBal = 0;
@@ -29055,24 +29951,26 @@ function goHome() { if (current !== 0) goPage(0); }
       if (bal != null && !isNaN(bal) && bal >= 0 && !curD.tokens && !curD.points) {
         totalUsdBal += (st.voCurrency && String(st.voCurrency).toUpperCase() === 'CNY') ? (bal / 7.2) : bal;
       }
-      var ckDone = checkinToday(st);
+      var ckDisL = isCheckinDisabled(st);
+      var ckDone = !ckDisL && checkinToday(st);
       if (ckDone) ckDoneN++;
-      else if (st.checkin === 'todo') ckTodoN++;
+      else if (!ckDisL && st.checkin === 'todo') ckTodoN++;
       var cs = connSummaryFor(st, actA);
       var connStr = cs ? (cs.ok ? ('畅通' + (cs.ms ? (cs.ms + 'ms') : '')) : (cs.noKey ? '无钥' : '异常')) : '未测';
       var chKeys = st.customHeaders ? Object.keys(st.customHeaders) : [];
       var hdrTag = chKeys.length ? (' · 请求头[' + chKeys.join(',') + ']') : '';
       var pxTag = (st.proxy && st.proxy.mode && st.proxy.mode !== 'system') ? (' · 代理:' + st.proxy.mode) : '';
       var acctTag = accts.length > 1 ? (' · ' + accts.length + '账号(当前:' + (actA.label || '主号') + ')') : '';
+      var rmTag = normalizeRemark(st.remark || '') ? (' | 备注:' + normalizeRemark(st.remark || '')) : '';
       rows.push((i + 1) + '. 「' + (st.name || st.defName || st.id) + '」' +
         (st.defName && st.defName !== st.name ? ('(原名:' + st.defName + ')') : '') +
         ' | 网址:' + (st.siteUrl || '') +
         ' | 基址:' + effApiBase(st) +
         ' | 余额:' + (bal != null ? fmtMoney(st, bal) : '未知') +
-        ' | 签到:' + (ckDone ? '已签' : (st.checkin === 'todo' ? '待签' : (st.checkin || '未知'))) +
+        ' | 签到:' + (ckDisL ? '已关签到' : (ckDone ? '已签' : (st.checkin === 'todo' ? '待签' : (st.checkin || '未知')))) +
         ' | 密钥:' + ks.length + '把' +
         ' | 模型:' + (Array.isArray(st.models) ? st.models.length : 0) + '个' +
-        ' | 连通:' + connStr + acctTag + hdrTag + pxTag);
+        ' | 连通:' + connStr + rmTag + acctTag + hdrTag + pxTag);
     }
     var lg = summarizeCkLedgerLive();
     var lines = [
@@ -29081,9 +29979,14 @@ function goHome() { if (current !== 0) goPage(0); }
       '签到收益账本：今日进账 +$' + lg.todayUsd.toFixed(2) + '（' + lg.todayCount + ' 笔） · 本月 +$' + lg.monthUsd.toFixed(2) + ' · 累计 +$' + lg.totalUsd.toFixed(2) + (lg.todayDetails.length ? (' · 今日明细：' + lg.todayDetails.join('，')) : '') + '。'
     ];
     if (rows.length) {
-      lines.push('各中转站实时清单（均已按用户自定义名称同步）：');
-      lines = lines.concat(rows.slice(0, 60));
-      if (rows.length > 60) lines.push('…（其余 ' + (rows.length - 60) + ' 家可调用 station_get_overview 查询）');
+      if (compactOnly) {
+        var namesBrief = stations.slice(0, 24).map(function (st) { return st ? (st.name || st.defName || st.id) : ''; }).filter(Boolean).join('、');
+        lines.push('站点速览（精简模式，需详查请调 station_get_overview）：' + namesBrief + (stations.length > 24 ? (' 等共 ' + stations.length + ' 家') : ''));
+      } else {
+        lines.push('各中转站实时清单（均已按用户自定义名称同步）：');
+        lines = lines.concat(rows.slice(0, 60));
+        if (rows.length > 60) lines.push('…（其余 ' + (rows.length - 60) + ' 家可调用 station_get_overview 查询）');
+      }
     } else {
       lines.push('（当前站内尚未添加任何中转站，可直接用 station_add_station 帮用户新增）');
     }
@@ -29136,12 +30039,31 @@ function goHome() { if (current !== 0) goPage(0); }
   }
 
   async function executeAgentToolCall(assistantMsg, tc, boundSess) {
+    var name = (tc && tc.function && tc.function.name) || 'unknown_tool';
+    try {
+      return await _executeAgentToolCallInner(assistantMsg, tc, boundSess);
+    } catch (toolErr) {
+      return JSON.stringify({ ok: false, error: '工具 ' + name + ' 执行异常：' + String((toolErr && toolErr.message) || toolErr || '未知错误') });
+    }
+  }
+  async function _executeAgentToolCallInner(assistantMsg, tc, boundSess) {
     var s = boundSess || activeChatSess();
     var runCtx = getSessionRunState(s ? s.id : activeChatId);
     var isActiveView = function () { return !!(s && s.id === activeChatId); };
     var targetWs = resolveWorkspaceForSession(s);
     var name = tc.function && tc.function.name, args = {};
-    try { args = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch (e) {}
+    var rawArgStr = (tc.function && typeof tc.function.arguments === 'string') ? tc.function.arguments.trim() : '';
+    if (rawArgStr) {
+      try {
+        var parsedArgs = JSON.parse(rawArgStr);
+        if (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) {
+          return JSON.stringify({ ok: false, invalidArgs: true, error: '工具 ' + name + ' 的参数必须是合法 JSON 对象，请重新发送完整参数。' });
+        }
+        args = parsedArgs;
+      } catch (parseErr) {
+        return JSON.stringify({ ok: false, invalidArgs: true, error: '工具 ' + name + ' 的参数 JSON 解析失败（可能被流式截断：' + String(parseErr.message || parseErr) + '），请用完整合法的 JSON 重新调用该工具。' });
+      }
+    }
     if (!Array.isArray(assistantMsg.cards)) assistantMsg.cards = [];
     var cardId = genUniqueId('tc');
 
@@ -29915,6 +30837,7 @@ function goHome() { if (current !== 0) goPage(0); }
         else if (name === 'write_file') wRes = await callWsNative('wsWriteFile', [targetWs.id, fp, String(args.content || ''), snapId]);
         else wRes = await callWsNative('wsDeleteFile', [targetWs.id, fp, snapId]);
       }
+      wRes = wRes || { ok: false, error: '原生写入未返回结果' };
       edCard.status = wRes.ok ? 'ok' : 'err';
       if (wRes.ok) { runCtx.editedFiles[fp] = true; if (isActiveView()) refreshChatFilesList(true); }
       else edCard.diffLines = [{ cls: 'del', tx: '错误: ' + (wRes.error || '写入失败') }];
@@ -30000,8 +30923,10 @@ function goHome() { if (current !== 0) goPage(0); }
       } catch (eVm2) {}
     }
 
-    var isAccountAuthFail = (code === 401 || /invalid_api_key|api key.*invalid|令牌无效|无效的令牌|未授权|unauthorized/.test(eLow));
+    var isClientPolicyErr = /unauthorized[_\s-]*client|client[_\s-]*not[_\s-]*allowed|invalid[_\s-]*client|unsupported[_\s-]*client|user-agent/.test(eLow);
+    var isAccountAuthFail = !isClientPolicyErr && (code === 401 || /invalid_api_key|api key.*invalid|令牌无效|无效的令牌|incorrect api key/.test(eLow));
     var isAccountQuotaFail = (code === 402 || /insufficient_quota|余额不足|额度已用尽|quota exceeded/.test(eLow));
+    var isParamOrEmptyErr = (code === 400 || code === 422 || /空流|未输出正文|空内容|invalid_request|bad request/.test(eLow));
     if (isAccountAuthFail) {
       chatCircuitBreaker[saKey] = { until: now + 30 * 60 * 1000, code: 401, reason: '密钥无效/鉴权失败' };
     } else if (isAccountQuotaFail) {
@@ -30013,8 +30938,8 @@ function goHome() { if (current !== 0) goPage(0); }
         : (prevS && prevS.code === 429 ? Math.min(300000, (prevS.waitMs || 60000) * 2) : 60000);
       chatCircuitBreaker[saKey] = { until: now + waitMs, waitMs: waitMs, code: 429, reason: '触发限流' };
     } else if (isNetErr || code === 0) {
-      chatCircuitBreaker[saKey] = { until: now + 3 * 60 * 1000, code: 0, reason: '站点网络不可达' };
-    } else {
+      chatCircuitBreaker[saKey] = { until: now + 2 * 60 * 1000, code: 0, reason: '站点网络不可达' };
+    } else if (!isClientPolicyErr && !isParamOrEmptyErr && code >= 500) {
       var stStreak = chatStationFailStreak[saKey];
       if (!stStreak || (now - stStreak.at > 3 * 60 * 1000)) {
         stStreak = { at: now, models: {} };
@@ -30022,8 +30947,8 @@ function goHome() { if (current !== 0) goPage(0); }
       if (model) stStreak.models[model] = true;
       stStreak.at = now;
       chatStationFailStreak[saKey] = stStreak;
-      if (Object.keys(stStreak.models).length >= 2) {
-        chatCircuitBreaker[saKey] = { until: now + 5 * 60 * 1000, code: code || 500, reason: '该站连续多模型失败，暂停5分钟' };
+      if (Object.keys(stStreak.models).length >= 3) {
+        chatCircuitBreaker[saKey] = { until: now + 5 * 60 * 1000, code: code || 500, reason: '该站连续多模型上游 5xx，暂停5分钟' };
       }
     }
     saveChatHealthStore();
@@ -30230,13 +31155,14 @@ function goHome() { if (current !== 0) goPage(0); }
     return h + 'h' + rm + 'm';
   }
 
-  function cancelRemoteBackgroundResponse() {
-    if (!chatRunState.activeBgRespId || !chatRunState.activeBgUrl) return;
-    var cancelUrl = chatRunState.activeBgUrl.replace(/\/+$/, '') + '/' + encodeURIComponent(chatRunState.activeBgRespId) + '/cancel';
-    var hdrs = chatRunState.activeBgHeaders || {};
-    chatRunState.activeBgRespId = '';
-    chatRunState.activeBgUrl = '';
-    chatRunState.activeBgHeaders = null;
+  function cancelRemoteBackgroundResponse(boundRunCtx) {
+    var rc = boundRunCtx || getSessionRunState(activeChatId);
+    if (!rc.activeBgRespId || !rc.activeBgUrl) return;
+    var cancelUrl = rc.activeBgUrl.replace(/\/+$/, '') + '/' + encodeURIComponent(rc.activeBgRespId) + '/cancel';
+    var hdrs = rc.activeBgHeaders || {};
+    rc.activeBgRespId = '';
+    rc.activeBgUrl = '';
+    rc.activeBgHeaders = null;
     try { httpJsonCallFull(cancelUrl, 'POST', hdrs, '', 15000); } catch (e) {}
   }
 
@@ -30515,34 +31441,37 @@ function goHome() { if (current !== 0) goPage(0); }
       aMsg = { role: 'assistant', content: draft.partialText || '', reasoning: draft.partialReasoning || '', cards: [], stId: st.id, stName: acctDisplayName(st, acct), model: effModel, streaming: true, at: Date.now() };
       sess.messages.push(aMsg);
     }
+    var runCtx = getSessionRunState(sess.id);
+    var isActiveView = function () { return sess.id === activeChatId; };
     aMsg.streaming = true; aMsg.error = ''; aMsg.interrupted = false;
-    chatRunState.running = true; chatRunState.aborted = false; chatRunState.paused = false;
+    runCtx.running = true; runCtx.aborted = false; runCtx.paused = false;
+    _continuousOwnerSessId = sess.id;
     syncContinuousNativeService(true, '镜站 · 恢复官方持续推理', '继续轮询云端任务…', draft.step || 1, false);
-    syncChatTopbar(); renderChatMessages(true);
+    if (isActiveView()) { syncChatTopbar(); renderChatMessages(true); }
     var t0 = draft.at || Date.now();
     var handedOffToLoop = false;
     try {
-      var pr = await pollOfficialBackgroundResponse(draft.bgResponseId, draft.bgUrl || spec.url, spec.headers, sess, st, acct, effModel, aMsg, draft.step || 1, t0);
+      var pr = await pollOfficialBackgroundResponse(draft.bgResponseId, draft.bgUrl || spec.url, spec.headers, sess, st, acct, effModel, aMsg, draft.step || 1, t0, runCtx);
       if (pr && pr.ok && pr.snap) {
         if (pr.snap.text) aMsg.content = pr.snap.text;
         if (pr.snap.reasoning) aMsg.reasoning = pr.snap.reasoning;
         if (pr.snap.usage) aMsg.usage = pr.snap.usage;
         var pendingCalls = (pr.snap.toolCalls && pr.snap.toolCalls.length) ? pr.snap.toolCalls : parseFallbackToolCalls(pr.snap.text);
-        if (pendingCalls.length && !chatRunState.aborted) {
+        if (pendingCalls.length && !runCtx.aborted) {
           var stepNow = draft.step || 1;
           var toolOutputs = [];
-          for (var ti = 0; ti < pendingCalls.length && !chatRunState.aborted; ti++) {
-            await waitIfPaused(); if (chatRunState.aborted) break;
+          for (var ti = 0; ti < pendingCalls.length && !runCtx.aborted; ti++) {
+            await waitIfPaused(runCtx); if (runCtx.aborted) break;
             var tc = pendingCalls[ti], tName = tc.function && tc.function.name;
-            chatRunState.statusText = '恢复继续 · 第 ' + stepNow + ' 步 · ' + tName;
+            runCtx.statusText = '恢复继续 · 第 ' + stepNow + ' 步 · ' + tName;
             syncContinuousNativeService(true, '镜站 · 官方原生持续推理', '执行恢复工具: ' + tName, stepNow, false);
-            syncChatTopbar();
-            var toolOut = await executeAgentToolCall(aMsg, tc);
+            if (isActiveView()) syncChatTopbar();
+            var toolOut = await executeAgentToolCall(aMsg, tc, sess);
             toolOutputs.push({ role: 'tool', tool_call_id: tc.id || ('fc_' + stepNow + '_' + ti), name: tName, content: toolOut });
           }
-          if (!chatRunState.aborted) {
+          if (!runCtx.aborted) {
             var baseSys = (chatCfg.sysPrompt && chatCfg.sysPrompt.trim()) ? chatCfg.sysPrompt.trim() : '你是镜站内置的全能 AI 助手与工作台工程师。';
-            var loopRes = await tryRunOfficialNativePersistentLoop(st, acct, cred, effModel, baseSys, toolOutputs, aMsg, stepNow + 1, pr.snap.id || draft.bgResponseId);
+            var loopRes = await tryRunOfficialNativePersistentLoop(st, acct, cred, effModel, baseSys, toolOutputs, aMsg, stepNow + 1, pr.snap.id || draft.bgResponseId, sess);
             if (loopRes && loopRes.handled) {
               handedOffToLoop = true;
               return;
@@ -30562,9 +31491,10 @@ function goHome() { if (current !== 0) goPage(0); }
     } finally {
       if (!handedOffToLoop) {
         aMsg.streaming = false; aMsg.livePollText = '';
-        chatRunState.running = false; chatRunState.activeBgRespId = '';
-        syncContinuousNativeService(false);
-        saveChatSessions(); syncChatTopbar(); renderChatMessages(true);
+        runCtx.running = false; runCtx.activeBgRespId = '';
+        if (getRunningSessionsCount() === 0) syncContinuousNativeService(false);
+        saveChatSessions(sess.wsId); syncChatTopbar();
+        if (isActiveView()) renderChatMessages(true);
       }
     }
   }
@@ -30603,7 +31533,11 @@ function goHome() { if (current !== 0) goPage(0); }
       var summaryNote = { role: 'user', content: '[工作台滚动摘要] 已执行 ' + ((rc && rc.step) || 0) + ' 步。' + (editedList.length ? ('已改动文件：' + editedList.join(', ') + '。') : '') + ' 请严格遵循系统提示中的常驻验收清单继续推进。' };
       var tailStart = Math.max(1, out.length - (forceAggressive ? 8 : 18));
       while (tailStart < out.length && out[tailStart] && out[tailStart].role === 'tool') tailStart++;
-      return [out[0], summaryNote].concat(out.slice(tailStart));
+      if (tailStart < out.length && out[tailStart] && out[tailStart].role === 'assistant' && Array.isArray(out[tailStart].tool_calls) && out[tailStart].tool_calls.length) {
+        var hasToolFollow = (tailStart + 1 < out.length && out[tailStart + 1] && out[tailStart + 1].role === 'tool');
+        if (!hasToolFollow) tailStart++;
+      }
+      return normalizeApiMessages([out[0], summaryNote].concat(out.slice(tailStart)));
     }
     return out;
   }
@@ -30703,20 +31637,42 @@ function goHome() { if (current !== 0) goPage(0); }
       }
       stopChatRun(activeChatId); tipMsg('已停止执行'); return;
     }
-    if (!txt && !chatAttachedImages.length) return;
-    inp.value = ''; onChatInputResize(inp);
-    if (chatRunState.editingMsgIdx >= 0) {
-      var eIdx = chatRunState.editingMsgIdx; chatRunState.editingMsgIdx = -1;
-      var s = activeChatSess();
-      if (s && Array.isArray(s.messages) && s.messages[eIdx] && s.messages[eIdx].role === 'user') {
-        s.messages[eIdx].content = txt;
-        s.messages.splice(eIdx + 1);
-        saveChatSessions(); renderChatMessages(true);
-        sendChatPrompt(txt, { reuseUserMsg: true, images: s.messages[eIdx].images || [] });
+    if (!txt && !chatAttachedImages.length && !chatAttachedFiles.length && !chatPinnedFiles.length) return;
+    var sNow = activeChatSess();
+    if (!chatDrawMode && !chatPkMode) {
+      var chkPre = preflightChatSendReady(sNow, null);
+      if (!chkPre.ok) {
+        if (chkPre.openModel) openChatModelOverlay();
+        tipMsg(chkPre.reason);
         return;
       }
     }
-    sendChatPrompt(txt || '请分析我上传的图片');
+    if (curRun.editingMsgIdx >= 0) {
+      var eIdx = curRun.editingMsgIdx;
+      if (sNow && Array.isArray(sNow.messages) && sNow.messages[eIdx] && sNow.messages[eIdx].role === 'user') {
+        var origSnap = sNow.messages.slice();
+        var origContent = sNow.messages[eIdx].content;
+        curRun.editingMsgIdx = -1;
+        inp.value = ''; onChatInputResize(inp);
+        sendChatPrompt(txt, {
+          reuseUserMsg: true,
+          editIdx: eIdx,
+          editNewText: txt,
+          origEditText: origContent,
+          origMessagesSnap: origSnap,
+          restoreInputText: txt,
+          images: sNow.messages[eIdx].images || []
+        });
+        return;
+      }
+      curRun.editingMsgIdx = -1;
+    }
+    var rawUserTyped = txt;
+    inp.value = ''; onChatInputResize(inp);
+    var fallbackPrompt = (chatAttachedImages.length && (chatAttachedFiles.length || chatPinnedFiles.length))
+      ? '请分析我上传的照片和文件'
+      : (chatAttachedImages.length ? '请分析我上传的照片' : '请分析我上传的文件');
+    sendChatPrompt(txt || fallbackPrompt, { restoreInputText: rawUserTyped });
   }
 
   function mergeContinuationOverlap(existingText, contText) {
@@ -30811,7 +31767,10 @@ function goHome() { if (current !== 0) goPage(0); }
     runCtx.running = true; runCtx.paused = false; runCtx.aborted = false; runCtx.canContinue = false;
     runCtx.maxSteps = isUnlimited ? 0 : (startStep + stepLimit - 1);
     assistantMsg.streaming = true; assistantMsg.interrupted = false;
-    if (isContinuous) { _continuousOwnerSessId = s ? s.id : ''; syncContinuousNativeService(true, '镜站 · 持续任务运行中', '准备拆解与验证…', startStep, false); }
+    if (!document.hidden && (isContinuous || toolMode === 'task' || toolMode === 'codex' || hasTools)) {
+      _continuousOwnerSessId = s ? s.id : '';
+      syncContinuousNativeService(true, isContinuous ? '镜站 · 持续任务运行中' : '镜站 · 助手任务运行中', isContinuous ? '准备拆解与验证…' : ('正在执行 · ' + curTarget.model), startStep, false);
+    }
     syncChatTopbar(); syncChatResumeBanner();
 
     try {
@@ -30859,7 +31818,7 @@ function goHome() { if (current !== 0) goPage(0); }
             }, false);
           }
           if (isActiveView()) scheduleChatRender(true, true);
-        }, { runCtx: runCtx, sess: s, intentKey: runCtx.autoIntentKey || 'general', requireVision: !!(runCtx._phoneFgStarted || runCtx.autoIntentKey === 'vision'), autoRankedFallbacks: runCtx.autoRankedFallbacks, responsesTextFallback: responsesTextFallback, suppressPlanTool: suppressPlan });
+        }, { runCtx: runCtx, sess: s, intentKey: runCtx.autoIntentKey || 'general', requireVision: !!(runCtx._phoneFgStarted || runCtx.autoIntentKey === 'vision'), autoRankedFallbacks: runCtx.autoRankedFallbacks, responsesTextFallback: responsesTextFallback, suppressPlanTool: suppressPlan, needStationTools: !!runCtx._needStationTools, needPhoneTools: !!runCtx._needPhoneTools });
 
         var turn = resWrap.turn;
         curTarget = resWrap.target || curTarget;
@@ -31100,9 +32059,29 @@ function goHome() { if (current !== 0) goPage(0); }
       }
 
       var st = stId ? byId(stId) : null;
-      if (!st || !model) { openChatModelOverlay(); tipMsg('请先在站点页配置密钥或手动选择一个模型'); return; }
+      if (!st || !model) {
+        if (overrideTarget && overrideTarget.restoreInputText) {
+          var inpBack1 = document.getElementById('chatInput');
+          if (inpBack1 && !inpBack1.value) { inpBack1.value = overrideTarget.restoreInputText; onChatInputResize(inpBack1); }
+        }
+        if (overrideTarget && typeof overrideTarget.editIdx === 'number') runCtx.editingMsgIdx = overrideTarget.editIdx;
+        openChatModelOverlay(); tipMsg('请先在站点页配置密钥或手动选择一个模型'); return;
+      }
       var acct = acctByIdExact(st, acctId) || activeAcctOf(st), cred = getCredFor(st, acct) || {};
-      if (!keysOf(cred).length) { tipMsg(st.name + ' 未检测到 API 密钥'); return; }
+      if (!keysOf(cred).length) {
+        if (overrideTarget && overrideTarget.restoreInputText) {
+          var inpBack2 = document.getElementById('chatInput');
+          if (inpBack2 && !inpBack2.value) { inpBack2.value = overrideTarget.restoreInputText; onChatInputResize(inpBack2); }
+        }
+        if (overrideTarget && typeof overrideTarget.editIdx === 'number') runCtx.editingMsgIdx = overrideTarget.editIdx;
+        tipMsg(st.name + ' 未检测到 API 密钥'); return;
+      }
+      if (overrideTarget && typeof overrideTarget.editIdx === 'number' && sess.messages[overrideTarget.editIdx]) {
+        sess.messages[overrideTarget.editIdx].content = overrideTarget.editNewText;
+        sess.messages.splice(overrideTarget.editIdx + 1);
+      } else if (overrideTarget && typeof overrideTarget.truncateAfterIdx === 'number') {
+        sess.messages.splice(overrideTarget.truncateAfterIdx + 1);
+      }
 
     if (imgSnap.length && !isVisionCapableModel(model)) {
       tipMsg('提示：' + model + ' 可能不支持识图，发送时将按能力自动适配');
@@ -31121,7 +32100,13 @@ function goHome() { if (current !== 0) goPage(0); }
 
     var boundWs = resolveWorkspaceForSession(sess);
     var pinnedCtx = '';
-    attachSnap.forEach(function (af) { pinnedCtx += '\n\n[用户附加文件: ' + af.name + ' (' + af.lines + '行)]\n```\n' + String(af.content || '').slice(0, 24000) + '\n```'; });
+    attachSnap.forEach(function (af) {
+      if (af.isBinary) {
+        pinnedCtx += '\n\n[用户附加文件(已存工作区): ' + af.name + (af.wsPath ? (' -> ' + af.wsPath) : '') + ']\n' + String(af.content || '').slice(0, 24000);
+      } else {
+        pinnedCtx += '\n\n[用户附加文件: ' + af.name + ' (' + af.lines + '行)]\n```\n' + String(af.content || '').slice(0, 24000) + '\n```';
+      }
+    });
     if (boundWs && pinnedSnap.length) {
       for (var pi = 0; pi < pinnedSnap.length; pi++) {
         var pf = pinnedSnap[pi];
@@ -31140,10 +32125,13 @@ function goHome() { if (current !== 0) goPage(0); }
       }
     });
 
-    var toolMode = (chatMode === 'continuous') ? 'continuous' : (chatMode === 'task' ? 'task' : (chatCfg.webSearch ? 'web' : 'station'));
+    var needStationAsk = /中转|站点|站内|余额|额度|签到|账本|收益|密钥|api.?key|token|请求头|header|连通|测速|报错|模型列表|拉取模型|新建站|删站|切号|账号|aicode|镜站|渠道|代理/i.test(String(userText || ''));
+    runCtx._needStationTools = !!(needStationAsk || isPhoneControlAsk);
+    runCtx._needPhoneTools = !!isPhoneControlAsk;
+    var toolMode = (chatMode === 'continuous') ? 'continuous' : (chatMode === 'task' ? 'task' : (chatCfg.webSearch ? 'web' : (runCtx._needStationTools || runCtx._needPhoneTools ? 'station' : 'none')));
     var baseSys = chatCfg.sysPrompt || '你是镜站内置的全知站内管家与全能 AI 助手。';
-    baseSys += buildLiveStationsContextPrompt();
-    if (chatCfg.phoneControlEnable !== false) {
+    baseSys += buildLiveStationsContextPrompt(!runCtx._needStationTools);
+    if (chatCfg.phoneControlEnable !== false && isPhoneControlAsk) {
       baseSys += '\n\n【Root 极速视觉控屏准则（支持操作 aicode 等本机应用）】\n' +
         '1. 流程：先调 station_get_credentials 取明文凭据 → 直接调 phone_launch_app 启动目标应用（自带截屏与 uiNodes，无需先调 phone_check_root 或再调 phone_capture_screen）。\n' +
         '2. 严禁盲猜乱点！务必对照实时屏幕截图与 uiNodes 精确坐标 (x,y) 操作。\n' +
@@ -31943,7 +32931,7 @@ function goHome() { if (current !== 0) goPage(0); }
     return 'HTTP ' + (r.status || 0) + (b ? (' ' + b.slice(0, 120)) : '');
   }
 
-  async function tryDrawViaImagesEndpoint(cand, promptText, ratio, refPayloads) {
+  async function tryDrawViaImagesEndpoint(cand, promptText, ratio, refPayloads, runCtx) {
     var base = effApiBase(cand.st).replace(/\/+$/, '');
     var key = pickPrimaryKey(cand.cred);
     var headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key };
@@ -31957,7 +32945,7 @@ function goHome() { if (current !== 0) goPage(0); }
     var imgs = (r && r.ok) ? extractImagesFromDrawResponse(r.body, promptText) : [];
     if (imgs.length) return { ok: true, images: imgs, via: '/images/generations' };
     // Auto-heal stripped body (drop response_format / aspect_ratio / size if rejected)
-    if (r && (r.status === 400 || r.status === 422) && !chatRunState.aborted) {
+    if (r && (r.status === 400 || r.status === 422) && !(runCtx && runCtx.aborted)) {
       var slim = { model: cand.model, prompt: promptText + (ratio ? ('，画面比例 ' + ratio) : '') };
       if (refPayloads && refPayloads.length) slim.image = refPayloads[0].dataUri;
       var r2 = await httpJsonCallFull(base + '/images/generations', 'POST', headers, JSON.stringify(slim), 120000);
@@ -32008,7 +32996,8 @@ function goHome() { if (current !== 0) goPage(0); }
     return { ok: false, status: r ? r.status : 0, error: extractShortHttpErr(r) };
   }
 
-  async function runAiImageGeneration(promptText, ratio, refImages) {
+  async function runAiImageGeneration(promptText, ratio, refImages, boundRunCtx) {
+    var rc = boundRunCtx || getSessionRunState(activeChatId);
     var refPayloads = buildRefImagePayloads(refImages);
     var cands = collectDrawModelCandidates(refPayloads.length > 0);
     if (!cands.length) {
@@ -32026,13 +33015,13 @@ function goHome() { if (current !== 0) goPage(0); }
     }
 
     var errs = [];
-    for (var i = 0; i < cands.length && i < 4 && !chatRunState.aborted; i++) {
+    for (var i = 0; i < cands.length && i < 4 && !rc.aborted; i++) {
       var cand = cands[i];
       var key = pickPrimaryKey(cand.cred);
       if (!key) continue;
       var stLabel = acctDisplayName(cand.st, cand.acct);
-      chatRunState.statusText = '🎨 画图 (' + ratio + ') · ' + cand.model + ' @ ' + stLabel;
-      syncChatTopbar();
+      rc.statusText = '🎨 画图 (' + ratio + ') · ' + cand.model + ' @ ' + stLabel;
+      if (!rc.sessId || rc.sessId === activeChatId) syncChatTopbar();
 
       var attempts = [];
       if (isGeminiNativeDrawModel(cand.model)) {
@@ -32046,10 +33035,10 @@ function goHome() { if (current !== 0) goPage(0); }
       }
 
       var candErr = '';
-      for (var ai = 0; ai < attempts.length && !chatRunState.aborted; ai++) {
+      for (var ai = 0; ai < attempts.length && !rc.aborted; ai++) {
         var mode = attempts[ai];
         var res = null;
-        if (mode === 'images') res = await tryDrawViaImagesEndpoint(cand, promptText, ratio, refPayloads);
+        if (mode === 'images') res = await tryDrawViaImagesEndpoint(cand, promptText, ratio, refPayloads, rc);
         else if (mode === 'chat') res = await tryDrawViaChatEndpoint(cand, promptText, ratio, refPayloads);
         else if (mode === 'gemini') res = await tryDrawViaGeminiNative(cand, promptText, ratio, refPayloads);
         if (res && res.ok && res.images && res.images.length) {
@@ -32060,7 +33049,7 @@ function goHome() { if (current !== 0) goPage(0); }
       }
       if (candErr) errs.push(cand.model + '(' + stLabel + '): ' + candErr);
     }
-    if (chatRunState.aborted) return { ok: false, cancelled: true, error: '已取消画图' };
+    if (rc.aborted) return { ok: false, cancelled: true, error: '已取消画图' };
     return { ok: false, error: errs.length ? errs.join(' | ') : '所有画图模型均未返回图像' };
   }
 
@@ -32093,7 +33082,7 @@ function goHome() { if (current !== 0) goPage(0); }
     syncChatTopbar(); renderChatMessages(true);
     var t0 = Date.now();
     try {
-      var res = await runAiImageGeneration(prompt, finalRatio, imgSnap);
+      var res = await runAiImageGeneration(prompt, finalRatio, imgSnap, runCtx);
       aMsg.totalMs = Date.now() - t0;
       var card = aMsg.cards[0];
       if (res && res.ok && Array.isArray(res.images) && res.images.length) {
@@ -32617,7 +33606,8 @@ function goHome() { if (current !== 0) goPage(0); }
     var svgWrap = document.getElementById('ckLedgerChartSvg');
     var titleEl = document.getElementById('ckLedgerChartTitle');
     if (!box || !svgWrap) return;
-    if (!Array.isArray(ckLedger) || !ckLedger.length) { box.style.display = 'none'; return; }
+    var aggDays = (ckLedgerAgg && ckLedgerAgg.days) ? ckLedgerAgg.days : {};
+    if ((!Array.isArray(ckLedger) || !ckLedger.length) && !Object.keys(aggDays).length) { box.style.display = 'none'; return; }
     box.style.display = '';
     var b7 = document.getElementById('ckChartBtn7'), b30 = document.getElementById('ckChartBtn30');
     if (b7) b7.classList.toggle('on', _ckLedgerChartDays === 7);
@@ -32633,19 +33623,29 @@ function goHome() { if (current !== 0) goPage(0); }
       dayMap[ds] = days[days.length - 1];
     }
     var sumWin = 0;
-    for (var j = 0; j < ckLedger.length; j++) {
-      var it = ckLedger[j];
-      if (!it || !(it.usd > 0) || it.tokens || it.points) continue;
-      if (dayMap[it.day]) {
-        dayMap[it.day].val += Number(it.usd) || 0;
-        sumWin += Number(it.usd) || 0;
+    if (Object.keys(aggDays).length) {
+      days.forEach(function (item) {
+        var b = aggDays[item.day];
+        if (b && Number(b.usd) > 0) {
+          item.val = Number(b.usd) || 0;
+          sumWin += item.val;
+        }
+      });
+    } else {
+      for (var j = 0; j < ckLedger.length; j++) {
+        var it = ckLedger[j];
+        if (!it || !(it.usd > 0) || it.tokens || it.points) continue;
+        if (dayMap[it.day]) {
+          dayMap[it.day].val += Number(it.usd) || 0;
+          sumWin += Number(it.usd) || 0;
+        }
       }
     }
     var maxV = 0;
     days.forEach(function (x) { if (x.val > maxV) maxV = x.val; });
-    if (titleEl) titleEl.textContent = '近 ' + n + ' 天收益趋势 · 合计 ' + fmtUsdCompact(sumWin);
+    if (titleEl) titleEl.textContent = '近 ' + n + ' 天收益趋势 · 合计 ' + fmtUsdCompact(sumWin) + (maxV > 0 ? (' · 峰值 ' + fmtUsdCompact(maxV)) : '');
 
-    var W = 320, H = 96, padT = 14, padB = 18, padX = 6;
+    var W = 320, H = 96, padT = 16, padB = 18, padX = 6;
     var chartH = H - padT - padB;
     var step = (W - padX * 2) / n;
     var barW = Math.max(4, Math.min(24, step * 0.62));
@@ -32661,13 +33661,12 @@ function goHome() { if (current !== 0) goPage(0); }
         labels += '<text x="' + cx.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="8.5" fill="var(--dim)" font-family="var(--mono)">' + esc(item.short) + '</text>';
       }
       if (n === 7 && item.val > 0) {
-        labels += '<text x="' + cx.toFixed(1) + '" y="' + Math.max(9, y - 3).toFixed(1) + '" text-anchor="middle" font-size="8" fill="var(--sub)" font-family="var(--mono)">' + esc('$' + item.val.toFixed(item.val >= 10 ? 0 : 1)) + '</text>';
+        labels += '<text x="' + cx.toFixed(1) + '" y="' + Math.max(10, y - 3).toFixed(1) + '" text-anchor="middle" font-size="8" fill="var(--sub)" font-family="var(--mono)">' + esc('$' + item.val.toFixed(item.val >= 10 ? 0 : 1)) + '</text>';
       }
     });
-    var peakTxt = maxV > 0 ? ('<text x="' + (W - padX) + '" y="10" text-anchor="end" font-size="8.5" fill="var(--sub)" font-family="var(--mono)">峰值 ' + esc(fmtUsdCompact(maxV)) + '</text>') : '';
     svgWrap.innerHTML = '<svg class="ledger-svg-wrap" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
       '<line x1="' + padX + '" y1="' + (padT + chartH) + '" x2="' + (W - padX) + '" y2="' + (padT + chartH) + '" stroke="var(--hair)" stroke-width="1"/>' +
-      bars + labels + peakTxt + '</svg>';
+      bars + labels + '</svg>';
   }
 
   /* ---------- 同步 v4.0.42 工具栏状态 ---------- */
@@ -32713,8 +33712,7 @@ function goHome() { if (current !== 0) goPage(0); }
      ============================================================================ */
   var CHAT_CUSTOM_TOOL_DEFS = [
     { key: 'draw', id: 'chatDrawBtn', icon: '🎨', label: '画图', pill: '🎨 画图', isActive: function () { return !!chatDrawMode; }, onClass: 'draw-on', run: function () { toggleChatDrawMode(); } },
-    { key: 'img', id: 'chatImgAttachBtn', icon: '🖼', label: '识图', pill: '🖼 识图', isActive: function () { return chatAttachedImages.length > 0; }, onClass: 'on', run: function () { pickChatImages(); } },
-    { key: 'file', id: 'chatAttachBtn', icon: '📎', label: '文件', pill: '+文件', isActive: function () { return (chatAttachedFiles.length + chatPinnedFiles.length) > 0; }, onClass: 'on', run: function () { openChatFilesOverlay(); } },
+    { key: 'attach', id: 'chatAttachToolBtn', icon: '📎', label: '添加附件', pill: '📎 附件', isActive: function () { return (chatAttachedImages.length + chatAttachedFiles.length + chatPinnedFiles.length) > 0; }, onClass: 'on', run: function () { setTimeout(function () { toggleChatUpBar('attach'); }, 0); } },
     { key: 'sketch', id: 'chatSketchBtn', icon: '✏️', label: '画板', pill: '✏️ 画板', isActive: function () { return false; }, onClass: 'on', run: function () { openChatSketchBoard(); } },
     { key: 'pk', id: 'chatPkBtn', icon: '⚔️', label: '对比', pill: '⚔️ 对比', isActive: function () { return !!chatPkMode; }, onClass: 'pk-on', run: function () { toggleChatPkMode(); } },
     { key: 'voice', id: 'chatVoiceBtn', icon: '🎙', label: '语音', pill: '🎙 语音', isActive: function () { return false; }, onClass: 'voice-on', run: function () { startChatVoiceInput(); } },
@@ -32722,7 +33720,7 @@ function goHome() { if (current !== 0) goPage(0); }
     { key: 'prompts', id: 'chatPromptsQuickBtn', icon: '⚡', label: '提示词', pill: '⚡ 提示词', isActive: function () { return false; }, onClass: 'on', run: function () { openChatPromptsOverlay(); } },
     { key: 'phone', id: 'chatPhoneQuickBtn', icon: '📱', label: '控屏', pill: '📱 控屏', isActive: function () { return !!(chatRunState && chatRunState._phoneFgStarted); }, onClass: 'on', run: function () { if (chatCfg.phoneControlEnable === false) { openChatCfgSheet(); tipMsg('请先在工作台设置中开启「允许 Root 视觉控屏」'); return; } var inp = document.getElementById('chatInput'); if (inp) { inp.value = '帮我打开 aicode，实时看图把「请填站名」的地址、密钥和请求头准确填进去并核对保存'; onChatInputResize(inp); inp.focus(); } tipMsg('已填入控屏指令模板，修改站名即可发送'); } }
   ];
-  var DEFAULT_CUSTOM_TOOLS = ['draw', 'img'];
+  var DEFAULT_CUSTOM_TOOLS = [];
   var _chatUpBarKind = '';
   var _chatCustomEditMode = false;
 
@@ -32745,8 +33743,10 @@ function goHome() { if (current !== 0) goPage(0); }
 
   function renderChatCustomToolsBar() {
     var slot = document.getElementById('chatCompCustom');
+    var rowWrap = document.getElementById('chatCompCustomRow');
     if (!slot) return;
     var enabled = getEnabledCustomTools();
+    if (rowWrap) rowWrap.classList.toggle('has-items', enabled.length > 0);
     slot.innerHTML = enabled.map(function (k) {
       var d = getCustomToolDef(k);
       if (!d) return '';
@@ -32830,7 +33830,7 @@ function goHome() { if (current !== 0) goPage(0); }
     saveChatCfgOnly();
     renderChatCustomToolsBar();
     renderChatUpPopover();
-    tipMsg('✓ 已恢复默认工具栏（画图 · 识图）');
+    tipMsg('✓ 已恢复极简默认底栏（前三项固定不滑动）');
   }
 
   function toggleChatCustomEditMode() {
@@ -32844,9 +33844,11 @@ function goHome() { if (current !== 0) goPage(0); }
     var modeBtn = document.getElementById('chatModeBtn');
     var thinkBtn = document.getElementById('chatThinkBtn');
     var moreBtn = document.getElementById('chatToolMoreBtn');
+    var attachBtn = document.getElementById('chatAttachQuickBtn');
     if (modeBtn) modeBtn.classList.toggle('pop-open', _chatUpBarKind === 'mode');
     if (thinkBtn) thinkBtn.classList.toggle('pop-open', _chatUpBarKind === 'think');
     if (moreBtn) moreBtn.classList.toggle('pop-open', _chatUpBarKind === 'more');
+    if (attachBtn) attachBtn.classList.toggle('pop-open', _chatUpBarKind === 'attach');
 
     if (!_chatUpBarKind) {
       pop.classList.remove('open');
@@ -32881,6 +33883,15 @@ function goHome() { if (current !== 0) goPage(0); }
           var cls = 'chat-up-opt compact' + (curT === lvl ? ' on' : '');
           return '<button type="button" class="' + cls + '" onclick="selectChatThinking(\'' + lvl + '\')"><b>' + esc(CHAT_THINK_LABELS[lvl] || lvl) + '</b></button>';
         }).join('') +
+        '</div>';
+    } else if (_chatUpBarKind === 'attach') {
+      var imgC = chatAttachedImages.length;
+      var fileC = chatAttachedFiles.length + chatPinnedFiles.length;
+      pop.innerHTML =
+        '<div class="chat-up-hint"><span>添加附件</span><span>选择添加照片或任意文件</span></div>' +
+        '<div class="chat-up-strip">' +
+          '<button type="button" class="chat-up-opt' + (imgC > 0 ? ' on' : '') + '" onclick="closeChatUpBar();pickChatImages()"><b>🖼 添加照片</b><span>' + (imgC > 0 ? ('已选 ' + imgC + ' 张') : '相册 / 截图识图') + '</span></button>' +
+          '<button type="button" class="chat-up-opt' + (fileC > 0 ? ' on' : '') + '" onclick="closeChatUpBar();chatPickPhoneFiles()"><b>📎 添加文件</b><span>' + (fileC > 0 ? ('已选 ' + fileC + ' 个') : '代码 / 文档 / 压缩包') + '</span></button>' +
         '</div>';
     } else if (_chatUpBarKind === 'more') {
       var enabled = getEnabledCustomTools();
