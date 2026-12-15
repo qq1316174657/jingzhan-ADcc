@@ -3145,7 +3145,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.17 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4055;
+            return 4056;
         }
 
         @JavascriptInterface
@@ -4489,7 +4489,7 @@ public class MainActivity extends Activity {
                 return Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
             }
         } catch (Exception ignored) {}
-        return 4055L;
+        return 4056L;
     }
 
     @SuppressWarnings("deprecation")
