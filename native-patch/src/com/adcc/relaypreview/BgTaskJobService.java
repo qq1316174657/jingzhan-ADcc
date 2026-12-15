@@ -48,7 +48,7 @@ public class BgTaskJobService extends JobService {
         FutureTask<Void> task = new FutureTask<Void>(new Runnable() {
             @Override
             public void run() {
-                Thread.interrupted(); // clear any stale interrupt flag on reused single worker thread
+                Thread.interrupted();
                 try {
                     if (myStopped.get()) return;
                     MirrorNativeKit.runBackgroundSyncAndCheckin(

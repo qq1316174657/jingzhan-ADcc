@@ -1,6 +1,10 @@
 package com.adcc.relaypreview;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -9,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
@@ -19,12 +24,14 @@ import android.webkit.ValueCallback;
 import android.net.http.SslError;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -125,6 +132,18 @@ public class LoginActivity extends Activity {
     public static final String RESULT_CK_ANCHOR = "web_ck_anchor";
     public static final String RESULT_CK_API = "web_ck_api";
     public static final String RESULT_LS_SNAP = "web_ls_snap";
+    public static final String RESULT_KEY_PAGE = "web_key_page";
+    public static final String RESULT_CAPTURED_KEYS = "web_captured_keys";
+    private final java.util.LinkedHashSet<String> capturedKeys = new java.util.LinkedHashSet<String>();
+    private String savedKeyPageUrl = null;
+    private long activityStartedAt = 0L;
+    private FrameLayout contentArea = null;
+    private LinearLayout popupOverlay = null;
+    private WebView popupWebView = null;
+    private TextView popupTitleView = null;
+    private int uiBarBg = 0;
+    private int uiBarTx = 0;
+    private int uiHairColor = 0;
     private boolean pickingBtn = false;
     private final java.util.ArrayList<JSONObject> markedSteps = new java.util.ArrayList<JSONObject>();
     private String markedStartUrl = null;
@@ -485,6 +504,136 @@ public class LoginActivity extends Activity {
         }
     }
 
+    private static String extractKeyCandidate(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.length() < 12 || s.length() > 260) return null;
+        if (s.contains("***") || s.contains("•••")) return null;
+        java.util.regex.Matcher m1 = java.util.regex.Pattern.compile("(?:sk|pk|ak|rk|vk|api|key)[-_][A-Za-z0-9_\\-]{12,}").matcher(s);
+        if (m1.find()) return m1.group(0);
+        java.util.regex.Matcher m2 = java.util.regex.Pattern.compile("(?:cr|gr|tr|xr)_[A-Za-z0-9_\\-]{12,}").matcher(s);
+        if (m2.find()) return m2.group(0);
+        if (s.length() >= 32 && s.length() <= 200 && s.matches("[A-Za-z0-9_\\-]+")
+                && s.matches(".*[A-Za-z].*") && s.matches(".*[0-9].*")) {
+            return s;
+        }
+        return null;
+    }
+
+    private void addCapturedKeyInternal(String raw) {
+        String k = extractKeyCandidate(raw);
+        if (k != null && capturedKeys.size() < 20) {
+            capturedKeys.add(k);
+        }
+    }
+
+    private void harvestClipboardKeyIfFresh() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                    && cm.getPrimaryClip().getItemCount() > 0) {
+                boolean fresh = true;
+                if (Build.VERSION.SDK_INT >= 26 && cm.getPrimaryClipDescription() != null) {
+                    long ts = cm.getPrimaryClipDescription().getTimestamp();
+                    if (ts > 0L && ts < activityStartedAt - 1000L) fresh = false;
+                }
+                if (fresh) {
+                    ClipData.Item it = cm.getPrimaryClip().getItemAt(0);
+                    CharSequence t = it != null ? it.getText() : null;
+                    if (t != null) addCapturedKeyInternal(t.toString());
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public class KeysSink {
+        @JavascriptInterface
+        public void reportKey(final String nonce, final String rawKey) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (finished || !"keys".equals(mode) || nonce == null || !sessionNonce.equals(nonce)) return;
+                    String k = extractKeyCandidate(rawKey);
+                    if (k == null) return;
+                    boolean isNew = capturedKeys.add(k);
+                    if (isNew) {
+                        String tail = k.length() > 4 ? k.substring(k.length() - 4) : k;
+                        showToast("✓ 已捕获密钥（…" + tail + "）· 点「完成」带回入库", Toast.LENGTH_SHORT);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void reportBatch(final String nonce, final String keysJson, final boolean explicit) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (finished || !"keys".equals(mode) || nonce == null || !sessionNonce.equals(nonce)) return;
+                    int before = capturedKeys.size();
+                    try {
+                        if (keysJson != null && keysJson.length() > 2) {
+                            JSONArray arr = new JSONArray(keysJson);
+                            for (int i = 0; i < arr.length(); i++) {
+                                addCapturedKeyInternal(arr.optString(i, ""));
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                    harvestClipboardKeyIfFresh();
+                    if (explicit) {
+                        if (!capturedKeys.isEmpty()) {
+                            String cur = webView != null ? webView.getUrl() : null;
+                            if (savedKeyPageUrl == null && MirrorNativeKit.isHttpOrHttpsUrl(cur)) {
+                                savedKeyPageUrl = cur;
+                            }
+                            showToast("✓ 已提取 " + capturedKeys.size() + " 把密钥，正在入库…", Toast.LENGTH_SHORT);
+                            captureKeysStorageAndFinish(RESULT_OK);
+                        } else {
+                            showToast("本页暂未检测到明文密钥 · 请点击页面「显示/复制」后重试", Toast.LENGTH_LONG);
+                        }
+                    } else if (capturedKeys.size() > before) {
+                        showToast("✓ 已自动捕获 " + capturedKeys.size() + " 把密钥", Toast.LENGTH_SHORT);
+                    }
+                }
+            });
+        }
+    }
+
+    private static final String KEYS_PASSIVE_JS =
+            "(function(__NONCE__){if(window.__jzKeysPassiveOn)return;window.__jzKeysPassiveOn=1;"
+            + "window.__jzNetKeys=window.__jzNetKeys||[];"
+            + "function fullKey(s){if(!s)return null;var t=String(s).trim();if(t.length<12||t.length>260||/\\*{3,}|•{3,}/.test(t))return null;"
+            + "var m=t.match(/(?:sk|pk|ak|rk|vk|api|key)[-_][A-Za-z0-9_\\-]{12,}/);if(m)return m[0];"
+            + "m=t.match(/(?:cr|gr|tr|xr)_[A-Za-z0-9_\\-]{12,}/);if(m)return m[0];"
+            + "if(/^[A-Za-z0-9_\\-]{32,200}$/.test(t)&&/[A-Za-z]/.test(t)&&/[0-9]/.test(t))return t;return null;}"
+            + "function emit(k){var fk=fullKey(k);if(!fk)return;if(window.__jzNetKeys.indexOf(fk)<0)window.__jzNetKeys.push(fk);"
+            + "try{if(window.RelayKeysSink)RelayKeysSink.reportKey(__NONCE__,fk);}catch(e){}}"
+            + "function scanObj(o,dep){if(!o||dep>5)return;if(typeof o==='string'){var fk=fullKey(o);if(fk&&/^(?:sk|pk|ak|rk|vk|api|key|cr|gr|tr|xr)[-_]/i.test(fk))emit(fk);return;}"
+            + "if(Array.isArray(o)){for(var i=0;i<o.length&&i<100;i++)scanObj(o[i],dep+1);return;}"
+            + "if(typeof o==='object'){var ks=Object.keys(o);for(var j=0;j<ks.length&&j<60;j++){var kk=ks[j],vv=o[kk];"
+            + "if(typeof vv==='string'&&/(key|token|secret)/i.test(kk)&&!/(refresh|access_token|session|csrf|jwt|bearer|id_token)/i.test(kk)){emit(vv);}else if(typeof vv==='object'&&vv){scanObj(vv,dep+1);}}}}"
+            + "function eatJson(txt){if(!txt||txt.length<12||txt.length>400000)return;try{var j=JSON.parse(txt);scanObj(j,0);}catch(e){}}"
+            + "try{if(navigator.clipboard&&navigator.clipboard.writeText&&!navigator.clipboard.__jzKeyHook){var ow=navigator.clipboard.writeText.bind(navigator.clipboard);navigator.clipboard.writeText=function(t){try{emit(String(t||''));}catch(e){}return ow(t);};navigator.clipboard.__jzKeyHook=1;}}catch(e){}"
+            + "try{if(!document.__jzExecKeyHook){var oe=document.execCommand.bind(document);document.execCommand=function(cmd){if(String(cmd).toLowerCase()==='copy'){try{var ae=document.activeElement;var sel=String(window.getSelection()||'');emit((ae&&ae.value)?String(ae.value):sel);}catch(e){}}return oe.apply(document,arguments);};document.__jzExecKeyHook=1;}}catch(e){}"
+            + "try{document.addEventListener('copy',function(ev){try{var t='';if(ev.clipboardData&&ev.clipboardData.getData)t=ev.clipboardData.getData('text/plain')||'';if(!t){var ae=document.activeElement;t=(ae&&ae.value)?String(ae.value):String(window.getSelection()||'');}emit(t);}catch(e){}},true);}catch(e){}"
+            + "try{var of=window.fetch;if(of&&!window.__jzFetchKeyHook){window.__jzFetchKeyHook=1;window.fetch=function(){return of.apply(this,arguments).then(function(r){try{var ct=(r.headers&&r.headers.get('content-type'))||'';if(r.status>=200&&r.status<300&&(ct.indexOf('json')>=0||!ct)){r.clone().text().then(eatJson).catch(function(){});}}catch(e){}return r;});};}}catch(e){}"
+            + "try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;if(!XMLHttpRequest.prototype.__jzXhrKeyHook){XMLHttpRequest.prototype.__jzXhrKeyHook=1;XMLHttpRequest.prototype.open=function(m,u){this.__ku=u;return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){this.addEventListener('load',function(){try{if(this.status>=200&&this.status<300)eatJson(this.responseText||'');}catch(e){}});return xs.apply(this,arguments);};}}catch(e){}"
+            + "})";
+
+    private static final String KEYS_EXTRACT_JS =
+            "(function(__NONCE__){var out=[];"
+            + "function add(s){if(!s)return;var str=String(s);if(/\\*{3,}|•{3,}/.test(str))return;"
+            + "var ms=str.match(/(?:sk|pk|ak|rk|vk|api|key)[-_][A-Za-z0-9_\\-]{12,}/g)||[];"
+            + "for(var i=0;i<ms.length;i++){if(out.indexOf(ms[i])<0)out.push(ms[i]);}"
+            + "var ms2=str.match(/(?:cr|gr|tr|xr)_[A-Za-z0-9_\\-]{12,}/g)||[];"
+            + "for(var j=0;j<ms2.length;j++){if(out.indexOf(ms2[j])<0)out.push(ms2[j]);}"
+            + "var trimmed=str.trim();if(trimmed.length>=40&&trimmed.length<=200&&/^[A-Za-z0-9_\\-]+$/.test(trimmed)&&/[A-Za-z]/.test(trimmed)&&/[0-9]/.test(trimmed)&&out.indexOf(trimmed)<0){out.push(trimmed);}}"
+            + "if(Array.isArray(window.__jzNetKeys)){for(var n=0;n<window.__jzNetKeys.length;n++)add(window.__jzNetKeys[n]);}"
+            + "var els=document.querySelectorAll('input,textarea,code,pre,[data-clipboard-text],[data-copy],[data-key],[data-token],tr,li,[class*=card i],[class*=row i],[class*=item i],[class*=token i],[class*=key i]');"
+            + "for(var k=0;k<els.length&&out.length<20;k++){var el=els[k];"
+            + "if(el.value)add(el.value);"
+            + "['value','data-clipboard-text','data-copy','data-key','data-token','title'].forEach(function(a){var v=el.getAttribute&&el.getAttribute(a);if(v)add(v);});"
+            + "if(el.tagName==='CODE'||el.tagName==='PRE'||(el.children&&el.children.length<=6)){var tx=(el.innerText||el.textContent||'');if(tx&&tx.length<=600)add(tx);}}"
+            + "try{if(window.RelayKeysSink)RelayKeysSink.reportBatch(__NONCE__,JSON.stringify(out),true);}catch(e){}})";
+
     public class AutoCkSink {
         @JavascriptInterface
         public void done(final String nonce, final String payload) {
@@ -818,10 +967,14 @@ public class LoginActivity extends Activity {
                     & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                     == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         }
+        activityStartedAt = System.currentTimeMillis();
         int barBg = night ? Color.parseColor("#0b0e14") : Color.parseColor("#f7f8fc");
         int barTx = night ? Color.parseColor("#f2f6ff") : Color.parseColor("#181a2a");
         int accent = night ? Color.parseColor("#00e5b0") : Color.parseColor("#5b5cf6");
         int hairColor = night ? 0x2194AFEB : 0x16181A2A;
+        uiBarBg = barBg;
+        uiBarTx = barTx;
+        uiHairColor = hairColor;
         getWindow().setBackgroundDrawable(new ColorDrawable(barBg));
         getWindow().setStatusBarColor(barBg);
         getWindow().setNavigationBarColor(barBg);
@@ -1012,6 +1165,55 @@ public class LoginActivity extends Activity {
             bar.addView(ckBtn, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, barH));
         }
+        if ("keys".equals(mode)) {
+            Button setKeyPageBtn = new Button(this);
+            setKeyPageBtn.setText("设为密钥页");
+            setKeyPageBtn.setTextSize(13);
+            setKeyPageBtn.setTextColor(accent);
+            setKeyPageBtn.setBackgroundColor(Color.TRANSPARENT);
+            setKeyPageBtn.setMinWidth(0);
+            setKeyPageBtn.setMinimumWidth(0);
+            setKeyPageBtn.setPadding(bPad, 0, bPad, 0);
+            setKeyPageBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (finished) return;
+                    String cur = webView != null ? webView.getUrl() : null;
+                    if (!MirrorNativeKit.isHttpOrHttpsUrl(cur)) {
+                        showToast("当前页面尚未加载完成", Toast.LENGTH_SHORT);
+                        return;
+                    }
+                    savedKeyPageUrl = cur;
+                    showToast("✓ 已记录为本站密钥页", Toast.LENGTH_SHORT);
+                }
+            });
+            Button extractKeyBtn = new Button(this);
+            extractKeyBtn.setText("提取密钥");
+            extractKeyBtn.setTextSize(13);
+            extractKeyBtn.setTextColor(accent);
+            extractKeyBtn.setBackgroundColor(Color.TRANSPARENT);
+            extractKeyBtn.setMinWidth(0);
+            extractKeyBtn.setMinimumWidth(0);
+            extractKeyBtn.setPadding(bPad, 0, bPad, 0);
+            extractKeyBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (finished || webView == null) return;
+                    try {
+                        webView.evaluateJavascript(KEYS_EXTRACT_JS + "(" + JSONObject.quote(sessionNonce) + ")", null);
+                    } catch (Exception e) {
+                        harvestClipboardKeyIfFresh();
+                        if (!capturedKeys.isEmpty()) {
+                            captureKeysStorageAndFinish(RESULT_OK);
+                        } else {
+                            showToast("提取失败，请手动点复制后重试", Toast.LENGTH_SHORT);
+                        }
+                    }
+                }
+            });
+            bar.addView(setKeyPageBtn, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, barH));
+            bar.addView(extractKeyBtn, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, barH));
+        }
         bar.addView(doneBtn, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, barH));
         root.addView(bar, new LinearLayout.LayoutParams(
@@ -1025,19 +1227,7 @@ public class LoginActivity extends Activity {
         webView = new WebView(this);
         webView.setBackgroundColor(barBg);
         WebSettings s = webView.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
-        s.setUseWideViewPort(true);
-        s.setLoadWithOverviewMode(true);
-        s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
-        s.setGeolocationEnabled(false);
-        s.setAllowFileAccessFromFileURLs(false);
-        s.setAllowUniversalAccessFromFileURLs(false);
-        if (Build.VERSION.SDK_INT >= 21) {
-            s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        }
+        configureWebSettingsCommon(s);
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(webView, true);
@@ -1047,14 +1237,26 @@ public class LoginActivity extends Activity {
             webView.addJavascriptInterface(new PickSink(), "RelayPickSink");
         } else if ("autock".equals(mode)) {
             webView.addJavascriptInterface(new AutoCkSink(), "RelayAutoCkSink");
+        } else if ("keys".equals(mode)) {
+            webView.addJavascriptInterface(new KeysSink(), "RelayKeysSink");
         }
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                if (finished || resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) return false;
+                openPopupAuthWindow((WebView.WebViewTransport) resultMsg.obj, resultMsg);
+                return true;
+            }
+            @Override
+            public void onCloseWindow(WebView window) {
+                closePopupWindow();
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri u = request != null ? request.getUrl() : null;
-                if (u == null) return true;
-                String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
-                return !("http".equals(scheme) || "https".equals(scheme));
+                return handleNavigationUri(view, u);
             }
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -1083,6 +1285,9 @@ public class LoginActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String u) {
                 CookieManager.getInstance().flush();
+                if ("keys".equals(mode) && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u)) {
+                    try { webView.evaluateJavascript(KEYS_PASSIVE_JS + "(" + JSONObject.quote(sessionNonce) + ")", null); } catch (Exception ignored) {}
+                }
                 if ("browse".equals(mode) && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u)) {
                     handler.postDelayed(new Runnable() {
                         @Override public void run() {
@@ -1129,7 +1334,12 @@ public class LoginActivity extends Activity {
                 maybeAutoFinish(u);
             }
         });
-        root.addView(webView, new LinearLayout.LayoutParams(
+        contentArea = new FrameLayout(this);
+        contentArea.setBackgroundColor(barBg);
+        contentArea.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        root.addView(contentArea, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
         if (!"login".equals(mode) && acctKey != null && acctKey.length() > 0 && startOrigin.length() > 0) {
@@ -1151,6 +1361,223 @@ public class LoginActivity extends Activity {
         } else {
             webView.loadUrl(url);
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void configureWebSettingsCommon(WebSettings s) {
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setGeolocationEnabled(false);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
+        if (Build.VERSION.SDK_INT >= 21) {
+            s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        }
+        try {
+            String ua = s.getUserAgentString();
+            if (ua != null && ua.contains("; wv")) {
+                s.setUserAgentString(ua.replace("; wv", ""));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private String tgDeepLinkToWebUrl(Uri u) {
+        if (u == null) return "https://web.telegram.org/";
+        try {
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.US);
+            if ("resolve".equals(host)) {
+                String domain = u.getQueryParameter("domain");
+                String start = u.getQueryParameter("start");
+                String startapp = u.getQueryParameter("startapp");
+                if (domain != null && domain.trim().length() > 0) {
+                    StringBuilder sb = new StringBuilder("https://t.me/").append(Uri.encode(domain.trim()));
+                    if (start != null && start.length() > 0) {
+                        sb.append("?start=").append(Uri.encode(start));
+                    } else if (startapp != null && startapp.length() > 0) {
+                        sb.append("?startapp=").append(Uri.encode(startapp));
+                    }
+                    return sb.toString();
+                }
+            }
+        } catch (Exception ignored) {}
+        return "https://web.telegram.org/";
+    }
+
+    private boolean isTelegramBotDeepLink(Uri u) {
+        if (u == null) return false;
+        String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.US);
+        if ("tg".equals(scheme)) return true;
+        if ("http".equals(scheme) || "https".equals(scheme)) {
+            String h = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.US);
+            if ("t.me".equals(h) || "telegram.me".equals(h) || "telegram.dog".equals(h)) {
+                String q = u.getQuery() == null ? "" : u.getQuery().toLowerCase(java.util.Locale.US);
+                return q.contains("start=") || q.contains("startapp=");
+            }
+        }
+        return false;
+    }
+
+    private boolean handleNavigationUri(WebView view, Uri u) {
+        if (u == null) return true;
+        String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.US);
+        if (isTelegramBotDeepLink(u)) {
+            try {
+                Intent tgIntent = new Intent(Intent.ACTION_VIEW, u);
+                tgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(tgIntent);
+                showToast("正在跳转 Telegram 确认登录…", Toast.LENGTH_SHORT);
+                return true;
+            } catch (ActivityNotFoundException e) {
+                if ("tg".equals(scheme)) {
+                    String webFallback = tgDeepLinkToWebUrl(u);
+                    showToast("未检测到本机 Telegram 客户端，已切换网页版", Toast.LENGTH_LONG);
+                    if (view != null) {
+                        try { view.loadUrl(webFallback); } catch (Exception ignored) {}
+                    }
+                    return true;
+                }
+                showToast("未检测到本机 Telegram 客户端，已在网页版打开", Toast.LENGTH_LONG);
+                return false;
+            } catch (Exception e2) {
+                if ("tg".equals(scheme)) {
+                    showToast("无法拉起 Telegram 客户端，请确认已安装", Toast.LENGTH_SHORT);
+                    return true;
+                }
+                return false;
+            }
+        }
+        return !("http".equals(scheme) || "https".equals(scheme));
+    }
+
+    private void openPopupAuthWindow(WebView.WebViewTransport transport, Message resultMsg) {
+        closePopupWindow();
+        if (contentArea == null) return;
+        float den = getResources().getDisplayMetrics().density;
+        int pBarH = (int) (44 * den);
+        int bPad = (int) (10 * den);
+
+        popupOverlay = new LinearLayout(this);
+        popupOverlay.setOrientation(LinearLayout.VERTICAL);
+        popupOverlay.setBackgroundColor(uiBarBg);
+        popupOverlay.setClickable(true);
+
+        LinearLayout pBar = new LinearLayout(this);
+        pBar.setOrientation(LinearLayout.HORIZONTAL);
+        pBar.setGravity(Gravity.CENTER_VERTICAL);
+        pBar.setBackgroundColor(uiBarBg);
+        pBar.setPadding((int) (6 * den), 0, (int) (6 * den), 0);
+
+        Button pClose = new Button(this);
+        pClose.setText("✕");
+        pClose.setTextSize(15);
+        pClose.setTextColor(uiBarTx);
+        pClose.setBackgroundColor(Color.TRANSPARENT);
+        pClose.setMinWidth(0);
+        pClose.setMinimumWidth(0);
+        pClose.setPadding(bPad, 0, bPad, 0);
+        pClose.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { closePopupWindow(); }
+        });
+
+        popupTitleView = new TextView(this);
+        popupTitleView.setText("第三方授权登录");
+        popupTitleView.setTextSize(14);
+        popupTitleView.setSingleLine(true);
+        popupTitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        popupTitleView.setTextColor(uiBarTx);
+        popupTitleView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        pBar.addView(pClose, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, pBarH));
+        pBar.addView(popupTitleView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        popupOverlay.addView(pBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, pBarH));
+
+        View pDiv = new View(this);
+        pDiv.setBackgroundColor(uiHairColor);
+        popupOverlay.addView(pDiv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, (int) (den * 0.75f))));
+
+        popupWebView = new WebView(this);
+        popupWebView.setBackgroundColor(uiBarBg);
+        configureWebSettingsCommon(popupWebView.getSettings());
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(popupWebView, true);
+        // Security: NO JavascriptInterface mounted on OAuth popup WebView.
+        popupWebView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onCloseWindow(WebView window) {
+                closePopupWindow();
+            }
+            @Override
+            public void onReceivedTitle(WebView view, String title) {
+                if (popupTitleView != null && title != null && title.trim().length() > 0) {
+                    popupTitleView.setText(title.trim());
+                }
+            }
+        });
+        popupWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri u = request != null ? request.getUrl() : null;
+                return handleNavigationUri(view, u);
+            }
+            @Override
+            public void onPageFinished(WebView view, String u) {
+                try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                if (popupTitleView != null && u != null && u.length() > 0) {
+                    String host = MirrorNativeKit.hostOfUrl(u);
+                    if (host.length() > 0) popupTitleView.setText("授权 · " + host);
+                }
+            }
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                String u = error != null ? error.getUrl() : startOrigin;
+                int code = error != null ? error.getPrimaryError() : -1;
+                MirrorNativeKit.appendDiagLogEx(LoginActivity.this, "ERR", "login-popup-ssl", u, 0, "授权弹窗 SSL 证书校验失败 primaryError=" + code, false);
+                if (handler != null) handler.cancel();
+            }
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                closePopupWindow();
+                return true;
+            }
+        });
+        popupOverlay.addView(popupWebView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        contentArea.addView(popupOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        transport.setWebView(popupWebView);
+        resultMsg.sendToTarget();
+    }
+
+    private void closePopupWindow() {
+        if (popupWebView != null) {
+            try {
+                popupWebView.stopLoading();
+                if (popupWebView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) popupWebView.getParent()).removeView(popupWebView);
+                }
+                popupWebView.destroy();
+            } catch (Exception ignored) {}
+            popupWebView = null;
+        }
+        if (popupOverlay != null) {
+            try {
+                if (popupOverlay.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) popupOverlay.getParent()).removeView(popupOverlay);
+                }
+            } catch (Exception ignored) {}
+            popupOverlay = null;
+        }
+        popupTitleView = null;
     }
 
     /** URL currently scheduled for auto-finish; fires only if the WebView is
@@ -1177,7 +1604,9 @@ public class LoginActivity extends Activity {
         return p.contains("/login") || p.contains("/sign-in") || p.contains("/signin")
                 || p.contains("/sign-up") || p.contains("/signup")
                 || p.contains("/register") || p.contains("/oauth") || p.contains("/auth/")
-                || p.contains("/callback") || p.contains("/sso");
+                || p.contains("/callback") || p.contains("/sso")
+                || p.contains("/telegram") || p.contains("/tg-login") || p.contains("/tg-auth")
+                || p.contains("/tg_login") || p.contains("/tg_auth");
     }
 
     private boolean isBareHomePath(String u) {
@@ -1283,12 +1712,28 @@ public class LoginActivity extends Activity {
         return registrableDomain(h1).equals(registrableDomain(h2));
     }
 
+    private void attachKeysExtras(Intent data) {
+        harvestClipboardKeyIfFresh();
+        if (savedKeyPageUrl != null && MirrorNativeKit.isHttpOrHttpsUrl(savedKeyPageUrl)) {
+            data.putExtra(RESULT_KEY_PAGE, savedKeyPageUrl);
+        }
+        if (!capturedKeys.isEmpty()) {
+            JSONArray arr = new JSONArray();
+            for (String k : capturedKeys) arr.put(k);
+            data.putExtra(RESULT_CAPTURED_KEYS, arr.toString());
+        }
+    }
+
     private void captureKeysStorageAndFinish(final int resCode) {
         if (finished) return;
+        harvestClipboardKeyIfFresh();
+        final int effCode = (resCode == RESULT_OK || savedKeyPageUrl != null || !capturedKeys.isEmpty()) ? RESULT_OK : resCode;
         if (webView == null || !sameOrigin(webView.getUrl())) {
             finished = true;
             saveAcctCookiesIfNeeded();
-            setResult(resCode, new Intent());
+            Intent out = new Intent();
+            attachKeysExtras(out);
+            setResult(effCode, out);
             finish();
             return;
         }
@@ -1299,7 +1744,9 @@ public class LoginActivity extends Activity {
                 doneFlag[0] = true;
                 finished = true;
                 saveAcctCookiesIfNeeded();
-                setResult(resCode, new Intent());
+                Intent out = new Intent();
+                attachKeysExtras(out);
+                setResult(effCode, out);
                 finish();
             }
         };
@@ -1345,7 +1792,8 @@ public class LoginActivity extends Activity {
                             }
                         }
                     } catch (Exception ignored) {}
-                    setResult(resCode, data);
+                    attachKeysExtras(data);
+                    setResult(effCode, data);
                     finish();
                 }
             });
@@ -1588,6 +2036,14 @@ public class LoginActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (popupWebView != null) {
+            if (popupWebView.canGoBack()) {
+                popupWebView.goBack();
+            } else {
+                closePopupWindow();
+            }
+            return;
+        }
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
@@ -1598,6 +2054,9 @@ public class LoginActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (popupWebView != null) {
+            try { popupWebView.onResume(); } catch (Exception ignored) {}
+        }
         if (webView != null) {
             try { webView.onResume(); } catch (Exception ignored) {}
         }
@@ -1605,6 +2064,9 @@ public class LoginActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (popupWebView != null) {
+            try { popupWebView.onPause(); } catch (Exception ignored) {}
+        }
         if (webView != null) {
             try { webView.onPause(); } catch (Exception ignored) {}
         }
@@ -1619,6 +2081,7 @@ public class LoginActivity extends Activity {
         if (activeInstance == this) activeInstance = null;
         if (activeToast != null) { try { activeToast.cancel(); } catch (Exception ignored) {} activeToast = null; }
         handler.removeCallbacksAndMessages(null);
+        closePopupWindow();
         if (webView != null) {
             try {
                 webView.stopLoading();

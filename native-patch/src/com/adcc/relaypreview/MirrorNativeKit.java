@@ -247,6 +247,19 @@ public final class MirrorNativeKit {
         }
     }
 
+    public static boolean isSameSiteDomain(String urlA, String urlB) {
+        String h1 = hostOfUrl(urlA);
+        String h2 = hostOfUrl(urlB);
+        if (h1.length() == 0 || h2.length() == 0) return false;
+        if (h1.equals(h2)) return true;
+        String[] p1 = h1.split("\\.");
+        String[] p2 = h2.split("\\.");
+        if (p1.length < 2 || p2.length < 2) return false;
+        String t1 = p1[p1.length - 2] + "." + p1[p1.length - 1];
+        String t2 = p2[p2.length - 2] + "." + p2[p2.length - 1];
+        return t1.equals(t2);
+    }
+
     private static String normalizeHttpUrl(String raw) throws Exception {
         String s = raw == null ? "" : raw.trim();
         if (s.length() == 0) throw new Exception("地址不能为空");
@@ -707,9 +720,9 @@ public final class MirrorNativeKit {
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.0.43");
-            o.put("versionCode", 4043);
-            o.put("apiLevel", 4043);
+            o.put("versionName", "4.0.51");
+            o.put("versionCode", 4051);
+            o.put("apiLevel", 4051);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);

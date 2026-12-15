@@ -4,6 +4,18 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.Looper;
+import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.pdf.PdfRenderer;
@@ -153,7 +165,7 @@ public final class WorkspaceKit {
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(effReadTimeout);
                         conn.setRequestMethod(curMethod);
-                        boolean sameOrig = origOrigin.length() > 0 && origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl));
+                        boolean sameOrig = origOrigin.length() > 0 && (origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl)) || MirrorNativeKit.isSameSiteDomain(origOrigin, curUrl));
                         if (parsedHeaders != null) {
                             Iterator<String> keys = parsedHeaders.keys();
                             while (keys.hasNext()) {
@@ -292,6 +304,7 @@ public final class WorkspaceKit {
     public static void cancelAllStreams() {
         for (String id : new ArrayList<String>(ACTIVE_STREAMS.keySet())) cancelHttpStream(id);
         for (String id : new ArrayList<String>(ACTIVE_SHELLS.keySet())) cancelShell(id);
+        cancelAllPhoneControl();
     }
 
     private static boolean hasNewline(byte[] b, int len) {
@@ -2134,7 +2147,7 @@ public final class WorkspaceKit {
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(effReadTimeout);
                 conn.setRequestMethod(curMethod);
-                boolean sameOrig = origOrigin.length() > 0 && origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl));
+                boolean sameOrig = origOrigin.length() > 0 && (origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl)) || MirrorNativeKit.isSameSiteDomain(origOrigin, curUrl));
                 if (parsedHeaders != null) {
                     Iterator<String> keys = parsedHeaders.keys();
                     while (keys.hasNext()) {
@@ -2416,33 +2429,86 @@ public final class WorkspaceKit {
             } catch (Exception ignored) {
             } finally { if (c != null) try { c.close(); } catch (Exception ignored) {} }
 
-            BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
-            boundsOpts.inJustDecodeBounds = true;
             InputStream is1 = cr.openInputStream(uri);
-            if (is1 == null) throw new Exception("无法读取所选图片");
-            try { BitmapFactory.decodeStream(is1, null, boundsOpts); }
-            finally { try { is1.close(); } catch (Exception ignored) {} }
-
-            int srcW = boundsOpts.outWidth;
-            int srcH = boundsOpts.outHeight;
-            if (srcW <= 0 || srcH <= 0) throw new Exception("不支持的图片格式或图片已损坏");
-
-            boolean isTallScreenshot = ((float) srcH / (float) srcW) > 2.5f;
-            int sample = 1;
-            if (isTallScreenshot) {
-                while ((srcW / (sample * 2)) >= 1024 && (srcH / (sample * 2)) >= 1600) sample *= 2;
-            } else {
-                while (Math.max(srcW / (sample * 2), srcH / (sample * 2)) >= 1536) sample *= 2;
+            if (is1 == null) throw new Exception("无法读取所选图片（权限或路径无效）");
+            byte[] imgBytes;
+            try {
+                ByteArrayOutputStream rawBos = new ByteArrayOutputStream();
+                byte[] rbuf = new byte[16384];
+                int rn;
+                long rtot = 0L;
+                while ((rn = is1.read(rbuf)) != -1) {
+                    rtot += rn;
+                    if (rtot > MAX_IMAGE_SOURCE_BYTES) throw new Exception("单张图片超过 20MB 限制");
+                    rawBos.write(rbuf, 0, rn);
+                }
+                imgBytes = rawBos.toByteArray();
+            } finally {
+                try { is1.close(); } catch (Exception ignored) {}
             }
+            if (imgBytes == null || imgBytes.length < 16) throw new Exception("图片内容为空");
 
-            BitmapFactory.Options decOpts = new BitmapFactory.Options();
-            decOpts.inSampleSize = Math.max(1, sample);
-            decOpts.inPreferredConfig = Bitmap.Config.RGB_565;
-            InputStream is2 = cr.openInputStream(uri);
-            if (is2 == null) throw new Exception("无法读取图片像素流");
-            try { decoded = BitmapFactory.decodeStream(is2, null, decOpts); }
-            finally { try { is2.close(); } catch (Exception ignored) {} }
-            if (decoded == null) throw new Exception("图片解码失败");
+            int srcW = 0, srcH = 0;
+            boolean isTallScreenshot = false;
+            if (Build.VERSION.SDK_INT >= 28) {
+                try {
+                    ImageDecoder.Source src = ImageDecoder.createSource(ByteBuffer.wrap(imgBytes));
+                    decoded = ImageDecoder.decodeBitmap(src, new ImageDecoder.OnHeaderDecodedListener() {
+                        @Override
+                        public void onHeaderDecoded(ImageDecoder decoder, ImageDecoder.ImageInfo info, ImageDecoder.Source source) {
+                            int iw = info.getSize().getWidth();
+                            int ih = info.getSize().getHeight();
+                            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                            if (iw > 0 && ih > 0) {
+                                boolean tall = ((float) ih / (float) iw) > 2.5f;
+                                if (tall && iw > 1024) {
+                                    int tw = 1024;
+                                    int th = Math.max(1, Math.round((float) ih * ((float) tw / (float) iw)));
+                                    decoder.setTargetSize(tw, Math.min(th, 4800));
+                                } else if (!tall && Math.max(iw, ih) > 1536) {
+                                    float sc = 1536.0f / (float) Math.max(iw, ih);
+                                    decoder.setTargetSize(Math.max(1, Math.round(iw * sc)), Math.max(1, Math.round(ih * sc)));
+                                }
+                            }
+                        }
+                    });
+                    if (decoded != null) {
+                        srcW = decoded.getWidth();
+                        srcH = decoded.getHeight();
+                        isTallScreenshot = srcW > 0 && ((float) srcH / (float) srcW) > 2.5f;
+                    }
+                } catch (Throwable ignoredDec) {
+                    decoded = null;
+                }
+            }
+            if (decoded == null) {
+                BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
+                boundsOpts.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.length, boundsOpts);
+                srcW = boundsOpts.outWidth;
+                srcH = boundsOpts.outHeight;
+                if (srcW <= 0 || srcH <= 0) throw new Exception("不支持的图片格式或图片已损坏");
+                isTallScreenshot = ((float) srcH / (float) srcW) > 2.5f;
+                int sample = 1;
+                if (isTallScreenshot) {
+                    while ((srcW / (sample * 2)) >= 1024 && (srcH / (sample * 2)) >= 1600) sample *= 2;
+                } else {
+                    while (Math.max(srcW / (sample * 2), srcH / (sample * 2)) >= 1536) sample *= 2;
+                }
+                BitmapFactory.Options decOpts = new BitmapFactory.Options();
+                decOpts.inSampleSize = Math.max(1, sample);
+                decOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                decoded = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.length, decOpts);
+            }
+            if (decoded == null) throw new Exception("图片解码失败，请尝试换一张 JPG/PNG 图片");
+            if (decoded.hasAlpha()) {
+                Bitmap flat = Bitmap.createBitmap(decoded.getWidth(), decoded.getHeight(), Bitmap.Config.ARGB_8888);
+                Canvas cv = new Canvas(flat);
+                cv.drawColor(Color.WHITE);
+                cv.drawBitmap(decoded, 0f, 0f, null);
+                decoded.recycle();
+                decoded = flat;
+            }
 
             JSONArray items = new JSONArray();
             int dw = decoded.getWidth(), dh = decoded.getHeight();
@@ -2778,7 +2844,7 @@ public final class WorkspaceKit {
     }
 
     // =========================================================================
-    // 8. v4.0.43 Mobile Archive Workspaces (Isolated Per-Workspace Storage & Export/Import)
+    // 8. v4.0.45 Mobile Archive Workspaces (Isolated Per-Workspace Storage & Export/Import)
     // =========================================================================
 
     private static final Object ARCHIVE_LOCK = new Object();
@@ -2898,7 +2964,7 @@ public final class WorkspaceKit {
             long total = 0L;
             while ((n = is.read(buf)) != -1) {
                 total += n;
-                if (total > 24L * 1024L * 1024L) throw new Exception("存档文件超过 24MB 限制");
+                if (total > 64L * 1024L * 1024L) throw new Exception("存档文件超过 64MB 限制");
                 bos.write(buf, 0, n);
             }
             out.put("ok", true);
@@ -2911,5 +2977,629 @@ public final class WorkspaceKit {
         }
         return out;
     }
+
+    // =========================================================================
+    // 9. v4.0.48 High-Speed Vision-Guided Root Phone Control Engine (su)
+    //    - Hard native kill switch (PHONE_CTRL_ENABLED + ACTIVE_PHONE_PROCS)
+    //    - Parallel screencap + uiautomator dump (2.5s cap) + crisp 480px preview (zero blur)
+    //    - Fast single-su input_text & batch multi-action execution
+    // =========================================================================
+
+    private static final AtomicBoolean PHONE_CTRL_ENABLED = new AtomicBoolean(true);
+    private static final Set<Process> ACTIVE_PHONE_PROCS = Collections.newSetFromMap(new ConcurrentHashMap<Process, Boolean>());
+
+    public static void setPhoneControlEnabled(boolean enabled) {
+        PHONE_CTRL_ENABLED.set(enabled);
+        if (!enabled) cancelAllPhoneControl();
+    }
+
+    public static boolean isPhoneControlEnabled() {
+        return PHONE_CTRL_ENABLED.get();
+    }
+
+    public static void cancelAllPhoneControl() {
+        for (Process p : new ArrayList<Process>(ACTIVE_PHONE_PROCS)) {
+            ACTIVE_PHONE_PROCS.remove(p);
+            destroyProcess(p);
+        }
+    }
+
+    private static void ensurePhoneEnabledOrThrow() throws Exception {
+        if (!PHONE_CTRL_ENABLED.get()) {
+            throw new Exception("Root 控屏已关闭，已立即中止操作");
+        }
+    }
+
+    private static final class RootCmdRes {
+        int exitCode;
+        byte[] stdout;
+        String stderr;
+    }
+
+    private static RootCmdRes execRootBytes(String cmd, int timeoutMs, boolean requirePhoneEnabled) throws Exception {
+        if (requirePhoneEnabled) ensurePhoneEnabledOrThrow();
+        Process proc = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd);
+            proc = pb.start();
+            ACTIVE_PHONE_PROCS.add(proc);
+            if (requirePhoneEnabled && !PHONE_CTRL_ENABLED.get()) {
+                destroyProcess(proc);
+                throw new Exception("Root 控屏已关闭，已立即中止操作");
+            }
+            try { proc.getOutputStream().close(); } catch (Exception ignored) {}
+            final Process fProc = proc;
+            final AtomicBoolean timedOut = new AtomicBoolean(false);
+            final ByteArrayOutputStream outBos = new ByteArrayOutputStream();
+            final ByteArrayOutputStream errBos = new ByteArrayOutputStream();
+            final InputStream isOut = proc.getInputStream();
+            final InputStream isErr = proc.getErrorStream();
+            Thread tOut = new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        int tot = 0;
+                        while ((n = isOut.read(buf)) != -1) {
+                            tot += n;
+                            if (tot <= 16 * 1024 * 1024) outBos.write(buf, 0, n);
+                        }
+                    } catch (Exception ignored) {} finally { try { isOut.close(); } catch (Exception ignored) {} }
+                }
+            });
+            Thread tErr = new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        byte[] buf = new byte[2048];
+                        int n;
+                        int tot = 0;
+                        while ((n = isErr.read(buf)) != -1) {
+                            tot += n;
+                            if (tot <= 64 * 1024) errBos.write(buf, 0, n);
+                        }
+                    } catch (Exception ignored) {} finally { try { isErr.close(); } catch (Exception ignored) {} }
+                }
+            });
+            Thread watchdog = new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Thread.sleep(Math.max(1200, timeoutMs));
+                        timedOut.set(true);
+                        destroyProcess(fProc);
+                    } catch (InterruptedException ignored) {}
+                }
+            });
+            tOut.start();
+            tErr.start();
+            watchdog.start();
+            int code = -1;
+            try { code = proc.waitFor(); } catch (InterruptedException ignored) {}
+            watchdog.interrupt();
+            try { tOut.join(1200); } catch (InterruptedException ignored) {}
+            try { tErr.join(1200); } catch (InterruptedException ignored) {}
+            if (requirePhoneEnabled && !PHONE_CTRL_ENABLED.get()) {
+                throw new Exception("Root 控屏已关闭，已立即中止操作");
+            }
+            if (timedOut.get()) throw new Exception("Root 命令执行超时 (" + timeoutMs + "ms)");
+            RootCmdRes res = new RootCmdRes();
+            res.exitCode = code;
+            res.stdout = outBos.toByteArray();
+            res.stderr = new String(errBos.toByteArray(), "UTF-8").trim();
+            return res;
+        } finally {
+            if (proc != null) ACTIVE_PHONE_PROCS.remove(proc);
+            destroyProcess(proc);
+        }
+    }
+
+    private static String execRootText(String cmd, int timeoutMs, boolean requirePhoneEnabled) throws Exception {
+        RootCmdRes r = execRootBytes(cmd, timeoutMs, requirePhoneEnabled);
+        String out = new String(r.stdout, "UTF-8");
+        if (r.exitCode != 0 && out.trim().length() == 0 && r.stderr.length() > 0) {
+            throw new Exception(r.stderr);
+        }
+        return out;
+    }
+
+    private static void sleepAbortable(int totalMs) throws Exception {
+        int left = Math.max(0, Math.min(8000, totalMs));
+        while (left > 0) {
+            ensurePhoneEnabledOrThrow();
+            int step = Math.min(100, left);
+            try { Thread.sleep(step); } catch (InterruptedException e) { throw new Exception("操作已中止"); }
+            left -= step;
+        }
+        ensurePhoneEnabledOrThrow();
+    }
+
+    private static String shellSingleQuote(String s) {
+        if (s == null) return "''";
+        return "'" + s.replace("'", "'\"'\"'") + "'";
+    }
+
+    private static boolean setClipboardOnMainThread(final Context ctx, final String text) {
+        if (ctx == null || text == null) return false;
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        final CountDownLatch latch = new CountDownLatch(1);
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() {
+                try {
+                    ClipboardManager cm = (ClipboardManager) ctx.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("jz_root", text));
+                        ok.set(true);
+                    }
+                } catch (Exception ignored) {}
+                latch.countDown();
+            }
+        });
+        try { latch.await(1000, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        return ok.get();
+    }
+
+    private static String encodeCrispThumbDataUri(Bitmap bmp, int maxEdge, int quality) {
+        if (bmp == null) return "";
+        try {
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            if (w <= 0 || h <= 0) return "";
+            float scale = Math.min(1.0f, (float) maxEdge / (float) Math.max(w, h));
+            int tw = Math.max(1, Math.round(w * scale));
+            int th = Math.max(1, Math.round(h * scale));
+            Bitmap thumb = (scale < 0.99f) ? Bitmap.createScaledBitmap(bmp, tw, th, true) : bmp;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            thumb.compress(Bitmap.CompressFormat.JPEG, quality, bos);
+            if (thumb != bmp) thumb.recycle();
+            return "data:image/jpeg;base64," + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static JSONObject saveScreenBitmapAttachment(Context ctx, Bitmap bmp, String dispName) throws Exception {
+        String imgId = "img_" + Long.toString(System.currentTimeMillis(), 36) + "_" + Integer.toString((int) (Math.random() * 46656), 36);
+        File dst = new File(getChatAttachmentsDir(ctx), sanitizeId(imgId) + ".jpg");
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.JPEG, 82, bos);
+        byte[] jpegBytes = bos.toByteArray();
+        FileOutputStream fos = new FileOutputStream(dst);
+        try { fos.write(jpegBytes); fos.flush(); } finally { try { fos.close(); } catch (Exception ignored) {} }
+        JSONObject meta = new JSONObject();
+        meta.put("id", imgId);
+        meta.put("name", dispName);
+        meta.put("mime", "image/jpeg");
+        meta.put("width", bmp.getWidth());
+        meta.put("height", bmp.getHeight());
+        meta.put("size", jpegBytes.length);
+        // Crisp 560px preview thumbnail (NOT 140px!) so chat cards never look blurred!
+        meta.put("thumb", encodeCrispThumbDataUri(bmp, 560, 82));
+        return meta;
+    }
+
+    public static JSONObject phoneCheckRoot(Context ctx) {
+        JSONObject out = new JSONObject();
+        try {
+            ensurePhoneEnabledOrThrow();
+            String combined = execRootText("id && wm size", 4000, true);
+            boolean isRoot = combined.contains("uid=0");
+            out.put("ok", isRoot);
+            if (!isRoot) {
+                out.put("error", "未获得 Root(su) 权限，请在 Magisk / KernelSU / APatch 中授予镜站超级用户权限");
+                return out;
+            }
+            Matcher m = Pattern.compile("(\\d+)x(\\d+)").matcher(combined);
+            int sw = 0, sh = 0;
+            while (m.find()) {
+                sw = Integer.parseInt(m.group(1));
+                sh = Integer.parseInt(m.group(2));
+            }
+            if (sw > 0 && sh > 0) {
+                out.put("screenWidth", sw);
+                out.put("screenHeight", sh);
+            }
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    public static JSONObject phoneListApps(Context ctx, String query) {
+        JSONObject out = new JSONObject();
+        try {
+            ensurePhoneEnabledOrThrow();
+            String qLow = query == null ? "" : query.trim().toLowerCase(Locale.US);
+            PackageManager pm = ctx.getPackageManager();
+            LinkedHashMap<String, String> pkgLabels = new LinkedHashMap<String, String>();
+            try {
+                List<ApplicationInfo> installed = pm.getInstalledApplications(0);
+                if (installed != null) {
+                    for (ApplicationInfo ai : installed) {
+                        if (ai == null || ai.packageName == null) continue;
+                        String lbl = "";
+                        try { CharSequence cs = pm.getApplicationLabel(ai); if (cs != null) lbl = cs.toString(); } catch (Exception ignored) {}
+                        pkgLabels.put(ai.packageName, lbl);
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            try {
+                String pmOut = execRootText("pm list packages -3", 6000, true);
+                for (String ln : pmOut.split("\\r?\\n")) {
+                    String tr = ln.trim();
+                    if (tr.startsWith("package:")) {
+                        String pkg = tr.substring(8).trim();
+                        if (pkg.length() > 0 && !pkgLabels.containsKey(pkg)) {
+                            String lbl = "";
+                            try {
+                                ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                                CharSequence cs = pm.getApplicationLabel(ai);
+                                if (cs != null) lbl = cs.toString();
+                            } catch (Exception ignored2) {}
+                            pkgLabels.put(pkg, lbl);
+                        }
+                    }
+                }
+            } catch (Exception ignoredRootPm) {}
+
+            JSONArray apps = new JSONArray();
+            for (Map.Entry<String, String> ent : pkgLabels.entrySet()) {
+                String pkg = ent.getKey();
+                String lbl = ent.getValue() == null ? "" : ent.getValue();
+                if (qLow.length() > 0) {
+                    if (!pkg.toLowerCase(Locale.US).contains(qLow) && !lbl.toLowerCase(Locale.US).contains(qLow)) continue;
+                }
+                JSONObject item = new JSONObject();
+                item.put("packageName", pkg);
+                if (lbl.length() > 0) item.put("label", lbl);
+                apps.put(item);
+                if (apps.length() >= 80) break;
+            }
+            out.put("ok", true);
+            out.put("count", apps.length());
+            out.put("apps", apps);
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    private static String resolvePackageName(Context ctx, String pkgOrQuery) {
+        String raw = pkgOrQuery == null ? "" : pkgOrQuery.trim();
+        if (raw.length() == 0) return "";
+        if (raw.contains(".") && !raw.contains(" ")) return raw;
+        JSONObject listed = phoneListApps(ctx, raw);
+        JSONArray apps = listed.optJSONArray("apps");
+        if (apps != null && apps.length() > 0) {
+            String low = raw.toLowerCase(Locale.US);
+            for (int i = 0; i < apps.length(); i++) {
+                JSONObject a = apps.optJSONObject(i);
+                if (a == null) continue;
+                String lbl = a.optString("label", "").toLowerCase(Locale.US);
+                String pkg = a.optString("packageName", "").toLowerCase(Locale.US);
+                if (lbl.equals(low) || pkg.equals(low) || pkg.endsWith("." + low)) return a.optString("packageName", "");
+            }
+            JSONObject first = apps.optJSONObject(0);
+            if (first != null) return first.optString("packageName", "");
+        }
+        return raw;
+    }
+
+    private static JSONArray parseUiAutomatorXmlNodes(String xmlStr) {
+        JSONArray nodes = new JSONArray();
+        if (xmlStr == null || xmlStr.indexOf("<node") < 0) return nodes;
+        Pattern bPat = Pattern.compile("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]");
+        try {
+            XmlPullParser xp = Xml.newPullParser();
+            xp.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false);
+            xp.setInput(new StringReader(xmlStr));
+            int ev = xp.getEventType();
+            int idx = 0;
+            while (ev != XmlPullParser.END_DOCUMENT && nodes.length() < 80) {
+                if (ev == XmlPullParser.START_TAG && "node".equals(xp.getName())) {
+                    String text = xp.getAttributeValue(null, "text");
+                    String desc = xp.getAttributeValue(null, "content-desc");
+                    String rid = xp.getAttributeValue(null, "resource-id");
+                    String cls = xp.getAttributeValue(null, "class");
+                    String bounds = xp.getAttributeValue(null, "bounds");
+                    boolean clickable = "true".equals(xp.getAttributeValue(null, "clickable"));
+                    boolean focused = "true".equals(xp.getAttributeValue(null, "focused"));
+                    boolean scrollable = "true".equals(xp.getAttributeValue(null, "scrollable"));
+                    boolean editable = cls != null && (cls.contains("EditText") || cls.contains("AutoComplete"));
+                    String tClean = text == null ? "" : text.replace('\n', ' ').trim();
+                    String dClean = desc == null ? "" : desc.replace('\n', ' ').trim();
+                    boolean keep = editable || clickable || focused || tClean.length() > 0 || dClean.length() > 0;
+                    if (keep && bounds != null) {
+                        Matcher bm = bPat.matcher(bounds);
+                        if (bm.find()) {
+                            int l = Integer.parseInt(bm.group(1));
+                            int t = Integer.parseInt(bm.group(2));
+                            int r = Integer.parseInt(bm.group(3));
+                            int b = Integer.parseInt(bm.group(4));
+                            if (r > l + 4 && b > t + 4) {
+                                int cx = (l + r) / 2;
+                                int cy = (t + b) / 2;
+                                JSONObject n = new JSONObject();
+                                n.put("i", ++idx);
+                                if (tClean.length() > 0) n.put("t", tClean.length() > 50 ? tClean.substring(0, 50) : tClean);
+                                if (dClean.length() > 0 && !dClean.equals(tClean)) n.put("d", dClean.length() > 40 ? dClean.substring(0, 40) : dClean);
+                                if (rid != null && rid.length() > 0) {
+                                    int sl = rid.indexOf('/');
+                                    n.put("id", sl >= 0 ? rid.substring(sl + 1) : rid);
+                                }
+                                if (editable) n.put("edit", true);
+                                if (clickable) n.put("click", true);
+                                if (focused) n.put("focus", true);
+                                if (scrollable) n.put("scroll", true);
+                                n.put("x", cx);
+                                n.put("y", cy);
+                                nodes.put(n);
+                            }
+                        }
+                    }
+                }
+                ev = xp.next();
+            }
+        } catch (Exception ignored) {}
+        return nodes;
+    }
+
+    public static JSONObject phoneCaptureScreen(Context ctx, final boolean withUiTree) {
+        JSONObject out = new JSONObject();
+        Bitmap bmp = null;
+        try {
+            ensurePhoneEnabledOrThrow();
+            // Run screencap -p, dumpsys focus, and uiautomator dump IN PARALLEL for 2x-3x speed!
+            final RootCmdRes[] capRef = new RootCmdRes[1];
+            final Exception[] capErr = new Exception[1];
+            final String[] focusRef = new String[]{""};
+            final JSONArray[] uiRef = new JSONArray[]{new JSONArray()};
+
+            Thread tCap = new Thread(new Runnable() {
+                @Override public void run() {
+                    try { capRef[0] = execRootBytes("screencap -p", 7000, true); }
+                    catch (Exception e) { capErr[0] = e; }
+                }
+            });
+            Thread tMeta = new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        focusRef[0] = execRootText("dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 1", 2000, true).trim();
+                    } catch (Exception ignored) {}
+                    if (withUiTree && PHONE_CTRL_ENABLED.get()) {
+                        try {
+                            // Tight 2.6s timeout so animated screens never block for 9 seconds
+                            String xml = execRootText("uiautomator dump /data/local/tmp/jz_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/jz_ui.xml", 2600, true);
+                            uiRef[0] = parseUiAutomatorXmlNodes(xml);
+                        } catch (Exception ignoredUi) {}
+                    }
+                }
+            });
+            tCap.start();
+            tMeta.start();
+            tCap.join(7500);
+            tMeta.join(2800);
+
+            ensurePhoneEnabledOrThrow();
+            if (capErr[0] != null) throw capErr[0];
+            RootCmdRes cap = capRef[0];
+            if (cap == null || cap.exitCode != 0 || cap.stdout == null || cap.stdout.length < 100) {
+                throw new Exception("Root 截屏失败（请确认已授予镜站 su 权限）" + (cap != null && cap.stderr.length() > 0 ? (": " + cap.stderr) : ""));
+            }
+
+            BitmapFactory.Options bo = new BitmapFactory.Options();
+            bo.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(cap.stdout, 0, cap.stdout.length, bo);
+            int screenW = bo.outWidth;
+            int screenH = bo.outHeight;
+            if (screenW <= 0 || screenH <= 0) throw new Exception("截屏 PNG 解码失败");
+
+            // Scale cleanly to ~680px width (crisp text for vision LLM + small fast upload ~60KB)
+            int targetW = Math.min(screenW, 680);
+            int targetH = Math.max(1, Math.round((float) screenH * ((float) targetW / (float) screenW)));
+            int sample = 1;
+            while ((screenW / (sample * 2)) >= targetW) sample *= 2;
+            BitmapFactory.Options decOpts = new BitmapFactory.Options();
+            decOpts.inSampleSize = sample;
+            decOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            bmp = BitmapFactory.decodeByteArray(cap.stdout, 0, cap.stdout.length, decOpts);
+            if (bmp == null) throw new Exception("截屏图像渲染失败");
+
+            Bitmap target = bmp;
+            if (bmp.getWidth() > targetW + 16) {
+                target = Bitmap.createScaledBitmap(bmp, targetW, targetH, true);
+            }
+            JSONObject imgMeta;
+            try {
+                imgMeta = saveScreenBitmapAttachment(ctx, target, "screen-" + (System.currentTimeMillis() % 100000) + ".jpg");
+            } finally {
+                if (target != bmp && !target.isRecycled()) { try { target.recycle(); } catch (Exception ignored) {} }
+            }
+
+            out.put("ok", true);
+            out.put("screenWidth", screenW);
+            out.put("screenHeight", screenH);
+            out.put("focus", focusRef[0]);
+            out.put("image", imgMeta);
+            out.put("uiNodes", uiRef[0]);
+            out.put("uiNodeCount", uiRef[0].length());
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) { try { bmp.recycle(); } catch (Exception ignored) {} }
+        }
+        return out;
+    }
+
+    public static JSONObject phoneLaunchApp(Context ctx, String pkgOrQuery, int waitMs, boolean captureAfter) {
+        JSONObject out = new JSONObject();
+        try {
+            ensurePhoneEnabledOrThrow();
+            String pkg = resolvePackageName(ctx, pkgOrQuery);
+            if (pkg.length() == 0) throw new Exception("未找到匹配的应用：" + pkgOrQuery);
+            String res = execRootText("monkey -p " + shellSingleQuote(pkg) + " -c android.intent.category.LAUNCHER 1 2>&1", 5000, true);
+            if (res.contains("No activities found") || res.contains("monkey aborted")) {
+                String comp = execRootText("cmd package resolve-activity --brief -c android.intent.category.LAUNCHER " + shellSingleQuote(pkg) + " 2>/dev/null | tail -n 1", 4000, true).trim();
+                if (comp.contains("/")) {
+                    execRootText("am start -n " + shellSingleQuote(comp), 5000, true);
+                } else {
+                    throw new Exception("无法启动应用 " + pkg + "：" + res.trim());
+                }
+            }
+            int effWait = (waitMs >= 200 && waitMs <= 6000) ? waitMs : 900;
+            sleepAbortable(effWait);
+            out.put("ok", true);
+            out.put("packageName", pkg);
+            if (captureAfter) {
+                JSONObject cap = phoneCaptureScreen(ctx, true);
+                if (cap.optBoolean("ok", false)) {
+                    out.put("screenWidth", cap.optInt("screenWidth"));
+                    out.put("screenHeight", cap.optInt("screenHeight"));
+                    out.put("focus", cap.optString("focus", ""));
+                    out.put("image", cap.optJSONObject("image"));
+                    out.put("uiNodes", cap.optJSONArray("uiNodes"));
+                    out.put("uiNodeCount", cap.optInt("uiNodeCount"));
+                }
+            }
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    private static boolean isPurePrintableAscii(String s) {
+        if (s == null || s.length() == 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            boolean safeAlphaNum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+            boolean safePunct = (ch == '.' || ch == ':' || ch == '/' || ch == '_' || ch == '-' || ch == '@' || ch == '=' || ch == '?');
+            if (!safeAlphaNum && !safePunct) return false;
+        }
+        return true;
+    }
+
+    private static int resolveKeyCode(String key) {
+        if (key == null) return -1;
+        String k = key.trim().toUpperCase(Locale.US);
+        if ("BACK".equals(k)) return 4;
+        if ("HOME".equals(k)) return 3;
+        if ("ENTER".equals(k) || "RETURN".equals(k)) return 66;
+        if ("DEL".equals(k) || "BACKSPACE".equals(k)) return 67;
+        if ("TAB".equals(k)) return 61;
+        if ("PASTE".equals(k)) return 279;
+        if ("APP_SWITCH".equals(k) || "RECENTS".equals(k)) return 187;
+        if ("ESCAPE".equals(k) || "ESC".equals(k)) return 111;
+        if ("MOVE_END".equals(k)) return 123;
+        try { return Integer.parseInt(k); } catch (Exception ignored) { return -1; }
+    }
+
+    private static String executeSinglePhoneStep(Context ctx, JSONObject act) throws Exception {
+        ensurePhoneEnabledOrThrow();
+        String type = act.optString("type", "").trim().toLowerCase(Locale.US);
+        if ("tap".equals(type)) {
+            int x = act.optInt("x", -1), y = act.optInt("y", -1);
+            if (x < 0 || y < 0) throw new Exception("tap 需要有效的 x, y 坐标");
+            execRootText("input tap " + x + " " + y, 4000, true);
+            return "tap(" + x + "," + y + ")";
+        } else if ("long_press".equals(type)) {
+            int x = act.optInt("x", -1), y = act.optInt("y", -1);
+            int dur = Math.max(400, Math.min(2500, act.optInt("duration_ms", 700)));
+            if (x < 0 || y < 0) throw new Exception("long_press 需要有效的 x, y 坐标");
+            execRootText("input swipe " + x + " " + y + " " + x + " " + y + " " + dur, 5000, true);
+            return "long_press(" + x + "," + y + ")";
+        } else if ("swipe".equals(type)) {
+            int x1 = act.optInt("x1", -1), y1 = act.optInt("y1", -1);
+            int x2 = act.optInt("x2", -1), y2 = act.optInt("y2", -1);
+            int dur = Math.max(80, Math.min(1800, act.optInt("duration_ms", 280)));
+            if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0) throw new Exception("swipe 需要有效的起点与终点坐标");
+            execRootText("input swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + dur, 5000, true);
+            return "swipe(" + x1 + "," + y1 + "->" + x2 + "," + y2 + ")";
+        } else if ("key".equals(type)) {
+            String kName = act.optString("key", "");
+            int code = resolveKeyCode(kName);
+            if (code <= 0) throw new Exception("不支持的按键：" + kName);
+            execRootText("input keyevent " + code, 4000, true);
+            return "key(" + kName + ")";
+        } else if ("wait".equals(type)) {
+            int ms = Math.max(150, Math.min(6000, act.optInt("wait_ms", 600)));
+            sleepAbortable(ms);
+            return "wait(" + ms + "ms)";
+        } else if ("input_text".equals(type)) {
+            String txt = act.optString("text", "");
+            boolean clearFirst = act.optBoolean("clear_first", false);
+            boolean useClip = act.optBoolean("use_clipboard", false);
+            int tapX = act.optInt("tap_x", -1), tapY = act.optInt("tap_y", -1);
+            setClipboardOnMainThread(ctx, txt);
+            // Combine tap + fast Ctrl+A clear + input into ONE single su invocation (~0.3s total!)
+            StringBuilder cmd = new StringBuilder();
+            if (tapX >= 0 && tapY >= 0) {
+                cmd.append("input tap ").append(tapX).append(" ").append(tapY).append("; sleep 0.16; ");
+            }
+            if (clearFirst) {
+                cmd.append("(input keycombination 113 29 2>/dev/null && input keyevent 67) || input keyevent 123 67 67 67 67 67 67 67 67 67 67 67 67; sleep 0.08; ");
+            }
+            if (!useClip && isPurePrintableAscii(txt) && txt.length() <= 300) {
+                cmd.append("input text ").append(shellSingleQuote(txt));
+            } else {
+                cmd.append("input keyevent 279");
+            }
+            execRootText(cmd.toString(), 6000, true);
+            return "input(" + txt.length() + "字)";
+        } else {
+            throw new Exception("未知手机操控动作：" + type);
+        }
+    }
+
+    public static JSONObject phoneAction(Context ctx, String actionJson) {
+        JSONObject out = new JSONObject();
+        try {
+            ensurePhoneEnabledOrThrow();
+            JSONObject act = new JSONObject(actionJson == null ? "{}" : actionJson);
+            String type = act.optString("type", "").trim().toLowerCase(Locale.US);
+            int defWait = "input_text".equals(type) ? 250 : ("wait".equals(type) ? 0 : 350);
+            int waitMs = act.has("wait_ms") ? act.optInt("wait_ms", defWait) : defWait;
+            boolean capAfter = act.optBoolean("capture_after", true);
+
+            if ("batch".equals(type)) {
+                JSONArray seq = act.optJSONArray("actions");
+                if (seq == null || seq.length() == 0) throw new Exception("batch 需要非空 actions 数组");
+                int cap = Math.min(8, seq.length());
+                StringBuilder log = new StringBuilder();
+                for (int i = 0; i < cap; i++) {
+                    ensurePhoneEnabledOrThrow();
+                    JSONObject sub = seq.optJSONObject(i);
+                    if (sub == null) continue;
+                    String r = executeSinglePhoneStep(ctx, sub);
+                    if (log.length() > 0) log.append(" → ");
+                    log.append(r);
+                    int subWait = sub.has("wait_ms") ? sub.optInt("wait_ms", 200) : 200;
+                    if (i < cap - 1 && subWait > 0) sleepAbortable(subWait);
+                }
+                out.put("action", log.toString());
+            } else {
+                out.put("action", executeSinglePhoneStep(ctx, act));
+            }
+
+            if (waitMs > 0) sleepAbortable(waitMs);
+            out.put("ok", true);
+            if (capAfter) {
+                JSONObject cap = phoneCaptureScreen(ctx, true);
+                if (cap.optBoolean("ok", false)) {
+                    out.put("screenWidth", cap.optInt("screenWidth"));
+                    out.put("screenHeight", cap.optInt("screenHeight"));
+                    out.put("focus", cap.optString("focus", ""));
+                    out.put("image", cap.optJSONObject("image"));
+                    out.put("uiNodes", cap.optJSONArray("uiNodes"));
+                    out.put("uiNodeCount", cap.optInt("uiNodeCount"));
+                } else if (cap.optBoolean("abortedByDisabled", false)) {
+                    out.put("ok", false);
+                    out.put("abortedByDisabled", true);
+                    out.put("error", cap.optString("error", "Root 控屏已关闭"));
+                }
+            }
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+        }
+        return out;
+    }
 }
+
 
