@@ -1,15 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  B-09: 默认全排除、按需放行。本 App 存 API 密钥与登录态，
+  云备份与设备间传输（换机迁移）一律不带走任何应用数据；
+  allowBackup="false" 已关云备份，这里再全域排除做纵深防御，
+  避免将来新增的 shared_prefs / 数据库 / 文件目录被默认迁移。
+  确需迁移的非敏感项再单独 include 并注明理由。
+-->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="sharedpref" path="relay_store.xml" />
-        <exclude domain="sharedpref" path="relay_acct_cookies.xml" />
-        <exclude domain="sharedpref" path="relay_vault.xml" />
-        <exclude domain="sharedpref" path="relay_native_v4.xml" />
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="sharedpref" path="relay_store.xml" />
-        <exclude domain="sharedpref" path="relay_acct_cookies.xml" />
-        <exclude domain="sharedpref" path="relay_vault.xml" />
-        <exclude domain="sharedpref" path="relay_native_v4.xml" />
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
     </device-transfer>
 </data-extraction-rules>
