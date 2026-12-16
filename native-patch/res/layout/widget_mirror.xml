@@ -41,25 +41,25 @@
             android:singleLine="true"
             android:text="待同步"
             android:textColor="@color/w_dim"
-            android:textSize="10.5sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_btn_refresh"
             android:layout_width="wrap_content"
-            android:layout_height="24dp"
+            android:layout_height="36dp"
             android:background="@drawable/widget_btn_bg"
             android:gravity="center"
             android:paddingStart="10dp"
             android:paddingEnd="10dp"
             android:text="刷新"
             android:textColor="@color/w_ink"
-            android:textSize="11sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/w_btn_checkin"
             android:layout_width="wrap_content"
-            android:layout_height="24dp"
+            android:layout_height="36dp"
             android:layout_marginStart="6dp"
             android:background="@drawable/widget_btn_primary"
             android:gravity="center"
@@ -67,7 +67,7 @@
             android:paddingEnd="10dp"
             android:text="签到"
             android:textColor="@color/w_on_accent"
-            android:textSize="11sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -99,7 +99,7 @@
                 android:singleLine="true"
                 android:text="总余额 · 0 家"
                 android:textColor="@color/w_sub"
-                android:textSize="10sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/w_summary_bal"
@@ -137,7 +137,7 @@
                 android:singleLine="true"
                 android:text="今日已签 0/0"
                 android:textColor="@color/w_green"
-                android:textSize="10sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -175,7 +175,7 @@
             android:paddingEnd="5dp"
             android:text="●"
             android:textColor="@color/w_green"
-            android:textSize="8sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r1_name"
@@ -186,7 +186,7 @@
             android:singleLine="true"
             android:text="点击打开镜站以同步站点"
             android:textColor="@color/w_ink"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -198,7 +198,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_sub"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r1_val"
@@ -207,7 +207,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_green"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:typeface="monospace" />
     </LinearLayout>
@@ -233,7 +233,7 @@
             android:paddingEnd="5dp"
             android:text="●"
             android:textColor="@color/w_green"
-            android:textSize="8sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r2_name"
@@ -244,7 +244,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_ink"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -256,7 +256,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_sub"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r2_val"
@@ -265,7 +265,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_green"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:typeface="monospace" />
     </LinearLayout>
@@ -291,7 +291,7 @@
             android:paddingEnd="5dp"
             android:text="●"
             android:textColor="@color/w_green"
-            android:textSize="8sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r3_name"
@@ -302,7 +302,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_ink"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -314,7 +314,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_sub"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r3_val"
@@ -323,7 +323,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_green"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:typeface="monospace" />
     </LinearLayout>
@@ -349,7 +349,7 @@
             android:paddingEnd="5dp"
             android:text="●"
             android:textColor="@color/w_green"
-            android:textSize="8sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r4_name"
@@ -360,7 +360,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_ink"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -372,7 +372,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_sub"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r4_val"
@@ -381,7 +381,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_green"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:typeface="monospace" />
     </LinearLayout>
@@ -407,7 +407,7 @@
             android:paddingEnd="5dp"
             android:text="●"
             android:textColor="@color/w_green"
-            android:textSize="8sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r5_name"
@@ -418,7 +418,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_ink"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -430,7 +430,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_sub"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r5_val"
@@ -439,7 +439,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_green"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:typeface="monospace" />
     </LinearLayout>
@@ -465,7 +465,7 @@
             android:paddingEnd="5dp"
             android:text="●"
             android:textColor="@color/w_green"
-            android:textSize="8sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r6_name"
@@ -476,7 +476,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_ink"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -488,7 +488,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_sub"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_r6_val"
@@ -497,7 +497,7 @@
             android:singleLine="true"
             android:text=""
             android:textColor="@color/w_green"
-            android:textSize="11.5sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:typeface="monospace" />
     </LinearLayout>
@@ -521,7 +521,7 @@
             android:singleLine="true"
             android:text="点按进入镜站面板"
             android:textColor="@color/w_dim"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/w_footer_right"
@@ -529,7 +529,7 @@
             android:layout_height="wrap_content"
             android:text="查看全部 ›"
             android:textColor="@color/w_accent"
-            android:textSize="10sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>
