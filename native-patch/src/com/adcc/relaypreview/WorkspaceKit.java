@@ -16,6 +16,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.security.SecureRandom;
+import java.util.concurrent.atomic.AtomicLong;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.pdf.PdfRenderer;
@@ -47,13 +49,22 @@ import java.io.OutputStream;
 import java.io.StringReader;
 import android.util.Xml;
 import org.xmlpull.v1.XmlPullParser;
+import java.io.IOException;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.util.concurrent.atomic.AtomicLong;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -64,8 +75,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -92,6 +106,9 @@ public final class WorkspaceKit {
     private static final int MAX_SHELL_OUTPUT_BYTES = 256 * 1024;
     private static final int MAX_WEB_PAGE_BYTES = 2 * 1024 * 1024;
     private static final Object WS_LOCK = new Object();
+    private static final Set<String> DELETED_WS_IDS = new HashSet<String>();
+    private static final ConcurrentHashMap<String, Long> WS_ARCHIVE_GEN = new ConcurrentHashMap<String, Long>();
+    private static final AtomicLong WS_ARCHIVE_GEN_SEQ = new AtomicLong(1L);
 
     private static final Set<String> IGNORED_DIRS = new HashSet<String>(Arrays.asList(
             ".git", "node_modules", ".gradle", "build", "dist", ".next", "__pycache__",
@@ -104,22 +121,63 @@ public final class WorkspaceKit {
             ".apk", ".dex", ".jar", ".class", ".so", ".dll", ".exe", ".pdf", ".ttf", ".otf", ".woff", ".woff2"
     ));
 
-    private static final ExecutorService STREAM_POOL = Executors.newCachedThreadPool();
+    // R-13/N-15: bounded pool; every start gets a fresh generation and the
+    // handle identity is the generation token. Events are only emitted while
+    // the handle is still the registered one for its streamId, so a replaced
+    // task can never emit chunk/done/error into the new task's stream.
+    private static final ThreadPoolExecutor STREAM_POOL = new ThreadPoolExecutor(
+            4, 8, 60L, TimeUnit.SECONDS, new ArrayBlockingQueue<Runnable>(32),
+            new ThreadPoolExecutor.AbortPolicy());
     private static final ConcurrentHashMap<String, StreamHandle> ACTIVE_STREAMS = new ConcurrentHashMap<String, StreamHandle>();
     private static final ConcurrentHashMap<String, ShellHandle> ACTIVE_SHELLS = new ConcurrentHashMap<String, ShellHandle>();
+    private static final AtomicLong STREAM_GEN_SEQ = new AtomicLong(0L);
 
     public interface StreamEventSink {
         void emit(String streamId, JSONObject payload);
     }
 
     private static final class StreamHandle {
+        final long generation = STREAM_GEN_SEQ.incrementAndGet();
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicBoolean terminalEmitted = new AtomicBoolean(false);
         volatile HttpURLConnection conn;
+        volatile StreamEventSink sink;
     }
 
     private static final class ShellHandle {
+        final long generation = STREAM_GEN_SEQ.incrementAndGet();
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicBoolean terminalEmitted = new AtomicBoolean(false);
         volatile Process proc;
+        volatile StreamEventSink sink;
+    }
+
+    private static void emitStreamIfCurrent(String streamId, StreamHandle handle,
+                                            JSONObject payload, boolean terminal) {
+        if (handle == null || handle.sink == null) return;
+        if (ACTIVE_STREAMS.get(streamId) != handle) return;
+        if (terminal && !handle.terminalEmitted.compareAndSet(false, true)) return;
+        try { payload.put("generation", handle.generation); } catch (Exception ignored) {}
+        handle.sink.emit(streamId, payload);
+    }
+
+    private static void emitShellIfCurrent(String streamId, ShellHandle handle,
+                                           JSONObject payload, boolean terminal) {
+        if (handle == null || handle.sink == null) return;
+        if (ACTIVE_SHELLS.get(streamId) != handle) return;
+        if (terminal && !handle.terminalEmitted.compareAndSet(false, true)) return;
+        try { payload.put("generation", handle.generation); } catch (Exception ignored) {}
+        handle.sink.emit(streamId, payload);
+    }
+
+    private static JSONObject simpleEvent(String type, int status, String msg) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", type);
+            o.put("status", status);
+            if (msg != null && msg.length() > 0) o.put("error", msg);
+        } catch (Exception ignored) {}
+        return o;
     }
 
     private WorkspaceKit() {}
@@ -133,13 +191,19 @@ public final class WorkspaceKit {
                                        final int timeoutMs, final String webUa,
                                        final String streamId, final StreamEventSink sink) {
         if (streamId == null || streamId.length() == 0 || sink == null) return;
-        cancelHttpStream(streamId);
+        final StreamHandle handle = new StreamHandle();
+        handle.sink = sink;
+        final StreamHandle replaced;
+        synchronized (ACTIVE_STREAMS) {
+            replaced = ACTIVE_STREAMS.put(streamId, handle);
+        }
+        if (replaced != null) cancelStreamHandle(replaced, false);
         if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) {
-            emitSimple(sink, streamId, "error", 0, "无效的请求地址");
+            emitStreamIfCurrent(streamId, handle, simpleEvent("error", 0, "无效的请求地址"), true);
+            ACTIVE_STREAMS.remove(streamId, handle);
             return;
         }
-        final StreamHandle handle = new StreamHandle();
-        ACTIVE_STREAMS.put(streamId, handle);
+        try {
         STREAM_POOL.execute(new Runnable() {
             @Override
             public void run() {
@@ -157,27 +221,29 @@ public final class WorkspaceKit {
                     int status = 0;
                     for (int hop = 0; hop < 4; hop++) {
                         if (handle.cancelled.get()) {
-                            emitSimple(sink, streamId, "cancelled", 0, "cancelled");
+                            emitStreamIfCurrent(streamId, handle, simpleEvent("cancelled", 0, "cancelled"), true);
                             return;
                         }
-                        conn = MirrorNativeKit.openConnection(ctx, curUrl);
+                        conn = openPublicHttpConnection(ctx, curUrl, 15000, effReadTimeout);
                         handle.conn = conn;
                         conn.setInstanceFollowRedirects(false);
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(effReadTimeout);
                         conn.setRequestMethod(curMethod);
                         conn.setRequestProperty("Connection", "close");
-                        boolean sameOrig = origOrigin.length() > 0 && (origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl)) || MirrorNativeKit.isSameSiteDomain(origOrigin, curUrl));
+                        boolean sameOrig = origOrigin.length() > 0 && origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl));
+                        boolean callerSetUa = false;
                         if (parsedHeaders != null) {
                             Iterator<String> keys = parsedHeaders.keys();
                             while (keys.hasNext()) {
                                 String k = keys.next();
                                 String kl = k.toLowerCase(Locale.US);
-                                if (!sameOrig && ("authorization".equals(kl) || "cookie".equals(kl) || "x-api-key".equals(kl) || "x-goog-api-key".equals(kl) || "api-key".equals(kl))) continue;
+                                if (!sameOrig && ("authorization".equals(kl) || "cookie".equals(kl) || "x-api-key".equals(kl) || "x-goog-api-key".equals(kl) || "api-key".equals(kl) || "new-api-user".equals(kl) || "veloera-user".equals(kl) || "x-auth-session".equals(kl) || "x-csrf-token".equals(kl) || "private-token".equals(kl))) continue;
+                                if ("user-agent".equals(kl)) callerSetUa = true;
                                 conn.setRequestProperty(k, parsedHeaders.optString(k, ""));
                             }
                         }
-                        if (webUa != null && webUa.length() > 0 && conn.getRequestProperty("User-Agent") == null) {
+                        if (!callerSetUa && webUa != null && webUa.length() > 0 && conn.getRequestProperty("User-Agent") == null) {
                             conn.setRequestProperty("User-Agent", webUa);
                         }
                         if (curBody != null && curBody.length() > 0 && !"GET".equals(curMethod) && !"HEAD".equals(curMethod)) {
@@ -205,7 +271,7 @@ public final class WorkspaceKit {
                     }
                     if (conn == null) throw new Exception("重定向次数过多");
                     if (handle.cancelled.get()) {
-                        emitSimple(sink, streamId, "cancelled", status, "cancelled");
+                        emitStreamIfCurrent(streamId, handle, simpleEvent("cancelled", status, "cancelled"), true);
                         return;
                     }
                     String ct = conn.getHeaderField("Content-Type");
@@ -215,7 +281,7 @@ public final class WorkspaceKit {
                     openEv.put("status", status);
                     openEv.put("contentType", ct == null ? "" : ct);
                     if (ra != null && ra.trim().length() > 0) openEv.put("retryAfter", ra.trim());
-                    sink.emit(streamId, openEv);
+                    emitStreamIfCurrent(streamId, handle, openEv, false);
 
                     is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
                     if (is != null) {
@@ -223,8 +289,19 @@ public final class WorkspaceKit {
                         byte[] buf = new byte[2048];
                         ByteArrayOutputStream carry = new ByteArrayOutputStream();
                         int n;
-                        long lastFlushAt = System.currentTimeMillis();
+                        long streamStartAt = System.currentTimeMillis();
+                        long totalStreamBytes = 0L;
+                        final long MAX_STREAM_TOTAL_BYTES = 16L * 1024L * 1024L;
+                        final long MAX_STREAM_DURATION_MS = 10L * 60L * 1000L;
+                        long lastFlushAt = streamStartAt;
                         while (!handle.cancelled.get() && (n = bis.read(buf)) != -1) {
+                            totalStreamBytes += n;
+                            if (totalStreamBytes > MAX_STREAM_TOTAL_BYTES) {
+                                throw new Exception("流式响应超过 16MB 安全上限，已中止");
+                            }
+                            if (System.currentTimeMillis() - streamStartAt > MAX_STREAM_DURATION_MS) {
+                                throw new Exception("流式响应超过 10 分钟总时长上限，已中止");
+                            }
                             carry.write(buf, 0, n);
                             byte[] raw = carry.toByteArray();
                             int validLen = utf8SafeBoundary(raw);
@@ -238,7 +315,7 @@ public final class WorkspaceKit {
                                 chEv.put("type", "chunk");
                                 chEv.put("status", status);
                                 chEv.put("data", chunkStr);
-                                sink.emit(streamId, chEv);
+                                emitStreamIfCurrent(streamId, handle, chEv, false);
                             }
                         }
                         if (!handle.cancelled.get() && carry.size() > 0) {
@@ -246,20 +323,20 @@ public final class WorkspaceKit {
                             chEv.put("type", "chunk");
                             chEv.put("status", status);
                             chEv.put("data", new String(carry.toByteArray(), "UTF-8"));
-                            sink.emit(streamId, chEv);
+                            emitStreamIfCurrent(streamId, handle, chEv, false);
                         }
                     }
                     if (handle.cancelled.get()) {
-                        emitSimple(sink, streamId, "cancelled", status, "cancelled");
+                        emitStreamIfCurrent(streamId, handle, simpleEvent("cancelled", status, "cancelled"), true);
                     } else {
                         JSONObject doneEv = new JSONObject();
                         doneEv.put("type", "done");
                         doneEv.put("status", status);
-                        sink.emit(streamId, doneEv);
+                        emitStreamIfCurrent(streamId, handle, doneEv, true);
                     }
                 } catch (Exception e) {
                     if (handle.cancelled.get()) {
-                        emitSimple(sink, streamId, "cancelled", 0, "cancelled");
+                        emitStreamIfCurrent(streamId, handle, simpleEvent("cancelled", 0, "cancelled"), true);
                     } else {
                         MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "ai-stream", url, 0,
                                 MirrorNativeKit.formatThrowableBrief(e), false);
@@ -270,10 +347,10 @@ public final class WorkspaceKit {
                             errObj.put("status", 0);
                             errObj.put("isNetworkErr", isNet);
                             errObj.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e));
-                            sink.emit(streamId, errObj);
+                            emitStreamIfCurrent(streamId, handle, errObj, true);
                         } catch (Exception ignored2) {
-                            emitSimple(sink, streamId, "error", 0,
-                                    e.getMessage() != null ? e.getMessage() : String.valueOf(e));
+                            emitStreamIfCurrent(streamId, handle, simpleEvent("error", 0,
+                                    e.getMessage() != null ? e.getMessage() : String.valueOf(e)), true);
                         }
                     }
                 } finally {
@@ -283,19 +360,36 @@ public final class WorkspaceKit {
                 }
             }
         });
+        } catch (RejectedExecutionException rejected) {
+            emitStreamIfCurrent(streamId, handle,
+                    simpleEvent("error", 0, "流式任务队列已满，请稍后重试"), true);
+            ACTIVE_STREAMS.remove(streamId, handle);
+        }
+    }
+
+    private static void cancelStreamHandle(StreamHandle h, boolean emitTerminal) {
+        if (h == null) return;
+        h.cancelled.set(true);
+        if (!emitTerminal) h.terminalEmitted.set(true);
+        final HttpURLConnection c = h.conn;
+        if (c != null) {
+            new Thread(new Runnable() {
+                @Override public void run() { try { c.disconnect(); } catch (Exception ignored) {} }
+            }).start();
+        }
     }
 
     public static void cancelHttpStream(String streamId) {
         if (streamId == null) return;
         StreamHandle h = ACTIVE_STREAMS.remove(streamId);
         if (h != null) {
-            h.cancelled.set(true);
-            final HttpURLConnection c = h.conn;
-            if (c != null) {
-                STREAM_POOL.execute(new Runnable() {
-                    @Override public void run() { try { c.disconnect(); } catch (Exception ignored) {} }
-                });
+            // Explicit cancel: exactly one terminal event for this generation.
+            if (h.sink != null && h.terminalEmitted.compareAndSet(false, true)) {
+                JSONObject ev = simpleEvent("cancelled", 0, "cancelled");
+                try { ev.put("generation", h.generation); } catch (Exception ignored) {}
+                h.sink.emit(streamId, ev);
             }
+            cancelStreamHandle(h, true);
         }
     }
 
@@ -332,16 +426,6 @@ public final class WorkspaceKit {
         return len;
     }
 
-    private static void emitSimple(StreamEventSink sink, String id, String type, int status, String msg) {
-        try {
-            JSONObject o = new JSONObject();
-            o.put("type", type);
-            o.put("status", status);
-            if (msg != null && msg.length() > 0) o.put("error", msg);
-            sink.emit(id, o);
-        } catch (Exception ignored) {}
-    }
-
     // =========================================================================
     // 2. Local Shell / Root Shell Streaming Runner (Auto-injects Termux PATH if present)
     // =========================================================================
@@ -350,13 +434,31 @@ public final class WorkspaceKit {
                                 final boolean useRoot, final int timeoutMs,
                                 final String streamId, final StreamEventSink sink) {
         if (streamId == null || streamId.length() == 0 || sink == null) return;
-        cancelShell(streamId);
+        final ShellHandle handle = new ShellHandle();
+        handle.sink = sink;
+        final ShellHandle replaced;
+        synchronized (ACTIVE_SHELLS) {
+            replaced = ACTIVE_SHELLS.put(streamId, handle);
+        }
+        if (replaced != null) cancelShellHandle(replaced, false);
         if (command == null || command.trim().length() == 0) {
-            emitSimple(sink, streamId, "error", -1, "命令不能为空");
+            emitShellIfCurrent(streamId, handle, simpleEvent("error", -1, "命令不能为空"), true);
+            ACTIVE_SHELLS.remove(streamId, handle);
             return;
         }
-        final ShellHandle handle = new ShellHandle();
-        ACTIVE_SHELLS.put(streamId, handle);
+        if (!MirrorNativeKit.isShellEnabled(ctx)) {
+            emitShellIfCurrent(streamId, handle,
+                    simpleEvent("error", -1, "安全拦截：原生 Shell 终端未在工作台设置中授权开启"), true);
+            ACTIVE_SHELLS.remove(streamId, handle);
+            return;
+        }
+        if (useRoot && !MirrorNativeKit.isShellRootEnabled(ctx)) {
+            emitShellIfCurrent(streamId, handle,
+                    simpleEvent("error", -1, "安全拦截：Shell Root (su) 权限未在工作台设置中授权开启"), true);
+            ACTIVE_SHELLS.remove(streamId, handle);
+            return;
+        }
+        try {
         STREAM_POOL.execute(new Runnable() {
             @Override
             public void run() {
@@ -427,14 +529,14 @@ public final class WorkspaceKit {
                                     JSONObject ch = new JSONObject();
                                     ch.put("type", "chunk");
                                     ch.put("data", chunkStr);
-                                    sink.emit(streamId, ch);
+                                    emitShellIfCurrent(streamId, handle, ch, false);
                                 }
                             }
                             if (!handle.cancelled.get() && carry.size() > 0) {
                                 JSONObject ch = new JSONObject();
                                 ch.put("type", "chunk");
                                 ch.put("data", new String(carry.toByteArray(), "UTF-8"));
-                                sink.emit(streamId, ch);
+                                emitShellIfCurrent(streamId, handle, ch, false);
                             }
                         } finally { try { is.close(); } catch (Exception ignored) {} }
                         try { exitCode = proc.waitFor(); } catch (InterruptedException ignored) {}
@@ -446,24 +548,46 @@ public final class WorkspaceKit {
                     if (handle.cancelled.get()) done.put("type", "cancelled");
                     else if (timedOut.get()) { done.put("type", "done"); done.put("exitCode", -1); done.put("timedOut", true); done.put("truncated", truncated); }
                     else { done.put("type", "done"); done.put("exitCode", exitCode); done.put("truncated", truncated); }
-                    sink.emit(streamId, done);
+                    emitShellIfCurrent(streamId, handle, done, true);
                 } catch (Exception e) {
-                    if (handle.cancelled.get()) emitSimple(sink, streamId, "cancelled", -1, "cancelled");
-                    else emitSimple(sink, streamId, "error", -1,
-                            (useRoot ? "Root Shell 执行失败（请确认已授权 su）: " : "Shell 执行失败: ")
-                                    + (e.getMessage() != null ? e.getMessage() : String.valueOf(e)));
+                    if (handle.cancelled.get()) {
+                        emitShellIfCurrent(streamId, handle, simpleEvent("cancelled", -1, "cancelled"), true);
+                    } else {
+                        emitShellIfCurrent(streamId, handle, simpleEvent("error", -1,
+                                (useRoot ? "Root Shell 执行失败（请确认已授权 su）: " : "Shell 执行失败: ")
+                                        + (e.getMessage() != null ? e.getMessage() : String.valueOf(e))), true);
+                    }
                 } finally {
                     ACTIVE_SHELLS.remove(streamId, handle);
                     destroyProcess(proc);
                 }
             }
         });
+        } catch (RejectedExecutionException rejected) {
+            emitShellIfCurrent(streamId, handle,
+                    simpleEvent("error", -1, "Shell 任务队列已满，请稍后重试"), true);
+            ACTIVE_SHELLS.remove(streamId, handle);
+        }
+    }
+
+    private static void cancelShellHandle(ShellHandle h, boolean emitTerminal) {
+        if (h == null) return;
+        h.cancelled.set(true);
+        if (!emitTerminal) h.terminalEmitted.set(true);
+        destroyProcess(h.proc);
     }
 
     public static void cancelShell(String streamId) {
         if (streamId == null) return;
         ShellHandle h = ACTIVE_SHELLS.remove(streamId);
-        if (h != null) { h.cancelled.set(true); destroyProcess(h.proc); }
+        if (h != null) {
+            if (h.sink != null && h.terminalEmitted.compareAndSet(false, true)) {
+                JSONObject ev = simpleEvent("cancelled", -1, "cancelled");
+                try { ev.put("generation", h.generation); } catch (Exception ignored) {}
+                h.sink.emit(streamId, ev);
+            }
+            cancelShellHandle(h, true);
+        }
     }
 
     private static void destroyProcess(Process p) {
@@ -477,15 +601,292 @@ public final class WorkspaceKit {
 
     private static final String DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
 
+    private static boolean isDisallowedIpv4Bytes(int a, int b, int c, int d) {
+        if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return true;
+        if (a == 0 || a == 10 || a == 127) return true;
+        if (a == 100 && b >= 64 && b <= 127) return true;
+        if (a == 169 && b == 254) return true;
+        if (a == 172 && b >= 16 && b <= 31) return true;
+        if (a == 192 && b == 0 && c == 0) return true;
+        if (a == 192 && b == 0 && c == 2) return true;
+        if (a == 192 && b == 88 && c == 99) return true;
+        if (a == 192 && b == 168) return true;
+        if (a == 198 && (b == 18 || b == 19)) return true;
+        if (a == 198 && b == 51 && c == 100) return true;
+        if (a == 203 && b == 0 && c == 113) return true;
+        if (a >= 224) return true;
+        return false;
+    }
+
+    private static boolean isDisallowedIpAddress(InetAddress addr) {
+        if (addr == null) return true;
+        if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+                || addr.isSiteLocalAddress() || addr.isMulticastAddress()) return true;
+        byte[] raw = addr.getAddress();
+        if (raw == null) return true;
+        if (raw.length == 4) return isDisallowedIpv4Bytes(raw[0] & 0xFF, raw[1] & 0xFF, raw[2] & 0xFF, raw[3] & 0xFF);
+        if (raw.length == 16) {
+            int b0 = raw[0] & 0xFF, b1 = raw[1] & 0xFF, b2 = raw[2] & 0xFF, b3 = raw[3] & 0xFF;
+            if ((b0 & 0xFE) == 0xFC) return true;
+            if (b0 == 0xFE && (b1 & 0xC0) == 0x80) return true;
+            if (b0 == 0xFE && (b1 & 0xC0) == 0xC0) return true;
+            if (b0 == 0xFF) return true;
+            if (b0 == 0x01 && b1 == 0x00 && b2 == 0x00 && b3 == 0x00) return true;
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) return true;
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) return true;
+            if (b0 == 0x20 && b1 == 0x02) return isDisallowedIpv4Bytes(raw[2] & 0xFF, raw[3] & 0xFF, raw[4] & 0xFF, raw[5] & 0xFF);
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
+                if ((raw[4] & 0xFF) == 0 && (raw[5] & 0xFF) == 1) return true;
+                return isDisallowedIpv4Bytes(raw[12] & 0xFF, raw[13] & 0xFF, raw[14] & 0xFF, raw[15] & 0xFF);
+            }
+            boolean first10Zero = true;
+            for (int i = 0; i < 10; i++) { if (raw[i] != 0) { first10Zero = false; break; } }
+            if (first10Zero) {
+                int b10 = raw[10] & 0xFF, b11 = raw[11] & 0xFF;
+                if ((b10 == 0xFF && b11 == 0xFF) || (b10 == 0x00 && b11 == 0x00)) {
+                    if (b10 == 0x00 && b11 == 0x00) return true;
+                    return isDisallowedIpv4Bytes(raw[12] & 0xFF, raw[13] & 0xFF, raw[14] & 0xFF, raw[15] & 0xFF);
+                }
+            }
+            boolean first8Zero = true;
+            for (int i = 0; i < 8; i++) { if (raw[i] != 0) { first8Zero = false; break; } }
+            if (first8Zero && (raw[8] & 0xFF) == 0 && (raw[9] & 0xFF) == 0 && (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF) {
+                return isDisallowedIpv4Bytes(raw[12] & 0xFF, raw[13] & 0xFF, raw[14] & 0xFF, raw[15] & 0xFF);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean isDisallowedHostLiteral(String rawHost) {
+        if (rawHost == null) return true;
+        String h = rawHost.trim().toLowerCase(Locale.US);
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        if (h.length() == 0) return true;
+        for (int i = 0; i < h.length(); i++) {
+            char ch = h.charAt(i);
+            if (ch <= 0x20 || ch == '/' || ch == '\\' || ch == '@' || ch == '%' || ch == '?' || ch == '#') return true;
+        }
+        if ("localhost".equals(h) || "localhost.localdomain".equals(h)
+                || "ip6-localhost".equals(h) || "ip6-loopback".equals(h)
+                || "metadata".equals(h) || "metadata.google.internal".equals(h) || "instance-data".equals(h)
+                || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".localdomain")
+                || h.endsWith(".internal") || h.endsWith(".lan") || h.endsWith(".home.arpa") || h.endsWith(".arpa")) return true;
+        if (h.contains(":")) {
+            // IPv6 literal: parse without DNS and apply the same private/
+            // loopback/link-local rules (previously ::1 slipped through).
+            try {
+                InetAddress addr = InetAddress.getByName(h);
+                if (addr.getAddress() != null && addr.getAddress().length == 16) {
+                    return isDisallowedIpAddress(addr);
+                }
+                return true;
+            } catch (Exception e) {
+                return true;
+            }
+        }
+        if (!h.contains(":")) {
+            String[] parts = h.split("\\.", -1);
+            boolean allNumeric = parts.length >= 1 && parts.length <= 4;
+            for (int i = 0; allNumeric && i < parts.length; i++) {
+                String p = parts[i];
+                if (p.length() == 0) { allNumeric = false; break; }
+                if (!p.matches("^(?:0x[0-9a-f]+|0[0-7]+|[0-9]+)$")) allNumeric = false;
+            }
+            if (allNumeric) {
+                if (parts.length != 4) return true;
+                int[] oct = new int[4];
+                for (int i = 0; i < 4; i++) {
+                    String p = parts[i];
+                    if (p.startsWith("0x") || (p.length() > 1 && p.startsWith("0"))) return true;
+                    try { oct[i] = Integer.parseInt(p, 10); } catch (Exception e) { return true; }
+                    if (oct[i] < 0 || oct[i] > 255) return true;
+                }
+                return isDisallowedIpv4Bytes(oct[0], oct[1], oct[2], oct[3]);
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasEffectiveProxy(Context ctx, URL u) {
+        try {
+            Proxy explicit = MirrorNativeKit.resolveProxyForUrl(ctx, u.toString());
+            if (explicit != null) return explicit.type() != Proxy.Type.DIRECT;
+            ProxySelector ps = ProxySelector.getDefault();
+            if (ps != null) {
+                List<Proxy> proxies = ps.select(u.toURI());
+                if (proxies != null) {
+                    for (Proxy p : proxies) { if (p != null && p.type() != Proxy.Type.DIRECT) return true; }
+                }
+            }
+            // v4.0.68: a phone proxy app (VPN/TUN) is transparent to Java —
+            // ProxySelector still reports DIRECT, but DNS answers are fake-ip
+            // (198.18/15) and routing goes through the TUN. Treat an active
+            // VPN transport as proxied so local DNS checks don't kill every
+            // request with a private-address SecurityException.
+            if (ctx != null) {
+                android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                        ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    android.net.Network[] nets = cm.getAllNetworks();
+                    if (nets != null) {
+                        for (android.net.Network n : nets) {
+                            android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                            if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return true;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    // 198.18.0.0/15 is the benchmarking range proxy clients use for fake-ip
+    // DNS. A resolved answer in this range is a proxy mapping, not a LAN
+    // target, so it must not trip the SSRF private-address guard.
+    private static boolean isFakeIpAddress(InetAddress addr) {
+        if (addr == null) return false;
+        byte[] raw = addr.getAddress();
+        return raw != null && raw.length == 4 && (raw[0] & 0xFF) == 198
+                && ((raw[1] & 0xFF) == 18 || (raw[1] & 0xFF) == 19);
+    }
+
+    private static final class ValidatingSSLSocketFactory extends SSLSocketFactory {
+        private final SSLSocketFactory delegate;
+        private final InetAddress pinnedIp;
+        private final String expectedHost;
+        private final int connectTimeoutMs;
+        ValidatingSSLSocketFactory(SSLSocketFactory delegate, InetAddress pinnedIp, String expectedHost, int connectTimeoutMs) {
+            this.delegate = delegate; this.pinnedIp = pinnedIp; this.expectedHost = expectedHost; this.connectTimeoutMs = connectTimeoutMs;
+        }
+        private void verifyConnectedSocket(Socket s) throws IOException {
+            if (s == null || isDisallowedIpAddress(s.getInetAddress())) {
+                if (s != null) try { s.close(); } catch (Exception ignored) {}
+                throw new IOException("安全拦截：检测到目标地址解析到本机/私网/保留 IP（防 DNS 重绑定）");
+            }
+        }
+        @Override public String[] getDefaultCipherSuites() { return delegate.getDefaultCipherSuites(); }
+        @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
+        @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+            verifyConnectedSocket(s);
+            return delegate.createSocket(s, expectedHost != null && expectedHost.length() > 0 ? expectedHost : host, port, autoClose);
+        }
+        @Override public Socket createSocket(String host, int port) throws IOException {
+            Socket raw = new Socket(); raw.connect(new InetSocketAddress(pinnedIp, port), connectTimeoutMs); verifyConnectedSocket(raw);
+            return delegate.createSocket(raw, expectedHost != null && expectedHost.length() > 0 ? expectedHost : host, port, true);
+        }
+        @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+            Socket raw = new Socket(); raw.bind(new InetSocketAddress(localHost, localPort)); raw.connect(new InetSocketAddress(pinnedIp, port), connectTimeoutMs); verifyConnectedSocket(raw);
+            return delegate.createSocket(raw, expectedHost != null && expectedHost.length() > 0 ? expectedHost : host, port, true);
+        }
+        @Override public Socket createSocket(InetAddress host, int port) throws IOException {
+            if (isDisallowedIpAddress(host)) throw new IOException("安全拦截：禁止连接私网或本机地址");
+            Socket raw = new Socket(); raw.connect(new InetSocketAddress(pinnedIp, port), connectTimeoutMs); verifyConnectedSocket(raw);
+            return delegate.createSocket(raw, expectedHost != null && expectedHost.length() > 0 ? expectedHost : host.getHostAddress(), port, true);
+        }
+        @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+            if (isDisallowedIpAddress(address)) throw new IOException("安全拦截：禁止连接私网或本机地址");
+            Socket raw = new Socket(); raw.bind(new InetSocketAddress(localAddress, localPort)); raw.connect(new InetSocketAddress(pinnedIp, port), connectTimeoutMs); verifyConnectedSocket(raw);
+            return delegate.createSocket(raw, expectedHost != null && expectedHost.length() > 0 ? expectedHost : address.getHostAddress(), port, true);
+        }
+    }
+
+    public static InetAddress validatePublicUrl(Context ctx, String rawUrl) throws Exception {
+        if (!MirrorNativeKit.isHttpOrHttpsUrl(rawUrl)) throw new SecurityException("仅允许访问 http:// 或 https:// 公网地址");
+        URL u = new URL(rawUrl.trim());
+        String scheme = u.getProtocol() == null ? "" : u.getProtocol().toLowerCase(Locale.US);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) throw new SecurityException("不支持的协议：" + scheme);
+        if (u.getUserInfo() != null && u.getUserInfo().length() > 0) throw new SecurityException("安全拦截：URL 禁止包含凭据片段");
+        int port = u.getPort();
+        if (port != -1 && (port < 1 || port > 65535)) throw new SecurityException("无效端口：" + port);
+        String rawHost = u.getHost();
+        if (isDisallowedHostLiteral(rawHost)) throw new SecurityException("安全拦截：禁止访问本机、私网或保留地址 (" + rawHost + ")");
+        String cleanHost = rawHost.trim();
+        if (cleanHost.startsWith("[") && cleanHost.endsWith("]")) cleanHost = cleanHost.substring(1, cleanHost.length() - 1);
+        boolean usesProxy = hasEffectiveProxy(ctx, u);
+        // v4.0.66: with a proxy the target resolves remotely; local DNS may
+        // return fake-ip (198.18/15) or hijacked answers that say nothing
+        // about the real target. Skip the local resolution check entirely
+        // (literal-host check above still applies).
+        if (usesProxy) return null;
+        try {
+            InetAddress[] resolved = InetAddress.getAllByName(cleanHost);
+            if (resolved == null || resolved.length == 0) throw new UnknownHostException("域名解析为空: " + cleanHost);
+            for (InetAddress ip : resolved) {
+                if (isFakeIpAddress(ip)) continue;
+                if (isDisallowedIpAddress(ip)) throw new SecurityException("安全拦截：目标域名解析到本机/私网/保留地址 (" + cleanHost + ")");
+            }
+            return isFakeIpAddress(resolved[0]) ? null : resolved[0];
+        } catch (SecurityException se) {
+            throw se;
+        } catch (UnknownHostException uhe) {
+            throw uhe;
+        }
+    }
+
+    public static HttpURLConnection openPublicHttpConnection(Context ctx, String rawUrl, int connectTimeoutMs, int readTimeoutMs) throws Exception {
+        if (!MirrorNativeKit.isHttpOrHttpsUrl(rawUrl)) throw new SecurityException("仅允许访问 http:// 或 https:// 公网地址");
+        URL u = new URL(rawUrl.trim());
+        String scheme = u.getProtocol() == null ? "" : u.getProtocol().toLowerCase(Locale.US);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) throw new SecurityException("不支持的协议：" + scheme);
+        if (u.getUserInfo() != null && u.getUserInfo().length() > 0) throw new SecurityException("安全拦截：URL 禁止包含凭据片段");
+        int port = u.getPort();
+        if (port != -1 && (port < 1 || port > 65535)) throw new SecurityException("无效端口：" + port);
+        String rawHost = u.getHost();
+        if (isDisallowedHostLiteral(rawHost)) throw new SecurityException("安全拦截：禁止访问本机、私网或保留地址 (" + rawHost + ")");
+        String cleanHost = rawHost.trim();
+        if (cleanHost.startsWith("[") && cleanHost.endsWith("]")) cleanHost = cleanHost.substring(1, cleanHost.length() - 1);
+        boolean usesProxy = hasEffectiveProxy(ctx, u);
+        InetAddress pinnedIp = null;
+        // v4.0.66: proxied requests resolve at the proxy; local fake-ip /
+        // hijacked DNS answers must not trip the private-address guard.
+        if (!usesProxy) {
+            try {
+                InetAddress[] resolved = InetAddress.getAllByName(cleanHost);
+                if (resolved == null || resolved.length == 0) throw new UnknownHostException("域名解析为空: " + cleanHost);
+                for (InetAddress ip : resolved) {
+                    if (isFakeIpAddress(ip)) continue;
+                    if (isDisallowedIpAddress(ip)) throw new SecurityException("安全拦截：目标域名解析到本机/私网/保留地址 (" + cleanHost + ")");
+                }
+                pinnedIp = isFakeIpAddress(resolved[0]) ? null : resolved[0];
+            } catch (SecurityException se) { throw se; }
+            catch (UnknownHostException uhe) { throw uhe; }
+        }
+
+        HttpURLConnection conn;
+        if (!usesProxy && pinnedIp != null && "http".equals(scheme)) {
+            String ipLit = pinnedIp.getHostAddress();
+            int pct = ipLit.indexOf('%'); if (pct > 0) ipLit = ipLit.substring(0, pct);
+            if (ipLit.contains(":")) ipLit = "[" + ipLit + "]";
+            int effPort = (port == -1) ? 80 : port;
+            String filePart = (u.getFile() == null || u.getFile().length() == 0) ? "/" : u.getFile();
+            URL pinnedUrl = new URL("http", ipLit, effPort, filePart);
+            conn = (HttpURLConnection) pinnedUrl.openConnection(Proxy.NO_PROXY);
+            String hostHdr = (port == -1 || port == 80) ? rawHost : (rawHost + ":" + port);
+            conn.setRequestProperty("Host", hostHdr);
+        } else {
+            conn = MirrorNativeKit.openConnection(ctx, rawUrl.trim());
+            if (!usesProxy && pinnedIp != null && conn instanceof HttpsURLConnection) {
+                HttpsURLConnection hc = (HttpsURLConnection) conn;
+                SSLSocketFactory baseSf = hc.getSSLSocketFactory();
+                if (baseSf == null) baseSf = HttpsURLConnection.getDefaultSSLSocketFactory();
+                hc.setSSLSocketFactory(new ValidatingSSLSocketFactory(baseSf, pinnedIp, cleanHost, connectTimeoutMs));
+            }
+        }
+        conn.setInstanceFollowRedirects(false);
+        conn.setConnectTimeout(connectTimeoutMs);
+        conn.setReadTimeout(readTimeoutMs);
+        return conn;
+    }
+
     private static String httpGetText(Context ctx, String startUrl, String ua, String acceptLang, int readTimeoutMs) throws Exception {
         String curUrl = startUrl;
         HttpURLConnection conn = null;
         try {
-            for (int hop = 0; hop < 4; hop++) {
-                conn = MirrorNativeKit.openConnection(ctx, curUrl);
-                conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(12000);
-                conn.setReadTimeout(readTimeoutMs > 0 ? readTimeoutMs : 16000);
+            int effRead = readTimeoutMs > 0 ? readTimeoutMs : 16000;
+            for (int hop = 0; hop < 5; hop++) {
+                conn = openPublicHttpConnection(ctx, curUrl, 12000, effRead);
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", (ua != null && ua.length() > 0) ? ua : DESKTOP_UA);
                 conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8");
@@ -497,7 +898,7 @@ public final class WorkspaceKit {
                     conn = null;
                     if (loc == null || loc.length() == 0) break;
                     String next = new URL(new URL(curUrl), loc).toString();
-                    if (!MirrorNativeKit.isHttpOrHttpsUrl(next)) throw new Exception("非法重定向协议");
+                    if (!MirrorNativeKit.isHttpOrHttpsUrl(next)) throw new SecurityException("非法重定向协议");
                     curUrl = next;
                     continue;
                 }
@@ -515,7 +916,7 @@ public final class WorkspaceKit {
                 } finally { try { is.close(); } catch (Exception ignored) {} }
                 return new String(bos.toByteArray(), "UTF-8");
             }
-            return "";
+            throw new Exception("重定向次数过多");
         } finally { if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {} }
     }
 
@@ -538,14 +939,48 @@ public final class WorkspaceKit {
         return sb.toString();
     }
 
+    private static String stripHtmlBlockLinear(String input, String tagName) {
+        if (input == null || input.length() == 0) return "";
+        String low = input.toLowerCase(Locale.US);
+        String openPat = "<" + tagName;
+        String closePat = "</" + tagName;
+        StringBuilder sb = new StringBuilder(input.length());
+        int pos = 0, len = input.length();
+        while (pos < len) {
+            int start = low.indexOf(openPat, pos);
+            if (start < 0) {
+                sb.append(input, pos, len);
+                break;
+            }
+            int afterName = start + openPat.length();
+            if (afterName < len) {
+                char nc = low.charAt(afterName);
+                if (nc != '>' && nc != ' ' && nc != '\t' && nc != '\n' && nc != '\r' && nc != '/') {
+                    sb.append(input, pos, afterName);
+                    pos = afterName;
+                    continue;
+                }
+            }
+            sb.append(input, pos, start);
+            sb.append(' ');
+            int closeIdx = low.indexOf(closePat, afterName);
+            if (closeIdx < 0) break;
+            int closeEnd = low.indexOf('>', closeIdx + closePat.length());
+            if (closeEnd < 0) break;
+            pos = closeEnd + 1;
+        }
+        return sb.toString();
+    }
+
     private static String stripTagsClean(String html) {
         if (html == null || html.length() == 0) return "";
-        String s = html.replaceAll("(?is)<script[^>]*>.*?</script>", " ")
-                .replaceAll("(?is)<style[^>]*>.*?</style>", " ")
-                .replaceAll("(?is)<noscript[^>]*>.*?</noscript>", " ")
-                .replaceAll("(?is)<svg[^>]*>.*?</svg>", " ")
-                .replaceAll("(?is)<(br|p|div|li|tr|h[1-6])[^>]*>", "\n")
-                .replaceAll("(?is)<[^>]+>", " ");
+        String s = html.length() > MAX_WEB_PAGE_BYTES ? html.substring(0, MAX_WEB_PAGE_BYTES) : html;
+        s = stripHtmlBlockLinear(s, "script");
+        s = stripHtmlBlockLinear(s, "style");
+        s = stripHtmlBlockLinear(s, "noscript");
+        s = stripHtmlBlockLinear(s, "svg");
+        s = s.replaceAll("(?is)<(br|p|div|li|tr|h[1-6])[^>]{0,256}>", "\n")
+                .replaceAll("(?is)<[^>]{1,1024}>", " ");
         s = decodeHtmlEntities(s);
         s = s.replaceAll("[ \\t\\x0B\\f\\r]+", " ").replaceAll("\\n\\s*\\n+", "\n").trim();
         return s;
@@ -969,15 +1404,8 @@ public final class WorkspaceKit {
         if (!upDir.exists()) upDir.mkdirs();
 
         String safeName = sanitizeDownloadName(name, ".bin");
-        File dst = new File(upDir, safeName);
-        if (dst.exists()) {
-            int dot = safeName.lastIndexOf('.');
-            String stem = dot > 0 ? safeName.substring(0, dot) : safeName;
-            String ext = dot > 0 ? safeName.substring(dot) : "";
-            String uniq = Long.toString(System.currentTimeMillis() % 100000L, 36);
-            safeName = stem + "_" + uniq + ext;
-            dst = new File(upDir, safeName);
-        }
+        File dst = allocateUniqueFile(upDir, safeName);
+        safeName = dst.getName();
 
         long maxBinBytes = 32L * 1024L * 1024L;
         InputStream is = cr.openInputStream(uri);
@@ -1177,16 +1605,19 @@ public final class WorkspaceKit {
         return sb.toString();
     }
 
-    private static String readZipEntryUtf8Limited(ZipInputStream zis, int maxBytes) throws Exception {
+    private static String readZipEntryUtf8Limited(ZipInputStream zis, int maxBytes, long[] totalBudgetRemaining, long deadlineMs) throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;
         int total = 0;
         while ((n = zis.read(buf)) != -1) {
+            if (System.currentTimeMillis() > deadlineMs) throw new Exception("文档解析超时，已中止");
+            totalBudgetRemaining[0] -= n;
+            if (totalBudgetRemaining[0] < 0) throw new Exception("文档解压总体积超过 24MB 安全上限");
             if (total + n > maxBytes) {
                 int allow = Math.max(0, maxBytes - total);
                 if (allow > 0) bos.write(buf, 0, allow);
-                break;
+                throw new Exception("文档单个内容节超过体积上限，已终止解析");
             }
             bos.write(buf, 0, n);
             total += n;
@@ -1345,17 +1776,23 @@ public final class WorkspaceKit {
         InputStream raw = cr.openInputStream(uri);
         if (raw == null) throw new Exception("无法打开文档文件");
         ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw, 16384));
+        long[] budget = new long[]{24L * 1024L * 1024L};
+        long deadlineMs = System.currentTimeMillis() + 6000L;
+        int entryCnt = 0;
+        final int MAX_OFFICE_ENTRIES = 500;
         try {
             if (lowName.endsWith(".docx")) {
                 String docXml = null;
                 TreeMap<String, String> extras = new TreeMap<String, String>();
                 ZipEntry ze;
                 while ((ze = zis.getNextEntry()) != null) {
+                    if (++entryCnt > MAX_OFFICE_ENTRIES) throw new Exception("Word 文档内部条目数超限");
+                    if (System.currentTimeMillis() > deadlineMs) throw new Exception("Word 文档解析超时");
                     String en = ze.getName();
                     if ("word/document.xml".equals(en)) {
-                        docXml = readZipEntryUtf8Limited(zis, 4 * 1024 * 1024);
-                    } else if (en != null && (en.startsWith("word/header") || en.startsWith("word/footer")) && en.endsWith(".xml")) {
-                        extras.put(en, readZipEntryUtf8Limited(zis, 256 * 1024));
+                        docXml = readZipEntryUtf8Limited(zis, 4 * 1024 * 1024, budget, deadlineMs);
+                    } else if (en != null && (en.startsWith("word/header") || en.startsWith("word/footer")) && en.endsWith(".xml") && extras.size() < 16) {
+                        extras.put(en, readZipEntryUtf8Limited(zis, 256 * 1024, budget, deadlineMs));
                     }
                     zis.closeEntry();
                 }
@@ -1371,12 +1808,14 @@ public final class WorkspaceKit {
                 TreeMap<Integer, String> sheets = new TreeMap<Integer, String>();
                 ZipEntry ze;
                 while ((ze = zis.getNextEntry()) != null) {
+                    if (++entryCnt > MAX_OFFICE_ENTRIES) throw new Exception("Excel 文档内部条目数超限");
+                    if (System.currentTimeMillis() > deadlineMs) throw new Exception("Excel 文档解析超时");
                     String en = ze.getName();
                     if ("xl/sharedStrings.xml".equals(en)) {
-                        sharedXml = readZipEntryUtf8Limited(zis, 4 * 1024 * 1024);
+                        sharedXml = readZipEntryUtf8Limited(zis, 4 * 1024 * 1024, budget, deadlineMs);
                     } else if (en != null && en.startsWith("xl/worksheets/sheet") && en.endsWith(".xml")) {
                         int idx = trailingNumber(en);
-                        if (sheets.size() < 6) sheets.put(idx, readZipEntryUtf8Limited(zis, 3 * 1024 * 1024));
+                        if (sheets.size() < 6) sheets.put(idx, readZipEntryUtf8Limited(zis, 3 * 1024 * 1024, budget, deadlineMs));
                     }
                     zis.closeEntry();
                 }
@@ -1395,10 +1834,12 @@ public final class WorkspaceKit {
                 TreeMap<Integer, String> slides = new TreeMap<Integer, String>();
                 ZipEntry ze;
                 while ((ze = zis.getNextEntry()) != null) {
+                    if (++entryCnt > MAX_OFFICE_ENTRIES) throw new Exception("PPT 文档内部条目数超限");
+                    if (System.currentTimeMillis() > deadlineMs) throw new Exception("PPT 文档解析超时");
                     String en = ze.getName();
                     if (en != null && en.startsWith("ppt/slides/slide") && en.endsWith(".xml")) {
                         int idx = trailingNumber(en);
-                        if (slides.size() < 40) slides.put(idx, readZipEntryUtf8Limited(zis, 512 * 1024));
+                        if (slides.size() < 40) slides.put(idx, readZipEntryUtf8Limited(zis, 512 * 1024, budget, deadlineMs));
                     }
                     zis.closeEntry();
                 }
@@ -1516,16 +1957,24 @@ public final class WorkspaceKit {
     }
 
     public static String listWorkspacesJson(Context ctx) {
-        synchronized (WS_LOCK) { return MirrorNativeKit.nativePrefs(ctx).getString(KEY_WS_INDEX, "[]"); }
+        synchronized (WS_LOCK) { return readIndexArr(ctx).toString(); }
     }
 
     private static JSONArray readIndexArr(Context ctx) {
-        try { return new JSONArray(MirrorNativeKit.nativePrefs(ctx).getString(KEY_WS_INDEX, "[]")); }
-        catch (Exception e) { return new JSONArray(); }
+        try {
+            android.content.SharedPreferences sp = MirrorNativeKit.nativePrefs(ctx);
+            String dec = MirrorNativeKit.decryptAndMigratePref(ctx, sp, KEY_WS_INDEX,
+                    sp.getString(KEY_WS_INDEX, "[]"));
+            return new JSONArray(dec == null ? "[]" : dec);
+        } catch (Exception e) { return new JSONArray(); }
     }
 
     private static void saveIndexArr(Context ctx, JSONArray arr) {
-        MirrorNativeKit.nativePrefs(ctx).edit().putString(KEY_WS_INDEX, arr.toString()).apply();
+        try {
+            MirrorNativeKit.nativePrefs(ctx).edit()
+                    .putString(KEY_WS_INDEX, MirrorNativeKit.encryptPrefValue(ctx, arr.toString()))
+                    .apply();
+        } catch (Exception ignored) {}
     }
 
     public static JSONObject findWorkspaceMeta(Context ctx, String wsId) {
@@ -1561,6 +2010,8 @@ public final class WorkspaceKit {
                 JSONArray next = new JSONArray(); next.put(meta);
                 for (int i = 0; i < arr.length(); i++) next.put(arr.get(i));
                 saveIndexArr(ctx, next);
+                DELETED_WS_IDS.remove(DEFAULT_WS_ID);
+                WS_ARCHIVE_GEN.put(DEFAULT_WS_ID, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
                 out.put("ok", true); out.put("workspace", meta);
             } catch (Exception e) {
                 try { out.put("ok", false); out.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
@@ -1581,6 +2032,9 @@ public final class WorkspaceKit {
                 meta.put("name", (name == null || name.trim().length() == 0) ? "新建工作区" : name.trim());
                 meta.put("path", dir.getAbsolutePath()); meta.put("createdAt", System.currentTimeMillis());
                 JSONArray arr = readIndexArr(ctx); arr.put(meta); saveIndexArr(ctx, arr);
+                String safeNew = sanitizeId(id);
+                DELETED_WS_IDS.remove(safeNew);
+                WS_ARCHIVE_GEN.put(safeNew, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
                 out.put("ok", true); out.put("workspace", meta);
             } catch (Exception e) {
                 try { out.put("ok", false); out.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
@@ -1607,6 +2061,9 @@ public final class WorkspaceKit {
                 meta.put("id", id); meta.put("kind", "saf"); meta.put("name", name);
                 meta.put("treeUri", uriStr); meta.put("createdAt", System.currentTimeMillis());
                 arr.put(meta); saveIndexArr(ctx, arr);
+                String safeSaf = sanitizeId(id);
+                DELETED_WS_IDS.remove(safeSaf);
+                WS_ARCHIVE_GEN.put(safeSaf, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
                 out.put("ok", true); out.put("workspace", meta);
             } catch (Exception e) {
                 try { out.put("ok", false); out.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
@@ -1615,10 +2072,45 @@ public final class WorkspaceKit {
         return out;
     }
 
+    private static boolean isWorkspaceActiveLocked(Context ctx, String wsId, String safeId) {
+        if (DEFAULT_WS_ID.equals(safeId)) return true;
+        JSONArray arr = readIndexArr(ctx);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String oid = o.optString("id", "");
+            if (oid.equals(wsId) || sanitizeId(oid).equals(safeId)) return true;
+        }
+        return false;
+    }
+
+    public static void markWorkspaceDeletedTombstone(String wsId) {
+        if (wsId == null || wsId.trim().length() == 0) return;
+        String safe = sanitizeId(wsId);
+        if (DEFAULT_WS_ID.equals(safe)) return;
+        synchronized (WS_LOCK) { DELETED_WS_IDS.add(safe); WS_ARCHIVE_GEN.put(safe, WS_ARCHIVE_GEN_SEQ.incrementAndGet()); }
+    }
+
+    public static long captureWorkspaceArchiveToken(Context ctx, String wsId) {
+        if (ctx == null || wsId == null || wsId.trim().length() == 0) return -1L;
+        String safe = sanitizeId(wsId);
+        synchronized (WS_LOCK) {
+            if (DELETED_WS_IDS.contains(safe)) return -1L;
+            if (!isWorkspaceActiveLocked(ctx, wsId, safe)) return -1L;
+            Long cur = WS_ARCHIVE_GEN.get(safe);
+            if (cur == null) { cur = WS_ARCHIVE_GEN_SEQ.incrementAndGet(); WS_ARCHIVE_GEN.put(safe, cur); }
+            return cur.longValue();
+        }
+    }
+
     public static JSONObject deleteWorkspace(Context ctx, String wsId) {
         JSONObject out = new JSONObject();
         synchronized (WS_LOCK) {
             try {
+                String safe = sanitizeId(wsId);
+                if (DEFAULT_WS_ID.equals(safe)) throw new Exception("默认工作区不可删除");
+                DELETED_WS_IDS.add(safe);
+                WS_ARCHIVE_GEN.put(safe, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
                 JSONArray arr = readIndexArr(ctx);
                 JSONArray next = new JSONArray();
                 JSONObject removed = null;
@@ -1658,14 +2150,27 @@ public final class WorkspaceKit {
                     String name = ze.getName();
                     if (name == null || name.length() == 0) { zis.closeEntry(); continue; }
                     if (name.contains("__MACOSX/") || name.endsWith("/.DS_Store")) { zis.closeEntry(); continue; }
-                    File dst = new File(targetDir, name);
+                    String normZipEntry = name.replace('\\', '/');
+                    String[] zSegs = normZipEntry.split("/");
+                    if (zSegs.length > 32) throw new Exception("安全拦截：ZIP 目录嵌套深度超限 (>32)");
+                    boolean forbiddenZipSeg = false;
+                    for (String zs : zSegs) {
+                        if ("..".equals(zs)) throw new Exception("安全拦截：ZIP 含上级路径片段 " + name);
+                        if (SNAPSHOT_DIR_NAME.equalsIgnoreCase(zs) || ".git".equalsIgnoreCase(zs)
+                                || ".hg".equalsIgnoreCase(zs) || ".svn".equalsIgnoreCase(zs)) {
+                            forbiddenZipSeg = true;
+                            break;
+                        }
+                    }
+                    if (forbiddenZipSeg) { zis.closeEntry(); continue; }
+                    File dst = new File(targetDir, normZipEntry);
                     String canonDst = dst.getCanonicalPath();
                     if (!canonDst.startsWith(canonicalRoot) && !canonDst.equals(targetDir.getCanonicalPath())) {
                         throw new Exception("安全拦截：ZIP 含越权路径 " + name);
                     }
+                    if (++fileCount > MAX_ZIP_IMPORT_FILES) throw new Exception("ZIP 内条目数量超过上限 (" + MAX_ZIP_IMPORT_FILES + ")");
                     if (ze.isDirectory()) { if (!dst.exists()) dst.mkdirs(); }
                     else {
-                        if (++fileCount > MAX_ZIP_IMPORT_FILES) throw new Exception("ZIP 内文件数量超过上限 (" + MAX_ZIP_IMPORT_FILES + ")");
                         File parent = dst.getParentFile();
                         if (parent != null && !parent.exists()) parent.mkdirs();
                         FileOutputStream fos = new FileOutputStream(dst);
@@ -1686,7 +2191,12 @@ public final class WorkspaceKit {
             JSONObject meta = new JSONObject();
             meta.put("id", id); meta.put("kind", "local"); meta.put("name", wsName);
             meta.put("path", targetDir.getAbsolutePath()); meta.put("fileCount", fileCount); meta.put("createdAt", System.currentTimeMillis());
-            synchronized (WS_LOCK) { JSONArray arr = readIndexArr(ctx); arr.put(meta); saveIndexArr(ctx, arr); }
+            synchronized (WS_LOCK) {
+                JSONArray arr = readIndexArr(ctx); arr.put(meta); saveIndexArr(ctx, arr);
+                String safeZip = sanitizeId(id);
+                DELETED_WS_IDS.remove(safeZip);
+                WS_ARCHIVE_GEN.put(safeZip, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
+            }
             out.put("ok", true); out.put("workspace", meta); out.put("fileCount", fileCount);
         } catch (Exception e) {
             deleteRecursive(targetDir);
@@ -1893,6 +2403,10 @@ public final class WorkspaceKit {
             JSONObject listing = listFiles(ctx, wsId, "", 2000);
             if (!listing.optBoolean("ok", false)) return listing;
             String patStr = (globPattern == null || globPattern.trim().length() == 0) ? "*" : globPattern.trim();
+            if (patStr.length() > 256) throw new Exception("Glob 模式过长（上限 256 字符）");
+            int ddIdx = 0, ddCnt = 0;
+            while ((ddIdx = patStr.indexOf("**", ddIdx)) >= 0) { ddCnt++; ddIdx += 2; }
+            if (ddCnt > 2 || patStr.contains("***")) throw new Exception("安全拦截：Glob 含过多递归通配符");
             Pattern regex = globToRegex(patStr);
             JSONArray files = listing.optJSONArray("files");
             JSONArray matched = new JSONArray();
@@ -1904,7 +2418,7 @@ public final class WorkspaceKit {
                 }
             }
             out.put("ok", true); out.put("files", matched); out.put("count", matched.length());
-        } catch (Exception e) {
+        } catch (Throwable e) {
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
         }
         return out;
@@ -1928,14 +2442,27 @@ public final class WorkspaceKit {
         int cap = (maxHits <= 0 || maxHits > 200) ? 80 : maxHits;
         try {
             if (query == null || query.length() == 0) throw new Exception("搜索关键词不能为空");
+            if (isRegex) {
+                if (query.length() > 512) throw new Exception("正则表达式过长（上限 512 字符）");
+                if (Pattern.compile("\\([^()]*[+*][^()]*\\)[+*?{]").matcher(query).find()
+                        || Pattern.compile("\\([^()]*\\|[^()]*\\)[+*]{1,}").matcher(query).find()
+                        || Pattern.compile("\\(\\([^()]*[+*][^()]*\\)[^()]*\\)[+*?{]").matcher(query).find()
+                        || Pattern.compile("[+*]\\)[+*?{]").matcher(query).find()
+                        || query.contains(".*.*") || query.contains(".+.+")) {
+                    throw new Exception("安全拦截：正则表达式存在高回溯风险（ReDoS），请简化模式或关闭正则");
+                }
+            }
             Pattern pat = isRegex ? Pattern.compile(query, Pattern.CASE_INSENSITIVE) : null;
             String qLow = query.toLowerCase(Locale.US);
+            long deadlineMs = System.currentTimeMillis() + 4500L;
+            boolean timedOut = false;
             JSONObject listing = listFiles(ctx, wsId, "", 1500);
             if (!listing.optBoolean("ok", false)) return listing;
             JSONArray files = listing.optJSONArray("files");
             JSONArray hits = new JSONArray();
             if (files != null) {
                 for (int i = 0; i < files.length() && hits.length() < cap; i++) {
+                    if (System.currentTimeMillis() > deadlineMs) { timedOut = true; break; }
                     JSONObject fObj = files.optJSONObject(i);
                     if (fObj == null || fObj.optBoolean("binary", false)) continue;
                     if (fObj.optLong("size", 0L) > 2L * 1024L * 1024L) continue;
@@ -1944,8 +2471,10 @@ public final class WorkspaceKit {
                     if (content == null) continue;
                     String[] lines = content.split("\\r?\\n", -1);
                     for (int ln = 0; ln < lines.length && hits.length() < cap; ln++) {
+                        if ((ln & 63) == 0 && System.currentTimeMillis() > deadlineMs) { timedOut = true; break; }
                         String line = lines[ln];
-                        boolean matched = pat != null ? pat.matcher(line).find() : line.toLowerCase(Locale.US).contains(qLow);
+                        String scanLine = (pat != null && line.length() > 4096) ? line.substring(0, 4096) : line;
+                        boolean matched = pat != null ? pat.matcher(scanLine).find() : line.toLowerCase(Locale.US).contains(qLow);
                         if (matched) {
                             JSONObject h = new JSONObject();
                             h.put("path", rel); h.put("line", ln + 1);
@@ -1956,8 +2485,8 @@ public final class WorkspaceKit {
                     }
                 }
             }
-            out.put("ok", true); out.put("hits", hits); out.put("count", hits.length()); out.put("truncated", hits.length() >= cap);
-        } catch (Exception e) {
+            out.put("ok", true); out.put("hits", hits); out.put("count", hits.length()); out.put("truncated", hits.length() >= cap || timedOut);
+        } catch (Throwable e) {
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
         }
         return out;
@@ -2115,16 +2644,27 @@ public final class WorkspaceKit {
                     if (path.length() == 0) continue;
                     totalEntries++;
                     try {
+                        String safeRel = normalizeRelPath(path);
+                        if (safeRel.length() == 0) throw new Exception("快照目标路径非法: " + path);
                         if (existed) {
-                            File blob = (blobName != null && blobName.length() > 0) ? new File(snapDir, blobName) : null;
-                            if (blob == null || !blob.exists() || !blob.isFile()) {
-                                throw new Exception("备份文件缺失: " + path);
+                            if (blobName == null || blobName.length() == 0
+                                    || blobName.contains("/") || blobName.contains("\\") || blobName.contains("..")) {
+                                throw new Exception("安全拦截：快照备份路径非法");
+                            }
+                            File blob = new File(snapDir, blobName);
+                            String canonSnap = snapDir.getCanonicalPath() + File.separator;
+                            String canonBlob = blob.getCanonicalPath();
+                            if (!canonBlob.startsWith(canonSnap)) {
+                                throw new Exception("安全拦截：快照备份文件越界");
+                            }
+                            if (!blob.exists() || !blob.isFile()) {
+                                throw new Exception("备份文件缺失: " + safeRel);
                             }
                             String origData = readFileBytesUtf8(blob);
-                            writeWholeTextInternal(ctx, wsId, path, origData);
+                            writeWholeTextInternal(ctx, wsId, safeRel, origData);
                             restored++;
                         } else {
-                            deleteFileInternal(ctx, wsId, path);
+                            deleteFileInternal(ctx, wsId, safeRel);
                             restored++;
                         }
                     } catch (Exception itemEx) {
@@ -2165,8 +2705,16 @@ public final class WorkspaceKit {
     private static File getSnapshotDir(Context ctx, String wsId, String snapshotId) throws Exception {
         JSONObject meta = findWorkspaceMeta(ctx, wsId);
         if (meta == null) throw new Exception("工作区不存在");
+        String sid = snapshotId == null ? "" : snapshotId.trim();
+        if (sid.length() < 2 || sid.length() > 80 || !sid.matches("^[A-Za-z0-9_\\-]+$")) {
+            throw new Exception("安全拦截：快照 ID 格式非法");
+        }
         File base = "local".equals(meta.optString("kind", "")) ? new File(getPrivateWsDir(ctx, wsId), SNAPSHOT_DIR_NAME) : getSafSnapshotsRoot(ctx, wsId);
-        File dir = new File(base, sanitizeId(snapshotId));
+        File dir = new File(base, sid);
+        String canonBase = base.getCanonicalPath() + File.separator;
+        if (!dir.getCanonicalPath().startsWith(canonBase)) {
+            throw new Exception("安全拦截：快照目录越界");
+        }
         if (!dir.exists()) dir.mkdirs();
         return dir;
     }
@@ -2320,10 +2868,30 @@ public final class WorkspaceKit {
         return "sys:conn_" + (p.length() == 0 ? "custom" : p);
     }
 
+    private static String connectorOriginVaultKey(String provider) {
+        return connectorVaultKey(provider) + ":origin";
+    }
+
     public static void saveConnectorToken(Context ctx, String provider, String token) {
+        saveConnectorToken(ctx, provider, token, "");
+    }
+
+    public static void saveConnectorToken(Context ctx, String provider, String token, String boundBaseUrl) {
         String k = connectorVaultKey(provider);
-        if (token == null || token.trim().length() == 0) MirrorNativeKit.vaultRemove(ctx, k);
-        else MirrorNativeKit.vaultWrite(ctx, k, token.trim());
+        String okKey = connectorOriginVaultKey(provider);
+        if (token == null || token.trim().length() == 0) {
+            MirrorNativeKit.vaultRemove(ctx, k);
+            MirrorNativeKit.vaultRemove(ctx, okKey);
+        } else {
+            MirrorNativeKit.vaultWrite(ctx, k, token.trim());
+            String p = provider == null ? "" : provider.trim().toLowerCase(Locale.US);
+            String orig = "";
+            if ("github".equals(p)) orig = "https://api.github.com";
+            else if ("gitee".equals(p)) orig = "https://gitee.com";
+            else if (boundBaseUrl != null && boundBaseUrl.trim().length() > 0) orig = MirrorNativeKit.originOfUrl(boundBaseUrl.trim());
+            if (orig.length() > 0) MirrorNativeKit.vaultWrite(ctx, okKey, orig);
+            else MirrorNativeKit.vaultRemove(ctx, okKey);
+        }
     }
 
     public static boolean hasConnectorToken(Context ctx, String provider) {
@@ -2344,10 +2912,10 @@ public final class WorkspaceKit {
             else if ("gitee".equals(p)) effBase = "https://gitee.com/api/v5";
             else if ("gitlab".equals(p)) { if (effBase.length() == 0) effBase = "https://gitlab.com"; if (!effBase.endsWith("/api/v4")) effBase = effBase + "/api/v4"; }
             else if ("gitea".equals(p)) { if (effBase.length() == 0) throw new Exception("请填写 Gitea / Forgejo 实例地址"); if (!effBase.endsWith("/api/v1")) effBase = effBase + "/api/v1"; }
-            else { if (effBase.length() == 0 && (pathOrUrl == null || !MirrorNativeKit.isHttpOrHttpsUrl(pathOrUrl))) throw new Exception("请填写自定义连接器地址"); }
+            else { if (effBase.length() == 0) throw new Exception("请先配置自定义连接器基址（Base URL）"); }
             String fullUrl, pClean = pathOrUrl == null ? "" : pathOrUrl.trim();
             if (MirrorNativeKit.isHttpOrHttpsUrl(pClean)) {
-                if (effBase.length() > 0 && !MirrorNativeKit.originOfUrl(effBase).equals(MirrorNativeKit.originOfUrl(pClean))) throw new Exception("连接器跨源请求已拦截");
+                if (!MirrorNativeKit.originOfUrl(effBase).equals(MirrorNativeKit.originOfUrl(pClean))) throw new Exception("连接器跨源请求已拦截");
                 fullUrl = pClean;
             } else {
                 if (!pClean.startsWith("/") && pClean.length() > 0) pClean = "/" + pClean;
@@ -2355,23 +2923,54 @@ public final class WorkspaceKit {
             }
             if (!MirrorNativeKit.isHttpOrHttpsUrl(fullUrl)) throw new Exception("无效的连接器接口地址");
             String reqUrl = fullUrl, m = (method == null || method.trim().length() == 0) ? "GET" : method.trim().toUpperCase(Locale.US);
+            String origConnOrigin = MirrorNativeKit.originOfUrl(reqUrl);
+            String boundConnOrigin = MirrorNativeKit.vaultRead(ctx, connectorOriginVaultKey(p));
+            if (token != null && token.length() > 0) {
+                if (boundConnOrigin != null && boundConnOrigin.length() > 0 && !boundConnOrigin.equalsIgnoreCase(origConnOrigin)) {
+                    throw new Exception("安全拦截：连接器令牌已绑定源 (" + boundConnOrigin + ")，拒绝向其他源 (" + origConnOrigin + ") 发送");
+                }
+                if ((boundConnOrigin == null || boundConnOrigin.length() == 0) && origConnOrigin.length() > 0) {
+                    MirrorNativeKit.vaultWrite(ctx, connectorOriginVaultKey(p), origConnOrigin);
+                }
+            }
+            String curBody = body;
             if ("gitee".equals(p) && token != null && token.length() > 0 && !reqUrl.contains("access_token=")) {
                 reqUrl = reqUrl + (reqUrl.contains("?") ? "&" : "?") + "access_token=" + URLEncoder.encode(token, "UTF-8");
             }
-            conn = MirrorNativeKit.openConnection(ctx, reqUrl);
-            conn.setConnectTimeout(15000); conn.setReadTimeout(28000); conn.setRequestMethod(m);
-            conn.setRequestProperty("Accept", "github".equals(p) ? "application/vnd.github+json" : "application/json");
-            conn.setRequestProperty("User-Agent", (webUa != null && webUa.length() > 0) ? webUa : "MirrorStation/4.0.35");
-            if ("github".equals(p)) { conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28"); if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "Bearer " + token); }
-            else if ("gitlab".equals(p)) { if (token != null && token.length() > 0) conn.setRequestProperty("PRIVATE-TOKEN", token); }
-            else if ("gitea".equals(p)) { if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "token " + token); }
-            else { if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "Bearer " + token); }
-            if (body != null && body.length() > 0 && !"GET".equals(m) && !"HEAD".equals(m)) {
-                conn.setDoOutput(true); conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                OutputStream os = conn.getOutputStream();
-                try { os.write(body.getBytes("UTF-8")); os.flush(); } finally { try { os.close(); } catch (Exception ignored) {} }
+            int code = 0;
+            for (int hop = 0; hop < 3; hop++) {
+                conn = openPublicHttpConnection(ctx, reqUrl, 15000, 28000);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod(m);
+                conn.setRequestProperty("Accept", "github".equals(p) ? "application/vnd.github+json" : "application/json");
+                conn.setRequestProperty("User-Agent", (webUa != null && webUa.length() > 0) ? webUa : "MirrorStation/4.0.64");
+                boolean sameConnOrig = origConnOrigin.length() > 0 && origConnOrigin.equals(MirrorNativeKit.originOfUrl(reqUrl));
+                if (sameConnOrig) {
+                    if ("github".equals(p)) { conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28"); if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "Bearer " + token); }
+                    else if ("gitlab".equals(p)) { if (token != null && token.length() > 0) conn.setRequestProperty("PRIVATE-TOKEN", token); }
+                    else if ("gitea".equals(p)) { if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "token " + token); }
+                    else { if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "Bearer " + token); }
+                }
+                if (curBody != null && curBody.length() > 0 && !"GET".equals(m) && !"HEAD".equals(m)) {
+                    conn.setDoOutput(true); conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    OutputStream os = conn.getOutputStream();
+                    try { os.write(curBody.getBytes("UTF-8")); os.flush(); } finally { try { os.close(); } catch (Exception ignored) {} }
+                }
+                code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    try { conn.disconnect(); } catch (Exception ignored) {}
+                    conn = null;
+                    if (loc == null || loc.length() == 0) break;
+                    String nextUrl = new URL(new URL(reqUrl), loc).toString();
+                    if (!MirrorNativeKit.isHttpOrHttpsUrl(nextUrl) || !origConnOrigin.equals(MirrorNativeKit.originOfUrl(nextUrl))) throw new SecurityException("连接器跨源重定向已拦截");
+                    reqUrl = nextUrl;
+                    if (code == 303 || ((code == 301 || code == 302) && "POST".equals(m))) { m = "GET"; curBody = null; }
+                    continue;
+                }
+                break;
             }
-            int code = conn.getResponseCode();
+            if (conn == null) throw new Exception("连接器重定向次数过多");
             InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
             String text = "";
             if (is != null) {
@@ -2432,23 +3031,25 @@ public final class WorkspaceKit {
                     ? new JSONObject(headersJson) : null;
             int status = 0;
             for (int hop = 0; hop < 4; hop++) {
-                conn = MirrorNativeKit.openConnection(ctx, curUrl);
+                conn = openPublicHttpConnection(ctx, curUrl, 15000, effReadTimeout);
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(effReadTimeout);
                 conn.setRequestMethod(curMethod);
                 conn.setRequestProperty("Connection", "close");
-                boolean sameOrig = origOrigin.length() > 0 && (origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl)) || MirrorNativeKit.isSameSiteDomain(origOrigin, curUrl));
+                boolean sameOrig = origOrigin.length() > 0 && origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl));
+                boolean callerSetUa = false;
                 if (parsedHeaders != null) {
                     Iterator<String> keys = parsedHeaders.keys();
                     while (keys.hasNext()) {
                         String k = keys.next();
                         String kl = k.toLowerCase(Locale.US);
-                        if (!sameOrig && ("authorization".equals(kl) || "cookie".equals(kl) || "x-api-key".equals(kl) || "x-goog-api-key".equals(kl) || "api-key".equals(kl))) continue;
+                        if (!sameOrig && ("authorization".equals(kl) || "cookie".equals(kl) || "x-api-key".equals(kl) || "x-goog-api-key".equals(kl) || "api-key".equals(kl) || "new-api-user".equals(kl) || "veloera-user".equals(kl) || "x-auth-session".equals(kl) || "x-csrf-token".equals(kl) || "private-token".equals(kl))) continue;
+                        if ("user-agent".equals(kl)) callerSetUa = true;
                         conn.setRequestProperty(k, parsedHeaders.optString(k, ""));
                     }
                 }
-                if (webUa != null && webUa.length() > 0 && conn.getRequestProperty("User-Agent") == null) {
+                if (!callerSetUa && webUa != null && webUa.length() > 0 && conn.getRequestProperty("User-Agent") == null) {
                     conn.setRequestProperty("User-Agent", webUa);
                 }
                 if (!"GET".equals(curMethod) && !"HEAD".equals(curMethod) && !"DELETE".equals(curMethod)) {
@@ -2530,9 +3131,10 @@ public final class WorkspaceKit {
                 String safe = sanitizeId(sessId);
                 File dst = new File(dir, safe + ".json");
                 File tmp = new File(dir, safe + ".json.tmp");
-                writeFileBytesUtf8(tmp, jsonStr);
+                String encDraft = MirrorNativeKit.encryptPrefValue(ctx, jsonStr);
+                writeFileBytesUtf8(tmp, encDraft);
                 if (!tmp.renameTo(dst)) {
-                    writeFileBytesUtf8(dst, jsonStr);
+                    writeFileBytesUtf8(dst, encDraft);
                     tmp.delete();
                 }
                 return true;
@@ -2548,7 +3150,14 @@ public final class WorkspaceKit {
             try {
                 File f = new File(getChatDraftsDir(ctx), sanitizeId(sessId) + ".json");
                 if (!f.exists() || !f.isFile()) return "";
-                return readFileBytesUtf8(f);
+                String raw = readFileBytesUtf8(f);
+                String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
+                if (dec != null && raw != null && !raw.startsWith("enc:v1:")
+                        && dec.trim().startsWith("{")) {
+                    try { writeFileBytesUtf8(f, MirrorNativeKit.encryptPrefValue(ctx, dec)); }
+                    catch (Exception ignoredMigDraft) {}
+                }
+                return dec == null ? "" : dec;
             } catch (Exception e) {
                 return "";
             }
@@ -2582,12 +3191,46 @@ public final class WorkspaceKit {
                     if (f == null || !f.isFile() || !f.getName().endsWith(".json")) continue;
                     try {
                         String raw = readFileBytesUtf8(f);
-                        if (raw != null && raw.length() > 2) arr.put(new JSONObject(raw));
+                        String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
+                        if (dec != null && raw != null && !raw.startsWith("enc:v1:")
+                                && dec.trim().startsWith("{")) {
+                            try { writeFileBytesUtf8(f, MirrorNativeKit.encryptPrefValue(ctx, dec)); }
+                            catch (Exception ignoredMigDraft2) {}
+                        }
+                        if (dec != null && dec.length() > 2) arr.put(new JSONObject(dec));
                     } catch (Exception ignored) {}
                 }
             } catch (Exception ignored) {}
         }
         return arr.toString();
+    }
+
+    private static final SecureRandom SAFE_ATT_RNG = new SecureRandom();
+    private static final AtomicLong SAFE_ATT_SEQ = new AtomicLong(0L);
+
+    private static String nextUniqueAttachId(String prefix) {
+        long seq = SAFE_ATT_SEQ.incrementAndGet();
+        long rnd = SAFE_ATT_RNG.nextLong() & 0x7FFFFFFFFFFFFFFFL;
+        return prefix + "_" + Long.toString(System.currentTimeMillis(), 36)
+                + "_" + Long.toString(seq, 36) + "_" + Long.toString(rnd % 1679616L, 36);
+    }
+
+    private static synchronized File allocateUniqueFile(File dir, String desiredName) throws IOException {
+        if (!dir.exists()) dir.mkdirs();
+        File dst = new File(dir, desiredName);
+        if (!dst.exists() && dst.createNewFile()) return dst;
+        int dot = desiredName.lastIndexOf('.');
+        String stem = dot > 0 ? desiredName.substring(0, dot) : desiredName;
+        String ext = dot > 0 ? desiredName.substring(dot) : "";
+        for (int attempt = 0; attempt < 64; attempt++) {
+            long seq = SAFE_ATT_SEQ.incrementAndGet();
+            int rnd = SAFE_ATT_RNG.nextInt(46656);
+            String candidate = stem + "_" + Long.toString(System.currentTimeMillis() % 1679616L, 36)
+                    + "_" + Long.toString(seq, 36) + "_" + Integer.toString(rnd, 36) + ext;
+            dst = new File(dir, candidate);
+            if (!dst.exists() && dst.createNewFile()) return dst;
+        }
+        throw new IOException("无法分配唯一附件文件名");
     }
 
     private static File getChatAttachmentsDir(Context ctx) {
@@ -2615,8 +3258,9 @@ public final class WorkspaceKit {
     }
 
     private static JSONObject saveBitmapAsAttachment(Context ctx, Bitmap bmp, String dispName) throws Exception {
-        String imgId = "img_" + Long.toString(System.currentTimeMillis(), 36) + "_" + Integer.toString((int) (Math.random() * 46656), 36);
-        File dst = new File(getChatAttachmentsDir(ctx), sanitizeId(imgId) + ".jpg");
+        String imgId = nextUniqueAttachId("img");
+        File dst = allocateUniqueFile(getChatAttachmentsDir(ctx), sanitizeId(imgId) + ".jpg");
+        imgId = dst.getName().replaceAll("(?i)\\.jpg$", "");
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         bmp.compress(Bitmap.CompressFormat.JPEG, 82, bos);
         byte[] jpegBytes = bos.toByteArray();
@@ -2642,7 +3286,9 @@ public final class WorkspaceKit {
             int comma = raw.indexOf(',');
             if (raw.startsWith("data:") && comma > 0) raw = raw.substring(comma + 1);
             if (raw.length() < 16) throw new Exception("图像数据为空");
+            if (raw.length() > 28 * 1024 * 1024) throw new Exception("图像数据超过安全上限 (20MB)");
             byte[] bytes = Base64.decode(raw, Base64.DEFAULT);
+            if (bytes != null && bytes.length > MAX_IMAGE_SOURCE_BYTES) throw new Exception("图像解码体积超过 20MB 上限");
             if (bytes == null || bytes.length == 0) throw new Exception("图像解码为空");
             BitmapFactory.Options bOpts = new BitmapFactory.Options();
             bOpts.inJustDecodeBounds = true;
@@ -2672,8 +3318,9 @@ public final class WorkspaceKit {
                     jpegSrc = flatBmp;
                 }
                 String name = (dispName != null && dispName.trim().length() > 0) ? dispName.trim() : ("img-" + System.currentTimeMillis() + ".jpg");
-                String imgId = "img_" + Long.toString(System.currentTimeMillis(), 36) + "_" + Integer.toString((int) (Math.random() * 46656), 36);
-                File dst = new File(getChatAttachmentsDir(ctx), sanitizeId(imgId) + ".jpg");
+                String imgId = nextUniqueAttachId("img");
+                File dst = allocateUniqueFile(getChatAttachmentsDir(ctx), sanitizeId(imgId) + ".jpg");
+                imgId = dst.getName().replaceAll("(?i)\\.jpg$", "");
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
                 jpegSrc.compress(Bitmap.CompressFormat.JPEG, 90, bos);
                 byte[] jpegBytes = bos.toByteArray();
@@ -2919,9 +3566,32 @@ public final class WorkspaceKit {
         try {
             if (ctx == null) throw new Exception("Context 为空");
             if (bytes == null) bytes = new byte[0];
+            if (bytes.length > 64 * 1024 * 1024) {
+                throw new Exception("文件超过单次 64MB 下载安全上限");
+            }
             String safeName = sanitizeDownloadName(filename, ".bin");
-            String mime = (mimeType != null && mimeType.trim().length() > 0)
-                    ? mimeType.trim() : guessMimeByExt(safeName);
+            String lowSafeName = safeName.toLowerCase(Locale.US);
+            if (lowSafeName.endsWith(".apk") || lowSafeName.endsWith(".dex") || lowSafeName.endsWith(".so")
+                    || lowSafeName.endsWith(".exe") || lowSafeName.endsWith(".sh") || lowSafeName.endsWith(".bat")) {
+                safeName = safeName + ".txt";
+                lowSafeName = safeName.toLowerCase(Locale.US);
+            }
+            String guessedMime = guessMimeByExt(safeName);
+            String reqMime = (mimeType != null && mimeType.trim().length() > 0) ? mimeType.trim().toLowerCase(Locale.US) : "";
+            boolean dangerousMime = reqMime.contains("android.package-archive") || reqMime.contains("x-msdownload")
+                    || reqMime.contains("x-executable") || reqMime.contains("x-sh")
+                    || (reqMime.contains("html") && !(lowSafeName.endsWith(".html") || lowSafeName.endsWith(".htm")))
+                    || (reqMime.contains("svg") && !lowSafeName.endsWith(".svg"));
+            String mime = (reqMime.length() > 0 && !dangerousMime && !"application/octet-stream".equals(reqMime)) ? reqMime : guessedMime;
+            // Active-content types are stored as plain text so a saved
+            // .html/.svg cannot run script when opened from Downloads.
+            if (lowSafeName.endsWith(".html") || lowSafeName.endsWith(".htm")
+                    || lowSafeName.endsWith(".svg")) {
+                mime = "text/plain";
+            }
+            if (bytes.length >= 4 && bytes[0] == 0x7F && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F') {
+                mime = "application/octet-stream";
+            }
 
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues cv = new ContentValues();
@@ -2990,7 +3660,9 @@ public final class WorkspaceKit {
                 }
                 raw = raw.substring(comma + 1);
             }
+            if (raw.length() > 22 * 1024 * 1024) throw new Exception("文件超过单次 16MB 下载安全上限");
             byte[] decoded = Base64.decode(raw, Base64.DEFAULT);
+            if (decoded != null && decoded.length > 16 * 1024 * 1024) throw new Exception("解码体积超过 16MB 下载安全上限");
             return saveBytesToDownloads(ctx, filename, mimeType, decoded);
         } catch (Exception e) {
             JSONObject err = new JSONObject();
@@ -3058,14 +3730,12 @@ public final class WorkspaceKit {
         int lastStatus = 0;
         try {
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) throw new Exception("仅支持 http/https 下载链接");
-            String curUrl = url;
+            String curUrl = url.trim();
+            String initOrig = MirrorNativeKit.originOfUrl(curUrl);
             for (int hop = 0; hop < 5; hop++) {
-                conn = MirrorNativeKit.openConnection(ctx, curUrl);
-                conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(30000);
+                conn = openPublicHttpConnection(ctx, curUrl, 15000, 30000);
                 if (webUa != null && webUa.length() > 0) conn.setRequestProperty("User-Agent", webUa);
-                if (referer != null && referer.length() > 0) conn.setRequestProperty("Referer", referer);
+                if (referer != null && referer.length() > 0 && initOrig.equals(MirrorNativeKit.originOfUrl(curUrl))) conn.setRequestProperty("Referer", referer);
                 int code = conn.getResponseCode();
                 lastStatus = code;
                 if (code >= 300 && code < 400) {
@@ -3074,7 +3744,7 @@ public final class WorkspaceKit {
                     conn = null;
                     if (loc == null || loc.length() == 0) throw new Exception("重定向地址为空");
                     curUrl = new URL(new URL(curUrl), loc).toString();
-                    if (!MirrorNativeKit.isHttpOrHttpsUrl(curUrl)) throw new Exception("重定向目标协议不受支持");
+                    if (!MirrorNativeKit.isHttpOrHttpsUrl(curUrl)) throw new SecurityException("重定向目标协议不受支持");
                     continue;
                 }
                 if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
@@ -3174,46 +3844,69 @@ public final class WorkspaceKit {
         return out;
     }
 
-    public static boolean saveWorkspaceArchiveData(Context ctx, String wsId, String jsonStr) {
+    public static boolean saveWorkspaceArchiveData(Context ctx, String wsId, String jsonStr) { return saveWorkspaceArchiveData(ctx, wsId, jsonStr, -1L); }
+
+    public static boolean saveWorkspaceArchiveData(Context ctx, String wsId, String jsonStr, long expectedToken) {
         if (ctx == null || wsId == null || wsId.trim().length() == 0 || jsonStr == null) return false;
-        synchronized (ARCHIVE_LOCK) {
-            try {
-                File dir = getWsArchivesDir(ctx);
-                String safe = sanitizeId(wsId);
-                File dst = new File(dir, safe + ".json");
-                File tmp = new File(dir, safe + ".json.tmp");
-                writeFileBytesUtf8(tmp, jsonStr);
-                if (!tmp.renameTo(dst)) {
-                    writeFileBytesUtf8(dst, jsonStr);
-                    tmp.delete();
-                }
-                return true;
-            } catch (Exception e) {
-                return false;
+        String safe = sanitizeId(wsId);
+        synchronized (WS_LOCK) {
+            if (DELETED_WS_IDS.contains(safe)) return false;
+            if (!isWorkspaceActiveLocked(ctx, wsId, safe)) return false;
+            if (expectedToken > 0L) {
+                Long cur = WS_ARCHIVE_GEN.get(safe);
+                if (cur == null || cur.longValue() != expectedToken) return false;
+            }
+            synchronized (ARCHIVE_LOCK) {
+                try {
+                    File dir = getWsArchivesDir(ctx);
+                    File dst = new File(dir, safe + ".json");
+                    File tmp = new File(dir, safe + ".json.tmp");
+                    String encPayload = MirrorNativeKit.encryptPrefValue(ctx, jsonStr);
+                    writeFileBytesUtf8(tmp, encPayload);
+                    if (!tmp.renameTo(dst)) { writeFileBytesUtf8(dst, encPayload); tmp.delete(); }
+                    return true;
+                } catch (Exception e) { return false; }
             }
         }
     }
 
     public static String loadWorkspaceArchiveData(Context ctx, String wsId) {
         if (ctx == null || wsId == null || wsId.trim().length() == 0) return "";
-        synchronized (ARCHIVE_LOCK) {
-            try {
-                File f = new File(getWsArchivesDir(ctx), sanitizeId(wsId) + ".json");
-                if (!f.exists() || !f.isFile()) return "";
-                return readFileBytesUtf8(f);
-            } catch (Exception e) {
-                return "";
+        String safe = sanitizeId(wsId);
+        synchronized (WS_LOCK) {
+            if (DELETED_WS_IDS.contains(safe)) return "";
+            if (!isWorkspaceActiveLocked(ctx, wsId, safe)) return "";
+            synchronized (ARCHIVE_LOCK) {
+                try {
+                    File f = new File(getWsArchivesDir(ctx), safe + ".json");
+                    if (!f.exists() || !f.isFile()) return "";
+                    String raw = readFileBytesUtf8(f);
+                    if (raw == null || raw.length() == 0) return "";
+                    String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
+                    if (dec == null) return "";
+                    if (!raw.startsWith("enc:v1:") && dec.trim().startsWith("{")) {
+                        try {
+                            String reEnc = MirrorNativeKit.encryptPrefValue(ctx, dec);
+                            writeFileBytesUtf8(f, reEnc);
+                        } catch (Exception ignoredMigArc) {}
+                    }
+                    return dec;
+                } catch (Exception e) { return ""; }
             }
         }
     }
 
     public static void deleteWorkspaceArchiveData(Context ctx, String wsId) {
         if (ctx == null || wsId == null || wsId.trim().length() == 0) return;
-        synchronized (ARCHIVE_LOCK) {
-            try {
-                File f = new File(getWsArchivesDir(ctx), sanitizeId(wsId) + ".json");
-                if (f.exists()) f.delete();
-            } catch (Exception ignored) {}
+        String safe = sanitizeId(wsId);
+        synchronized (WS_LOCK) {
+            synchronized (ARCHIVE_LOCK) {
+                try {
+                    File dir = getWsArchivesDir(ctx);
+                    File f = new File(dir, safe + ".json"); if (f.exists()) f.delete();
+                    File tmp = new File(dir, safe + ".json.tmp"); if (tmp.exists()) tmp.delete();
+                } catch (Exception ignored) {}
+            }
         }
     }
 
@@ -3276,12 +3969,22 @@ public final class WorkspaceKit {
     //    - Fast single-su input_text & batch multi-action execution
     // =========================================================================
 
-    private static final AtomicBoolean PHONE_CTRL_ENABLED = new AtomicBoolean(true);
+    private static final AtomicBoolean PHONE_CTRL_ENABLED = new AtomicBoolean(false);
     private static final Set<Process> ACTIVE_PHONE_PROCS = Collections.newSetFromMap(new ConcurrentHashMap<Process, Boolean>());
 
     public static void setPhoneControlEnabled(boolean enabled) {
         PHONE_CTRL_ENABLED.set(enabled);
         if (!enabled) cancelAllPhoneControl();
+    }
+
+    public static void setPhoneControlEnabled(Context ctx, boolean enabled) {
+        PHONE_CTRL_ENABLED.set(enabled);
+        MirrorNativeKit.setPhoneControlPolicy(ctx, enabled);
+        if (!enabled) cancelAllPhoneControl();
+    }
+
+    public static void syncPhoneControlFromPrefs(Context ctx) {
+        if (ctx != null) PHONE_CTRL_ENABLED.set(MirrorNativeKit.isPhoneControlPolicyEnabled(ctx));
     }
 
     public static boolean isPhoneControlEnabled() {
@@ -3447,8 +4150,9 @@ public final class WorkspaceKit {
     }
 
     private static JSONObject saveScreenBitmapAttachment(Context ctx, Bitmap bmp, String dispName) throws Exception {
-        String imgId = "img_" + Long.toString(System.currentTimeMillis(), 36) + "_" + Integer.toString((int) (Math.random() * 46656), 36);
-        File dst = new File(getChatAttachmentsDir(ctx), sanitizeId(imgId) + ".jpg");
+        String imgId = nextUniqueAttachId("img");
+        File dst = allocateUniqueFile(getChatAttachmentsDir(ctx), sanitizeId(imgId) + ".jpg");
+        imgId = dst.getName().replaceAll("(?i)\\.jpg$", "");
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         bmp.compress(Bitmap.CompressFormat.JPEG, 82, bos);
         byte[] jpegBytes = bos.toByteArray();

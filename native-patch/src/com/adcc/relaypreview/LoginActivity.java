@@ -1,12 +1,15 @@
 package com.adcc.relaypreview;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.DialogInterface;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Bitmap;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -31,7 +34,9 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.Toast;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -105,10 +110,14 @@ public class LoginActivity extends Activity {
             try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
             return;
         }
+        // R-10: capture the origin session generation now; if the account is
+        // switched before the worker runs, the snapshot is discarded instead
+        // of writing the new account's cookies into this account's slot.
+        final long expectedGen = MainActivity.originSessionGeneration(orig);
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    MainActivity.saveOriginCookieSnapshot(appCtx, orig, ak);
+                    MainActivity.saveOriginCookieSnapshotChecked(appCtx, orig, ak, expectedGen);
                 } catch (Exception ignored) {}
             }
         }).start();
@@ -144,6 +153,15 @@ public class LoginActivity extends Activity {
     private int uiBarBg = 0;
     private int uiBarTx = 0;
     private int uiHairColor = 0;
+    private int uiAccentColor = 0;
+    private boolean desktopUaMode = false;
+    private boolean linuxDoPreLoginActive = false;
+    private String initialLoginUrl = "";
+    private String lastOAuthErrorUrl = "";
+    private Button backOriginBtn = null;
+    private LinearLayout oauthHelpBar = null;
+    private TextView oauthHelpMsg = null;
+    private static final String DESKTOP_CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private boolean pickingBtn = false;
     private final java.util.ArrayList<JSONObject> markedSteps = new java.util.ArrayList<JSONObject>();
     private String markedStartUrl = null;
@@ -207,6 +225,12 @@ public class LoginActivity extends Activity {
                     finishWithProbe();
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void oauthError(final String nonce, final String errUrl, final String errHint) {
+            if (nonce == null || !nonce.equals(sessionNonce)) return;
+            handler.post(new Runnable() { @Override public void run() { if (!finished) showOAuthRecoveryBanner(errUrl, errHint); } });
         }
 
         @JavascriptInterface
@@ -363,8 +387,8 @@ public class LoginActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (finished || !pickingBtn || nonce == null || !sessionNonce.equals(nonce)) return;
-                    if (webView == null || !MirrorNativeKit.isHttpOrHttpsUrl(webView.getUrl())) return;
-                    if (url != null && url.length() > 0 && !MirrorNativeKit.isHttpOrHttpsUrl(url)) return;
+                    if (webView == null || !sameSiteHost(webView.getUrl())) return;
+                    if (url != null && url.length() > 0 && !sameSiteHost(url)) return;
                     pickingBtn = false;
                     saveAcctCookiesAsync();
                     String cleanSteps = "";
@@ -552,6 +576,7 @@ public class LoginActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (finished || !"keys".equals(mode) || nonce == null || !sessionNonce.equals(nonce)) return;
+                    if (webView == null || !sameSiteHost(webView.getUrl())) return;
                     String k = extractKeyCandidate(rawKey);
                     if (k == null) return;
                     boolean isNew = capturedKeys.add(k);
@@ -568,6 +593,7 @@ public class LoginActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (finished || !"keys".equals(mode) || nonce == null || !sessionNonce.equals(nonce)) return;
+                    if (webView == null || !sameSiteHost(webView.getUrl())) return;
                     int before = capturedKeys.size();
                     try {
                         if (keysJson != null && keysJson.length() > 2) {
@@ -577,7 +603,6 @@ public class LoginActivity extends Activity {
                             }
                         }
                     } catch (Exception ignored) {}
-                    harvestClipboardKeyIfFresh();
                     if (explicit) {
                         if (!capturedKeys.isEmpty()) {
                             String cur = webView != null ? webView.getUrl() : null;
@@ -942,7 +967,12 @@ public class LoginActivity extends Activity {
         final String url = in.getStringExtra(EXTRA_URL);
         mode = in.getStringExtra(EXTRA_MODE);
         if (mode == null) mode = "login";
+        LoginActivity previous = activeInstance;
         activeInstance = this;
+        if (previous != null && previous != this && !previous.finished
+                && !previous.isFinishing() && !previous.isDestroyed()) {
+            try { previous.cancelAndFinish(); } catch (Exception ignoredPrev) {}
+        }
         sessionNonce = genSessionNonce();
         hintJson = in.getStringExtra(EXTRA_HINT);
         acctKey = in.getStringExtra(EXTRA_ACCT_KEY);
@@ -975,6 +1005,8 @@ public class LoginActivity extends Activity {
         uiBarBg = barBg;
         uiBarTx = barTx;
         uiHairColor = hairColor;
+        uiAccentColor = accent;
+        initialLoginUrl = url;
         getWindow().setBackgroundDrawable(new ColorDrawable(barBg));
         getWindow().setStatusBarColor(barBg);
         getWindow().setNavigationBarColor(barBg);
@@ -1010,6 +1042,7 @@ public class LoginActivity extends Activity {
 
         Button closeBtn = new Button(this);
         closeBtn.setText("✕");
+        closeBtn.setContentDescription("关闭");
         closeBtn.setTextSize(16);
         closeBtn.setTextColor(barTx);
         closeBtn.setBackgroundColor(Color.TRANSPARENT);
@@ -1132,17 +1165,25 @@ public class LoginActivity extends Activity {
         }
 
         int barH = (int) (52 * den);
+        int minBtnW = (int) (48 * den);
+        closeBtn.setMinWidth(minBtnW); closeBtn.setMinimumWidth(minBtnW);
+        doneBtn.setMinWidth(minBtnW); doneBtn.setMinimumWidth(minBtnW);
         bar.addView(closeBtn, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, barH));
         bar.addView(titleView);
+        HorizontalScrollView actScroll = new HorizontalScrollView(this);
+        actScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout actBar = new LinearLayout(this);
+        actBar.setOrientation(LinearLayout.HORIZONTAL);
+        actBar.setGravity(Gravity.CENTER_VERTICAL);
         if (isBrowse) {
             final Button pickBtn = new Button(this);
             pickBtn.setText(pickingBtn ? "取消选" : "选按钮");
             pickBtn.setTextSize(14);
             pickBtn.setTextColor(accent);
             pickBtn.setBackgroundColor(Color.TRANSPARENT);
-            pickBtn.setMinWidth(0);
-            pickBtn.setMinimumWidth(0);
+            pickBtn.setMinWidth(minBtnW);
+            pickBtn.setMinimumWidth(minBtnW);
             pickBtn.setPadding(bPad, 0, bPad, 0);
             pickBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -1159,10 +1200,11 @@ public class LoginActivity extends Activity {
                     }
                 }
             });
-            bar.addView(pickBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, barH));
+            actBar.addView(pickBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, barH));
         }
         if (ckBtn != null) {
-            bar.addView(ckBtn, new LinearLayout.LayoutParams(
+            ckBtn.setMinWidth(minBtnW); ckBtn.setMinimumWidth(minBtnW);
+            actBar.addView(ckBtn, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, barH));
         }
         if ("keys".equals(mode)) {
@@ -1171,8 +1213,8 @@ public class LoginActivity extends Activity {
             setKeyPageBtn.setTextSize(13);
             setKeyPageBtn.setTextColor(accent);
             setKeyPageBtn.setBackgroundColor(Color.TRANSPARENT);
-            setKeyPageBtn.setMinWidth(0);
-            setKeyPageBtn.setMinimumWidth(0);
+            setKeyPageBtn.setMinWidth(minBtnW);
+            setKeyPageBtn.setMinimumWidth(minBtnW);
             setKeyPageBtn.setPadding(bPad, 0, bPad, 0);
             setKeyPageBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -1191,8 +1233,8 @@ public class LoginActivity extends Activity {
             extractKeyBtn.setTextSize(13);
             extractKeyBtn.setTextColor(accent);
             extractKeyBtn.setBackgroundColor(Color.TRANSPARENT);
-            extractKeyBtn.setMinWidth(0);
-            extractKeyBtn.setMinimumWidth(0);
+            extractKeyBtn.setMinWidth(minBtnW);
+            extractKeyBtn.setMinimumWidth(minBtnW);
             extractKeyBtn.setPadding(bPad, 0, bPad, 0);
             extractKeyBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -1209,19 +1251,31 @@ public class LoginActivity extends Activity {
                     }
                 }
             });
-            bar.addView(setKeyPageBtn, new LinearLayout.LayoutParams(
+            actBar.addView(setKeyPageBtn, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, barH));
-            bar.addView(extractKeyBtn, new LinearLayout.LayoutParams(
+            actBar.addView(extractKeyBtn, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, barH));
         }
-        bar.addView(doneBtn, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, barH));
-        root.addView(bar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, barH));
-        View divider = new View(this);
-        divider.setBackgroundColor(hairColor);
-        root.addView(divider, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, (int) (den * 0.75f))));
+        if ("login".equals(mode)) {
+            backOriginBtn = new Button(this); backOriginBtn.setText("回原站"); backOriginBtn.setTextSize(13);
+            backOriginBtn.setTextColor(accent); backOriginBtn.setBackgroundColor(Color.TRANSPARENT);
+            backOriginBtn.setMinWidth(minBtnW); backOriginBtn.setMinimumWidth(minBtnW); backOriginBtn.setPadding(bPad, 0, bPad, 0);
+            backOriginBtn.setVisibility(View.GONE);
+            backOriginBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { returnToStationLogin(false); } });
+            actBar.addView(backOriginBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, barH));
+            Button toolsBtn = new Button(this); toolsBtn.setText("工具"); toolsBtn.setTextSize(13);
+            toolsBtn.setTextColor(barTx); toolsBtn.setBackgroundColor(Color.TRANSPARENT);
+            toolsBtn.setMinWidth(minBtnW); toolsBtn.setMinimumWidth(minBtnW); toolsBtn.setPadding(bPad, 0, bPad, 0);
+            toolsBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showLoginToolsMenu(); } });
+            actBar.addView(toolsBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, barH));
+        }
+        actBar.addView(doneBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, barH));
+        actScroll.addView(actBar);
+        bar.addView(actScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, barH));
+        root.addView(bar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, barH));
+        View divider = new View(this); divider.setBackgroundColor(hairColor);
+        root.addView(divider, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, (int) (den * 0.75f))));
+        if ("login".equals(mode)) buildOAuthHelpBar(root, den, night);
 
         /* --- web view --- */
         webView = new WebView(this);
@@ -1253,6 +1307,16 @@ public class LoginActivity extends Activity {
             }
         });
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String u, Bitmap favicon) {
+                super.onPageStarted(view, u, favicon);
+                try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                if ("login".equals(mode) && backOriginBtn != null) {
+                    boolean onOrigin = sameOrigin(u);
+                    backOriginBtn.setVisibility((!onOrigin && (linuxDoPreLoginActive || (u != null && u.contains("linux.do")))) ? View.VISIBLE : View.GONE);
+                    if (onOrigin && oauthHelpBar != null && oauthHelpBar.getVisibility() == View.VISIBLE && !linuxDoPreLoginActive) oauthHelpBar.setVisibility(View.GONE);
+                }
+            }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri u = request != null ? request.getUrl() : null;
@@ -1331,6 +1395,7 @@ public class LoginActivity extends Activity {
                         }
                     }, 900);
                 }
+                if ("login".equals(mode) && !finished && u != null && MirrorNativeKit.isHttpOrHttpsUrl(u)) checkOAuthErrorOnPage(view, u);
                 maybeAutoFinish(u);
             }
         });
@@ -1359,6 +1424,7 @@ public class LoginActivity extends Activity {
                 }
             }).start();
         } else {
+            try { webView.clearCache(false); } catch (Exception ignored) {}
             webView.loadUrl(url);
         }
     }
@@ -1381,9 +1447,13 @@ public class LoginActivity extends Activity {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         try {
-            String ua = s.getUserAgentString();
-            if (ua != null && ua.contains("; wv")) {
-                s.setUserAgentString(ua.replace("; wv", ""));
+            if (desktopUaMode) s.setUserAgentString(DESKTOP_CHROME_UA);
+            else {
+                String ua = s.getUserAgentString();
+                if (ua != null) {
+                    String clean = ua.replace("; wv", "").replaceAll("\\bVersion/\\d+\\.\\d+\\s*", "").replaceAll("\\s{2,}", " ").trim();
+                    if (clean.length() > 0) s.setUserAgentString(clean);
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -1460,7 +1530,7 @@ public class LoginActivity extends Activity {
         closePopupWindow();
         if (contentArea == null) return;
         float den = getResources().getDisplayMetrics().density;
-        int pBarH = (int) (44 * den);
+        int pBarH = (int) (48 * den);
         int bPad = (int) (10 * den);
 
         popupOverlay = new LinearLayout(this);
@@ -1476,6 +1546,7 @@ public class LoginActivity extends Activity {
 
         Button pClose = new Button(this);
         pClose.setText("✕");
+        pClose.setContentDescription("关闭授权弹窗");
         pClose.setTextSize(15);
         pClose.setTextColor(uiBarTx);
         pClose.setBackgroundColor(Color.TRANSPARENT);
@@ -1527,12 +1598,21 @@ public class LoginActivity extends Activity {
                 return handleNavigationUri(view, u);
             }
             @Override
+            public void onPageStarted(WebView view, String u, Bitmap favicon) {
+                super.onPageStarted(view, u, favicon);
+                try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+            }
+            @Override
             public void onPageFinished(WebView view, String u) {
                 try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
                 if (popupTitleView != null && u != null && u.length() > 0) {
                     String host = MirrorNativeKit.hostOfUrl(u);
                     if (host.length() > 0) popupTitleView.setText("授权 · " + host);
                 }
+                if ("login".equals(mode) && !finished && u != null && sameOrigin(u) && !isLoginFlowPath(u)) {
+                    final String targetBack = u;
+                    handler.postDelayed(new Runnable() { @Override public void run() { if (finished) return; closePopupWindow(); if (webView != null) { try { webView.loadUrl(targetBack); } catch (Exception ignored) {} } } }, 450);
+                } else if ("login".equals(mode) && !finished && u != null) checkOAuthErrorOnPage(view, u);
             }
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
@@ -1555,6 +1635,274 @@ public class LoginActivity extends Activity {
 
         transport.setWebView(popupWebView);
         resultMsg.sendToTarget();
+    }
+
+
+    private void buildOAuthHelpBar(LinearLayout root, float den, boolean night) {
+        int bg = night ? Color.parseColor("#241b14") : Color.parseColor("#fff4e5");
+        int tx = night ? Color.parseColor("#ffd199") : Color.parseColor("#8a4600");
+        int padH = (int) (10 * den), padV = (int) (6 * den);
+        oauthHelpBar = new LinearLayout(this); oauthHelpBar.setOrientation(LinearLayout.VERTICAL);
+        oauthHelpBar.setBackgroundColor(bg); oauthHelpBar.setPadding(padH, padV, padH, padV); oauthHelpBar.setVisibility(View.GONE);
+        oauthHelpMsg = new TextView(this); oauthHelpMsg.setTextSize(12); oauthHelpMsg.setTextColor(tx);
+        oauthHelpMsg.setText("检测到第三方授权异常（invalid_request），可先登录 Linux.do 或用 Chrome 登录");
+        oauthHelpBar.addView(oauthHelpMsg);
+        HorizontalScrollView hsv = new HorizontalScrollView(this); hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL); row.setPadding(0, (int) (4 * den), 0, 0);
+        row.addView(makeOAuthChip("先登 Linux.do", den, night, new View.OnClickListener() { @Override public void onClick(View v) { startLinuxDoPreLogin(); } }));
+        row.addView(makeOAuthChip("清缓存从首页重登", den, night, new View.OnClickListener() { @Override public void onClick(View v) { clearOAuthAndReloadRoot(); } }));
+        row.addView(makeOAuthChip("切换电脑UA", den, night, new View.OnClickListener() { @Override public void onClick(View v) { toggleDesktopUaAndReload(); } }));
+        row.addView(makeOAuthChip("用 Chrome 打开", den, night, new View.OnClickListener() { @Override public void onClick(View v) { openInExternalChrome(); } }));
+        row.addView(makeOAuthChip("导入令牌/Cookie", den, night, new View.OnClickListener() { @Override public void onClick(View v) { showSmartCredentialImportDialog(); } }));
+        hsv.addView(row); oauthHelpBar.addView(hsv);
+        root.addView(oauthHelpBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    }
+    private Button makeOAuthChip(String label, float den, boolean night, View.OnClickListener l) {
+        Button b = new Button(this); b.setText(label); b.setTextSize(12); b.setAllCaps(false);
+        b.setTextColor(night ? Color.parseColor("#00e5b0") : Color.parseColor("#4f46e5"));
+        b.setBackgroundColor(night ? Color.parseColor("#182234") : Color.WHITE);
+        b.setMinWidth(0); b.setMinimumWidth(0); b.setMinHeight(0); b.setMinimumHeight(0);
+        int ph = (int) (10 * den), pv = (int) (5 * den); b.setPadding(ph, pv, ph, pv);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = (int) (6 * den); b.setLayoutParams(lp); b.setOnClickListener(l);
+        return b;
+    }
+    private void checkOAuthErrorOnPage(WebView view, final String u) {
+        if (view == null || u == null) return;
+        String low = u.toLowerCase(java.util.Locale.US);
+        if (low.contains("error=invalid_request") || low.contains("error=unauthorized_client")
+                || low.contains("error=invalid_client") || low.contains("error=redirect_uri_mismatch")) {
+            showOAuthRecoveryBanner(u, "URL 携带 OAuth 错误参数"); return;
+        }
+        String host = MirrorNativeKit.hostOfUrl(u).toLowerCase(java.util.Locale.US);
+        if (!(host.contains("connect.linux.do") || host.equals("linux.do") || host.contains("github.com") || host.contains("accounts.google.com"))) return;
+        String detectJs = "(function(N,U){try{var t=((document.body&&document.body.innerText)||'').slice(0,1800);"
+                + "if(/\\binvalid_request\\b|missing a required parameter|invalid parameter value|redirect_uri_mismatch/i.test(t)){"
+                + "if(window.MuseProbeSink&&MuseProbeSink.oauthError)MuseProbeSink.oauthError(N,location.href||U,'页面返回 invalid_request');}"
+                + "}catch(e){}})(" + JSONObject.quote(sessionNonce) + "," + JSONObject.quote(u) + ")";
+        try { view.evaluateJavascript(detectJs, null); } catch (Exception ignored) {}
+    }
+    private String buildSafeOAuthParamSummary(String rawUrl) {
+        if (rawUrl == null || rawUrl.length() == 0) return "";
+        try {
+            Uri uri = Uri.parse(rawUrl); String host = uri.getHost() == null ? "" : uri.getHost();
+            String[] keys = new String[]{"client_id", "response_type", "redirect_uri", "state"};
+            StringBuilder sb = new StringBuilder();
+            for (String k : keys) {
+                java.util.List<String> vals = uri.getQueryParameters(k);
+                if (sb.length() > 0) sb.append(" ");
+                if (vals == null || vals.isEmpty()) sb.append(k).append("=缺");
+                else if (vals.size() > 1) sb.append(k).append("=重复(").append(vals.size()).append(")");
+                else { String v0 = vals.get(0); sb.append(k).append("=").append((v0 != null && v0.trim().length() > 0) ? "✓" : "空"); }
+            }
+            return host + " · " + sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+    private void showOAuthRecoveryBanner(String errUrl, String errHint) {
+        lastOAuthErrorUrl = errUrl == null ? "" : errUrl;
+        String diag = buildSafeOAuthParamSummary(errUrl);
+        MirrorNativeKit.appendDiagLogEx(this, "WARN", "oauth-err", startOrigin, 0,
+                "登录授权报错: " + (errHint == null ? "invalid_request" : errHint) + (diag.length() > 0 ? (" [" + diag + "]") : ""), false);
+        if (oauthHelpBar == null || oauthHelpMsg == null) return;
+        oauthHelpMsg.setText("检测到授权报错 (invalid_request)" + (diag.length() > 0 ? (" · " + diag) : "")
+                + "\n建议点「先登 Linux.do」或「清缓存从首页重登」；也可直接「用 Chrome 打开」并导入令牌");
+        oauthHelpBar.setVisibility(View.VISIBLE);
+    }
+    private void startLinuxDoPreLogin() {
+        closePopupWindow(); linuxDoPreLoginActive = true;
+        if (oauthHelpBar != null) oauthHelpBar.setVisibility(View.GONE);
+        if (backOriginBtn != null) backOriginBtn.setVisibility(View.VISIBLE);
+        showToast("请先登录 Linux.do，登录完成后点右上角「回原站」", Toast.LENGTH_LONG);
+        if (webView != null) { try { webView.loadUrl("https://linux.do/login"); } catch (Exception ignored) {} }
+    }
+    private void returnToStationLogin(boolean clearCacheFirst) {
+        closePopupWindow(); linuxDoPreLoginActive = false;
+        try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+        if (backOriginBtn != null) backOriginBtn.setVisibility(View.GONE);
+        if (oauthHelpBar != null) oauthHelpBar.setVisibility(View.GONE);
+        if (webView != null) {
+            if (clearCacheFirst) { try { webView.clearCache(true); } catch (Exception ignored) {} }
+            String dst = (startOrigin != null && startOrigin.length() > 0) ? (startOrigin + "/") : initialLoginUrl;
+            try { webView.loadUrl(dst); } catch (Exception ignored) {}
+            showToast("已返回原站，请重新点击登录", Toast.LENGTH_SHORT);
+        }
+    }
+    private void clearOAuthAndReloadRoot() {
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle("清除 OAuth 与当前站缓存？")
+                    .setMessage("此操作会清除当前站点以及应用内 Linux.do、GitHub、Google 的授权 Cookie（其他中转站已隔离的账号不受影响），确认继续？")
+                    .setNegativeButton("仅清当前站", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface dialog, int which) {
+                            doClearOAuthAndReloadRoot(false);
+                        }
+                    })
+                    .setPositiveButton("清除全部授权", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface dialog, int which) {
+                            doClearOAuthAndReloadRoot(true);
+                        }
+                    })
+                    .setNeutralButton("取消", null)
+                    .show();
+        } catch (Exception e) {
+            doClearOAuthAndReloadRoot(false);
+        }
+    }
+    private void doClearOAuthAndReloadRoot(boolean includeGlobalOAuth) {
+        closePopupWindow(); linuxDoPreLoginActive = false;
+        String[] targets = includeGlobalOAuth
+                ? new String[]{"https://connect.linux.do", "https://linux.do", "https://github.com", "https://accounts.google.com", startOrigin}
+                : new String[]{"https://connect.linux.do", startOrigin};
+        for (String u : targets) {
+            if (u != null && u.length() > 0) { try { MainActivity.clearCookiesForUrlStatic(u); } catch (Exception ignored) {} }
+        }
+        try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+        if (webView != null) { try { webView.clearCache(true); } catch (Exception ignored) {} }
+        if (oauthHelpBar != null) oauthHelpBar.setVisibility(View.GONE);
+        if (backOriginBtn != null) backOriginBtn.setVisibility(View.GONE);
+        String dst = (startOrigin != null && startOrigin.length() > 0) ? (startOrigin + "/") : initialLoginUrl;
+        if (webView != null && dst != null && dst.length() > 0) { try { webView.loadUrl(dst); } catch (Exception ignored) {} }
+        showToast(includeGlobalOAuth ? "已清除全部 OAuth 缓存并重载首页" : "已清除当前站授权缓存并重载首页", Toast.LENGTH_SHORT);
+    }
+    private void toggleDesktopUaAndReload() {
+        desktopUaMode = !desktopUaMode;
+        if (webView != null) {
+            configureWebSettingsCommon(webView.getSettings());
+            try { webView.clearCache(false); } catch (Exception ignored) {}
+            String dst = (startOrigin != null && startOrigin.length() > 0) ? (startOrigin + "/") : initialLoginUrl;
+            try { webView.loadUrl(dst); } catch (Exception ignored) {}
+        }
+        if (oauthHelpBar != null) oauthHelpBar.setVisibility(View.GONE);
+        showToast(desktopUaMode ? "已切换为桌面版 Chrome UA 并重试" : "已恢复手机版 Chrome UA 并重试", Toast.LENGTH_SHORT);
+    }
+    private void openInExternalChrome() {
+        String target = (startOrigin != null && startOrigin.length() > 0) ? (startOrigin + "/") : initialLoginUrl;
+        if (target == null || !MirrorNativeKit.isHttpOrHttpsUrl(target)) return;
+        boolean launched = false;
+        for (String pkg : new String[]{"com.android.chrome", "com.chrome.beta"}) {
+            try {
+                Intent ci = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+                ci.setPackage(pkg); ci.addCategory(Intent.CATEGORY_BROWSABLE); ci.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(ci); launched = true; break;
+            } catch (Exception ignored) {}
+        }
+        if (!launched) {
+            try {
+                Intent fb = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+                fb.addCategory(Intent.CATEGORY_BROWSABLE); fb.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(fb); launched = true;
+            } catch (Exception e) { showToast("未找到可用的外部浏览器", Toast.LENGTH_SHORT); }
+        }
+        if (launched) showToast("已在外部浏览器打开 · 登录后可复制令牌/密钥/Cookie回镜站导入", Toast.LENGTH_LONG);
+    }
+    private void showLoginToolsMenu() {
+        if (finished) return;
+        String[] items = new String[]{
+                "1. 先登录 Linux.do（解决 Connect 报错）",
+                "2. 清 OAuth 缓存并从站点首页重试",
+                "3. " + (desktopUaMode ? "切回手机版 Chrome UA" : "切换为桌面版 Chrome UA"),
+                "4. 用手机 Chrome 浏览器打开登录",
+                "5. 从 Chrome 粘贴导入（Cookie / 令牌 / 密钥）",
+                "6. 刷新当前页面"
+        };
+        try {
+            new AlertDialog.Builder(this).setTitle("登录排错与外部浏览器工具")
+                    .setItems(items, new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface dialog, int which) {
+                            if (which == 0) startLinuxDoPreLogin();
+                            else if (which == 1) clearOAuthAndReloadRoot();
+                            else if (which == 2) toggleDesktopUaAndReload();
+                            else if (which == 3) openInExternalChrome();
+                            else if (which == 4) showSmartCredentialImportDialog();
+                            else if (which == 5 && webView != null) { try { webView.reload(); } catch (Exception ignored) {} }
+                        }
+                    }).setNegativeButton("取消", null).show();
+        } catch (Exception ignored) {}
+    }
+    private void showSmartCredentialImportDialog() {
+        if (finished) return;
+        float den = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (16 * den); box.setPadding(pad, (int) (8 * den), pad, 0);
+        TextView hint = new TextView(this); hint.setTextSize(12);
+        hint.setText("在 Chrome 登录成功后，可复制以下任意一种粘贴导入：\n• 站点 Cookie（如 session=xxx; ...）\n• 系统访问令牌 / JWT（如 eyJ... 或 Bearer ...）\n• API 密钥（如 sk-...）\n• JSON（{\"token\":\"...\",\"userId\":\"...\"}）");
+        box.addView(hint);
+        final EditText input = new EditText(this); input.setHint("在此粘贴 Cookie / 令牌 / 密钥…"); input.setMinLines(3); input.setMaxLines(6);
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (cs != null) {
+                    String clip = cs.toString().trim();
+                    if (clip.length() >= 8 && clip.length() <= 8192 && (clip.contains("=") || clip.startsWith("sk-") || clip.startsWith("eyJ") || clip.startsWith("Bearer ") || clip.startsWith("{"))) input.setText(clip);
+                }
+            }
+        } catch (Exception ignored) {}
+        box.addView(input);
+        try {
+            new AlertDialog.Builder(this).setTitle("从浏览器导入登录态 / 凭据").setView(box)
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("识别并导入", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface dialog, int which) {
+                            applyImportedBrowserCredential(input.getText() == null ? "" : input.getText().toString().trim());
+                        }
+                    }).show();
+        } catch (Exception ignored) {}
+    }
+    private void applyImportedBrowserCredential(String raw) {
+        if (raw == null || raw.trim().length() < 6) { showToast("内容为空或过短，无法识别", Toast.LENGTH_SHORT); return; }
+        String s = raw.trim();
+        if (s.toLowerCase(java.util.Locale.US).startsWith("cookie:")) s = s.substring(7).trim();
+        if (s.toLowerCase(java.util.Locale.US).startsWith("authorization:")) s = s.substring(14).trim();
+        if (s.startsWith("{") && s.endsWith("}")) {
+            try {
+                JSONObject jo = new JSONObject(s);
+                String ck = jo.optString("cookie", "").trim();
+                if (ck.length() > 0) { injectCookiesAndProbeFinish(ck); return; }
+                String tk = jo.optString("token", jo.optString("access_token", jo.optString("webToken", ""))).trim();
+                String uid = jo.optString("userId", jo.optString("user_id", jo.optString("id", ""))).trim();
+                String ak = jo.optString("apiKey", jo.optString("api_key", "")).trim();
+                if (tk.length() >= 10 || ak.length() >= 10) { finishWithDirectImportedCred(tk, uid, ak); return; }
+            } catch (Exception ignored) {}
+        }
+        if (s.toLowerCase(java.util.Locale.US).startsWith("bearer ")) {
+            String tk = s.substring(7).trim();
+            if (tk.length() >= 10) { finishWithDirectImportedCred(tk, "", ""); return; }
+        }
+        if (!s.contains("=") && !s.contains(";") && (s.startsWith("sk-") || s.startsWith("cr_") || s.startsWith("ak-") || s.startsWith("pk-"))) {
+            finishWithDirectImportedCred("", "", s); return;
+        }
+        if (s.contains("=")) { injectCookiesAndProbeFinish(s); return; }
+        if (s.length() >= 12 && !s.contains(" ")) { finishWithDirectImportedCred(s, "", ""); return; }
+        showToast("未识别格式：请粘贴 Cookie、Bearer/JWT 令牌或 sk- 密钥", Toast.LENGTH_LONG);
+    }
+    private void injectCookiesAndProbeFinish(String cookieStr) {
+        if (startOrigin == null || startOrigin.length() == 0) { showToast("缺少站点地址，无法写入 Cookie", Toast.LENGTH_SHORT); return; }
+        try {
+            CookieManager cm = CookieManager.getInstance(); cm.setAcceptCookie(true);
+            boolean isHttps = startOrigin.startsWith("https://");
+            int added = 0;
+            for (String p : cookieStr.split(";")) {
+                String t = p.trim(); int eq = t.indexOf('='); if (eq <= 0) continue;
+                String kl = t.substring(0, eq).trim().toLowerCase(java.util.Locale.US);
+                if ("path".equals(kl) || "domain".equals(kl) || "expires".equals(kl) || "max-age".equals(kl) || "samesite".equals(kl) || "secure".equals(kl) || "httponly".equals(kl)) continue;
+                cm.setCookie(startOrigin, t + "; Path=/" + (isHttps ? "; Secure" : "")); added++;
+            }
+            cm.flush();
+            if (added == 0) { showToast("未解析到有效 Cookie 键值对", Toast.LENGTH_SHORT); return; }
+            showToast("✓ 已导入 " + added + " 项 Cookie，正在验证登录态…", Toast.LENGTH_SHORT);
+            if (webView != null) { probeAfterNav = true; probeStarted = false; webView.loadUrl(startOrigin + "/"); }
+            else captureAndFinish();
+        } catch (Exception e) { showToast("Cookie 注入失败：" + e.getMessage(), Toast.LENGTH_SHORT); }
+    }
+    private void finishWithDirectImportedCred(String token, String userId, String apiKey) {
+        if (finished) return;
+        finished = true;
+        Intent data = new Intent();
+        if (token != null && token.length() > 0) data.putExtra(RESULT_TOKEN, token);
+        if (userId != null && userId.length() > 0) data.putExtra(RESULT_USER_ID, userId);
+        if (apiKey != null && apiKey.length() > 0) { JSONArray arr = new JSONArray(); arr.put(apiKey); data.putExtra(RESULT_CAPTURED_KEYS, arr.toString()); }
+        setResult(RESULT_OK, data); finish();
     }
 
     private void closePopupWindow() {
@@ -1691,11 +2039,18 @@ public class LoginActivity extends Activity {
         String t2 = ps[ps.length - 2] + "." + ps[ps.length - 1];
         if ("com.cn".equals(t2) || "net.cn".equals(t2) || "org.cn".equals(t2)
                 || "gov.cn".equals(t2) || "edu.cn".equals(t2) || "co.uk".equals(t2)
-                || "org.uk".equals(t2) || "com.hk".equals(t2) || "com.tw".equals(t2)
-                || "co.jp".equals(t2) || "com.au".equals(t2) || "pages.dev".equals(t2)
-                || "workers.dev".equals(t2) || "vercel.app".equals(t2) || "netlify.app".equals(t2)
-                || "github.io".equals(t2) || "onrender.com".equals(t2) || "zeabur.app".equals(t2)
-                || "hf.space".equals(t2) || "fly.dev".equals(t2) || "railway.app".equals(t2)) {
+                || "org.uk".equals(t2) || "ac.uk".equals(t2) || "gov.uk".equals(t2)
+                || "com.hk".equals(t2) || "com.tw".equals(t2) || "edu.tw".equals(t2) || "org.tw".equals(t2)
+                || "co.jp".equals(t2) || "ne.jp".equals(t2) || "or.jp".equals(t2) || "ac.jp".equals(t2)
+                || "com.au".equals(t2) || "net.au".equals(t2) || "org.au".equals(t2) || "co.nz".equals(t2)
+                || "com.br".equals(t2) || "co.kr".equals(t2) || "or.kr".equals(t2) || "com.sg".equals(t2)
+                || "com.my".equals(t2) || "co.th".equals(t2) || "com.vn".equals(t2) || "com.ph".equals(t2)
+                || "com.pk".equals(t2) || "co.id".equals(t2) || "com.ar".equals(t2) || "com.co".equals(t2)
+                || "com.pe".equals(t2) || "com.ua".equals(t2) || "com.pl".equals(t2) || "com.tr".equals(t2)
+                || "com.mx".equals(t2) || "co.in".equals(t2) || "edu.kg".equals(t2)
+                || "pages.dev".equals(t2) || "workers.dev".equals(t2) || "vercel.app".equals(t2)
+                || "netlify.app".equals(t2) || "github.io".equals(t2) || "onrender.com".equals(t2)
+                || "zeabur.app".equals(t2) || "hf.space".equals(t2) || "fly.dev".equals(t2) || "railway.app".equals(t2)) {
             return ps[ps.length - 3] + "." + t2;
         }
         return t2;
@@ -1712,7 +2067,6 @@ public class LoginActivity extends Activity {
     }
 
     private void attachKeysExtras(Intent data) {
-        harvestClipboardKeyIfFresh();
         if (savedKeyPageUrl != null && MirrorNativeKit.isHttpOrHttpsUrl(savedKeyPageUrl)) {
             data.putExtra(RESULT_KEY_PAGE, savedKeyPageUrl);
         }
@@ -1725,7 +2079,6 @@ public class LoginActivity extends Activity {
 
     private void captureKeysStorageAndFinish(final int resCode) {
         if (finished) return;
-        harvestClipboardKeyIfFresh();
         final int effCode = (resCode == RESULT_OK || savedKeyPageUrl != null || !capturedKeys.isEmpty()) ? RESULT_OK : resCode;
         if (webView == null || !sameOrigin(webView.getUrl())) {
             finished = true;

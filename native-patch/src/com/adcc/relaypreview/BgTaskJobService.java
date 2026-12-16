@@ -1,19 +1,50 @@
 package com.adcc.relaypreview;
 
+import android.app.NotificationManager;
+import android.app.job.JobInfo;
 import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
 import android.app.job.JobService;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.PersistableBundle;
 
+import org.json.JSONObject;
+
+import java.util.Calendar;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * v4.0.65 (R-02/R-20/R-21/R-41):
+ * - A check-in run that ends with retryable remainder (manualCk > 0, error or
+ *   interrupted) reschedules itself with exponential latency, persisted, with
+ *   an end-of-day override deadline, bounded per day.
+ * - The "daily done" marker is written only on a terminal outcome, so the
+ *   catch-up path (BgAlarmReceiver) keeps working after a failed run.
+ * - Periodic refresh jobs upgrade to check-in when today's check-in is due
+ *   and not yet done.
+ * - Each run has a hard time budget; overruns are interrupted so a zombie
+ *   thread cannot hold the single-thread pool forever.
+ */
 public class BgTaskJobService extends JobService {
 
+    private static final String KEY_RETRY_DAY = "bg_retry_day";
+    private static final String KEY_RETRY_COUNT = "bg_retry_count";
+    private static final int MAX_RETRIES_PER_DAY = 8;
+    private static final long RUN_BUDGET_MS = 9L * 60L * 1000L;
+
     private ExecutorService bgPool;
+    private ScheduledExecutorService watchdog;
     private final ConcurrentHashMap<Integer, Future<?>> runningTasks = new ConcurrentHashMap<Integer, Future<?>>();
     private final ConcurrentHashMap<Integer, AtomicBoolean> stoppedFlags = new ConcurrentHashMap<Integer, AtomicBoolean>();
 
@@ -21,6 +52,7 @@ public class BgTaskJobService extends JobService {
     public void onCreate() {
         super.onCreate();
         bgPool = Executors.newSingleThreadExecutor();
+        watchdog = Executors.newSingleThreadScheduledExecutor();
     }
 
     @Override
@@ -28,12 +60,22 @@ public class BgTaskJobService extends JobService {
         if (params == null) return false;
         final int jobId = params.getJobId();
         PersistableBundle pb = params.getExtras();
-        final boolean doCheckin = pb != null && pb.getInt("doCheckin", 0) == 1;
+        boolean wantCheckin = pb != null && pb.getInt("doCheckin", 0) == 1;
         final boolean doRefresh = pb == null || pb.getInt("doRefresh", 1) == 1;
         final boolean notify = pb != null && pb.getInt("notify", 1) == 1;
+        // R-02: periodic refresh doubles as check-in catch-up when due.
+        if (!wantCheckin && isCheckinDueToday(this)) {
+            wantCheckin = true;
+            MirrorNativeKit.appendDiagLogEx(this, "INFO", "bg-job", "periodic-upgrade", 0,
+                    "periodic refresh upgraded to check-in (today not done)", false);
+        }
+        final boolean doCheckin = wantCheckin;
 
         if (bgPool == null || bgPool.isShutdown()) {
             bgPool = Executors.newSingleThreadExecutor();
+        }
+        if (watchdog == null || watchdog.isShutdown()) {
+            watchdog = Executors.newSingleThreadScheduledExecutor();
         }
         AtomicBoolean prevStop = stoppedFlags.remove(jobId);
         if (prevStop != null) prevStop.set(true);
@@ -49,20 +91,30 @@ public class BgTaskJobService extends JobService {
             @Override
             public void run() {
                 Thread.interrupted();
+                JSONObject summary = null;
+                boolean threw = false;
                 try {
                     if (myStopped.get()) return;
                     MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, doCheckin ? "签到中…" : "刷新中…");
-                    MirrorNativeKit.runBackgroundSyncAndCheckin(
+                    summary = MirrorNativeKit.runBackgroundSyncAndCheckin(
                             BgTaskJobService.this, doCheckin, doRefresh, notify);
                 } catch (Throwable ex) {
+                    threw = true;
                     MirrorNativeKit.appendDiagLogEx(BgTaskJobService.this, "ERR", "bg-job", "onStartJob:" + jobId, 0,
                             MirrorNativeKit.formatThrowableBrief(ex), false);
                 } finally {
                     if (taskRef[0] != null) runningTasks.remove(jobId, taskRef[0]);
                     stoppedFlags.remove(jobId, myStopped);
+                    boolean scheduleRetry = false;
+                    if (doCheckin) {
+                        scheduleRetry = handleCheckinOutcome(summary, threw, myStopped.get());
+                    }
                     if (!myStopped.get()) {
-                        MirrorNativeKit.requestWidgetRefreshUI(BgTaskJobService.this);
                         jobFinished(params, false);
+                        // Schedule the retry only after jobFinished so the
+                        // same job id is free and cannot be merged away.
+                        if (scheduleRetry) scheduleCheckinRetry(notify);
+                        updateWidgetAfterRun(doCheckin, notify, summary, scheduleRetry);
                     }
                 }
             }
@@ -70,7 +122,167 @@ public class BgTaskJobService extends JobService {
         taskRef[0] = task;
         runningTasks.put(jobId, task);
         bgPool.execute(task);
+        // R-20: hard budget. Blocking socket reads ignore interrupts until
+        // they time out, but the sync loop checks the interrupt flag at
+        // station/account boundaries, so this bounds the zombie lifetime.
+        try {
+            final FutureTask<Void> t = task;
+            ScheduledFuture<?> wd = watchdog.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    if (!t.isDone()) {
+                        MirrorNativeKit.appendDiagLogEx(BgTaskJobService.this, "WARN", "bg-job",
+                                "budget-exceeded", 0, "jobId=" + jobId + " interrupting after "
+                                        + (RUN_BUDGET_MS / 60000L) + "min", false);
+                        try { t.cancel(true); } catch (Exception ignored) {}
+                    }
+                }
+            }, RUN_BUDGET_MS, TimeUnit.MILLISECONDS);
+            // Best-effort cleanup of the watchdog entry when the task ends.
+            final ScheduledFuture<?> wdRef = wd;
+            watchdog.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    try { wdRef.cancel(false); } catch (Exception ignored) {}
+                }
+            }, RUN_BUDGET_MS + 60000L, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {}
         return true;
+    }
+
+    /**
+     * R-02 outcome handling. Returns true when a retry should be scheduled.
+     * Terminal = summary ok and no retryable remainder. expired (needs
+     * re-login) counts as terminal for today: retrying cannot fix it, and the
+     * foreground flow handles it after the user logs in again.
+     */
+    private boolean handleCheckinOutcome(JSONObject summary, boolean threw, boolean stoppedBySystem) {
+        try {
+            SharedPreferences sp = MirrorNativeKit.nativePrefs(this);
+            String today = MirrorNativeKit.todayStr();
+            boolean ok = !threw && summary != null && summary.optBoolean("ok", false);
+            int manualCk = summary != null ? summary.optInt("manualCk", 0) : 0;
+            boolean retryable = !ok || manualCk > 0;
+            if (!retryable) {
+                sp.edit()
+                        .putString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, today)
+                        .putInt(KEY_RETRY_COUNT, 0)
+                        .apply();
+                return false;
+            }
+            MirrorNativeKit.appendDiagLogEx(this, "WARN", "bg-job", "checkin-retryable", 0,
+                    "ok=" + ok + " manualCk=" + manualCk + " stopped=" + stoppedBySystem, false);
+            // If the system stopped us, onStopJob already asked for a
+            // reschedule; do not double-schedule our own retry.
+            return !stoppedBySystem;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** R-02/R-21: persisted retry with exponential latency and end-of-day deadline. */
+    private void scheduleCheckinRetry(boolean notify) {
+        try {
+            SharedPreferences sp = MirrorNativeKit.nativePrefs(this);
+            String today = MirrorNativeKit.todayStr();
+            int count = today.equals(sp.getString(KEY_RETRY_DAY, ""))
+                    ? sp.getInt(KEY_RETRY_COUNT, 0) : 0;
+            if (count >= MAX_RETRIES_PER_DAY) {
+                MirrorNativeKit.appendDiagLogEx(this, "WARN", "bg-job", "retry-exhausted", 0,
+                        "retries=" + count + " giving up for today", false);
+                MirrorWidgetProvider.setWidgetStatusOverride(this, "签到未完成 · 点开镜站处理");
+                return;
+            }
+            long latency = Math.min(15L * 60L * 1000L << Math.min(count, 3), 2L * 60L * 60L * 1000L);
+            Calendar endOfDay = Calendar.getInstance();
+            endOfDay.set(Calendar.HOUR_OF_DAY, 23);
+            endOfDay.set(Calendar.MINUTE, 59);
+            endOfDay.set(Calendar.SECOND, 0);
+            endOfDay.set(Calendar.MILLISECOND, 0);
+            long untilEod = endOfDay.getTimeInMillis() - System.currentTimeMillis();
+            if (untilEod <= 0) return; // tomorrow's alarm owns the next day
+            long deadline = Math.max(Math.min(untilEod, latency + 30L * 60L * 1000L), 5L * 60L * 1000L);
+            latency = Math.min(latency, Math.max(60L * 1000L, deadline - 60L * 1000L));
+
+            PersistableBundle pb = new PersistableBundle();
+            pb.putInt("doCheckin", 1);
+            pb.putInt("doRefresh", 1);
+            pb.putInt("notify", notify ? 1 : 0);
+            JobInfo.Builder b = new JobInfo.Builder(
+                    MirrorNativeKit.JOB_ID_ONESHOT_CHECKIN,
+                    new ComponentName(this, BgTaskJobService.class))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true)
+                    .setMinimumLatency(latency)
+                    .setOverrideDeadline(deadline)
+                    .setBackoffCriteria(15L * 60L * 1000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                    .setExtras(pb);
+            JobScheduler js = (JobScheduler) getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            int res = js != null ? js.schedule(b.build()) : JobScheduler.RESULT_FAILURE;
+            sp.edit()
+                    .putString(KEY_RETRY_DAY, today)
+                    .putInt(KEY_RETRY_COUNT, count + 1)
+                    .apply();
+            MirrorNativeKit.appendDiagLogEx(this, "INFO", "bg-job", "retry-scheduled", 0,
+                    "attempt=" + (count + 1) + " latencyMin=" + (latency / 60000L)
+                            + " deadlineMin=" + (deadline / 60000L) + " result=" + res, false);
+        } catch (Exception e) {
+            MirrorNativeKit.appendDiagLogEx(this, "WARN", "bg-job", "retry-schedule", 0,
+                    MirrorNativeKit.formatThrowableBrief(e), false);
+        }
+    }
+
+    /** True when background check-in is enabled, target time passed, today not done. */
+    static boolean isCheckinDueToday(Context ctx) {
+        try {
+            JSONObject cfg = new JSONObject(MirrorNativeKit.getBgScheduleConfigJson(ctx));
+            if (!cfg.optBoolean("bgCheckin", false)) return false;
+            int hour = 8, min = 30;
+            try {
+                String[] parts = cfg.optString("time", "08:30").split(":");
+                if (parts.length == 2) {
+                    hour = Math.max(0, Math.min(23, Integer.parseInt(parts[0].trim())));
+                    min = Math.max(0, Math.min(59, Integer.parseInt(parts[1].trim())));
+                }
+            } catch (Exception ignored) {}
+            Calendar target = Calendar.getInstance();
+            target.set(Calendar.HOUR_OF_DAY, hour);
+            target.set(Calendar.MINUTE, min);
+            target.set(Calendar.SECOND, 0);
+            target.set(Calendar.MILLISECOND, 0);
+            if (System.currentTimeMillis() < target.getTimeInMillis()) return false;
+            String doneDay = MirrorNativeKit.nativePrefs(ctx)
+                    .getString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, "");
+            return !MirrorNativeKit.todayStr().equals(doneDay);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void updateWidgetAfterRun(boolean doCheckin, boolean notify, JSONObject summary, boolean retryScheduled) {
+        // R-41: when notifications are off, the result would vanish silently;
+        // surface it on the widget status line instead.
+        if (doCheckin && notify && summary != null && !notificationsEnabled()) {
+            int okCk = summary.optInt("okCk", 0) + summary.optInt("alreadyCk", 0);
+            int manualCk = summary.optInt("manualCk", 0);
+            String txt = "签到 成功 " + okCk + (manualCk > 0 ? " · 需处理 " + manualCk : "")
+                    + (retryScheduled ? " · 将重试" : "") + "（通知未开启）";
+            MirrorWidgetProvider.setWidgetStatusOverride(this, txt);
+            MirrorNativeKit.appendDiagLogEx(this, "INFO", "bg-job", "notify-off", 0, txt, false);
+            return;
+        }
+        MirrorWidgetProvider.setWidgetStatusOverride(this, null);
+        MirrorNativeKit.requestWidgetRefreshUI(this);
+    }
+
+    private boolean notificationsEnabled() {
+        try {
+            if (Build.VERSION.SDK_INT < 24) return true;
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            return nm != null && nm.areNotificationsEnabled();
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     @Override
@@ -87,6 +299,7 @@ public class BgTaskJobService extends JobService {
             }
             MirrorNativeKit.requestWidgetRefreshUI(BgTaskJobService.this);
         }
+        // true = ask the system to reschedule (it applies its own backoff).
         return stillRunning;
     }
 
@@ -105,6 +318,10 @@ public class BgTaskJobService extends JobService {
         if (bgPool != null) {
             try { bgPool.shutdownNow(); } catch (Exception ignored) {}
             bgPool = null;
+        }
+        if (watchdog != null) {
+            try { watchdog.shutdownNow(); } catch (Exception ignored) {}
+            watchdog = null;
         }
         super.onDestroy();
     }

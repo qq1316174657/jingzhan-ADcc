@@ -10,8 +10,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * v4.0.35 Foreground keep-alive service for Continuous Autonomous Mode
@@ -43,17 +47,48 @@ public class ContinuousTaskService extends Service {
     private static final int STATE_RUNNING = 2;
     private static final int STATE_STOPPING = 3;
 
+    public static final String EXTRA_GENERATION = "generation";
+
     private static volatile ActionListener actionListener = null;
     private static volatile int svcState = STATE_STOPPED;
     private static volatile boolean pendingStop = false;
     private static volatile boolean appInForeground = true;
     private static volatile ContinuousTaskService activeInstance = null;
+    // R-17: monotonic generation; start intents carry it, stop bumps it, so a
+    // queued START intent can never resurrect a service the user stopped.
+    private static final AtomicInteger generation = new AtomicInteger(0);
+    // R-19: start request skipped while backgrounded, retried on foreground.
+    private static volatile Context pendingStartCtx = null;
+    private static volatile String[] pendingStartArgs = null;
+    private static volatile int pendingStartStep = 0;
+    private static volatile boolean pendingStartPaused = false;
 
     public static void setAppForeground(boolean fg) {
         appInForeground = fg;
+        if (fg) {
+            Context ctx = pendingStartCtx;
+            String[] args = pendingStartArgs;
+            if (ctx != null && args != null && svcState != STATE_RUNNING && !pendingStop) {
+                pendingStartCtx = null;
+                pendingStartArgs = null;
+                startOrUpdate(ctx, args[0], args[1], pendingStartStep, pendingStartPaused);
+            }
+        }
     }
 
     private PowerManager.WakeLock wakeLock = null;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable wakeLockRenewRunnable = new Runnable() {
+        @Override
+        public void run() {
+            // R-18: self-renew so long polling steps cannot sleep past the
+            // 30-minute WakeLock timeout without a JS update callback.
+            if (svcState == STATE_RUNNING && !curPaused) {
+                acquireOrRenewWakeLock();
+                mainHandler.postDelayed(this, 20L * 60L * 1000L);
+            }
+        }
+    };
     private String curTitle = "镜站 · 持续任务运行中";
     private String curDetail = "正在执行自主工作流…";
     private int curStep = 0;
@@ -71,26 +106,37 @@ public class ContinuousTaskService extends Service {
         if (ctx == null) return;
         try {
             pendingStop = false;
+            pendingStartCtx = null;
+            pendingStartArgs = null;
             ContinuousTaskService inst = activeInstance;
-            if (svcState == STATE_RUNNING && inst != null) {
-                if (title != null && title.length() > 0) inst.curTitle = title;
-                if (detail != null) inst.curDetail = detail;
-                inst.curStep = step;
-                inst.curPaused = paused;
+            if ((svcState == STATE_RUNNING || svcState == STATE_STARTING) && inst != null) {
+                synchronized (inst) {
+                    if (title != null && title.length() > 0) inst.curTitle = title;
+                    if (detail != null) inst.curDetail = detail;
+                    inst.curStep = step;
+                    inst.curPaused = paused;
+                }
                 if (paused) inst.releaseWakeLock();
                 else inst.acquireOrRenewWakeLock();
                 inst.updateNotif();
                 return;
             }
             if (svcState != STATE_RUNNING && Build.VERSION.SDK_INT >= 31 && !appInForeground) {
+                // R-19: do not drop the request; retry when foregrounded.
+                pendingStartCtx = ctx.getApplicationContext();
+                pendingStartArgs = new String[]{title, detail};
+                pendingStartStep = step;
+                pendingStartPaused = paused;
                 MirrorNativeKit.appendDiagLogEx(ctx, "INFO", "cont-svc", "skip-bg-start", 0,
-                        "App已在后台且保活未提前启动，跳过 startForegroundService 防系统拦截", false);
+                        "App已在后台且保活未提前启动，暂缓 startForegroundService，回到前台后自动补启", false);
                 return;
             }
             boolean alreadyRunning = (svcState == STATE_RUNNING);
             if (!alreadyRunning) svcState = STATE_STARTING;
+            int gen = generation.incrementAndGet();
             Intent i = new Intent(ctx.getApplicationContext(), ContinuousTaskService.class);
             i.setAction(alreadyRunning ? ACTION_UPDATE : ACTION_START);
+            i.putExtra(EXTRA_GENERATION, gen);
             if (title != null && title.length() > 0) i.putExtra(EXTRA_TITLE, title);
             if (detail != null) i.putExtra(EXTRA_DETAIL, detail);
             i.putExtra(EXTRA_STEP, step);
@@ -109,7 +155,10 @@ public class ContinuousTaskService extends Service {
 
     public static void stopServiceSafe(Context ctx) {
         if (ctx == null) return;
+        generation.incrementAndGet(); // R-17: invalidate any queued START intent
         pendingStop = true;
+        pendingStartCtx = null;
+        pendingStartArgs = null;
         int st = svcState;
         if (st == STATE_STOPPED) return;
         svcState = STATE_STOPPING;
@@ -162,6 +211,7 @@ public class ContinuousTaskService extends Service {
                 curPaused = !curPaused;
                 if (curPaused) releaseWakeLock();
                 else acquireOrRenewWakeLock();
+                scheduleWakeLockRenewal();
                 dispatchAction("toggle_pause");
                 updateNotif();
             }
@@ -175,8 +225,13 @@ public class ContinuousTaskService extends Service {
             curStep = intent.getIntExtra(EXTRA_STEP, curStep);
             curPaused = intent.getBooleanExtra(EXTRA_PAUSED, false);
         }
+        // Always foreground first (R-16): a service started via
+        // startForegroundService must call startForeground promptly even
+        // when it is about to stop itself.
         boolean fgOk = startOrUpdateForeground();
-        if (pendingStop || svcState == STATE_STOPPING) {
+        int intentGen = intent != null ? intent.getIntExtra(EXTRA_GENERATION, -1) : -1;
+        boolean staleStart = intentGen >= 0 && intentGen != generation.get();
+        if (staleStart || pendingStop || svcState == STATE_STOPPING) {
             stopSelfSafely();
             return START_NOT_STICKY;
         }
@@ -184,6 +239,7 @@ public class ContinuousTaskService extends Service {
             svcState = STATE_RUNNING;
             if (curPaused) releaseWakeLock();
             else acquireOrRenewWakeLock();
+            scheduleWakeLockRenewal();
         } else {
             svcState = STATE_STOPPED;
             releaseWakeLock();
@@ -289,7 +345,30 @@ public class ContinuousTaskService extends Service {
         } catch (Throwable e) {
             MirrorNativeKit.appendDiagLogEx(this, "WARN", "cont-svc", "fg", 0,
                     MirrorNativeKit.formatThrowableBrief(e), false);
-            return false;
+            // R-16: one minimal retry so a notification-building failure does
+            // not escalate into ForegroundServiceDidNotStartInTimeException.
+            try {
+                ensureChannel();
+                Notification.Builder nb = (Build.VERSION.SDK_INT >= 26)
+                        ? new Notification.Builder(this, CHANNEL_ID)
+                        : new Notification.Builder(this);
+                nb.setSmallIcon(R.drawable.ic_stat_mirror)
+                        .setContentTitle(curTitle)
+                        .setOngoing(true);
+                startForeground(NOTIF_ID, nb.build());
+                return true;
+            } catch (Throwable e2) {
+                MirrorNativeKit.appendDiagLogEx(this, "WARN", "cont-svc", "fg-minimal", 0,
+                        MirrorNativeKit.formatThrowableBrief(e2), false);
+                return false;
+            }
+        }
+    }
+
+    private void scheduleWakeLockRenewal() {
+        mainHandler.removeCallbacks(wakeLockRenewRunnable);
+        if (svcState == STATE_RUNNING && !curPaused) {
+            mainHandler.postDelayed(wakeLockRenewRunnable, 20L * 60L * 1000L);
         }
     }
 
@@ -302,7 +381,9 @@ public class ContinuousTaskService extends Service {
 
     private void stopSelfSafely() {
         svcState = STATE_STOPPED;
-        pendingStop = false;
+        // R-17: do not clear pendingStop here; only an explicit new
+        // startOrUpdate clears it, so queued START intents stay invalid.
+        mainHandler.removeCallbacks(wakeLockRenewRunnable);
         if (activeInstance == this) activeInstance = null;
         releaseWakeLock();
         try {
@@ -317,9 +398,52 @@ public class ContinuousTaskService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // R-15: swiped away from recents = task UI/JS is gone; do not keep an
+        // orphan foreground service claiming the task is still running.
+        MirrorNativeKit.appendDiagLogEx(this, "INFO", "cont-svc", "task-removed", 0,
+                "App 从最近任务移除，停止持续任务保活", false);
+        generation.incrementAndGet();
+        pendingStop = true;
+        dispatchAction("stop");
+        stopSelfSafely();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    /**
+     * R-06: Android 15 dataSync foreground-service time limit (enforced for
+     * targetSdk 35+). Degrade explicitly: notify the user and stop cleanly
+     * instead of being killed silently. Migrating to specialUse still needs
+     * a manifest change (permission + subtype property) before target bump.
+     */
+    // No @Override: compile SDK is android-34, onTimeout(int,int) is API 35.
+    // Virtual dispatch still reaches this on Android 15+ at runtime.
+    public void onTimeout(int startId, int fgsType) {
+        handleFgsTimeout(startId, fgsType);
+    }
+
+    public void onTimeout(int startId) {
+        handleFgsTimeout(startId, -1);
+    }
+
+    private void handleFgsTimeout(int startId, int fgsType) {
+        MirrorNativeKit.appendDiagLogEx(this, "WARN", "cont-svc", "fgs-timeout", 0,
+                "startId=" + startId + " fgsType=" + fgsType, false);
+        generation.incrementAndGet();
+        pendingStop = true;
+        dispatchAction("stop");
+        try {
+            MirrorNativeKit.postNotification(this, MirrorNativeKit.CHANNEL_ALERT, 5202,
+                    "镜站 · 持续任务已暂停",
+                    "系统前台服务时限已到，持续任务保活已停止，回到镜站可重新启动");
+        } catch (Throwable ignored) {}
+        stopSelfSafely();
+    }
+
+    @Override
     public void onDestroy() {
         svcState = STATE_STOPPED;
-        pendingStop = false;
+        mainHandler.removeCallbacks(wakeLockRenewRunnable);
         if (activeInstance == this) activeInstance = null;
         releaseWakeLock();
         super.onDestroy();

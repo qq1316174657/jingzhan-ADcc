@@ -51,7 +51,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -98,6 +103,37 @@ public final class MirrorNativeKit {
     private static final Object CRASH_LOCK = new Object();
     static final Object STORE_LOCK = new Object();
     static final Object COOKIE_VAULT_LOCK = new Object();
+
+    // v4.0.67: single-thread FIFO executor for bridge persistence work
+    // (proxy map, native meta) so Keystore encryption never blocks the
+    // JS bridge thread. Bounded; oldest queued write is dropped when full
+    // (a newer write of the same data supersedes it).
+    private static final ThreadPoolExecutor PERSIST_EXEC = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(64),
+            new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "mirror-persist");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+    static void enqueuePersist(Runnable task) {
+        while (!PERSIST_EXEC.getQueue().offer(task)) {
+            PERSIST_EXEC.getQueue().poll(); // drop oldest, keep newest
+        }
+    }
+
+    // v4.0.67: encryption circuit breaker. If Keystore encryption keeps
+    // failing on a device, every encrypt call used to retry two rounds and
+    // every plaintext read retried migration, amplifying jank. After a
+    // hard failure, encrypt writes fail fast for 10 minutes (callers fall
+    // back / skip); decrypt reads are NOT gated so old ciphertext stays
+    // readable.
+    private static volatile long vaultEncBrokenUntilMs = 0L;
+    private static volatile boolean vaultEncBrokenDiagLogged = false;
+    static boolean vaultEncBroken() {
+        return System.currentTimeMillis() < vaultEncBrokenUntilMs;
+    }
     private static volatile boolean crashHandlerInstalled = false;
     private static final int DIAG_MAX_ENTRIES = 200;
 
@@ -117,6 +153,9 @@ public final class MirrorNativeKit {
     private static final String KEY_INTERNAL_SIG = "internal_broadcast_sig";
     private static final String KEY_LAST_WIDGET_ACT = "last_widget_action_ms";
     private static final String KEY_WEB_UA = "cached_web_ua";
+    private static final String KEY_SHELL_ENABLED = "policy_shell_enabled";
+    private static final String KEY_SHELL_ROOT = "policy_shell_root";
+    private static final String KEY_PHONE_CTRL = "policy_phone_ctrl_enabled";
     private static final String DEFAULT_WEB_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36";
 
     private MirrorNativeKit() {}
@@ -134,6 +173,74 @@ public final class MirrorNativeKit {
         if (ctx == null) return DEFAULT_WEB_UA;
         String ua = nativePrefs(ctx).getString(KEY_WEB_UA, "");
         return (ua != null && ua.length() >= 12) ? ua : DEFAULT_WEB_UA;
+    }
+
+    public static void setShellPolicy(Context ctx, boolean enable, boolean allowRoot) {
+        if (ctx == null) return;
+        nativePrefs(ctx).edit().putBoolean(KEY_SHELL_ENABLED, enable).putBoolean(KEY_SHELL_ROOT, enable && allowRoot).apply();
+    }
+    public static boolean isShellEnabled(Context ctx) {
+        return ctx != null && nativePrefs(ctx).getBoolean(KEY_SHELL_ENABLED, false);
+    }
+    public static boolean isShellRootEnabled(Context ctx) {
+        return ctx != null && nativePrefs(ctx).getBoolean(KEY_SHELL_ENABLED, false) && nativePrefs(ctx).getBoolean(KEY_SHELL_ROOT, false);
+    }
+    public static void setPhoneControlPolicy(Context ctx, boolean enable) {
+        if (ctx == null) return;
+        nativePrefs(ctx).edit().putBoolean(KEY_PHONE_CTRL, enable).apply();
+    }
+    private static volatile boolean APP_LOCKED_RUNTIME = false;
+    private static volatile long LAST_UNLOCK_MS = 0L;
+
+    public static void setAppLockedRuntime(boolean locked) {
+        APP_LOCKED_RUNTIME = locked;
+        if (!locked) LAST_UNLOCK_MS = System.currentTimeMillis();
+    }
+
+    public static boolean isAppLockedRuntime(Context ctx) {
+        if (APP_LOCKED_RUNTIME) return true;
+        if (ctx != null && "launch".equals(getLockMode(ctx)) && LAST_UNLOCK_MS == 0L) {
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean isSensitiveActionBlockedByLock(Context ctx) {
+        if (APP_LOCKED_RUNTIME) return true;
+        if (ctx == null) return false;
+        String mode = getLockMode(ctx);
+        if ("launch".equals(mode) && LAST_UNLOCK_MS == 0L) return true;
+        return false;
+    }
+
+    public static boolean isRecentlyUnlocked(long withinMs) {
+        return !APP_LOCKED_RUNTIME && LAST_UNLOCK_MS > 0L
+                && System.currentTimeMillis() - LAST_UNLOCK_MS <= withinMs;
+    }
+
+    public static boolean isPhoneControlPolicyEnabled(Context ctx) {
+        return ctx != null && nativePrefs(ctx).getBoolean(KEY_PHONE_CTRL, false);
+    }
+
+    public static boolean saveStationSensitiveHeaders(Context ctx, String stationId, String headersJson) {
+        if (ctx == null || stationId == null || stationId.trim().length() == 0) return false;
+        String k = "hdr:" + stationId.trim();
+        if (headersJson == null || headersJson.trim().length() <= 2) {
+            vaultRemove(ctx, k);
+            return true;
+        }
+        return vaultWrite(ctx, k, headersJson);
+    }
+
+    public static String getStationSensitiveHeaders(Context ctx, String stationId) {
+        if (ctx == null || stationId == null || stationId.trim().length() == 0) return "{}";
+        String v = vaultRead(ctx, "hdr:" + stationId.trim());
+        return (v != null && v.trim().startsWith("{")) ? v : "{}";
+    }
+
+    public static void deleteStationSensitiveHeaders(Context ctx, String stationId) {
+        if (ctx == null || stationId == null || stationId.trim().length() == 0) return;
+        vaultRemove(ctx, "hdr:" + stationId.trim());
     }
 
     public static String safeJsonObjectPayload(String payload) {
@@ -164,7 +271,7 @@ public final class MirrorNativeKit {
         synchronized (SIG_LOCK) {
             SharedPreferences sp = nativePrefs(ctx);
             String raw = sp.getString(KEY_INTERNAL_SIG, null);
-            String sig = decryptPrefValue(ctx, raw);
+            String sig = decryptAndMigratePref(ctx, sp, KEY_INTERNAL_SIG, raw);
             if (sig == null || sig.length() < 24) {
                 byte[] buf = new byte[32];
                 new SecureRandom().nextBytes(buf);
@@ -188,7 +295,7 @@ public final class MirrorNativeKit {
             byte[] tag = mac.doFinal(("mirror-bcast-v1:" + msg).getBytes("UTF-8"));
             return Base64.encodeToString(tag, Base64.NO_WRAP);
         } catch (Exception e) {
-            return secret;
+            return "";
         }
     }
 
@@ -201,6 +308,7 @@ public final class MirrorNativeKit {
         String got = intent.getStringExtra(EXTRA_INTERNAL_SIG);
         if (got == null || got.length() < 24) return false;
         String expected = getInternalBroadcastSig(ctx, expectedAction);
+        if (expected == null || expected.length() < 24) return false;
         try {
             return MessageDigest.isEqual(got.getBytes("UTF-8"), expected.getBytes("UTF-8"));
         } catch (Exception e) {
@@ -247,17 +355,36 @@ public final class MirrorNativeKit {
         }
     }
 
+    private static String registrableSiteDomain(String host) {
+        if (host == null) return "";
+        String h = host.trim().toLowerCase(Locale.US);
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        if (h.length() == 0 || h.indexOf(':') >= 0 || h.matches("^(\\d+\\.){3}\\d+$")) return h;
+        String[] ps = h.split("\\.");
+        if (ps.length <= 2) return h;
+        String t2 = ps[ps.length - 2] + "." + ps[ps.length - 1];
+        if ("co.uk".equals(t2) || "org.uk".equals(t2) || "ac.uk".equals(t2) || "gov.uk".equals(t2)
+                || "com.cn".equals(t2) || "net.cn".equals(t2) || "org.cn".equals(t2) || "gov.cn".equals(t2) || "edu.cn".equals(t2)
+                || "com.hk".equals(t2) || "com.tw".equals(t2) || "edu.tw".equals(t2) || "org.tw".equals(t2)
+                || "co.jp".equals(t2) || "ne.jp".equals(t2) || "or.jp".equals(t2) || "ac.jp".equals(t2)
+                || "com.au".equals(t2) || "net.au".equals(t2) || "org.au".equals(t2) || "co.nz".equals(t2)
+                || "co.kr".equals(t2) || "or.kr".equals(t2) || "com.sg".equals(t2) || "com.br".equals(t2)
+                || "com.mx".equals(t2) || "co.in".equals(t2) || "com.my".equals(t2) || "edu.kg".equals(t2)
+                || "pages.dev".equals(t2) || "workers.dev".equals(t2) || "vercel.app".equals(t2)
+                || "netlify.app".equals(t2) || "github.io".equals(t2) || "onrender.com".equals(t2)
+                || "zeabur.app".equals(t2) || "hf.space".equals(t2) || "fly.dev".equals(t2) || "railway.app".equals(t2)) {
+            return ps.length >= 3 ? (ps[ps.length - 3] + "." + t2) : h;
+        }
+        return t2;
+    }
+
     public static boolean isSameSiteDomain(String urlA, String urlB) {
         String h1 = hostOfUrl(urlA);
         String h2 = hostOfUrl(urlB);
         if (h1.length() == 0 || h2.length() == 0) return false;
         if (h1.equals(h2)) return true;
-        String[] p1 = h1.split("\\.");
-        String[] p2 = h2.split("\\.");
-        if (p1.length < 2 || p2.length < 2) return false;
-        String t1 = p1[p1.length - 2] + "." + p1[p1.length - 1];
-        String t2 = p2[p2.length - 2] + "." + p2[p2.length - 1];
-        return t1.equals(t2);
+        return registrableSiteDomain(h1).equals(registrableSiteDomain(h2));
     }
 
     private static String normalizeHttpUrl(String raw) throws Exception {
@@ -351,6 +478,10 @@ public final class MirrorNativeKit {
     public static String encryptPrefValue(Context ctx, String plain) {
         if (plain == null) return null;
         if (plain.length() == 0) return "";
+        // v4.0.67 circuit breaker: fail fast while broken, no Keystore retry.
+        if (vaultEncBroken()) {
+            throw new IllegalStateException("Keystore encryption circuit open");
+        }
         synchronized (VAULT_LOCK) {
             for (int attempt = 0; attempt < 2; attempt++) {
                 try {
@@ -358,12 +489,22 @@ public final class MirrorNativeKit {
                     c.init(Cipher.ENCRYPT_MODE, vaultKey());
                     byte[] iv = c.getIV();
                     byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
-                    return ENC_PREFIX + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+                    String out = ENC_PREFIX + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+                    if (vaultEncBrokenDiagLogged) {
+                        vaultEncBrokenDiagLogged = false;
+                        vaultEncBrokenUntilMs = 0L;
+                        if (ctx != null) {
+                            appendDiagLogEx(ctx, "INFO", "vault", "pref-enc", 0, "存储加密已恢复", false);
+                        }
+                    }
+                    return out;
                 } catch (Exception e) {
                     cachedVaultKey = null;
                     if (attempt == 1) {
-                        if (ctx != null) {
-                            appendDiagLogEx(ctx, "ERR", "vault", "pref-enc", 0, "存储加密失败（已拒绝明文落盘）: " + formatThrowableBrief(e), false);
+                        vaultEncBrokenUntilMs = System.currentTimeMillis() + 10L * 60L * 1000L;
+                        if (ctx != null && !vaultEncBrokenDiagLogged) {
+                            vaultEncBrokenDiagLogged = true;
+                            appendDiagLogEx(ctx, "ERR", "vault", "pref-enc", 0, "存储加密失败，熔断 10 分钟（已拒绝明文落盘）: " + formatThrowableBrief(e), false);
                         }
                         throw new IllegalStateException("Keystore encryption failed", e);
                     }
@@ -395,20 +536,40 @@ public final class MirrorNativeKit {
         }
     }
 
+    /**
+     * Decrypt a preference value and, when it was stored as legacy plaintext
+     * (no enc:v1: prefix), rewrite it encrypted in place (N-05 migration).
+     * The plaintext is still returned so callers keep working even if the
+     * rewrite fails.
+     */
+    public static String decryptAndMigratePref(Context ctx, SharedPreferences sp, String key, String raw) {
+        if (raw == null) return null;
+        String plain = decryptPrefValue(ctx, raw);
+        if (plain != null && sp != null && key != null && raw.length() > 0
+                && !raw.startsWith(ENC_PREFIX) && !vaultEncBroken()) {
+            try {
+                sp.edit().putString(key, encryptPrefValue(ctx, plain)).apply();
+            } catch (Exception ignoredMig) {}
+        }
+        return plain;
+    }
+
     private static final String STORE_NULL_SENTINEL = "\0__STORE_NULL__";
     private static final ConcurrentHashMap<String, String> STORE_MEM_CACHE =
             new ConcurrentHashMap<String, String>();
 
-    public static void storePut(Context ctx, String key, String value) {
-        if (ctx == null || key == null) return;
+    public static boolean storePut(Context ctx, String key, String value) {
+        if (ctx == null || key == null) return false;
         synchronized (STORE_LOCK) {
             try {
                 String enc = value == null ? null : encryptPrefValue(ctx, value);
-                ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
-                        .edit().putString(key, enc).apply();
-                STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
+                boolean ok = ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
+                        .edit().putString(key, enc).commit();
+                if (ok) STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
+                return ok;
             } catch (Exception e) {
                 appendDiagLogEx(ctx, "ERR", "vault", "storePut:" + key, 0, formatThrowableBrief(e), false);
+                return false;
             }
         }
     }
@@ -424,9 +585,10 @@ public final class MirrorNativeKit {
             if (cached != null) {
                 return STORE_NULL_SENTINEL.equals(cached) ? null : cached;
             }
-            String raw = ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
-                    .getString(key, null);
-            String plain = decryptPrefValue(ctx, raw);
+            SharedPreferences storeSp = ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE);
+            String raw = storeSp.getString(key, null);
+            String plain = decryptAndMigratePref(ctx, storeSp, key, raw);
             STORE_MEM_CACHE.put(key, plain == null ? STORE_NULL_SENTINEL : plain);
             return plain;
         }
@@ -464,8 +626,8 @@ public final class MirrorNativeKit {
         }
     }
 
-    public static void vaultWrite(Context ctx, String key, String plain) {
-        if (ctx == null || key == null || plain == null) return;
+    public static boolean vaultWrite(Context ctx, String key, String plain) {
+        if (ctx == null || key == null || plain == null) return false;
         synchronized (VAULT_LOCK) {
             try {
                 Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
@@ -473,10 +635,11 @@ public final class MirrorNativeKit {
                 byte[] iv = c.getIV();
                 byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
                 String stored = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
-                ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
-                        .edit().putString(key, stored).apply();
+                return ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
+                        .edit().putString(key, stored).commit();
             } catch (Exception e) {
                 appendDiagLogEx(ctx, "ERR", "vault", key, 0, "Keystore 加密写入失败: " + formatThrowableBrief(e), false);
+                return false;
             }
         }
     }
@@ -589,12 +752,56 @@ public final class MirrorNativeKit {
         return new String(plain, "UTF-8");
     }
 
-    public static void setProxyMapJson(Context ctx, String json) {
-        nativePrefs(ctx).edit().putString(KEY_PROXY_MAP, json == null ? "{}" : json).apply();
+    private static volatile String proxyMapCache = null;
+
+    public static void setProxyMapJson(final Context ctx, String json) {
+        final String plain = json == null ? "{}" : json;
+        proxyMapCache = plain;
+        // v4.0.67: persist on the background FIFO executor; the bridge
+        // thread returns immediately. Cache above is already authoritative
+        // for readers in this process.
+        enqueuePersist(new Runnable() {
+            @Override public void run() {
+                if (vaultEncBroken()) {
+                    // Breaker open: write plaintext directly, no encrypt try.
+                    try { nativePrefs(ctx).edit().putString(KEY_PROXY_MAP, plain).apply(); }
+                    catch (Exception ignored) {}
+                    return;
+                }
+                try {
+                    nativePrefs(ctx).edit()
+                            .putString(KEY_PROXY_MAP, encryptPrefValue(ctx, plain))
+                            .apply();
+                } catch (Exception e) {
+                    // v4.0.66: never silently keep a stale proxy map. Proxy
+                    // endpoints are not credential-grade secrets (the same
+                    // values live in the frontend station data), so fall
+                    // back to plaintext storage and leave a diag trail
+                    // instead of breaking every proxied request.
+                    appendDiagLogEx(ctx, "WARN", "vault", "proxy-map-enc", 0,
+                            "代理表加密失败，已回退明文存储: " + formatThrowableBrief(e), false);
+                    try { nativePrefs(ctx).edit().putString(KEY_PROXY_MAP, plain).apply(); }
+                    catch (Exception ignored) {}
+                }
+            }
+        });
     }
 
     public static String getProxyMapJson(Context ctx) {
-        return nativePrefs(ctx).getString(KEY_PROXY_MAP, "{}");
+        String cached = proxyMapCache;
+        if (cached != null) return cached;
+        SharedPreferences sp = nativePrefs(ctx);
+        String raw = sp.getString(KEY_PROXY_MAP, "{}");
+        String dec = decryptAndMigratePref(ctx, sp, KEY_PROXY_MAP, raw);
+        if (dec == null || dec.length() == 0) {
+            if (raw != null && raw.length() > 2) {
+                appendDiagLogEx(ctx, "ERR", "vault", "proxy-map-dec", 0,
+                        "代理表解密失败，代理配置已失效，请在设置中重新保存代理", false);
+            }
+            return "{}";
+        }
+        proxyMapCache = dec;
+        return dec;
     }
 
     public static HttpURLConnection openConnection(Context ctx, String urlStr) throws Exception {
@@ -644,11 +851,14 @@ public final class MirrorNativeKit {
         if (ctx == null || origin == null || acctKey == null) return "";
         String normOrigin = originOfUrl(origin);
         if (normOrigin.length() == 0) normOrigin = origin;
-        String raw = nativePrefs(ctx).getString("ls|" + normOrigin + "|" + acctKey, null);
+        SharedPreferences sp = nativePrefs(ctx);
+        String matchedKey = "ls|" + normOrigin + "|" + acctKey;
+        String raw = sp.getString(matchedKey, null);
         if (raw == null && !normOrigin.equals(origin)) {
-            raw = nativePrefs(ctx).getString("ls|" + origin + "|" + acctKey, null);
+            matchedKey = "ls|" + origin + "|" + acctKey;
+            raw = sp.getString(matchedKey, null);
         }
-        String dec = decryptPrefValue(ctx, raw);
+        String dec = decryptAndMigratePref(ctx, sp, matchedKey, raw);
         return dec == null ? "" : dec;
     }
 
@@ -720,9 +930,9 @@ public final class MirrorNativeKit {
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.0.56");
-            o.put("versionCode", 4056);
-            o.put("apiLevel", 4056);
+            o.put("versionName", "4.0.57");
+            o.put("versionCode", 4057);
+            o.put("apiLevel", 4057);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -767,8 +977,12 @@ public final class MirrorNativeKit {
         r = r.replaceAll("eyJ[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]{8,}(\\.[A-Za-z0-9_\\-]{6,})?", "jwt.***");
         r = r.replaceAll("(?i)\"(password|passwd|secret|access_token|accessToken|refresh_token|refreshToken|auth_token|api_key|apiKey|apikey|webToken|webRefresh|webAccessToken|webSid|token|session|cookie|authorization)\"\\s*:\\s*\"[^\"]{3,}\"", "\"$1\":\"***\"");
         r = r.replaceAll("(?i)\\b(cookie|set-cookie)\\s*[:=]\\s*[^\\r\\n\"'}]{4,}", "$1=***");
-        r = r.replaceAll("(?i)\\b(authorization|password|passwd|secret|access_token|refresh_token|webToken|webRefresh|token)\\s*[:=]\\s*[^,;\\s\"'}]{4,}", "$1=***");
-        if (r.length() > 420) r = r.substring(0, 420) + "...";
+        r = r.replaceAll("(?i)\\b(authorization|proxy-authorization|x-api-key|x-goog-api-key|api-key|private-token|x-csrf-token|password|passwd|secret|access_token|refresh_token|webToken|webRefresh|token)\\s*[:=]\\s*[^,;\\s\"'}]{4,}", "$1=***");
+        // N-09: never persist long opaque tokens / hex blobs (session ids,
+        // keys, signatures) even when they appear without a known label.
+        r = r.replaceAll("\\b[A-Za-z0-9_\\-]{40,}\\b", "***");
+        r = r.replaceAll("\\b[0-9a-fA-F]{32,}\\b", "***");
+        if (r.length() > 240) r = r.substring(0, 240) + "...";
         return r;
     }
 
@@ -789,46 +1003,144 @@ public final class MirrorNativeKit {
         appendDiagLogEx(ctx, inferDiagLevel(cat, status), cat, target, status, msg, false);
     }
 
-    public static void appendDiagLogEx(Context ctx, String lvl, String cat, String target,
-                                       int status, String msg, boolean syncCommit) {
-        if (ctx == null) return;
-        synchronized (DIAG_LOCK) {
-            try {
-                SharedPreferences sp = nativePrefs(ctx);
-                JSONArray arr;
-                try {
-                    arr = new JSONArray(sp.getString(KEY_DIAG_LOGS, "[]"));
-                } catch (Exception e) {
-                    arr = new JSONArray();
+    /**
+     * v4.0.67: diag appends go through a bounded single-thread queue.
+     * The worker does decrypt-append-trim-encrypt-write once per item,
+     * replacing the R-07 compare-and-retry loop that redid the whole
+     * cycle up to 8 times under concurrency (a jank storm during batch
+     * failures). DIAG_LOCK now only serializes the worker's
+     * read-modify-write against the synchronous crash path and readers.
+     * Lock order: appendDiagLogEx (async) takes no lock on the caller
+     * thread, so VAULT/STORE/META holders can log safely; the worker
+     * takes DIAG_LOCK then VAULT_LOCK (encrypt), and no path takes
+     * VAULT_LOCK then DIAG_LOCK except the sync crash path, whose
+     * callers hold no vault lock.
+     */
+    private static final ThreadLocal<Boolean> DIAG_APPENDING = new ThreadLocal<Boolean>();
+    private static final ThreadPoolExecutor DIAG_EXEC = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(256),
+            new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "mirror-diag");
+                    t.setDaemon(true);
+                    return t;
                 }
-                String normLvl = (lvl == null || lvl.trim().length() == 0) ? inferDiagLevel(cat, status) : lvl.trim().toUpperCase(Locale.US);
-                JSONObject item = new JSONObject();
-                item.put("ts", System.currentTimeMillis());
-                item.put("lvl", normLvl);
-                item.put("cat", cat == null ? "net" : cat);
-                String safeTarget = target == null ? "" : (isHttpOrHttpsUrl(target) ? stripUrlSensitive(target) : redact(target));
-                item.put("target", safeTarget);
-                item.put("status", status);
-                item.put("msg", redact(msg == null ? "" : msg));
-                arr.put(item);
-                JSONArray trimmed = new JSONArray();
-                int start = Math.max(0, arr.length() - DIAG_MAX_ENTRIES);
-                for (int i = start; i < arr.length(); i++) {
-                    trimmed.put(arr.get(i));
-                }
-                SharedPreferences.Editor ed = sp.edit().putString(KEY_DIAG_LOGS, trimmed.toString());
-                if (syncCommit) ed.commit();
-                else ed.apply();
-            } catch (Exception ignored) {}
+            });
+
+    private static void enqueueDiag(Runnable task) {
+        while (!DIAG_EXEC.getQueue().offer(task)) {
+            DIAG_EXEC.getQueue().poll(); // full: drop oldest, keep newest
         }
     }
 
-    public static String getDiagLogsJson(Context ctx) {
-        return nativePrefs(ctx).getString(KEY_DIAG_LOGS, "[]");
+    private static JSONObject buildDiagItem(String lvl, String cat, String target,
+                                            int status, String msg) throws Exception {
+        String normLvl = (lvl == null || lvl.trim().length() == 0)
+                ? inferDiagLevel(cat, status) : lvl.trim().toUpperCase(Locale.US);
+        JSONObject item = new JSONObject();
+        item.put("ts", System.currentTimeMillis());
+        item.put("lvl", normLvl);
+        item.put("cat", cat == null ? "net" : cat);
+        String safeTarget = target == null ? ""
+                : (isHttpOrHttpsUrl(target) ? stripUrlSensitive(target) : redact(target));
+        item.put("target", safeTarget);
+        item.put("status", status);
+        item.put("msg", redact(msg == null ? "" : msg));
+        return item;
     }
 
-    public static void clearDiagLogs(Context ctx) {
-        nativePrefs(ctx).edit().putString(KEY_DIAG_LOGS, "[]").apply();
+    /** Worker/sync shared write: one decrypt-append-trim-encrypt cycle. */
+    private static void writeDiagItemNow(Context ctx, JSONObject item, boolean syncCommit) {
+        if (Boolean.TRUE.equals(DIAG_APPENDING.get())) return;
+        DIAG_APPENDING.set(Boolean.TRUE);
+        try {
+            SharedPreferences sp = nativePrefs(ctx);
+            synchronized (DIAG_LOCK) {
+                String rawDiag = sp.getString(KEY_DIAG_LOGS, "[]");
+                JSONArray arr;
+                try {
+                    String decDiag = decryptPrefValue(ctx, rawDiag);
+                    arr = new JSONArray((decDiag != null && decDiag.trim().startsWith("["))
+                            ? decDiag : "[]");
+                } catch (Exception e) {
+                    arr = new JSONArray();
+                }
+                arr.put(item);
+                JSONArray trimmed = new JSONArray();
+                int startIdx = Math.max(0, arr.length() - DIAG_MAX_ENTRIES);
+                for (int i = startIdx; i < arr.length(); i++) {
+                    trimmed.put(arr.get(i));
+                }
+                final String diagStoreVal;
+                try {
+                    diagStoreVal = encryptPrefValue(ctx, trimmed.toString());
+                } catch (Exception encDiagEx) {
+                    // Encryption broken (breaker): keep the log readable by
+                    // storing plaintext JSON rather than dropping entries.
+                    SharedPreferences.Editor ed = sp.edit()
+                            .putString(KEY_DIAG_LOGS, trimmed.toString());
+                    if (syncCommit) ed.commit(); else ed.apply();
+                    return;
+                }
+                SharedPreferences.Editor ed = sp.edit().putString(KEY_DIAG_LOGS, diagStoreVal);
+                if (syncCommit) ed.commit();
+                else ed.apply();
+            }
+        } catch (Exception ignored) {
+        } finally {
+            DIAG_APPENDING.remove();
+        }
+    }
+
+    public static void appendDiagLogEx(final Context ctx, final String lvl, final String cat,
+                                       final String target, final int status, final String msg,
+                                       final boolean syncCommit) {
+        if (ctx == null) return;
+        if (Boolean.TRUE.equals(DIAG_APPENDING.get())) return;
+        if (syncCommit) {
+            // Crash path: synchronous durable write, semantics unchanged.
+            try { writeDiagItemNow(ctx, buildDiagItem(lvl, cat, target, status, msg), true); }
+            catch (Exception ignored) {}
+            return;
+        }
+        enqueueDiag(new Runnable() {
+            @Override public void run() {
+                try { writeDiagItemNow(ctx, buildDiagItem(lvl, cat, target, status, msg), false); }
+                catch (Exception ignored) {}
+            }
+        });
+    }
+
+    public static String getDiagLogsJson(Context ctx) {
+        try {
+            // Flush queued appends (bounded wait) so the viewer sees the
+            // latest entries, then read under the same lock as the worker.
+            final CountDownLatch flushed = new CountDownLatch(1);
+            enqueueDiag(new Runnable() {
+                @Override public void run() { flushed.countDown(); }
+            });
+            try { flushed.await(2, TimeUnit.SECONDS); } catch (Exception ignored) {}
+            SharedPreferences sp = nativePrefs(ctx);
+            final String raw;
+            synchronized (DIAG_LOCK) {
+                raw = sp.getString(KEY_DIAG_LOGS, "[]");
+            }
+            String dec = decryptAndMigratePref(ctx, sp, KEY_DIAG_LOGS, raw);
+            return (dec != null && dec.trim().startsWith("[")) ? dec : "[]";
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    public static void clearDiagLogs(final Context ctx) {
+        // Queued in order so earlier appends cannot resurrect after clear.
+        enqueueDiag(new Runnable() {
+            @Override public void run() {
+                synchronized (DIAG_LOCK) {
+                    nativePrefs(ctx).edit().putString(KEY_DIAG_LOGS, "[]").apply();
+                }
+            }
+        });
     }
 
     public static String getLockMode(Context ctx) {
@@ -864,7 +1176,7 @@ public final class MirrorNativeKit {
             o.put("remoteFile", (remoteFile == null || remoteFile.trim().length() == 0)
                     ? "jingzhan-backup.json" : remoteFile.trim());
             o.put("autoDaily", autoDaily);
-            nativePrefs(ctx).edit().putString(KEY_WEBDAV_CFG, o.toString()).apply();
+            nativePrefs(ctx).edit().putString(KEY_WEBDAV_CFG, encryptPrefValue(ctx, o.toString())).apply();
             if (pass != null && pass.length() > 0) vaultWrite(ctx, "sys:webdav_pass", pass);
             if (clearEncPass) {
                 vaultRemove(ctx, "sys:webdav_enc");
@@ -874,10 +1186,15 @@ public final class MirrorNativeKit {
         } catch (Exception ignored) {}
     }
 
+    private static String readWebDavCfgRaw(Context ctx) {
+        SharedPreferences sp = nativePrefs(ctx);
+        String dec = decryptAndMigratePref(ctx, sp, KEY_WEBDAV_CFG, sp.getString(KEY_WEBDAV_CFG, "{}"));
+        return (dec != null && dec.trim().startsWith("{")) ? dec : "{}";
+    }
+
     public static String getWebDavConfigJson(Context ctx) {
         try {
-            String raw = nativePrefs(ctx).getString(KEY_WEBDAV_CFG, "{}");
-            JSONObject o = new JSONObject(raw);
+            JSONObject o = new JSONObject(readWebDavCfgRaw(ctx));
             String p = vaultRead(ctx, "sys:webdav_pass");
             String ep = vaultRead(ctx, "sys:webdav_enc");
             o.put("hasPass", p != null && p.length() > 0);
@@ -939,10 +1256,8 @@ public final class MirrorNativeKit {
         String origOrigin = originOfUrl(curUrl);
         if (origOrigin.length() == 0) throw new Exception("WebDAV 地址无效");
         for (int hop = 0; hop < 4; hop++) {
-            HttpURLConnection conn = openConnection(ctx, curUrl);
+            HttpURLConnection conn = WorkspaceKit.openPublicHttpConnection(ctx, curUrl, 12000, 20000);
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(20000);
             conn.setRequestMethod(method);
             if (user != null && user.length() > 0 && origOrigin.equals(originOfUrl(curUrl))) {
                 conn.setRequestProperty("Authorization", basicAuthHeader(user, pass));
@@ -980,7 +1295,7 @@ public final class MirrorNativeKit {
         throw new Exception("WebDAV 重定向次数过多");
     }
 
-    private static Proxy resolveProxyForUrl(Context ctx, String urlStr) {
+    public static Proxy resolveProxyForUrl(Context ctx, String urlStr) {
         if (ctx == null || urlStr == null) return null;
         try {
             String origin = originOfUrl(urlStr);
@@ -1009,6 +1324,7 @@ public final class MirrorNativeKit {
     private static void sendRawMkcol(Context ctx, String dirUrl, String user, String pass) {
         Socket sock = null;
         try {
+            java.net.InetAddress pinnedIp = WorkspaceKit.validatePublicUrl(ctx, dirUrl);
             URL u = new URL(dirUrl);
             boolean isHttps = "https".equalsIgnoreCase(u.getProtocol());
             String host = u.getHost();
@@ -1037,8 +1353,9 @@ public final class MirrorNativeKit {
                     path = dirUrl;
                 }
             } else {
+                if (pinnedIp == null) return;
                 raw = new Socket();
-                raw.connect(new InetSocketAddress(host, port), 10000);
+                raw.connect(new InetSocketAddress(pinnedIp, port), 10000);
             }
             raw.setSoTimeout(12000);
             if (isHttps) {
@@ -1088,7 +1405,7 @@ public final class MirrorNativeKit {
             String safeUrl = normalizeHttpUrl(url);
             String actualPass = pass;
             if (actualPass == null || actualPass.length() == 0) {
-                JSONObject savedCfg = new JSONObject(nativePrefs(ctx).getString(KEY_WEBDAV_CFG, "{}"));
+                JSONObject savedCfg = new JSONObject(readWebDavCfgRaw(ctx));
                 String savedBase = savedCfg.optString("url", "");
                 if (savedBase.length() > 0 && originOfUrl(safeUrl).equals(originOfUrl(savedBase))) {
                     actualPass = vaultRead(ctx, "sys:webdav_pass");
@@ -1120,7 +1437,7 @@ public final class MirrorNativeKit {
         JSONObject res = new JSONObject();
         HttpURLConnection conn = null;
         try {
-            JSONObject cfg = new JSONObject(nativePrefs(ctx).getString(KEY_WEBDAV_CFG, "{}"));
+            JSONObject cfg = new JSONObject(readWebDavCfgRaw(ctx));
             String base = cfg.optString("url", "");
             String user = cfg.optString("user", "");
             String rfile = cfg.optString("remoteFile", "jingzhan-backup.json");
@@ -1167,7 +1484,7 @@ public final class MirrorNativeKit {
         JSONObject res = new JSONObject();
         HttpURLConnection conn = null;
         try {
-            JSONObject cfg = new JSONObject(nativePrefs(ctx).getString(KEY_WEBDAV_CFG, "{}"));
+            JSONObject cfg = new JSONObject(readWebDavCfgRaw(ctx));
             String base = cfg.optString("url", "");
             String user = cfg.optString("user", "");
             String rfile = cfg.optString("remoteFile", "jingzhan-backup.json");
@@ -1296,17 +1613,46 @@ public final class MirrorNativeKit {
         } catch (Exception ignored) {}
     }
 
-    public static void syncNativeMeta(Context ctx, String bgMetaJson, String widgetSnapJson) {
+    private static String readMetaPrefDecrypted(Context ctx, SharedPreferences sp, String key, String fallback) {
+        try {
+            String raw = sp.getString(key, null);
+            if (raw == null || raw.length() == 0) return fallback;
+            String dec = decryptAndMigratePref(ctx, sp, key, raw);
+            if (dec == null || dec.length() == 0) return fallback;
+            return dec;
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    public static void syncNativeMeta(final Context ctx, final String bgMetaJson,
+                                      final String widgetSnapJson) {
+        // v4.0.67: two large-JSON encryptions move off the bridge thread
+        // onto the same FIFO persist executor as the proxy map.
+        enqueuePersist(new Runnable() {
+            @Override public void run() { syncNativeMetaNow(ctx, bgMetaJson, widgetSnapJson); }
+        });
+    }
+
+    private static void syncNativeMetaNow(Context ctx, String bgMetaJson, String widgetSnapJson) {
         synchronized (META_LOCK) {
             SharedPreferences sp = nativePrefs(ctx);
             long nextVer = sp.getLong(KEY_BG_META_VER, 0L) + 1L;
             SharedPreferences.Editor ed = sp.edit();
             if (bgMetaJson != null && bgMetaJson.length() > 1) {
-                ed.putString(KEY_BG_META, bgMetaJson);
-                ed.putLong(KEY_BG_META_VER, nextVer);
+                try {
+                    ed.putString(KEY_BG_META, encryptPrefValue(ctx, bgMetaJson));
+                    ed.putLong(KEY_BG_META_VER, nextVer);
+                } catch (Exception encEx) {
+                    appendDiagLogEx(ctx, "ERR", "vault", "bgMeta-enc", 0, formatThrowableBrief(encEx), false);
+                }
             }
             if (widgetSnapJson != null && widgetSnapJson.length() > 1) {
-                ed.putString(KEY_WIDGET_SNAP, widgetSnapJson);
+                try {
+                    ed.putString(KEY_WIDGET_SNAP, encryptPrefValue(ctx, widgetSnapJson));
+                } catch (Exception encSnapEx) {
+                    appendDiagLogEx(ctx, "ERR", "vault", "widgetSnap-enc", 0, formatThrowableBrief(encSnapEx), false);
+                }
             }
             ed.apply();
         }
@@ -1316,7 +1662,7 @@ public final class MirrorNativeKit {
     public static JSONObject getWidgetSnapshot(Context ctx) {
         synchronized (META_LOCK) {
             try {
-                String raw = nativePrefs(ctx).getString(KEY_WIDGET_SNAP, "{}");
+                String raw = readMetaPrefDecrypted(ctx, nativePrefs(ctx), KEY_WIDGET_SNAP, "{}");
                 return new JSONObject(raw);
             } catch (Exception e) {
                 return new JSONObject();
@@ -1371,10 +1717,19 @@ public final class MirrorNativeKit {
                     cal.set(Calendar.MILLISECOND, 0);
                     long nowMs = System.currentTimeMillis();
                     boolean ranToday = todayStr().equals(nativePrefs(ctx).getString(KEY_LAST_DAILY_RUN_DAY, ""));
-                    if (cal.getTimeInMillis() <= nowMs + 60000L || ranToday) {
+                    boolean targetPassed = cal.getTimeInMillis() <= nowMs + 60000L;
+                    if (targetPassed || ranToday) {
                         cal.add(Calendar.DAY_OF_MONTH, 1);
                     }
                     am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
+                    // R-01: today's target already passed (e.g. user just enabled
+                    // bg check-in in settings, or the alarm was missed) -> catch
+                    // up today instead of silently waiting for tomorrow. The
+                    // catch-up entry itself checks the terminal done-day marker
+                    // and is rate-limited, so repeated scheduling is harmless.
+                    if (targetPassed) {
+                        BgAlarmReceiver.maybeCatchUpCheckin(ctx, "schedule");
+                    }
                 }
             }
         } catch (Exception e) {
@@ -1459,6 +1814,10 @@ public final class MirrorNativeKit {
             int jobId = doCheckin ? JOB_ID_ONESHOT_CHECKIN : JOB_ID_ONESHOT_REFRESH;
             JobInfo.Builder b = new JobInfo.Builder(jobId, new ComponentName(ctx, BgTaskJobService.class))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    // R-21: survive reboot and do not wait forever for network;
+                    // deadline forces a run (which records the outcome) today.
+                    .setPersisted(true)
+                    .setOverrideDeadline(6L * 60L * 60L * 1000L)
                     .setExtras(pb);
             if (userInitiated && Build.VERSION.SDK_INT >= 31) {
                 try {
@@ -1481,11 +1840,13 @@ public final class MirrorNativeKit {
                 if (normOrig.length() == 0) normOrig = origin;
                 SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREF_ACCT_COOKIES, Context.MODE_PRIVATE);
                 String targetKey = "ck|" + normOrig + "|" + acctKey;
+                String matchedKey = targetKey;
                 String raw = sp.getString(targetKey, null);
                 if (raw == null && origin != null && !normOrig.equals(origin)) {
-                    raw = sp.getString("ck|" + origin + "|" + acctKey, null);
+                    matchedKey = "ck|" + origin + "|" + acctKey;
+                    raw = sp.getString(matchedKey, null);
                 }
-                raw = decryptPrefValue(ctx, raw);
+                raw = decryptAndMigratePref(ctx, sp, matchedKey, raw);
                 if (raw != null && raw.length() > 2) {
                     JSONObject obj = new JSONObject(raw);
                     StringBuilder sb = new StringBuilder();
@@ -1585,10 +1946,8 @@ public final class MirrorNativeKit {
             String curBody = body;
             int code = 0;
             for (int hop = 0; hop < 4; hop++) {
-                conn = openConnection(ctx, curUrl);
+                conn = WorkspaceKit.openPublicHttpConnection(ctx, curUrl, 9000, 12000);
                 conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(9000);
-                conn.setReadTimeout(12000);
                 conn.setRequestMethod(curMethod);
                 conn.setRequestProperty("User-Agent", getWebUa(ctx));
                 if (headers != null) {
@@ -1997,40 +2356,112 @@ public final class MirrorNativeKit {
         while (apiBase.endsWith("/")) apiBase = apiBase.substring(0, apiBase.length() - 1);
         String url = apiBase + "/models";
         try {
-            JSONObject hd = new JSONObject();
-            hd.put("Authorization", "Bearer " + key);
             String pUa = st.optString("probeUa", "").trim();
-            if (pUa.length() > 0) hd.put("User-Agent", pUa);
+            JSONObject customHdrs = st.optJSONObject("customHeaders");
+            try {
+                String stIdForHdr = st.optString("id", "");
+                if (stIdForHdr.length() > 0) {
+                    String sensRaw = getStationSensitiveHeaders(ctx, stIdForHdr);
+                    if (sensRaw != null && sensRaw.length() > 2) {
+                        JSONObject sensObj = new JSONObject(sensRaw);
+                        if (customHdrs == null) customHdrs = new JSONObject();
+                        Iterator<String> sIt = sensObj.keys();
+                        while (sIt.hasNext()) {
+                            String sk = sIt.next();
+                            String sv = sensObj.optString(sk, "").trim();
+                            if (sk != null && sk.length() > 0 && sv.length() > 0) customHdrs.put(sk, sv);
+                        }
+                    }
+                }
+            } catch (Exception ignoredSensHdr) {}
             String fam = st.optString("adapterResolved", "");
-            if ("newapi".equals(fam) || fam.length() == 0) {
-                String uid = cred.optString("userId", cred.optString("webUserId", ""));
+            String uid = ("newapi".equals(fam) || fam.length() == 0) ? cred.optString("userId", cred.optString("webUserId", "")) : "";
+            List<String> uaList = new ArrayList<String>();
+            if (pUa.length() > 0) uaList.add(pUa);
+            else uaList.add("OpenAI/JS 4.77.0");
+            for (String fbUa : new String[]{
+                    "codex_cli_rs/0.174.0 (Linux 6.6.0; aarch64) xterm-256color",
+                    "claude-cli/2.1.337 (external, cli)",
+                    "opencode/2.4.1"}) {
+                if (!uaList.contains(fbUa)) uaList.add(fbUa);
+            }
+            int code = 0; String txt = ""; String lastErr = "";
+            for (int ui = 0; ui < uaList.size(); ui++) {
+                String curUa = uaList.get(ui);
+                JSONObject hd = new JSONObject();
+                hd.put("Authorization", "Bearer " + key);
+                hd.put("User-Agent", curUa);
+                if (curUa.startsWith("codex_cli_rs")) {
+                    hd.put("originator", "codex_cli_rs");
+                    hd.put("version", "0.174.0");
+                } else if (curUa.startsWith("claude-cli")) {
+                    hd.put("x-app", "cli");
+                    hd.put("anthropic-version", "2023-06-01");
+                    hd.put("anthropic-client-platform", "claude-code");
+                }
                 if (uid.length() > 0) {
                     hd.put("New-Api-User", uid);
                     if (st.optBoolean("veloera", false)) hd.put("Veloera-User", uid);
                 }
+                if (customHdrs != null) {
+                    Iterator<String> ckIt = customHdrs.keys();
+                    while (ckIt.hasNext()) {
+                        String hk = ckIt.next();
+                        String hv = customHdrs.optString(hk, "").trim();
+                        if (hk != null && hk.length() > 0 && hv.length() > 0) hd.put(hk, hv);
+                    }
+                }
+                JSONObject r = simpleHttp(ctx, url, "GET", hd, null);
+                code = r.optInt("status", 0);
+                txt = r.optString("text", "");
+                lastErr = r.optString("error", "");
+                if (isWafShielded(code, txt)) return "waf";
+                if (code >= 200 && code < 300) return "ok";
+                String low = txt.toLowerCase(Locale.US);
+                boolean isClientRej = low.contains("client_not_allowed") || low.contains("unauthorized_client")
+                        || low.contains("user-agent") || low.contains("user_agent") || low.contains("forbidden")
+                        || txt.contains("客户端") || txt.contains("仅支持");
+                boolean isKeyDead = (low.contains("invalid") && (low.contains("key") || low.contains("token")))
+                        || low.contains("disabled") || low.contains("revoked")
+                        || txt.contains("无效") || txt.contains("禁用") || txt.contains("令牌");
+                if ((code == 401 || code == 403) && !isKeyDead && (isClientRej || code == 403)) continue;
+                break;
             }
-            JSONObject r = simpleHttp(ctx, url, "GET", hd, null);
-            int code = r.optInt("status", 0);
-            String txt = r.optString("text", "");
-            if (isWafShielded(code, txt)) return "waf";
-            if (code >= 200 && code < 300) return "ok";
             if (code == 401 || code == 403) {
                 String low = txt.toLowerCase(Locale.US);
-                if (low.contains("invalid") || low.contains("disabled") || low.contains("revoked")
-                        || low.contains("unauthorized") || txt.contains("无效") || txt.contains("禁用") || txt.contains("令牌")) {
-                    appendDiagLog(ctx, "bg-conn", url, code, "后台密钥探活被拒: " + txt);
+                if ((low.contains("invalid") && (low.contains("key") || low.contains("token")))
+                        || low.contains("disabled") || low.contains("revoked")
+                        || txt.contains("无效") || txt.contains("禁用") || txt.contains("令牌")) {
+                    appendDiagLog(ctx, "bg-conn", url, code, "后台密钥探活被拒 HTTP " + code + "（响应体已省略 len=" + (txt == null ? 0 : txt.length()) + "）");
                     return "fail";
                 }
                 return "skip";
             }
             if (code == 0 || code >= 500) {
-                appendDiagLog(ctx, "bg-conn", url, code, "后台接口不可达: " + r.optString("error", "HTTP " + code));
+                appendDiagLog(ctx, "bg-conn", url, code, "后台接口不可达: " + (lastErr.length() > 0 ? lastErr : ("HTTP " + code)));
                 return "net_err";
             }
             return "skip";
         } catch (Exception e) {
             return "skip";
         }
+    }
+
+    /** R-05: true when the JSON envelope explicitly reports failure. */
+    private static boolean envelopeFailed(JSONObject j) {
+        if (j == null) return true;
+        if (j.has("success") && !j.optBoolean("success", false)) return true;
+        if (j.has("code") && j.optInt("code", 0) != 0) return true;
+        return false;
+    }
+
+    /** R-05: "already checked in" only from an explicit message field. */
+    private static boolean isAlreadyCheckedMsg(String msg) {
+        if (msg == null || msg.length() == 0) return false;
+        String low = msg.toLowerCase(Locale.US);
+        return msg.contains("已签") || msg.contains("已经签到") || msg.contains("重复签到")
+                || low.contains("already checked") || low.contains("already signed")
+                || low.contains("already_check") || low.contains("already check");
     }
 
     private static String tryCheckinBg(Context ctx, JSONObject st, JSONObject cred,
@@ -2058,10 +2489,37 @@ public final class MirrorNativeKit {
                 String vPath = st.optString("ckPage", "");
                 if (vPath.length() == 0) vPath = st.optString("checkinPath", "/dashboard/overview");
                 String vUrl = vPath.startsWith("http") ? vPath : (siteOrig + (vPath.startsWith("/") ? vPath : "/" + vPath));
-                simpleHttp(ctx, vUrl, "GET", hd, null);
+                // R-04: the visit itself is the check-in action, so its result
+                // must be verified. A readable balance alone never proves the
+                // daily grant landed.
+                JSONObject vr = simpleHttp(ctx, vUrl, "GET", hd, null);
+                int vCode = vr.optInt("status", 0);
+                String vTxt = vr.optString("text", "");
+                if (isWafShielded(vCode, vTxt)) {
+                    appendDiagLog(ctx, "bg-ck", vUrl, vCode, "访问型签到页命中人机盾，未确认签到");
+                    return "manual";
+                }
+                if (vCode == 401 || vCode == 403) {
+                    String vLow = vTxt.toLowerCase(Locale.US);
+                    if (vLow.contains("未登录") || vLow.contains("unauth") || vLow.contains("login")
+                            || vLow.contains("失效") || vLow.contains("expired")) {
+                        return "expired";
+                    }
+                    appendDiagLog(ctx, "bg-ck", vUrl, vCode, "访问型签到页 HTTP " + vCode + "，未确认签到");
+                    return "manual";
+                }
+                if (vCode < 200 || vCode >= 400) {
+                    appendDiagLog(ctx, "bg-ck", vUrl, vCode,
+                            "访问型签到页请求失败 HTTP " + vCode + "，未确认签到");
+                    return "manual";
+                }
                 BgBalResult vb = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
                 if (vb.expired) return "expired";
                 if (vb.wafBlocked || vb.netError) return "manual";
+                if (vb.balance == null) {
+                    appendDiagLog(ctx, "bg-ck", vUrl, vCode, "访问型签到后余额不可读，未确认签到");
+                    return "manual";
+                }
                 return "done";
             }
             if ("generic".equals(fam)) {
@@ -2070,18 +2528,32 @@ public final class MirrorNativeKit {
                 JSONObject rSt = simpleHttp(ctx, siteOrig + "/api/user/check-in", "GET", hd, null);
                 if (rSt.optInt("status", 0) == 401) return "expired";
                 if (rSt.optBoolean("ok")) {
-                    JSONObject sj = new JSONObject(rSt.optString("text", "{}"));
-                    JSONObject sd = sj.optJSONObject("data") != null ? sj.optJSONObject("data") : sj;
-                    if (sd != null && sd.optBoolean("checked_in", false)) return "already";
+                    try {
+                        JSONObject sj = new JSONObject(rSt.optString("text", "{}"));
+                        if (!envelopeFailed(sj)) {
+                            JSONObject sd = sj.optJSONObject("data") != null ? sj.optJSONObject("data") : sj;
+                            if (sd != null && sd.optBoolean("checked_in", false)) return "already";
+                        }
+                    } catch (Exception ignored) {}
                 }
                 hd.put("Content-Type", "application/json");
                 JSONObject rCl = simpleHttp(ctx, siteOrig + "/api/user/check-in", "POST", hd, "{}");
                 int cCode = rCl.optInt("status", 0);
                 if (cCode == 401) return "expired";
                 if (rCl.optBoolean("ok")) {
-                    JSONObject cj = new JSONObject(rCl.optString("text", "{}"));
-                    JSONObject cd = cj.optJSONObject("data") != null ? cj.optJSONObject("data") : cj;
-                    if (cd != null && (cd.optBoolean("checked_in", false) || cd.has("balance_points"))) return "done";
+                    try {
+                        JSONObject cj = new JSONObject(rCl.optString("text", "{}"));
+                        if (envelopeFailed(cj)) {
+                            String cMsg = cj.optString("message", cj.optString("msg", ""));
+                            if (isAlreadyCheckedMsg(cMsg)) return "already";
+                            appendDiagLog(ctx, "bg-ck", siteOrig + "/api/user/check-in", cCode, cMsg);
+                            return "manual";
+                        }
+                        JSONObject cd = cj.optJSONObject("data") != null ? cj.optJSONObject("data") : cj;
+                        // R-05: only an explicit checked_in=true proves success;
+                        // balance_points merely existing does not.
+                        if (cd != null && cd.optBoolean("checked_in", false)) return "done";
+                    } catch (Exception ignored) {}
                 }
                 return "manual";
             }
@@ -2160,24 +2632,34 @@ public final class MirrorNativeKit {
                 appendDiagLog(ctx, "bg-ck", url, code, "HTTP 403 签到受限/未开启，保留登录态");
                 return "manual";
             }
-            if (txt.contains("已签") || txt.toLowerCase(Locale.US).contains("already")) return "already";
             if (r.optBoolean("ok")) {
                 try {
                     JSONObject j = new JSONObject(txt);
                     if ("voapi".equals(fam) && j.optInt("code", -1) == 2) return "expired";
                     String msg = j.optString("message", j.optString("msg", ""));
-                    if (msg.contains("已签") || msg.toLowerCase(Locale.US).contains("already")) return "already";
-                    if (j.has("success") && !j.optBoolean("success", false)) {
+                    // R-05: structured judgement only. "already" must come from
+                    // the message field of a parsed envelope, never from a raw
+                    // substring scan of the whole body (error pages and failure
+                    // payloads can contain those words too).
+                    if (isAlreadyCheckedMsg(msg)) return "already";
+                    if (envelopeFailed(j)) {
                         appendDiagLog(ctx, "bg-ck", url, code, msg);
                         return "manual";
                     }
-                    if (j.has("code") && j.optInt("code", 0) != 0) {
-                        appendDiagLog(ctx, "bg-ck", url, code, msg);
+                    JSONObject dataObj = j.optJSONObject("data");
+                    if (dataObj != null && dataObj.has("checked_in")
+                            && !dataObj.optBoolean("checked_in", false)) {
+                        appendDiagLog(ctx, "bg-ck", url, code, "签到响应 checked_in=false，未确认签到");
                         return "manual";
                     }
-                    if (j.optBoolean("success", false) || j.optInt("code", -1) == 0 || j.has("data")) {
+                    boolean envelopeOk = j.optBoolean("success", false)
+                            || (j.has("code") && j.optInt("code", -1) == 0);
+                    boolean dataOk = dataObj != null && dataObj.length() > 0;
+                    if (envelopeOk || dataOk) {
                         return "done";
                     }
+                    appendDiagLog(ctx, "bg-ck", url, code, "签到响应无成功信封/数据，未确认签到");
+                    return "manual";
                 } catch (Exception ignored) {
                     appendDiagLog(ctx, "bg-ck", url, code, "非 JSON 响应，降级页面签到");
                     return "manual";
@@ -2243,8 +2725,8 @@ public final class MirrorNativeKit {
                 Double curBal = a.has("balance") && !a.isNull("balance") ? a.optDouble("balance") : null;
                 String state = a.optString("state", "");
                 if (curBal != null || "ok".equals(state)) stConn = true;
-                if (curBal != null && curBal >= 0 && !isPts && !isTok) {
-                    totalUsd += isVoCny ? (curBal / 7.2) : curBal;
+                if (curBal != null && curBal >= 0 && !isPts && !isTok && !isVoCny) {
+                    totalUsd += curBal; // CNY 站不折美元、不进 USD 合计（禁猜汇率）
                 }
                 long wClockOff = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", 0L)) : clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L));
                 String wToday = stationDayAt(System.currentTimeMillis(), wClockOff);
@@ -2346,10 +2828,10 @@ public final class MirrorNativeKit {
                 final JSONObject prevSnap;
                 synchronized (META_LOCK) {
                     SharedPreferences nsp = nativePrefs(ctx);
-                    metaRaw = nsp.getString(KEY_BG_META, "[]");
+                    metaRaw = readMetaPrefDecrypted(ctx, nsp, KEY_BG_META, "[]");
                     startMetaVer = nsp.getLong(KEY_BG_META_VER, 0L);
                     JSONObject ps;
-                    try { ps = new JSONObject(nsp.getString(KEY_WIDGET_SNAP, "{}")); }
+                    try { ps = new JSONObject(readMetaPrefDecrypted(ctx, nsp, KEY_WIDGET_SNAP, "{}")); }
                     catch (Exception ignored) { ps = new JSONObject(); }
                     prevSnap = ps;
                 }
@@ -2490,6 +2972,14 @@ public final class MirrorNativeKit {
                             boolean ckDone = ckEligible && "done".equals(aCkState) && stToday.equals(a.optString("checkinDay", ""));
                             if (ckEligible) { totalElig++; stAnyCkElig = true; }
                             String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0;
+                            if (doCheckin && ckEligible && !ckDone && !isExpired
+                                    && (!hasAuth || st.optBoolean("reloginCk", false))) {
+                                // R-02: eligible but cannot run in background (no
+                                // login state, or needs page relogin). Count as
+                                // pending/manual so the day is not silently
+                                // treated as successfully finished.
+                                manualCk++;
+                            }
                             if (doCheckin && ckEligible && hasAuth && !isExpired && !ckDone && !st.optBoolean("reloginCk", false)) {
                                 ckOutcome = tryCheckinBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
                                 ckOccurredAt = System.currentTimeMillis();
@@ -2502,7 +2992,7 @@ public final class MirrorNativeKit {
                                         if (curBal != null && afterRes.balance > curBal + 0.0001) {
                                             double rawDelta = afterRes.balance - curBal;
                                             if (isPts) deltaPts = rawDelta;
-                                            else if (!isTok) { deltaUsd = isVoCny ? (rawDelta / 7.2) : rawDelta; totalDeltaUsd += deltaUsd; }
+                                            else if (!isTok && !isVoCny) { deltaUsd = rawDelta; totalDeltaUsd += deltaUsd; } // CNY 收益原币记账，不折美元
                                         }
                                         curBal = afterRes.balance; a.put("balance", curBal); a.put("state", "ok"); refSucceeded = true; isNetErr = false;
                                     }
@@ -2531,9 +3021,8 @@ public final class MirrorNativeKit {
                                 else stAnyCkTodo = true;
                             }
                             if (curBal != null && curBal >= 0 && !isPts && !isTok) {
-                                double usdEq = isVoCny ? (curBal / 7.2) : curBal;
-                                totalUsd += usdEq;
-                                if (lowThresh > 0 && usdEq < lowThresh) {
+                                if (!isVoCny) totalUsd += curBal; // CNY 不折美元、不进 USD 合计
+                                if (lowThresh > 0 && curBal < lowThresh) {
                                     lowBalN++;
                                     if (alertNames.length() > 0) alertNames.append("、");
                                     alertNames.append(dispName).append("(").append(formatWidgetVal(st, curBal)).append(")");
@@ -2833,15 +3322,19 @@ public final class MirrorNativeKit {
                     SharedPreferences.Editor ed = nsp.edit();
                     if (curVer == startMetaVer) {
                         if (metaMutated) {
-                            ed.putString(KEY_BG_META, stArr.toString());
-                            ed.putLong(KEY_BG_META_VER, curVer + 1L);
+                            try {
+                                ed.putString(KEY_BG_META, encryptPrefValue(ctx, stArr.toString()));
+                                ed.putLong(KEY_BG_META_VER, curVer + 1L);
+                            } catch (Exception ignoredEnc1) {}
                         }
                         if (stArr.length() > 0) {
-                            ed.putString(KEY_WIDGET_SNAP, wSnap.toString());
+                            try {
+                                ed.putString(KEY_WIDGET_SNAP, encryptPrefValue(ctx, wSnap.toString()));
+                            } catch (Exception ignoredEnc2) {}
                         }
                     } else if (metaMutated && !acctMetaPatches.isEmpty()) {
                         try {
-                            JSONArray freshArr = new JSONArray(nsp.getString(KEY_BG_META, "[]"));
+                            JSONArray freshArr = new JSONArray(readMetaPrefDecrypted(ctx, nsp, KEY_BG_META, "[]"));
                             boolean patchedAny = false;
                             for (int fi = 0; fi < freshArr.length(); fi++) {
                                 JSONObject fst = freshArr.optJSONObject(fi);
@@ -2871,12 +3364,14 @@ public final class MirrorNativeKit {
                                 }
                             }
                             if (patchedAny) {
-                                ed.putString(KEY_BG_META, freshArr.toString());
-                                ed.putLong(KEY_BG_META_VER, curVer + 1L);
+                                try {
+                                    ed.putString(KEY_BG_META, encryptPrefValue(ctx, freshArr.toString()));
+                                    ed.putLong(KEY_BG_META_VER, curVer + 1L);
+                                } catch (Exception ignoredEnc3) {}
                                 /* v4.0.27 B9：版本冲突合并后基于最新元数据重算小组件快照，保留前台编辑且立即反映新余额 */
                                 try {
                                     JSONObject recomputedSnap = buildWidgetSnapshotFromMeta(freshArr, prevSnap, today, totalDeltaUsd);
-                                    if (freshArr.length() > 0) ed.putString(KEY_WIDGET_SNAP, recomputedSnap.toString());
+                                    if (freshArr.length() > 0) ed.putString(KEY_WIDGET_SNAP, encryptPrefValue(ctx, recomputedSnap.toString()));
                                 } catch (Exception ignoredSnap) {}
                             }
                         } catch (Exception ignored) {}

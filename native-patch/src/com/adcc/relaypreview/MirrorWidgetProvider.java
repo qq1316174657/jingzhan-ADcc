@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -16,6 +17,15 @@ import org.json.JSONObject;
 
 public class MirrorWidgetProvider extends AppWidgetProvider {
 
+    // R-40: transient status ("签到中…" etc.) persisted so a process death or
+    // system onUpdate redraw does not revert to a stale snapshot mid-task.
+    private static final String UI_PREFS = "mirror_widget_ui";
+    private static final String KEY_STATUS_TEXT = "status_text";
+    private static final String KEY_STATUS_TS = "status_ts";
+    private static final String KEY_LAST_SYNC_MS = "last_widget_sync_ms";
+    private static final String KEY_LAST_ENSURE_MS = "last_widget_ensure_ms";
+    private static final long STATUS_OVERRIDE_TTL_MS = 15L * 60L * 1000L;
+
     @Override
     public void onReceive(Context context, Intent intent) {
         super.onReceive(context, intent);
@@ -23,7 +33,10 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
         String act = intent.getAction();
         if (MirrorNativeKit.ACTION_WIDGET_REFRESH.equals(act)) {
             if (!MirrorNativeKit.verifyInternalBroadcast(context, intent, MirrorNativeKit.ACTION_WIDGET_REFRESH)) return;
-            if (!MirrorNativeKit.allowWidgetActionNow(context)) return;
+            if (!MirrorNativeKit.allowWidgetActionNow(context)) {
+                updateAllWidgets(context, "稍等片刻再点…");
+                return;
+            }
             MirrorNativeKit.haptic(context, "tap");
             int stCode = MirrorNativeKit.enqueueImmediateBgJobStatus(context, false, true, false, true);
             if (stCode == 1) updateAllWidgets(context, "刷新中…");
@@ -31,7 +44,10 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
             else updateAllWidgets(context, null);
         } else if (MirrorNativeKit.ACTION_WIDGET_CHECKIN.equals(act)) {
             if (!MirrorNativeKit.verifyInternalBroadcast(context, intent, MirrorNativeKit.ACTION_WIDGET_CHECKIN)) return;
-            if (!MirrorNativeKit.allowWidgetActionNow(context)) return;
+            if (!MirrorNativeKit.allowWidgetActionNow(context)) {
+                updateAllWidgets(context, "稍等片刻再点…");
+                return;
+            }
             MirrorNativeKit.haptic(context, "medium");
             int stCode = MirrorNativeKit.enqueueImmediateBgJobStatus(context, true, true, true, true);
             if (stCode == 1) updateAllWidgets(context, "签到中…");
@@ -43,6 +59,7 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
     @Override
     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
         if (context == null || appWidgetManager == null || appWidgetIds == null) return;
+        maybeSelfHealAndSync(context);
         for (int id : appWidgetIds) {
             try {
                 Bundle opts = appWidgetManager.getAppWidgetOptions(id);
@@ -71,7 +88,60 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
     }
 
     public static void setWidgetStatusOverride(Context context, String statusOverride) {
+        // Persist (or clear) the transient status so redraws keep showing it
+        // while the background task is still running (R-40).
+        try {
+            SharedPreferences sp = context.getApplicationContext()
+                    .getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
+            if (statusOverride == null || statusOverride.length() == 0) {
+                sp.edit().remove(KEY_STATUS_TEXT).remove(KEY_STATUS_TS).apply();
+            } else {
+                sp.edit()
+                        .putString(KEY_STATUS_TEXT, statusOverride)
+                        .putLong(KEY_STATUS_TS, System.currentTimeMillis())
+                        .apply();
+            }
+        } catch (Exception ignored) {}
         updateAllWidgets(context, statusOverride);
+    }
+
+    private static String persistedStatusOverride(Context context) {
+        try {
+            SharedPreferences sp = context.getApplicationContext()
+                    .getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
+            String txt = sp.getString(KEY_STATUS_TEXT, "");
+            long ts = sp.getLong(KEY_STATUS_TS, 0L);
+            if (txt != null && txt.length() > 0
+                    && System.currentTimeMillis() - ts < STATUS_OVERRIDE_TTL_MS) {
+                return txt;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    /**
+     * R-22/R-03: the 30-minute system onUpdate used to only redraw the old
+     * snapshot. Now: throttled schedule self-heal (6h) and, when the snapshot
+     * is from a previous day, one refresh job (1h throttle) so the widget
+     * does not show yesterday's "今日已签" all day.
+     */
+    private static void maybeSelfHealAndSync(Context context) {
+        try {
+            Context app = context.getApplicationContext();
+            SharedPreferences sp = app.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
+            long now = System.currentTimeMillis();
+            if (now - sp.getLong(KEY_LAST_ENSURE_MS, 0L) > 6L * 60L * 60L * 1000L) {
+                sp.edit().putLong(KEY_LAST_ENSURE_MS, now).apply();
+                BgAlarmReceiver.ensureBgScheduleAndCatchUp(app);
+            }
+            JSONObject snap = MirrorNativeKit.getWidgetSnapshot(app);
+            String snapDay = snap.optString("todayIncomeDay", "");
+            boolean stale = snapDay.length() > 0 && !MirrorNativeKit.todayStr().equals(snapDay);
+            if (stale && now - sp.getLong(KEY_LAST_SYNC_MS, 0L) > 60L * 60L * 1000L) {
+                sp.edit().putLong(KEY_LAST_SYNC_MS, now).apply();
+                MirrorNativeKit.enqueueImmediateBgJob(app, false, true, false, false);
+            }
+        } catch (Exception ignored) {}
     }
 
     private static void updateAllWidgets(Context context, String statusOverride) {
@@ -114,9 +184,17 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
     private static RemoteViews buildViews(Context context, Bundle opts, String statusOverride) {
         RemoteViews rv = new RemoteViews(context.getPackageName(), R.layout.widget_mirror);
         JSONObject snap = MirrorNativeKit.getWidgetSnapshot(context);
-        String timeTxt = (statusOverride != null && statusOverride.length() > 0)
-                ? statusOverride
-                : snap.optString("time", "点刷新同步");
+        // R-22: todayIncomeDay is stamped with the snapshot build day by both
+        // snapshot builders; a mismatch means the numbers are not today's.
+        String snapDay = snap.optString("todayIncomeDay", "");
+        boolean snapStale = snapDay.length() > 0 && !MirrorNativeKit.todayStr().equals(snapDay);
+        String effOverride = (statusOverride != null && statusOverride.length() > 0)
+                ? statusOverride : persistedStatusOverride(context);
+        String timeTxt = effOverride != null
+                ? effOverride
+                : (snapStale
+                        ? ("旧数据 " + (snapDay.length() >= 10 ? snapDay.substring(5) : snapDay) + " · 点刷新同步")
+                        : snap.optString("time", "点刷新同步"));
         String totalBal = snap.optString("balOnly", "");
         if (totalBal.length() == 0) {
             String rawLegacy = snap.optString("totalBal", "打开镜站同步");
@@ -128,7 +206,7 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
             int connC = snap.optInt("connCount", 0);
             leftK = connC > 0 ? ("总余额 · 已接 " + connC + " 家") : "总余额";
         }
-        String ckText = snap.optString("ckText", "今日待同步");
+        String ckText = snapStale ? "今日待同步" : snap.optString("ckText", "今日待同步");
         String rightV = snap.optString("rightV", "");
         if (rightV.length() == 0) {
             int okC = snap.optInt("okCount", snap.optInt("connCount", 0));
@@ -148,7 +226,7 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
         rv.setTextViewText(R.id.w_summary_ck, ckText);
         rv.setTextViewText(R.id.w_kpi_right_v, rightV);
 
-        boolean allCkDone = snap.optBoolean("allCkDone", false);
+        boolean allCkDone = !snapStale && snap.optBoolean("allCkDone", false);
         rv.setTextColor(R.id.w_summary_ck, allCkDone ? cGreen : cAmber);
 
         int[] rowIds = new int[]{R.id.w_row1, R.id.w_row2, R.id.w_row3, R.id.w_row4, R.id.w_row5, R.id.w_row6};
@@ -183,7 +261,7 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
                         tagTxt = customTag.length() > 0 ? customTag : "异常";
                         tagColor = isWarnAmber ? cAmber : cRed;
                     } else if ("done".equals(ck)) {
-                        tagTxt = "已签";
+                        tagTxt = snapStale ? "旧已签" : "已签";
                         tagColor = cGreen;
                     } else if ("todo".equals(ck)) {
                         tagTxt = "待签";
