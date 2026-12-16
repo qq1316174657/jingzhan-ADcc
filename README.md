@@ -5,7 +5,7 @@
   <p><strong>简体中文</strong> | <a href="README_EN.md">English</a></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v4.0.56-5b5cf6?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Version-v4.0.65-5b5cf6?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024--34)-10b981?style=flat-square" alt="Android" />
     <img src="https://img.shields.io/badge/Build-Zero%20Gradle%20%7C%20Native%20aapt2%20%2B%20d8-2563eb?style=flat-square" alt="Build" />
     <img src="https://img.shields.io/badge/Security-Android%20Keystore%20AES--256--GCM-f59e0b?style=flat-square" alt="Security" />
@@ -76,25 +76,25 @@
 ## 📦 构建与安装
 
 ### 方式一：下载已编译 APK（推荐）
-前往本仓库的 **[Releases](../../releases)** 页面，下载最新的 `jingzhan-v*.apk` 安装即可；后续可直接在 App 内「工具 → 检查更新」自动校验 SHA-256 与签名后覆盖升级。
+前往本仓库的 **[Releases](../../releases)** 页面，下载最新的 `jingzhan-v<版本号>-full-native.apk` 安装即可；后续可直接在 App 内「工具 → 检查更新」自动校验 SHA-256 与签名后覆盖升级。
 
 ### 方式二：GitHub Actions 自动构建
 1. Fork 本仓库。
-2. 如需自定义正式签名，可在仓库 `Settings → Secrets and variables → Actions` 配置签名环境变量（默认支持工程内签名配置）。
-3. 推送代码或在 **Actions** 页面手动触发 `Build APK` 工作流，即可自动产物打包并生成 Release。
+2. 在仓库 `Settings → Secrets and variables → Actions` 配置自己的签名 Secrets：`KEYSTORE_BASE64`、`KEYSTORE_PASS`、`KEY_ALIAS`、`KEY_PASS` 四个必须全配（只配一部分构建会直接报错）。不要使用他人的 keystore 签名发布。
+3. 推送代码或在 **Actions** 页面手动触发工作流，只会产出构建产物（artifact）；只有推送 `v*` 格式的 tag（如 `v4.0.65`，须与 manifest 的 versionName 一致）才会生成 Release。
 
 ### 方式三：本地命令行极速编译（无需 Gradle）
-环境要求：JDK 8+、Android SDK（API 34 及 `build-tools/34.0.0`）、`zip`。
+环境要求：JDK 17、bash、Android SDK（`platforms;android-34` 及 `build-tools;34.0.0`，版本固定，缺失时脚本会报错并提示安装命令）、`zip`。
 
 ```bash
 chmod +x build-native-apk.sh
 ./build-native-apk.sh
 ```
 
-如需指定自定义 Keystore 与输出路径：
+如需指定自定义 Keystore 与输出路径（密码只走环境变量，不要写进命令行）：
 
 ```bash
-./build-native-apk.sh <keystore_path> <store_pass> <key_alias> <key_pass> <output_apk>
+KEYSTORE_PASS=<store_pass> KEY_PASS=<key_pass> ./build-native-apk.sh <keystore_path> <key_alias> <output_apk>
 ```
 
 ---

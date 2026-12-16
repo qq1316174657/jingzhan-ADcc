@@ -5,7 +5,7 @@
   <p><a href="README.md">简体中文</a> | <strong>English</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v4.0.56-5b5cf6?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Version-v4.0.65-5b5cf6?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024--34)-10b981?style=flat-square" alt="Android" />
     <img src="https://img.shields.io/badge/Build-Zero%20Gradle%20%7C%20Native%20aapt2%20%2B%20d8-2563eb?style=flat-square" alt="Build" />
     <img src="https://img.shields.io/badge/Security-Android%20Keystore%20AES--256--GCM-f59e0b?style=flat-square" alt="Security" />
@@ -76,25 +76,25 @@ Built with **zero Gradle and zero heavy AndroidX dependencies** using a pure nat
 ## 📦 Build & Installation
 
 ### Option 1: Prebuilt APK (Recommended)
-Download the latest `jingzhan-v*.apk` from **[Releases](../../releases)**. Subsequent updates can be verified (SHA-256 + signature check) and installed directly inside the app via **Tools → Check for Updates**.
+Download the latest `jingzhan-v<version>-full-native.apk` from **[Releases](../../releases)**. Subsequent updates can be verified (SHA-256 + signature check) and installed directly inside the app via **Tools → Check for Updates**.
 
 ### Option 2: GitHub Actions
 1. Fork this repository.
-2. Optionally configure your own signing credentials in `Settings → Secrets and variables → Actions`.
-3. Push changes or trigger the `Build APK` workflow manually under the **Actions** tab to build and publish a Release.
+2. Configure your own signing secrets under `Settings → Secrets and variables → Actions`: all four of `KEYSTORE_BASE64`, `KEYSTORE_PASS`, `KEY_ALIAS`, and `KEY_PASS` are required (a partial set fails the build). Never publish builds signed with someone else's keystore.
+3. Pushing changes or triggering the workflow manually under the **Actions** tab only produces a build artifact; a Release is published only when you push a `v*` tag (e.g. `v4.0.65`, which must match the manifest versionName).
 
 ### Option 3: Local Native Build (Zero Gradle)
-Requirements: JDK 8+, Android SDK (API 34 & `build-tools/34.0.0`), and `zip`.
+Requirements: JDK 17, bash, Android SDK (`platforms;android-34` & `build-tools;34.0.0`, pinned — the script errors with install hints if missing), and `zip`.
 
 ```bash
 chmod +x build-native-apk.sh
 ./build-native-apk.sh
 ```
 
-Or pass a custom keystore and output path:
+Or pass a custom keystore and output path (passwords via environment only, never argv):
 
 ```bash
-./build-native-apk.sh <keystore_path> <store_pass> <key_alias> <key_pass> <output_apk>
+KEYSTORE_PASS=<store_pass> KEY_PASS=<key_pass> ./build-native-apk.sh <keystore_path> <key_alias> <output_apk>
 ```
 
 ---

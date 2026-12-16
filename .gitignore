@@ -1,10 +1,11 @@
-# Signing credentials — NEVER commit
-*.keystore
+# Signing credentials: never commit keystores or private keys.
 *.jks
 *.p12
 *.pfx
 *.pem
 *.key
+*.keystore
+signing/
 
 # Build outputs & archives
 *.apk

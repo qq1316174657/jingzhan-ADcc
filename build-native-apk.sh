@@ -1,13 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# MirrorStation v4.0.56 Full Native APK Builder (aapt2 + javac + d8 + zipalign + apksigner)
+# MirrorStation Full Native APK Builder (aapt2 + javac + d8 + zipalign + apksigner)
+# Usage: ./build-native-apk.sh [keystore_path] [key_alias] [output_apk]
+# Signing passwords are read from environment only (never argv):
+#   KEYSTORE_PASS / KEY_PASS   (KEY_ALIAS env also supported)
+# Keystore path via argv[1] or KEYSTORE_PATH env. No bundled keystore or
+# default credentials in this public tree.
+
+# Resolve output path against the caller's cwd before cd-ing to the script dir.
+OUT_APK_ARG="${3:-}"
+if [ -n "$OUT_APK_ARG" ]; then
+  case "$OUT_APK_ARG" in
+    /*) OUT_APK="$OUT_APK_ARG" ;;
+    *)  OUT_APK="$PWD/$OUT_APK_ARG" ;;
+  esac
+fi
+
+cd "$(dirname "$0")"
 
 KEYSTORE="${1:-${KEYSTORE_PATH:-}}"
-STORE_PASS="${2:-${KEYSTORE_PASS:-android}}"
-KEY_ALIAS="${3:-${KEY_ALIAS:-androiddebugkey}}"
-KEY_PASS="${4:-${KEY_PASS:-}}"
-OUT_APK="${5:-jingzhan-v4.0.56-full-native.apk}"
+KEY_ALIAS="${2:-${KEY_ALIAS:-androiddebugkey}}"
+STORE_PASS="${KEYSTORE_PASS:-}"
+KEY_PASS="${KEY_PASS:-}"
+
+if [ -z "$KEYSTORE" ] || [ ! -f "$KEYSTORE" ]; then echo "ERROR: keystore not found (set KEYSTORE_PATH or pass argv[1])" >&2; exit 1; fi
+if [ -z "$STORE_PASS" ]; then echo "ERROR: KEYSTORE_PASS env is required" >&2; exit 1; fi
+if [ -z "$KEY_PASS" ]; then echo "ERROR: KEY_PASS env is required" >&2; exit 1; fi
+
+# Default output name derives from the manifest versionName; no hardcoded fallback.
+if [ -z "${OUT_APK:-}" ]; then
+  VNAME="$(grep -oE 'android:versionName="[^"]+"' native-patch/AndroidManifest.xml | head -n1 | cut -d'"' -f2)"
+  if [ -z "$VNAME" ]; then
+    echo "ERROR: Failed to extract android:versionName from native-patch/AndroidManifest.xml" >&2
+    exit 1
+  fi
+  OUT_APK="$PWD/jingzhan-v$VNAME-full-native.apk"
+fi
 
 if [ -z "$KEYSTORE" ] || [ ! -f "$KEYSTORE" ]; then
   echo "ERROR: Keystore file missing. Pass path as arg 1 or set KEYSTORE_PATH." >&2
@@ -17,36 +46,54 @@ if [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
   echo "ERROR: Signing credentials missing. Set KEYSTORE_PASS, KEY_ALIAS, KEY_PASS." >&2
   exit 1
 fi
+if [ -d "$OUT_APK" ]; then
+  echo "ERROR: Output path is a directory: $OUT_APK" >&2
+  exit 1
+fi
+if [ "$OUT_APK" = "$(cd "$(dirname "$KEYSTORE")" && pwd)/$(basename "$KEYSTORE")" ]; then
+  echo "ERROR: Output path must not overwrite the keystore." >&2
+  exit 1
+fi
 
+# Toolchain pinned: android-34 platform + build-tools 34.0.0 (matches targetSdk 34).
+# Override only explicitly via ANDROID_JAR / BUILD_TOOLS; never auto-pick "latest".
 SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-if [ -f "$SDK_ROOT/platforms/android-34/android.jar" ]; then
-  ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
-else
-  ANDROID_JAR="$(find "$SDK_ROOT/platforms" -name "android.jar" 2>/dev/null | sort -V | tail -n 1 || true)"
+ANDROID_JAR="${ANDROID_JAR:-$SDK_ROOT/platforms/android-34/android.jar}"
+BUILD_TOOLS="${BUILD_TOOLS:-$SDK_ROOT/build-tools/34.0.0}"
+
+if [ ! -f "$ANDROID_JAR" ]; then
+  echo "ERROR: Pinned android.jar not found: $ANDROID_JAR" >&2
+  echo "Install it with: sdkmanager \"platforms;android-34\" (or set ANDROID_JAR explicitly)" >&2
+  exit 1
 fi
-if [ -d "$SDK_ROOT/build-tools/34.0.0" ]; then
-  BUILD_TOOLS="$SDK_ROOT/build-tools/34.0.0"
-else
-  BUILD_TOOLS="$(find "$SDK_ROOT/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+if [ ! -d "$BUILD_TOOLS" ]; then
+  echo "ERROR: Pinned build-tools not found: $BUILD_TOOLS" >&2
+  echo "Install it with: sdkmanager \"build-tools;34.0.0\" (or set BUILD_TOOLS explicitly)" >&2
+  exit 1
 fi
 
-AAPT2_BIN="${BUILD_TOOLS:+$BUILD_TOOLS/aapt2}"
-D8_BIN="${BUILD_TOOLS:+$BUILD_TOOLS/d8}"
-ZIPALIGN_BIN="${BUILD_TOOLS:+$BUILD_TOOLS/zipalign}"
-APKSIGNER_BIN="${BUILD_TOOLS:+$BUILD_TOOLS/apksigner}"
+AAPT2_BIN="$BUILD_TOOLS/aapt2"
+D8_BIN="$BUILD_TOOLS/d8"
+ZIPALIGN_BIN="$BUILD_TOOLS/zipalign"
+APKSIGNER_BIN="$BUILD_TOOLS/apksigner"
 
-[ -x "${AAPT2_BIN:-}" ] || AAPT2_BIN="$(command -v aapt2)"
-[ -x "${D8_BIN:-}" ] || D8_BIN="$(command -v d8)"
-[ -x "${ZIPALIGN_BIN:-}" ] || ZIPALIGN_BIN="$(command -v zipalign)"
-[ -x "${APKSIGNER_BIN:-}" ] || APKSIGNER_BIN="$(command -v apksigner)"
-
-if [ -z "$ANDROID_JAR" ]; then
-  echo "ERROR: android.jar not found. Set ANDROID_HOME or ANDROID_SDK_ROOT." >&2
+for tool in "$AAPT2_BIN" "$D8_BIN" "$ZIPALIGN_BIN" "$APKSIGNER_BIN"; do
+  if [ ! -x "$tool" ]; then
+    echo "ERROR: Required build tool missing or not executable: $tool" >&2
+    exit 1
+  fi
+done
+if ! command -v zip >/dev/null 2>&1; then
+  echo "ERROR: Required tool 'zip' not found in PATH." >&2
+  exit 1
+fi
+if ! command -v javac >/dev/null 2>&1; then
+  echo "ERROR: Required tool 'javac' not found in PATH (JDK 17 required)." >&2
   exit 1
 fi
 
 echo "Using ANDROID_JAR : $ANDROID_JAR"
-echo "Using BUILD_TOOLS : ${BUILD_TOOLS:-PATH}"
+echo "Using BUILD_TOOLS : $BUILD_TOOLS"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -68,7 +115,8 @@ echo "[2/5] Linking AndroidManifest.xml + resources + assets -> R.java & APK..."
 echo "[3/5] Compiling Java sources..."
 mapfile -t JAVA_FILES < <(find native-patch/src "$WORK_DIR/gen" -name "*.java" | sort)
 javac -source 1.8 -target 1.8 -encoding UTF-8 \
-  -cp "$ANDROID_JAR" \
+  -bootclasspath "$ANDROID_JAR" \
+  -Xlint:all \
   -d "$WORK_DIR/classes" \
   "${JAVA_FILES[@]}"
 
