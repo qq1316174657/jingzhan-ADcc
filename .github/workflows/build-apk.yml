@@ -6,41 +6,111 @@ on:
     branches: [ main, master ]
     tags: [ 'v*' ]
 
+# B-06: 同一 ref 的连续推送只保留最新一次构建；tag 构建不取消，避免发布被中途掐断。
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 permissions:
   contents: read
 
 jobs:
-  build-apk:
-    runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      name: ${{ steps.ver.outputs.name }}
+      apk: ${{ steps.ver.outputs.apk }}
+      sha256: ${{ steps.build.outputs.sha256 }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # B-05: 版本号只从 manifest 推导，提取失败直接报错，不回落硬编码值；
+      # tag 触发时断言 tag 名与 versionName 一致。
       - name: Resolve Version Name
         id: ver
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           VNAME="$(grep -oE 'android:versionName="[^"]+"' native-patch/AndroidManifest.xml | head -n1 | cut -d'"' -f2)"
-          echo "name=${VNAME:-4.0.56}" >> "$GITHUB_OUTPUT"
-          echo "apk=jingzhan-v${VNAME:-4.0.56}-full-native.apk" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare Keystore from GitHub Secret
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::Missing KEYSTORE_BASE64 secret! Never commit signing keystores to the repository."
+          if [ -z "$VNAME" ]; then
+            echo "::error::Failed to extract android:versionName from native-patch/AndroidManifest.xml"
+            grep -n 'versionName' native-patch/AndroidManifest.xml || true
             exit 1
           fi
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.keystore"
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "v$VNAME" ]; then
+            echo "::error::Tag $REF_NAME does not match manifest versionName $VNAME (expected v$VNAME)"
+            exit 1
+          fi
+          echo "name=$VNAME" >> "$GITHUB_OUTPUT"
+          echo "apk=jingzhan-v$VNAME-full-native.apk" >> "$GITHUB_OUTPUT"
 
+      # B-02: 四个签名 secret 全有或全无，禁止各自独立兜底拼凑。
+      # 公有仓只读 Secrets，无包内钥匙兜底；四个 secret 缺一即失败。
+      - name: Check Signing Secrets (All or Nothing)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          MISSING=""
+          [ -n "$KEYSTORE_BASE64" ] || MISSING="$MISSING KEYSTORE_BASE64"
+          [ -n "$KEYSTORE_PASS" ] || MISSING="$MISSING KEYSTORE_PASS"
+          [ -n "$KEY_ALIAS" ] || MISSING="$MISSING KEY_ALIAS"
+          [ -n "$KEY_PASS" ] || MISSING="$MISSING KEY_PASS"
+          if [ -z "$MISSING" ]; then
+            echo "mode=secrets" >> "$GITHUB_OUTPUT"
+            echo "Signing mode: GitHub Secrets (all four configured)"
+          else
+            echo "::error::Signing secrets missing:$MISSING (all four GitHub Secrets are required; no bundled keystore fallback in the public repo)"
+            exit 1
+          fi
+
+      - name: Prepare Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          if [ "$SIGNING_MODE" = "secrets" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "Using keystore from GitHub Secret KEYSTORE_BASE64"
+          else
+            echo "::error::KEYSTORE_BASE64 secret not configured!"
+            exit 1
+          fi
+
+      # B-07: 工具链版本固定为 android-34 + build-tools 34.0.0，缺失则补装，不挑「最新」。
+      - name: Ensure Pinned Android SDK Components
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_HOME/ANDROID_SDK_ROOT not set on runner"
+            exit 1
+          fi
+          NEED=""
+          [ -f "$SDK_ROOT/platforms/android-34/android.jar" ] || NEED="$NEED platforms;android-34"
+          [ -d "$SDK_ROOT/build-tools/34.0.0" ] || NEED="$NEED build-tools;34.0.0"
+          if [ -n "$NEED" ]; then
+            echo "Installing pinned SDK components:$NEED"
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" $NEED >/dev/null
+          fi
+          test -f "$SDK_ROOT/platforms/android-34/android.jar"
+          test -d "$SDK_ROOT/build-tools/34.0.0"
+
+      # B-04: 签名密码只经环境变量传递，不进命令行参数。
       - name: Build Full Native APK (aapt2 + javac + d8 + apksigner)
         id: build
         env:
@@ -48,34 +118,84 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASS: ${{ secrets.KEY_PASS }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          APK: ${{ steps.ver.outputs.apk }}
         run: |
-          if [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
-            echo "::error::Missing KEYSTORE_PASS, KEY_ALIAS, or KEY_PASS repository secrets."
-            exit 1
-          fi
           sed -i 's/\r$//' build-native-apk.sh
           chmod +x build-native-apk.sh
-          ./build-native-apk.sh "$KEYSTORE_PATH" "$KEYSTORE_PASS" "$KEY_ALIAS" "$KEY_PASS" "${{ steps.ver.outputs.apk }}"
-          rm -f "$KEYSTORE_PATH"
-          SHA="$(sha256sum "${{ steps.ver.outputs.apk }}" | awk '{print $1}')"
-          echo "$SHA  ${{ steps.ver.outputs.apk }}" > "${{ steps.ver.outputs.apk }}.sha256"
+          ./build-native-apk.sh "$KEYSTORE_PATH" "$KEY_ALIAS" "$APK"
+          SHA="$(sha256sum "$APK" | awk '{print $1}')"
+          echo "$SHA  $APK" > "$APK.sha256"
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
 
+      # B-02: 成品证书指纹断言，签错钥匙直接失败，不让绿灯发布装不上的包。
+      - name: Verify Signing Certificate Fingerprint
+        env:
+          APK: ${{ steps.ver.outputs.apk }}
+          EXPECTED_CERT_SHA256: 8471c8ac4459e84c852ec6ec887764cd0a5f493ec2f9c4fef2d05688ce41c78f
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$SDK_ROOT/build-tools/34.0.0/apksigner"
+          ACTUAL="$("$APKSIGNER" verify --print-certs "$APK" | grep -i 'Signer #1 certificate SHA-256 digest:' | head -n1 | awk '{print $NF}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          echo "Expected cert SHA-256: $EXPECTED_CERT_SHA256"
+          echo "Actual   cert SHA-256: $ACTUAL"
+          if [ -z "$ACTUAL" ] || [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::Signing certificate fingerprint mismatch; refusing to publish"
+            exit 1
+          fi
+
       - name: Upload Signed Full Native APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: jingzhan-v${{ steps.ver.outputs.name }}-full-native-apk
+          retention-days: 14
           path: |
             ${{ steps.ver.outputs.apk }}
             ${{ steps.ver.outputs.apk }}.sha256
 
+      - name: Clean Up Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+  # B-03: 只有 tag 发布 job 握 contents: write，构建全程只读。
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download Built APK Artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: jingzhan-v${{ needs.build.outputs.name }}-full-native-apk
+
       - name: Publish GitHub Release on Tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           body: |
-            镜站 v${{ steps.ver.outputs.name }} 正式版安装包。
+            镜站 v${{ needs.build.outputs.name }} 正式版安装包。
+            - 43 项深度安全审计全量修复与自定义请求头根因根治（v4.0.64）：
+              * 根治「客户端身份被拒」三大根因（R1~R3）：修复纯敏感名自定义请求头迁入 Keystore 后 `keyFetch` 漏合并问题；新增 `stationCustomUserAgent`/`stationEffectiveUa` 在构造 `originator`/`x-app`/`anthropic-*`/`x-stainless-*`/`OpenAI-Beta` 时与自定义 UA 同步配套并跳过固定 UA 时的无效轮换；修复编辑回填、保存拆分、失败回滚、余额刷新/签到及导出配置漏合并敏感头。
+              * 6 项高危（H-01~H-06）全量闭环：AI 工具执行层增加运行时白名单与模式/联网开关复核；Python 沙盒每次运行后强制销毁并采用 IIFE+CSP+路径白名单+原生 diff 截断；恶意备份强制 `apiBase`/`apiHost`/`webUrl`/`ckApi` 同源并拦截私网代理与既有站覆写，明文备份禁写 vault 与既有会话令牌，`importSensitiveCookies` 强制校验 `allowedOrigins`；`phone_action` 递归拦截 `batch` 子动作密钥外带并展开子步骤逐次审批。
+              * 全部中低危漏洞收口（M-04~M-23, L-01~L-14）：导出 curl 改用 POSIX 单引号防 shell 注入；全离屏 WebView 与 WebDAV MKCOL 接入 `validatePublicUrl` 全量 DNS/私网拦截；密码自动重登强制 origin 绑定；连接器 Token 绑定 Origin；`stripTagsClean` 线性扫描防 ReDoS；Office/ZIP 增设 24MB/500 条目/6s 解压预算与目录深/数上限；`backupJsonHasSensitiveData` 递归扫描；修复 Markdown 外链图片死代码守卫；SSE `sseCarry` 与原生流总字节/时长设硬上限；APK 安装强制非空 64 位 SHA-256 与单调递增 `versionCode`；补全 PSL 公共后缀、原型污染防护与高熵一次性回调 ID。
+            - 客户端身份指纹深度修复与全协议自愈升级（v4.0.63）：
+              * 修复 Sub2API / Codex / Claude Code 专属限制站（如星驰、mind 等）返回「客户端身份被拒」问题：补齐官方 Codex CLI（完整平台 UA + `originator` + `version` + `session_id` + 自动回退 `no_beta`）与 Claude Code（`x-app` + `anthropic-client-platform` + `x-claude-code-session-id` + Claude Code `system`/`metadata.user_id` + Sub2API 1-token 探针规则）全套请求头与请求体指纹。
+              * 修复 `gpt-6.3-astra`/`gpt-5*` 等模型首枪误打 `/v1/chat/completions` 且遇身份拒答提前中断的问题：同族优先走 `/v1/responses`，跨端点遇 `blocked`/`identity` 自动继续切换下一协议端点，提升探针预算上限至 36、修正二档 403/503/520 轮换中断，并保留胜出 UA 不被跨族过滤丢弃。
+            - 全量安全审计加固与无障碍体验升级（v4.0.62）：
+              * 涵盖全部 77 项审计整改：AI 工具链审批门禁与凭据脱敏、原生应用锁门禁、全通道 SSRF 防护、ZIP/快照防穿越、ReDoS 防护、Keystore 全量加密存储及 WCAG 对比度与无障碍升级。
+            - 全链路请求头自动适配与 AI 助手自愈引擎（v4.0.61）：
+              * 统一客户端身份请求头构建器：按模型族（Claude / Codex / Gemini / OpenAI）精确生成 `User-Agent`、`originator`、`x-app`、`anthropic-version`、`anthropic-beta`、`x-stainless-*` 与 `New-API-User`/`Veloera-User`，彻底杜绝跨模型族串头与下发手机浏览器 UA。
+              * 全覆盖新站自动适配：新增站点或新增密钥保存后自动在后台完成请求头与端点协议校准；`/models` 预拉取、单站/批量连通检测、逐模型验证与助手模型池测连通全面启用全池身份轮换、通用 401/403 升档与 `x-api-key`↔`Bearer` 自动切换，并修复并发 runner 合并覆盖 `probeCache` 的竞态缺陷。
+              * AI 助手全通道自愈与持久化：对话流式/非流式、官方持续推理与 AI 画图全面接入请求头自动匹配；遇客户端拦截、裸 401/403、beta 头不兼容或认证头不匹配时自动轮换身份并学习落盘，原生后台探活同步适配自定义请求头与身份回退。
+            - 全站文字防裁切与完整展示修复（v4.0.60）：
+              * 彻底修复签到收益账本、节点延迟明细与自定义签到列表中账号名/站名与日期时间被裁切遮挡问题，首页卡片/整理模式/账号管理/工作区与详情行全面自然换行完整展示。
+            - 登录窗 OAuth/LinuxDo Connect 深度兼容修复与 Chrome 外部登录闭环（v4.0.59）：
+              * 完整伪装标准 Chrome UA（同时剥离 `; wv` 与 `Version/x.y`），支持一键切换桌面版 UA、双时机强刷 Cookie、弹窗自动交接、`invalid_request` 自动诊断恢复条、先登 Linux.do 共享 Cookie、直拉手机 Chrome 与剪贴板智能导入。
+            - 安全边界物理隔离、关闭签到全链路联动与双轮深挖全量修复（v4.0.58）：
+              * 签到状态全链路排除已关签站点；WebView 物理沙盒隔离与预览下载二次确认；严格同源凭据转发与 SSRF/重定向防护；会话深拷贝回滚、归档串行屏障、账本去重与沙盒写回校验。
             - 全量自检修复遗漏、单站签到开关、主页备注栏、醒目弹窗、全站防遮挡与统一物理动效（v4.0.56）：
               * 签到收益账本柱状图与全站统一动效：7天/30天 SVG 柱状图新增果冻弹簧拔地生长动画、柱顶数值渐显浮现、今日柱呼吸微光与单柱点按交互查看单日精确收益；同步补齐账本汇总弹跳与明细下展、总览三联进度条、全站全部功能弹层与助手弹层错峰入场、详情页卡片错峰与备注标签回弹、工具磁贴按压图标微旋、助手新消息气泡入场与「回到底部」浮标弹性过渡（完全遵循超Q弹/Q弹/省电关闭三档与系统减弱动效）。
               * 单站签到全链路硬开关：支持在详情页签到状态行、自定义签到中心、签到页设置、编辑站点与整理模式一键关闭/开启；关闭后立即清除异常记录，全链路跳过一键签到、触发检测、后台定时与小组件统计，补齐多账号新增/备份导入/AI 助手子账号状态与签到页试测联动，探针/刷新与后台回流绝不复写。
@@ -102,8 +222,8 @@ jobs:
             - 全面修复与升级 AI 画图引擎：支持提示词自动识别画图比例（9:16/16:9/3:4/4:3/2:3/3:2/1:1）、自动拉取全站画图模型池与手动指定画图模型、多协议自愈（/images/generations + /chat/completions + Gemini :generateContent）、图生图参考图传递、原图私有目录落盘防 localStorage 爆仓，以及内置画板粗细调节与一键草图生图。
             - 包含手机文档直读（Word/Excel/PPT/PDF）、双模型 PK 对比、自定义提示词库、语音输入与气泡朗读、站点配置导出、费率倍率与三档选模策略、tok/s 监控及签到收益 7/30 天 SVG 趋势图。
             - 支持在软件内「工具 → 检查更新与应用内安装」零配置一键检测、下载、校验并覆盖安装。
-            - APK：`${{ steps.ver.outputs.apk }}`
-            - SHA-256：`${{ steps.build.outputs.sha256 }}`
+            - APK：`${{ needs.build.outputs.apk }}`
+            - SHA-256：`${{ needs.build.outputs.sha256 }}`
           files: |
-            ${{ steps.ver.outputs.apk }}
-            ${{ steps.ver.outputs.apk }}.sha256
+            ${{ needs.build.outputs.apk }}
+            ${{ needs.build.outputs.apk }}.sha256
