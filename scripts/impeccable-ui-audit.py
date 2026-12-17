@@ -110,10 +110,10 @@ def parse_colors(path):
 
 day_xml = parse_colors(COLORS_DAY)
 night_xml = parse_colors(COLORS_NIGHT)
-check(day_xml.get("w_accent") == "#4338ca", f"Native/Web color drift: day w_accent={day_xml.get('w_accent')} != #4338ca")
-check(night_xml.get("w_accent") == "#00e5b0", f"Native/Web color drift: night w_accent={night_xml.get('w_accent')} != #00e5b0")
-check(day_xml.get("w_dim") == "#525972", f"Native/Web color drift: day w_dim={day_xml.get('w_dim')} != #525972")
-check(night_xml.get("w_dim") == "#8896b8", f"Native/Web color drift: night w_dim={night_xml.get('w_dim')} != #8896b8")
+check(day_xml.get("w_accent") == "#0071e3", f"Native/Web color drift: day w_accent={day_xml.get('w_accent')} != #0071e3")
+check(night_xml.get("w_accent") == "#0a84ff", f"Native/Web color drift: night w_accent={night_xml.get('w_accent')} != #0a84ff")
+check(day_xml.get("w_dim") == "#515154", f"Native/Web color drift: day w_dim={day_xml.get('w_dim')} != #515154")
+check(night_xml.get("w_dim") == "#98989d", f"Native/Web color drift: night w_dim={night_xml.get('w_dim')} != #98989d")
 
 man_txt = open(MANIFEST_PATH, "r", encoding="utf-8").read()
 vname_m = re.search(r'android:versionName="([^"]+)"', man_txt)
@@ -124,6 +124,15 @@ if vname_m and vcode_m:
     check(f"var APP_VERSION_CODE = {vcode};" in script, f"Version mismatch: HTML APP_VERSION_CODE != {vcode}")
 
 check("</html>" in html.strip()[-32:], "HTML integrity: missing closing </html>")
+
+# 8. Permanent regression gate: VPN/Proxy connectivity test exemption MUST NOT be removed
+wk_java = open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/WorkspaceKit.java"), "r", encoding="utf-8").read()
+ma_java = open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/MainActivity.java"), "r", encoding="utf-8").read()
+hp_m = re.search(r"boolean hasEffectiveProxy\(Context ctx, URL u\)\s*\{(.*?)\n    \}", wk_java, re.S)
+check(bool(hp_m and "TRANSPORT_VPN" in hp_m.group(1)),
+      "P0 Proxy/VPN Connectivity: WorkspaceKit.hasEffectiveProxy MUST check TRANSPORT_VPN so Clash/V2Ray/Sing-box connectivity tests do not fail")
+check("openHttpConnectionWithPolicy(MainActivity.this, curUrl" in ma_java,
+      "P0 Proxy/VPN Connectivity: MainActivity.fetchInternal MUST use openHttpConnectionWithPolicy with user-configured station allowlist")
 
 if warnings:
     print("UI AUDIT WARNINGS:")
