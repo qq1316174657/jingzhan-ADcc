@@ -159,6 +159,7 @@ public class MainActivity extends Activity {
     private static volatile long lastMainRenderRecreateAt = 0L;
 
     private WebView webView;
+    private android.net.ConnectivityManager.NetworkCallback webNetCallback = null;
     private String pendingPickBackupCb = null;
     private String pendingCreateBackupCb = null;
     private String pendingCreateBackupContent = null;
@@ -3219,6 +3220,16 @@ public class MainActivity extends Activity {
          *  so the page can tell a proxy/VPN switch from the environment in
          *  which a GitHub risk-control block was stamped. No addresses. */
         @JavascriptInterface
+        public boolean isOnline() {
+            return MirrorNativeKit.isDeviceNetworkAvailable(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String getNetworkState() {
+            return MirrorNativeKit.isDeviceNetworkAvailable(MainActivity.this) ? "online" : "offline";
+        }
+
+        @JavascriptInterface
         public String netEnvSig() {
             try {
                 android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
@@ -3226,7 +3237,9 @@ public class MainActivity extends Activity {
                 if (cm == null) return "unknown";
                 if (Build.VERSION.SDK_INT >= 23) {
                     android.net.Network nw = cm.getActiveNetwork();
-                    if (nw == null) return "offline";
+                    if (nw == null) {
+                        return MirrorNativeKit.isDeviceNetworkAvailable(MainActivity.this) ? "other" : "offline";
+                    }
                     android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
                     if (caps == null) return "unknown";
                     StringBuilder sb = new StringBuilder();
@@ -7561,6 +7574,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 mainPageLoaded = true;
+                syncWebViewNetworkState();
                 injectNight();
                 dismissLaunchCover();
             }
@@ -7691,6 +7705,8 @@ public class MainActivity extends Activity {
         });
         handleShortcutIntent(getIntent(), false);
         applyChrome(initDark);
+        registerWebViewNetworkSync();
+        syncWebViewNetworkState();
         webView.loadUrl("file:///android_asset/design-final.html");
         uiHandler.postDelayed(new Runnable() {
             @Override public void run() { dismissLaunchCover(); }
@@ -7727,6 +7743,7 @@ public class MainActivity extends Activity {
         if (webView != null) {
             try { webView.onResume(); } catch (Exception ignored) {}
             try { webView.resumeTimers(); } catch (Exception ignored) {}
+            syncWebViewNetworkState();
             if (webView.getProgress() >= 100) {
                 dismissLaunchCover();
             }
@@ -8254,8 +8271,47 @@ public class MainActivity extends Activity {
         try { wv.destroy(); } catch (Exception ignored) {}
     }
 
+    private void syncWebViewNetworkState() {
+        final WebView wv = webView;
+        if (wv == null) return;
+        final boolean online = MirrorNativeKit.isDeviceNetworkAvailable(MainActivity.this);
+        try { wv.setNetworkAvailable(online); } catch (Throwable ignored) {}
+    }
+
+    private void registerWebViewNetworkSync() {
+        if (Build.VERSION.SDK_INT < 24 || webNetCallback != null) return;
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            android.net.ConnectivityManager.NetworkCallback cb = new android.net.ConnectivityManager.NetworkCallback() {
+                private void pushState() {
+                    uiHandler.post(new Runnable() {
+                        @Override public void run() { syncWebViewNetworkState(); }
+                    });
+                }
+                @Override public void onAvailable(android.net.Network network) { pushState(); }
+                @Override public void onLost(android.net.Network network) { pushState(); }
+                @Override public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities caps) { pushState(); }
+            };
+            cm.registerDefaultNetworkCallback(cb);
+            webNetCallback = cb;
+        } catch (Throwable ignored) {}
+    }
+
+    private void unregisterWebViewNetworkSync() {
+        if (Build.VERSION.SDK_INT < 24 || webNetCallback == null) return;
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(webNetCallback);
+        } catch (Throwable ignored) {}
+        webNetCallback = null;
+    }
+
     @Override
     protected void onDestroy() {
+        unregisterWebViewNetworkSync();
         MainActivity curMain = activeMainRef != null ? activeMainRef.get() : null;
         if (curMain == this) activeMainRef = null;
         pendingSensitivePolicyAction = null;

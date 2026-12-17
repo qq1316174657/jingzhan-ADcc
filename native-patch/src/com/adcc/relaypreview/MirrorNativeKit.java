@@ -1941,6 +1941,20 @@ public final class MirrorNativeKit {
         enqueueImmediateBgJob(ctx, doCheckin, doRefresh, notify, false);
     }
 
+    private static boolean hasUsableNetworkCaps(android.net.NetworkCapabilities caps) {
+        if (caps == null) return false;
+        // [PERMANENT CONTRACT — DO NOT REQUIRE NET_CAPABILITY_VALIDATED]
+        // Under Clash/Mihomo/V2Ray TUN VPN or mainland China networks, Google 204 validation
+        // often fails or lags even when sockets work fine. Treat INTERNET or active VPN/Wi-Fi/
+        // Cellular/Ethernet transport as online.
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+                || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET);
+    }
+
+    @SuppressWarnings("deprecation")
     public static boolean isDeviceNetworkAvailable(Context ctx) {
         if (ctx == null) return true;
         try {
@@ -1949,11 +1963,21 @@ public final class MirrorNativeKit {
             if (cm == null) return true;
             if (Build.VERSION.SDK_INT >= 23) {
                 android.net.Network nw = cm.getActiveNetwork();
-                if (nw == null) return false;
-                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
-                return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                if (nw != null && hasUsableNetworkCaps(cm.getNetworkCapabilities(nw))) {
+                    return true;
+                }
+                // Handover / VPN TUN rebuild fallback: activeNetwork can briefly be null or lack
+                // INTERNET capability during Wi-Fi <-> 4G switch or Clash node reload.
+                android.net.Network[] all = cm.getAllNetworks();
+                if (all != null) {
+                    for (android.net.Network n : all) {
+                        if (n != null && hasUsableNetworkCaps(cm.getNetworkCapabilities(n))) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
             }
-            @SuppressWarnings("deprecation")
             android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
             return ni != null && ni.isConnected();
         } catch (Throwable ignored) {
