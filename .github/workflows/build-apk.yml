@@ -57,7 +57,8 @@ jobs:
           echo "apk=jingzhan-v$VNAME-full-native.apk" >> "$GITHUB_OUTPUT"
 
       # B-02: 四个签名 secret 全有或全无，禁止各自独立兜底拼凑。
-      # 公有仓只读 Secrets，无包内钥匙兜底；四个 secret 缺一即失败。
+      # 全无时走包内钥匙兜底（维护者私库流程）；警告：含 signing/ 的工程包
+      # 禁止原样推到公有仓，公有仓必须脱敏（去掉 signing/ 与密码兜底）且配齐四个 secret。
       - name: Check Signing Secrets (All or Nothing)
         id: signing
         env:
@@ -88,7 +89,7 @@ jobs:
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.keystore"
             echo "Using keystore from GitHub Secret KEYSTORE_BASE64"
           else
-            echo "::error::KEYSTORE_BASE64 secret not configured!"
+            echo "::error::Signing secrets not configured!"
             exit 1
           fi
 
@@ -109,6 +110,23 @@ jobs:
           fi
           test -f "$SDK_ROOT/platforms/android-34/android.jar"
           test -d "$SDK_ROOT/build-tools/34.0.0"
+
+      # v4.0.98: 构建期 Tree-shaking 打包 motiondivision/motion 并由 build-native-apk.sh 内联（无网络/失败自动回退离线 RK4 弹簧）
+      - name: Bundle Offline Motion Core (motiondivision/motion)
+        continue-on-error: true
+        run: |
+          if command -v npx >/dev/null 2>&1 && [ -f "scripts/motion-entry.js" ]; then
+            mkdir -p assets
+            npm install --no-save motion@12.23.24 esbuild@0.25.0
+            npx esbuild scripts/motion-entry.js \
+              --bundle --minify --format=iife --global-name=MotionCore \
+              --outfile=assets/motion-core.min.js
+            ls -lh assets/motion-core.min.js
+          fi
+
+      # v4.0.98: Impeccable 确定性视觉规范、无障碍、原生色板同源与防回归门禁
+      - name: Run Impeccable Deterministic UI & A11y Audit
+        run: python3 scripts/impeccable-ui-audit.py
 
       # B-04: 签名密码只经环境变量传递，不进命令行参数。
       - name: Build Full Native APK (aapt2 + javac + d8 + apksigner)
@@ -177,6 +195,13 @@ jobs:
           fail_on_unmatched_files: true
           body: |
             镜站 v${{ needs.build.outputs.name }} 正式版安装包。
+            - Impeccable 工程规范体系落地、8 项隐性 UI/手势缺陷根治与 Motion 物理弹簧引擎接入（v4.0.98）：
+              * 落地 `pbakaus/impeccable` 工程基建：新增 `PRODUCT.md`（离线单文件/原生桥/DOM 锁红线）、`DESIGN.md`（昼夜同源色板与排版动效规范）与 CI 自动门禁 `scripts/impeccable-ui-audit.py`（自动校验对比度、无障碍标签、触屏 hover、离线铁律、手势几何公式与原生色板一致性）。
+              * 接入 `motiondivision/motion` 离线安全方案：新增 `scripts/motion-entry.js` 与 `MirrorMotion` 物理引擎；GitHub Actions 构建期 Tree-shaking 打包并由 `build-native-apk.sh` 自动内联至临时打包副本（零外链、兼容 `setAllowFileAccess(false)`），无打包环境无缝回退至内置 RK4 阻尼谐振子 WAAPI 速度继承弹簧；彻底消除拖拽排序、置顶/排序 FLIP、橡皮筋回弹与列表错峰入场中的同步 `offsetHeight/offsetWidth` 强制回流。
+              * 根治 8 项实锤缺陷：修复详情页左缘右滑返回在三 Tab 架构下残留旧两 Tab `-50%` 偏移公式导致底页跳位的 P0 手势 Bug；修复 `html.dark .dock-btn.warn` 被 `#e88900` 覆盖导致对比度回退至 2.7:1 的问题；将全局 `:hover` 滤镜收进 `@media (hover: hover) and (pointer: fine)` 消除触屏粘滞高亮；修复助手页横向滑动 Markdown 表格（`.md-tbl-wrap`）误触切 Tab；补齐最后 5 处 `<11px` 微字号与全部 57 处表单控件中文 `aria-label`；同步 Android 桌面小组件昼夜 `colors.xml` 与主按钮渐变色至 Web WCAG 色板。
+            - Impeccable 深度视觉与排版体检优化及全量高可用修复（v4.0.97）：
+              * 视觉与排版系统级打磨（v4.0.97）：基于 Impeccable 审计框架统一全站 25 处微字阶至 >=11px 可读下限并拉高操作引导对比权重；站点列表改为首行基线对齐（多行状态/备注时状态圆点与余额不再漂浮居中）；降低卡片嵌套层级与阴影噪音；消除夜间模式下违和纯蓝紫渐变 Toast 与粗顶边框，统一为日夜双主题原生语义色；修复详情页长文本 `break-all` 劈断英文单词问题；统一助手页状态条圆角与宽屏（>=480dp）中轴对齐。
+              * 完整包含 v4.0.96（画图高可用容错/移除断连即停/SSE流式保活/同模跨站兜底/失败卡去重）、v4.0.95（画图防串图/「以此图改图」显式入口/原生 `httpRequestFullCancel` 真取消/503&429 颜色圆点统一/总览状态同步）、v4.0.94（GitHub OAuth 进程重启 Cookie 增量补回与 SPA 自动重登修复）、v4.0.93（VPN/系统代理/TPROXY IPv4+IPv6 Fake-IP 连通性兼容）及 v4.0.92 全部 24 项深度审计修复。
             - 43 项深度安全审计全量修复与自定义请求头根因根治（v4.0.64）：
               * 根治「客户端身份被拒」三大根因（R1~R3）：修复纯敏感名自定义请求头迁入 Keystore 后 `keyFetch` 漏合并问题；新增 `stationCustomUserAgent`/`stationEffectiveUa` 在构造 `originator`/`x-app`/`anthropic-*`/`x-stainless-*`/`OpenAI-Beta` 时与自定义 UA 同步配套并跳过固定 UA 时的无效轮换；修复编辑回填、保存拆分、失败回滚、余额刷新/签到及导出配置漏合并敏感头。
               * 6 项高危（H-01~H-06）全量闭环：AI 工具执行层增加运行时白名单与模式/联网开关复核；Python 沙盒每次运行后强制销毁并采用 IIFE+CSP+路径白名单+原生 diff 截断；恶意备份强制 `apiBase`/`apiHost`/`webUrl`/`ckApi` 同源并拦截私网代理与既有站覆写，明文备份禁写 vault 与既有会话令牌，`importSensitiveCookies` 强制校验 `allowedOrigins`；`phone_action` 递归拦截 `batch` 子动作密钥外带并展开子步骤逐次审批。
