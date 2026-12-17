@@ -6712,8 +6712,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.1.5';
-  var APP_VERSION_CODE = 4105;
+  var APP_VERSION = 'v4.1.6';
+  var APP_VERSION_CODE = 4106;
 
   /* ================= v4.0.98 MirrorMotion（motiondivision/motion + 离线 RK4 WAAPI 物理弹簧） ================= */
   var MirrorMotion = (function () {
@@ -34511,21 +34511,37 @@ function goHome() { if (current !== 0) goPage(0); }
     return 'param';
   }
   function isChatOfflineNow() {
-    try { if (typeof navigator !== 'undefined' && navigator && navigator.onLine === false) return true; } catch (e) {}
+    /* [PERMANENT CONTRACT — DO NOT RESTORE navigator.onLine SHORT-CIRCUIT]
+     * Inside Android WebView (file:// + Clash/Mihomo VPN + dual-SIM/Wi-Fi handover),
+     * navigator.onLine frequently gets permanently stuck at false while native sockets
+     * remain fully online. When MuseBridge exists, native ConnectivityManager is the
+     * sole authority and navigator.onLine MUST NOT veto an online native state. */
     try {
       var b = (typeof window !== 'undefined') ? window.MuseBridge : null;
       if (b) {
-        var fns = ['isOnline', 'getNetworkState', 'networkState', 'getConnectivity'];
+        if (typeof b.isOnline === 'function') {
+          return b.isOnline() === false;
+        }
+        if (typeof b.netEnvSig === 'function') {
+          return String(b.netEnvSig() || '').trim().toLowerCase() === 'offline';
+        }
+        var fns = ['getNetworkState', 'networkState', 'getConnectivity'];
         for (var i = 0; i < fns.length; i++) {
           if (typeof b[fns[i]] !== 'function') continue;
           var v = b[fns[i]]();
           if (v === false) return true;
-          if (typeof v === 'string' && /^(offline|none|disconnected)$/i.test(v.trim())) return true;
-          if (v && typeof v === 'object' && (v.online === false || v.connected === false || /^(offline|none|disconnected)$/i.test(String(v.type || v.state || '')))) return true;
-          break;
+          if (typeof v === 'string') return /^(offline|none|disconnected)$/i.test(v.trim());
+          if (v && typeof v === 'object') {
+            return (v.online === false || v.connected === false || /^(offline|none|disconnected)$/i.test(String(v.type || v.state || '')));
+          }
+          return false;
         }
+        return false;
       }
-    } catch (e2) {}
+    } catch (e2) {
+      return false;
+    }
+    try { if (typeof navigator !== 'undefined' && navigator && navigator.onLine === false) return true; } catch (e) {}
     return false;
   }
   function refillChatInputIfEmpty(text) {
