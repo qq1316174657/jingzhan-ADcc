@@ -1,11 +1,14 @@
-# Signing credentials: never commit keystores or private keys.
+# Signing credentials (allow configured project keystore)
+# WARNING: signing/release.keystore is the maintainer's private signing key.
+# A tree containing signing/ must NEVER be pushed to a public repo;
+# public pushes must strip signing/ and the password fallbacks first.
 *.jks
 *.p12
 *.pfx
 *.pem
 *.key
 *.keystore
-signing/
+!signing/release.keystore
 
 # Build outputs & archives
 *.apk
