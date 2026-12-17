@@ -108,17 +108,25 @@ public class ContinuousTaskService extends Service {
             pendingStop = false;
             pendingStartCtx = null;
             pendingStartArgs = null;
-            ContinuousTaskService inst = activeInstance;
+            final ContinuousTaskService inst = activeInstance;
             if ((svcState == STATE_RUNNING || svcState == STATE_STARTING) && inst != null) {
-                synchronized (inst) {
-                    if (title != null && title.length() > 0) inst.curTitle = title;
-                    if (detail != null) inst.curDetail = detail;
-                    inst.curStep = step;
-                    inst.curPaused = paused;
-                }
-                if (paused) inst.releaseWakeLock();
-                else inst.acquireOrRenewWakeLock();
-                inst.updateNotif();
+                final String fTitle = title;
+                final String fDetail = detail;
+                final int fStep = step;
+                final boolean fPaused = paused;
+                inst.mainHandler.post(new Runnable() {
+                    @Override public void run() {
+                        if (activeInstance != inst || svcState == STATE_STOPPED || svcState == STATE_STOPPING) return;
+                        if (fTitle != null && fTitle.length() > 0) inst.curTitle = fTitle;
+                        if (fDetail != null) inst.curDetail = fDetail;
+                        inst.curStep = fStep;
+                        inst.curPaused = fPaused;
+                        if (fPaused) inst.releaseWakeLock();
+                        else inst.acquireOrRenewWakeLock();
+                        inst.scheduleWakeLockRenewal();
+                        inst.updateNotif();
+                    }
+                });
                 return;
             }
             if (svcState != STATE_RUNNING && Build.VERSION.SDK_INT >= 31 && !appInForeground) {
