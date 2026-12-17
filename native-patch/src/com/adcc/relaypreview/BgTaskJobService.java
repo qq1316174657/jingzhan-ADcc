@@ -105,16 +105,20 @@ public class BgTaskJobService extends JobService {
                 } finally {
                     if (taskRef[0] != null) runningTasks.remove(jobId, taskRef[0]);
                     stoppedFlags.remove(jobId, myStopped);
-                    boolean scheduleRetry = false;
+                    boolean wantRetry = false;
+                    boolean retryScheduled = false;
+                    boolean retryExhausted = false;
                     if (doCheckin) {
-                        scheduleRetry = handleCheckinOutcome(summary, threw, myStopped.get());
+                        wantRetry = handleCheckinOutcome(summary, threw, myStopped.get());
                     }
                     if (!myStopped.get()) {
+                        if (wantRetry) {
+                            int rState = scheduleCheckinRetry(notify);
+                            retryScheduled = (rState == 1);
+                            retryExhausted = (rState == -1);
+                        }
+                        updateWidgetAfterRun(doCheckin, notify, summary, retryScheduled, retryExhausted);
                         jobFinished(params, false);
-                        // Schedule the retry only after jobFinished so the
-                        // same job id is free and cannot be merged away.
-                        if (scheduleRetry) scheduleCheckinRetry(notify);
-                        updateWidgetAfterRun(doCheckin, notify, summary, scheduleRetry);
                     }
                 }
             }
@@ -162,7 +166,8 @@ public class BgTaskJobService extends JobService {
             String today = MirrorNativeKit.todayStr();
             boolean ok = !threw && summary != null && summary.optBoolean("ok", false);
             int manualCk = summary != null ? summary.optInt("manualCk", 0) : 0;
-            boolean retryable = !ok || manualCk > 0;
+            int retryableCk = summary != null ? summary.optInt("retryableCk", 0) : 0;
+            boolean retryable = !ok || retryableCk > 0;
             if (!retryable) {
                 sp.edit()
                         .putString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, today)
@@ -180,8 +185,7 @@ public class BgTaskJobService extends JobService {
         }
     }
 
-    /** R-02/R-21: persisted retry with exponential latency and end-of-day deadline. */
-    private void scheduleCheckinRetry(boolean notify) {
+    private int scheduleCheckinRetry(boolean notify) {
         try {
             SharedPreferences sp = MirrorNativeKit.nativePrefs(this);
             String today = MirrorNativeKit.todayStr();
@@ -190,8 +194,7 @@ public class BgTaskJobService extends JobService {
             if (count >= MAX_RETRIES_PER_DAY) {
                 MirrorNativeKit.appendDiagLogEx(this, "WARN", "bg-job", "retry-exhausted", 0,
                         "retries=" + count + " giving up for today", false);
-                MirrorWidgetProvider.setWidgetStatusOverride(this, "签到未完成 · 点开镜站处理");
-                return;
+                return -1;
             }
             long latency = Math.min(15L * 60L * 1000L << Math.min(count, 3), 2L * 60L * 60L * 1000L);
             Calendar endOfDay = Calendar.getInstance();
@@ -200,7 +203,7 @@ public class BgTaskJobService extends JobService {
             endOfDay.set(Calendar.SECOND, 0);
             endOfDay.set(Calendar.MILLISECOND, 0);
             long untilEod = endOfDay.getTimeInMillis() - System.currentTimeMillis();
-            if (untilEod <= 0) return; // tomorrow's alarm owns the next day
+            if (untilEod <= 0) return 0;
             long deadline = Math.max(Math.min(untilEod, latency + 30L * 60L * 1000L), 5L * 60L * 1000L);
             latency = Math.min(latency, Math.max(60L * 1000L, deadline - 60L * 1000L));
 
@@ -209,7 +212,7 @@ public class BgTaskJobService extends JobService {
             pb.putInt("doRefresh", 1);
             pb.putInt("notify", notify ? 1 : 0);
             JobInfo.Builder b = new JobInfo.Builder(
-                    MirrorNativeKit.JOB_ID_ONESHOT_CHECKIN,
+                    MirrorNativeKit.JOB_ID_RETRY_CHECKIN,
                     new ComponentName(this, BgTaskJobService.class))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setPersisted(true)
@@ -219,16 +222,20 @@ public class BgTaskJobService extends JobService {
                     .setExtras(pb);
             JobScheduler js = (JobScheduler) getSystemService(Context.JOB_SCHEDULER_SERVICE);
             int res = js != null ? js.schedule(b.build()) : JobScheduler.RESULT_FAILURE;
-            sp.edit()
-                    .putString(KEY_RETRY_DAY, today)
-                    .putInt(KEY_RETRY_COUNT, count + 1)
-                    .apply();
+            if (res == JobScheduler.RESULT_SUCCESS) {
+                sp.edit()
+                        .putString(KEY_RETRY_DAY, today)
+                        .putInt(KEY_RETRY_COUNT, count + 1)
+                        .apply();
+            }
             MirrorNativeKit.appendDiagLogEx(this, "INFO", "bg-job", "retry-scheduled", 0,
                     "attempt=" + (count + 1) + " latencyMin=" + (latency / 60000L)
                             + " deadlineMin=" + (deadline / 60000L) + " result=" + res, false);
+            return res == JobScheduler.RESULT_SUCCESS ? 1 : 0;
         } catch (Exception e) {
             MirrorNativeKit.appendDiagLogEx(this, "WARN", "bg-job", "retry-schedule", 0,
                     MirrorNativeKit.formatThrowableBrief(e), false);
+            return 0;
         }
     }
 
@@ -259,9 +266,11 @@ public class BgTaskJobService extends JobService {
         }
     }
 
-    private void updateWidgetAfterRun(boolean doCheckin, boolean notify, JSONObject summary, boolean retryScheduled) {
-        // R-41: when notifications are off, the result would vanish silently;
-        // surface it on the widget status line instead.
+    private void updateWidgetAfterRun(boolean doCheckin, boolean notify, JSONObject summary, boolean retryScheduled, boolean retryExhausted) {
+        if (doCheckin && retryExhausted) {
+            MirrorWidgetProvider.setWidgetStatusOverride(this, "签到未完成 · 点开镜站处理");
+            return;
+        }
         if (doCheckin && notify && summary != null && !notificationsEnabled()) {
             int okCk = summary.optInt("okCk", 0) + summary.optInt("alreadyCk", 0);
             int manualCk = summary.optInt("manualCk", 0);
