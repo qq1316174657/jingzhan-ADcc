@@ -134,6 +134,29 @@ check(bool(hp_m and "TRANSPORT_VPN" in hp_m.group(1)),
 check("openHttpConnectionWithPolicy(MainActivity.this, curUrl" in ma_java,
       "P0 Proxy/VPN Connectivity: MainActivity.fetchInternal MUST use openHttpConnectionWithPolicy with user-configured station allowlist")
 
+# 9. Permanent regression gate: Anti-false-offline (WebView navigator.onLine MUST NOT veto native MuseBridge)
+mk_java = open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/MirrorNativeKit.java"), "r", encoding="utf-8").read()
+ico_m = re.search(r"function isChatOfflineNow\(\)\s*\{(.*?)\n  \}", script, re.S)
+check(bool(ico_m), "P0 Offline Gate: isChatOfflineNow() not found in design-final.html")
+if ico_m:
+    ico_body = re.sub(r"/\*.*?\*/", "", ico_m.group(1), flags=re.S)
+    pos_bridge = ico_body.find("window.MuseBridge")
+    pos_nav = ico_body.find("navigator.onLine")
+    check(pos_bridge != -1 and (pos_nav == -1 or pos_bridge < pos_nav),
+          "P0 Offline Gate: isChatOfflineNow() MUST check window.MuseBridge BEFORE navigator.onLine (never let stuck WebView navigator.onLine veto native online state)")
+    check("b.isOnline" in ico_body and "b.netEnvSig" in ico_body,
+          "P0 Offline Gate: isChatOfflineNow() MUST support both MuseBridge.isOnline() and MuseBridge.netEnvSig()")
+check("public boolean isOnline()" in ma_java,
+      "P0 Offline Gate: MainActivity.MuseBridge MUST expose @JavascriptInterface public boolean isOnline()")
+check("setNetworkAvailable(" in ma_java,
+      "P0 Offline Gate: MainActivity MUST sync WebView state via setNetworkAvailable(...)")
+mk_java_nocmt = re.sub(r"//.*", "", re.sub(r"/\*.*?\*/", "", mk_java, flags=re.S))
+dna_m = re.search(r"boolean isDeviceNetworkAvailable\(Context ctx\)\s*\{(.*?)\n    \}", mk_java_nocmt, re.S)
+check(bool(dna_m and "getAllNetworks()" in dna_m.group(1)),
+      "P0 Offline Gate: MirrorNativeKit.isDeviceNetworkAvailable MUST include getAllNetworks() handover fallback")
+check("NET_CAPABILITY_VALIDATED" not in mk_java_nocmt,
+      "P0 Offline Gate: MirrorNativeKit MUST NOT require NET_CAPABILITY_VALIDATED (breaks under Clash/VPN and China networks)")
+
 if warnings:
     print("UI AUDIT WARNINGS:")
     for w in warnings:
