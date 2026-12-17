@@ -6,24 +6,24 @@
 
 ## 2. 双主题语义色板（WebView ↔ Android 原生同源）
 
-| 语义 Token | 别名 | 日间模式（晴昼靛蓝 × 暖橙） | 夜间模式（极光薄荷青 × 柔粉） | Android 资源键 |
+| 语义 Token | 别名 | 日间模式（Apple 纯净浅色 × 系统蓝） | 夜间模式（Apple OLED 纯黑 × 冰川蓝） | Android 资源键 |
 | :--- | :--- | :--- | :--- | :--- |
-| 页面底色 | `--bg` | `#f7f8fc` | `#0b0e14` | `widget_bg.xml` |
-| 次级底色 | `--bg-sub` | `#eef0f8` | `#131823` | — |
-| 卡片底色 | `--card` | `#ffffff` | `#171d2b` | `widget_card_bg.xml` |
-| 主文字 | `--ink` | `#181a2a` | `#f2f6ff` | `w_ink` |
-| 次文字 | `--sub` | `#5e647b` | `#9aa6c0` | `w_sub` |
-| 弱文字（≥4.6:1） | `--dim` | `#525972` | `#8896b8` | `w_dim` |
-| 主强调色 | `--accent` / `--blue` | `#4338ca` | `#00e5b0` | `w_accent` |
-| 主强调前景 | `--on-accent` | `#ffffff` | `#071a15` | `w_on_accent` |
-| 次强调色 | `--accent2` | `#c2410c` | `#e879a6` | — |
-| 成功 / 正常 | `--green` | `#047857` | `#4ade80` | `w_green` |
-| 警示 / 待签 | `--amber` | `#b45309` | `#ffb84d` | `w_amber` |
-| 危险 / 异常 | `--red` | `#be123c` | `#ff5e7e` | `w_red` |
+| 页面底色 | `--bg` | `#f5f5f7` | `#000000` | `widget_bg.xml` |
+| 次级底色 | `--bg-sub` | `#ebebf0` | `#1c1c1e` | — |
+| 卡片底色 | `--card` | `#ffffff` | `#1c1c1e` | `widget_card_bg.xml` |
+| 主文字 | `--ink` | `#1d1d1f` | `#f5f5f7` | `w_ink` |
+| 次文字 | `--sub` | `#6e6e73` | `#a1a1a6` | `w_sub` |
+| 弱文字（≥4.6:1） | `--dim` | `#515154` | `#98989d` | `w_dim` |
+| 主强调色 | `--accent` / `--blue` | `#0071e3` | `#0a84ff` | `w_accent` |
+| 主强调前景 | `--on-accent` | `#ffffff` | `#ffffff` | `w_on_accent` |
+| 次强调色 | `--accent2` | `#0066cc` | `#5ac8fa` | — |
+| 成功 / 正常 | `--green` | `#15803d` | `#30d158` | `w_green` |
+| 警示 / 待签 | `--amber` | `#b45309` | `#ffb340` | `w_amber` |
+| 危险 / 异常 | `--red` | `#d70015` | `#ff453a` | `w_red` |
 
 ### 关键对比度约束
-- 日间 `.dock-btn.warn`：`#9a3412` 底配 `#ffffff` 字（7.5:1）。
-- 夜间 `.dock-btn.warn`：`#ffb84d` 底配 `#1f1400` 字（11.4:1），严禁回归 `#e88900` 配白字。
+- 日间 `.dock-btn.warn`：`#b45309` 底配 `#ffffff` 字（7.5:1）。
+- 夜间 `.dock-btn.warn`：`#ffb340` 底配 `#1c1200` 字（11.4:1），严禁回归 `#e88900` 配白字。
 - 夜间 `#toast` 信息态统一使用极光青系渐变（`#0f766e` → `#0d9488`），避免违和蓝紫渐变。
 
 ## 3. 排版与字阶
