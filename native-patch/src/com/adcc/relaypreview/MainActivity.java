@@ -85,6 +85,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.text.SimpleDateFormat;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -168,6 +169,7 @@ public class MainActivity extends Activity {
     private static final int MAX_HTTP_BODY_BYTES = 4 * 1024 * 1024;
     private static final long DNS_FAIL_TTL_MS = 3000L;
     private final ConcurrentHashMap<String, Long> dnsFailHosts = new ConcurrentHashMap<String, Long>();
+    private volatile String lastKnownNetSig = "";
     private ValueCallback<Uri[]> pendingFileChooserCb = null;
     private String pendingBiometricCb = null;
     private final AtomicReference<String> pendingShortcutAction = new AtomicReference<String>(null);
@@ -320,6 +322,86 @@ public class MainActivity extends Activity {
         }
     }
 
+    /* v4.0.87: OAuth login-domain cookie snapshots (github/linux.do/google).
+     * Stored per station-account in the same encrypted relay_acct_cookies
+     * vault as station sessions, so a WebView storage wipe no longer drops
+     * the GitHub login and forces a password page on silent re-login.
+     * Save only overwrites with non-empty live cookies; restore only fills
+     * in when the domain's session cookie is missing live. */
+    private static final String[] OAUTH_COOKIE_ORIGINS = new String[]{
+            "https://github.com", "https://connect.linux.do",
+            "https://linux.do", "https://accounts.google.com"};
+    private static final String[][] OAUTH_SESSION_COOKIES = new String[][]{
+            new String[]{"user_session", "__Host-user_session_same_site"},
+            new String[]{"_t", "_forum_session"},
+            new String[]{"_t", "_forum_session"},
+            new String[]{"SID", "__Secure-1PSID", "__Secure-3PSID"}};
+
+    static void saveOAuthCookieSnapshot(Context ctx, String acctKey) {
+        if (ctx == null || acctKey == null || acctKey.length() == 0 || acctKey.length() > 128) return;
+        synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
+            try {
+                CookieManager cm = CookieManager.getInstance();
+                cm.flush();
+                SharedPreferences sp = ctx.getApplicationContext()
+                        .getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                SharedPreferences.Editor ed = sp.edit();
+                boolean changed = false;
+                String[] paths = new String[]{"", "/", "/login", "/login/oauth/authorize", "/session", "/oauth2/authorize"};
+                for (String origin : OAUTH_COOKIE_ORIGINS) {
+                    LinkedHashMap<String, String> map = new LinkedHashMap<String, String>();
+                    for (String path : paths) {
+                        parseCookieStringIntoMap(cm.getCookie(origin + path), map);
+                    }
+                    if (map.isEmpty()) continue;
+                    JSONObject obj = new JSONObject();
+                    for (Map.Entry<String, String> ent : map.entrySet()) {
+                        obj.put(ent.getKey(), ent.getValue());
+                    }
+                    ed.putString(acctCookieKey(origin, "__oauth__:" + acctKey),
+                            MirrorNativeKit.encryptPrefValue(ctx, obj.toString()));
+                    changed = true;
+                }
+                if (changed) ed.commit();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    static void restoreOAuthCookieSnapshot(Context ctx, String acctKey) {
+        if (ctx == null || acctKey == null || acctKey.length() == 0 || acctKey.length() > 128) return;
+        synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
+            try {
+                CookieManager cm = CookieManager.getInstance();
+                SharedPreferences sp = ctx.getApplicationContext()
+                        .getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                for (int i = 0; i < OAUTH_COOKIE_ORIGINS.length; i++) {
+                    String origin = OAUTH_COOKIE_ORIGINS[i];
+                    LinkedHashMap<String, String> live = new LinkedHashMap<String, String>();
+                    parseCookieStringIntoMap(cm.getCookie(origin), live);
+                    parseCookieStringIntoMap(cm.getCookie(origin + "/login"), live);
+                    String key = acctCookieKey(origin, "__oauth__:" + acctKey);
+                    String savedJson = MirrorNativeKit.decryptAndMigratePref(ctx, sp, key, sp.getString(key, null));
+                    if (savedJson == null || savedJson.length() <= 2) continue;
+                    JSONObject obj = new JSONObject(savedJson);
+                    Iterator<String> it = obj.keys();
+                    boolean any = false;
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        String v = obj.optString(k, "");
+                        if (k == null || k.length() == 0 || v.length() == 0) continue;
+                        if (k.contains("\r") || k.contains("\n") || v.contains("\r") || v.contains("\n")) continue;
+                        String curLive = live.get(k);
+                        if (curLive != null && curLive.length() > 0) continue;
+                        cm.setCookie(origin, k + "=" + v + "; Path=/; Max-Age=2592000; Secure; HttpOnly");
+                        any = true;
+                    }
+                    if (any) awaitCookieManagerBarrier(cm, origin);
+                }
+                cm.flush();
+            } catch (Exception ignored) {}
+        }
+    }
+
     private static volatile Handler cmBarrierHandler;
     private static Handler getCmBarrierHandler() {
         Handler h = cmBarrierHandler;
@@ -436,10 +518,29 @@ public class MainActivity extends Activity {
                 String savedJson = MirrorNativeKit.decryptAndMigratePref(
                         ctx, sp, acctCookieKey(normOrigin, targetAcctKey), encSaved);
                 boolean hasSaved = savedJson != null && savedJson.length() > 2;
-                String liveNow = cm.getCookie(normOrigin);
-                if (liveNow == null || liveNow.length() == 0) liveNow = cm.getCookie(normOrigin + "/api/user/auth/refresh");
-                if (liveNow == null || liveNow.length() == 0) liveNow = cm.getCookie(normOrigin + "/auth/status");
-                if (targetAcctKey.equals(curActive) && (!hasSaved || (liveNow != null && liveNow.length() > 0))) {
+                LinkedHashMap<String, String> liveMap = new LinkedHashMap<String, String>();
+                parseCookieStringIntoMap(cm.getCookie(normOrigin), liveMap);
+                parseCookieStringIntoMap(cm.getCookie(normOrigin + "/api/user/auth/refresh"), liveMap);
+                parseCookieStringIntoMap(cm.getCookie(normOrigin + "/auth/status"), liveMap);
+                if (targetAcctKey.equals(curActive)) {
+                    if (!hasSaved) return;
+                    JSONObject savedObj = new JSONObject(savedJson);
+                    boolean isHttps = normOrigin.startsWith("https://");
+                    boolean restoredMissing = false;
+                    Iterator<String> sit = savedObj.keys();
+                    while (sit.hasNext()) {
+                        String sk = sit.next();
+                        String sv = savedObj.optString(sk, "");
+                        if (sk == null || sk.length() == 0 || sv.length() == 0) continue;
+                        String lv = liveMap.get(sk);
+                        if (lv == null || lv.length() == 0) {
+                            cm.setCookie(normOrigin, sk + "=" + sv + "; Path=/; Max-Age=2592000" + (isHttps ? "; Secure" : ""));
+                            restoredMissing = true;
+                        }
+                    }
+                    if (restoredMissing) {
+                        awaitCookieManagerBarrier(cm, normOrigin);
+                    }
                     return;
                 }
                 if (curActive != null && curActive.length() > 0 && !curActive.equals(targetAcctKey)) {
@@ -507,6 +608,9 @@ public class MainActivity extends Activity {
                 SharedPreferences sp = getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
                 String curActive = sp.getString(activeOriginAcctKey(normOrigin), null);
                 SharedPreferences.Editor ed = sp.edit().remove(acctCookieKey(normOrigin, acctKey));
+                for (String oaOrig : OAUTH_COOKIE_ORIGINS) {
+                    ed.remove(acctCookieKey(oaOrig, "__oauth__:" + acctKey));
+                }
                 if (acctKey.equals(curActive)) {
                     ed.remove(activeOriginAcctKey(normOrigin));
                     bumpOriginSessionGeneration(normOrigin);
@@ -2549,14 +2653,19 @@ public class MainActivity extends Activity {
                         scheduleWebLoginEval(1400);
                         return;
                     }
+                    if ("challenge".equals(stage)) {
+                        webLoginWaitCount = 0;
+                        scheduleWebLoginEval(1200);
+                        return;
+                    }
                     String now = webLoginView != null ? webLoginView.getUrl() : null;
                     if (now != null && now.equals(webLoginLastWaitUrl)) {
                         webLoginWaitCount++;
-                        if (webLoginWaitCount >= 3) {
+                        if (webLoginWaitCount >= 22) {
                             webLoginCurrent = null;
                             webLoginNonce = null;
                             deliverWebLoginResult(callbackId,
-                                    "{\"stage\":\"human\",\"reason\":\"unknown\"}");
+                                    "{\"stage\":\"human\",\"reason\":\"timeout\"}");
                             pumpWebLogin();
                             return;
                         }
@@ -2848,23 +2957,24 @@ public class MainActivity extends Activity {
                     pumpWebLogin();
                 }
             }
-        }, webLoginPwCreds.containsKey(cbId) ? 80000 : 70000);
+        }, 90000);
     }
 
     // ==LOGIN-JS-BEGIN==
     private static final String LOGIN_JS =
-            "(function(__NONCE__,CB,OH){if(window.__JZ_WL_RUN__===CB)return;window.__JZ_WL_RUN__=CB;var MAX=28;var done=false;"
+            "(function(__NONCE__,CB,OH){if(window.__JZ_WL_RUN__===CB)return;window.__JZ_WL_RUN__=CB;var MAX=32;var done=false;"
             + "function report(o){if(done)return;done=true;window.__JZ_WL_RUN__='';try{MuseWebLoginSink.report(__NONCE__,CB,JSON.stringify(o||{}));}catch(e){}}"
             + "if(!window.__WL_OPEN__){window.__WL_OPEN__=1;try{var _wo=window.open;window.open=function(u){if(u&&typeof u==='string'&&!/^javascript:/i.test(u)){location.href=u;return window;}return _wo?_wo.apply(this,arguments):null;};}catch(e){}}"
             + "function vis(el){if(!el||el.nodeType!==1)return false;var p=el;while(p&&p.nodeType===1){if(p.hidden||p.getAttribute('aria-hidden')==='true')return false;try{var s=getComputedStyle(p);if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0')return false;}catch(e){}if(p.tagName==='BODY')break;p=p.parentElement;}if(window.innerWidth>40){var r=el.getClientRects();if(!r||!r.length)return false;}return true;}"
             + "function txt(el){var t=el&&(el.innerText||el.textContent||el.value)||'';return String(t).replace(/\\s+/g,' ').trim();}"
+            + "function sameSiteOh(h){if(!h||!OH)return false;var a=h.toLowerCase(),b=OH.toLowerCase();if(a===b)return true;var pa=a.split('.'),pb=b.split('.');return pa.length>=2&&pb.length>=2&&pa.slice(-2).join('.')===pb.slice(-2).join('.');}"
             + "function cfDone(){var rs=document.querySelectorAll('input[name*=turnstile],textarea[name*=turnstile],input[name*=captcha-response],textarea[name*=captcha-response]');for(var i=0;i<rs.length;i++){if(String(rs[i].value||'').trim().length>=10)return true;}return false;}"
             + "function challenge(){var b=(document.body&&document.body.innerText)||'';var bt=/请验证您是真人|请完成验证|人机验证|Verify you are human|Checking your browser/i.test(b);if(cfDone()&&!bt)return false;var cf=document.querySelector(\"iframe[src*='challenges.cloudflare.com'],iframe[src*='turnstile'],.cf-turnstile,[data-sitekey]\");if(cf&&vis(cf))return true;var ifs=document.querySelectorAll('iframe');for(var ci=0;ci<ifs.length;ci++){var cs=(ifs[ci].getAttribute('src')||'').toLowerCase();if(vis(ifs[ci])&&(cs.indexOf('captcha')>=0||cs.indexOf('recaptcha')>=0||cs.indexOf('hcaptcha')>=0||cs.indexOf('turnstile')>=0||cs.indexOf('challenges.cloudflare')>=0))return true;}return bt;}"
             + "function findBtn(re,notRe){var els=document.querySelectorAll('button,a,[role=button],input[type=button],input[type=submit]');for(var i=0;i<els.length;i++){var el=els[i];if(!vis(el)||el.disabled)continue;var t=txt(el);if(!t||t.length>60)continue;if(re.test(t)&&!(notRe&&notRe.test(t)))return el;}return null;}"
             + "function tickAgree(){var cbs=document.querySelectorAll('input[type=checkbox]');for(var i=0;i<cbs.length;i++){var c=cbs[i];if(c.checked||c.disabled)continue;var lb=txt(c.parentElement)||'';if(/同意|协议|条款|agree|terms|privacy/i.test(lb)){try{c.click();}catch(e){}}}}"
             + "var GH_PATH=/12 0C5\\.37|8 0C3\\.58|12 \\.297|12 2C6\\.477|12 0c-6\\.626|12 1\\.27|12 2\\.247|511\\.6 76\\.3|165\\.9 397\\.4|M15 22v-4a4\\.8|M9 19c-5 1\\.5|12 0\\.297/;"
-            + "function findGh(){var b=findBtn(/github/i,null);if(b)return b;var els=document.querySelectorAll('button,a,[role=button],[class*=github i],[class*=oauth i],[aria-label*=github i],[title*=github i]');for(var i=0;i<els.length;i++){var el=els[i];if(!vis(el)||el.disabled)continue;var meta=(el.getAttribute('href')||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')+' '+(typeof el.className==='string'?el.className:'')+' '+(el.id||'');if(/github/i.test(meta))return el;var ih=(el.innerHTML||'');if(ih.length<5000&&(/github/i.test(ih)||GH_PATH.test(ih)))return el;}var ic=document.querySelector('[class*=github i],[aria-label*=github i],img[alt*=github i],img[src*=github i]');if(ic&&vis(ic)){return (ic.closest&&ic.closest('button,a,[role=button]'))||ic;}return null;}"
-            + "function findLd(){var b=findBtn(/linux\\s?\\.?\\s?do/i,null);if(b)return b;var els=document.querySelectorAll('button,a,[role=button],[href*=linuxdo i],[href*=linux\\.do i],[class*=linuxdo i],[aria-label*=linux i],[title*=linux i]');for(var i=0;i<els.length;i++){var el=els[i];if(!vis(el)||el.disabled)continue;var meta=(el.getAttribute('href')||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')+' '+(typeof el.className==='string'?el.className:'')+' '+(el.id||'');if(/linux\\s?\\.?\\s?do/i.test(meta))return el;var ih=(el.innerHTML||'');if(ih.length<4000&&/linux\\s?\\.?\\s?do/i.test(ih))return el;}var ic=document.querySelector('img[alt*=linux i],img[src*=linuxdo i],img[src*=linux\\.do i]');if(ic&&vis(ic)){return (ic.closest&&ic.closest('button,a,[role=button]'))||ic;}return null;}"
+            + "function findGh(){var b=findBtn(/github/i,null);if(b)return b;var els=document.querySelectorAll('button,a,[role=button],[data-provider*=github i],[data-oauth*=github i],[data-social*=github i],[formaction*=github i],[href*=github i],[class*=github i],[class*=oauth i],[aria-label*=github i],[title*=github i]');for(var i=0;i<els.length;i++){var el=els[i];if(!vis(el)||el.disabled)continue;var fAct=(el.form&&el.form.getAttribute('action'))||'';var meta=(el.getAttribute('href')||'')+' '+(el.getAttribute('formaction')||'')+' '+fAct+' '+(el.getAttribute('data-provider')||'')+' '+(el.getAttribute('data-oauth')||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')+' '+(typeof el.className==='string'?el.className:'')+' '+(el.id||'');if(/github/i.test(meta))return el;var ih=(el.innerHTML||'');if(ih.length<6000&&(/github/i.test(ih)||GH_PATH.test(ih)))return el;}var ic=document.querySelector('[class*=github i],[aria-label*=github i],img[alt*=github i],img[src*=github i]');if(ic&&vis(ic)){return (ic.closest&&ic.closest('button,a,[role=button]'))||ic;}return null;}"
+            + "function findLd(){var b=findBtn(/linux\\s?\\.?\\s?do/i,null);if(b)return b;var els=document.querySelectorAll('button,a,[role=button],[data-provider*=linux i],[href*=linuxdo i],[href*=linux\\.do i],[class*=linuxdo i],[aria-label*=linux i],[title*=linux i]');for(var i=0;i<els.length;i++){var el=els[i];if(!vis(el)||el.disabled)continue;var meta=(el.getAttribute('href')||'')+' '+(el.getAttribute('data-provider')||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')+' '+(typeof el.className==='string'?el.className:'')+' '+(el.id||'');if(/linux\\s?\\.?\\s?do/i.test(meta))return el;var ih=(el.innerHTML||'');if(ih.length<4000&&/linux\\s?\\.?\\s?do/i.test(ih))return el;}var ic=document.querySelector('img[alt*=linux i],img[src*=linuxdo i],img[src*=linux\\.do i]');if(ic&&vis(ic)){return (ic.closest&&ic.closest('button,a,[role=button]'))||ic;}return null;}"
             + "function ls(k){try{return localStorage.getItem(k)||'';}catch(e){return '';}}"
             + "function ss(k){try{return sessionStorage.getItem(k)||'';}catch(e){return '';}}"
             + "function scanCapture(){var S={token:ls('auth_token')||ss('chatgpt2api.web-user.bearer.v1')||ss('auth_token'),refresh:ls('refresh_token')||ss('refresh_token'),userRaw:'',userId:'',bearer:''};var keys=['auth_user','user'];try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&keys.indexOf(k)<0)keys.push(k);}}catch(e){}for(var j=0;j<keys.length;j++){var v=ls(keys[j]);if(!v)continue;var o=null;try{o=JSON.parse(v);}catch(e){}if(o&&typeof o==='object'){if(!S.userId&&o.id!==undefined&&o.id!==null&&o.id!==''&&String(o.id)!=='-1'&&(keys[j]==='auth_user'||keys[j]==='user'||o.username!==undefined||o.email!==undefined||o.quota!==undefined||o.balance!==undefined)){S.userId=String(o.id);S.userRaw=v;}var tk=o.token||o.access_token||'';if(tk&&!S.bearer)S.bearer=String(tk);}}if(!S.userRaw)S.userRaw=ls('auth_user')||ls('user')||ss('auth_user')||ss('user');S.bearer=S.token||ls('access_token')||ls('token')||ss('access_token')||ss('token')||S.bearer||'';return S;}"
@@ -2878,7 +2988,7 @@ public class MainActivity extends Activity {
             + "var LOGINPATH=/\\/(login|sign-?in|register|oauth|auth\\/)/i;"
             + "function isLoginLoc(){return LOGINPATH.test((location.pathname||'')+' '+(location.hash||''));}"
             + "var steps=0,chWait=0,landedUrl='',landedSteps=0,homeGoLogin=0,vRetries=0;"
-            + "function step(){if(done)return;steps++;if(challenge()){if(chWait<15){chWait++;setTimeout(step,900);return;}report({stage:'human',reason:'challenge'});return;}var host=(location.hostname||'').toLowerCase();var pth=location.pathname||'';if(host==='github.com'||/\\.github\\.com$/.test(host)){if(document.querySelector('input[type=password]')){report({stage:'human',reason:'github-password'});return;}if(document.querySelector('input[autocomplete=one-time-code],input[name*=otp],input[id*=otp],input[name*=totp]')){report({stage:'human',reason:'github-2fa'});return;}if(/verified-device|device-verification|two-factor|sessions\\/webauthn/i.test(pth)){report({stage:'human',reason:'github-device'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<12000){if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}var az=document.querySelector('button#js-oauth-authorize-btn,button[name=authorize],input[name=authorize]');if(!az||!vis(az))az=findBtn(/authorize|授权|允许/i,null);if(az){if(az.disabled){if(steps<MAX){setTimeout(step,600);return;}}window.__WL_AUTH_AT__=Date.now();try{az.click();}catch(e){}report({stage:'acted',what:'authorize'});return;}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(host==='connect.linux.do'||host==='linux.do'||/\\.linux\\.do$/.test(host)){if(document.querySelector('input[type=password]')){report({stage:'human',reason:'linuxdo-password'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<12000){if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}var laz=findBtn(/^(允许|授权|同意|确认授权|allow|authorize|approve)$/i,null)||document.querySelector('button[type=submit],a.btn-primary');if(laz&&vis(laz)&&!laz.disabled&&!/拒绝|取消|deny|cancel/i.test(txt(laz))){window.__WL_AUTH_AT__=Date.now();try{laz.click();}catch(e){}report({stage:'acted',what:'linuxdo-authorize'});return;}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(OH&&host===OH.toLowerCase()&&/\\/(oauth|auth\\/)/i.test(pth+' '+(location.hash||''))){try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(OH&&host===OH.toLowerCase()&&!isLoginLoc()){if(landedUrl!==location.href){landedUrl=location.href;landedSteps=0;vState=0;vUser=null;vHits=[];vRetries=0;}landedSteps++;var S=scanCapture();if(vState===1){var uid=S.userId||(vUser&&vUser.id!=null?String(vUser.id):'');var ur=S.userRaw||(vUser?JSON.stringify(vUser):'');var oa=0;try{oa=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;}catch(e){}report({stage:'done',verified:true,oauth:!!oa,via:vVia,token:S.token,refresh:S.refresh,user:ur,userId:uid,bearer:S.bearer,hits:vHits});return;}if(vState===0&&landedSteps>=1){verifyOnHome(S);}if(vState===-1){if(vRetries<5){vRetries++;vState=0;if(steps<MAX){setTimeout(step,1000);return;}}if(!homeGoLogin){homeGoLogin=1;var glk='__wl_gl_'+CB,glc=0;try{glc=parseInt(sessionStorage.getItem(glk)||'0',10)||0;sessionStorage.setItem(glk,String(glc+1));}catch(e){}if(glc>=2){report({stage:'human',reason:'oauth-fail'});return;}if(glc===1){try{localStorage.clear();}catch(e){}}location.href='/login';report({stage:'acted',what:'goto-login'});return;}if(steps>=12){report({stage:'human',reason:'oauth-fail'});return;}}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(window.__WL_ACT_AT__&&Date.now()-window.__WL_ACT_AT__<3500){if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}tickAgree();if(OH&&host===OH.toLowerCase()&&window.__WL_GH_CLICKED__&&!apiOauthTried){tryApiOAuth();if(steps<MAX){setTimeout(step,700);return;}report({stage:'wait'});return;}var gh=findGh();if(gh&&!window.__WL_GH_CLICKED__){window.__WL_GH_CLICKED__=1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}try{gh.click();}catch(e){}report({stage:'acted',what:'github'});return;}var ld=findLd();if(ld&&!window.__WL_LD_CLICKED__){window.__WL_LD_CLICKED__=1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(OH&&host===OH.toLowerCase()&&steps>=2&&!apiOauthTried){tryApiOAuth();}var pw=document.querySelector('input[type=password]');var un=document.querySelector('input[autocomplete=username],input[type=email],input[name*=user],input[name*=email]');var lb=findBtn(/登录|登入|sign\\s?in|log\\s?in/i,/github|linux/i);if(lb&&(!pw||pw.value)&&(!un||!vis(un)||un.value)){window.__WL_ACT_AT__=Date.now();try{lb.click();}catch(e){}report({stage:'acted',what:'form'});return;}if(pw&&!pw.value&&!window.__WL_OAUTH_GO__&&steps>=5){report({stage:'human',reason:'password'});return;}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});}setTimeout(step,200);})";
+            + "function step(){if(done)return;steps++;if(challenge()){if(chWait<18){chWait++;report({stage:'challenge'});return;}report({stage:'human',reason:'challenge'});return;}var host=(location.hostname||'').toLowerCase();var pth=location.pathname||'';if(host==='github.com'||/\\.github\\.com$/.test(host)){if(document.querySelector('input[type=password]')){report({stage:'human',reason:'github-password'});return;}if(document.querySelector('input[autocomplete=one-time-code],input[name*=otp],input[id*=otp],input[name*=totp]')){report({stage:'human',reason:'github-2fa'});return;}if(/verified-device|device-verification|two-factor|sessions\\/webauthn/i.test(pth)){report({stage:'human',reason:'github-device'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<12000){if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}var az=document.querySelector('button#js-oauth-authorize-btn,button[name=authorize],input[name=authorize]');if(!az||!vis(az))az=findBtn(/authorize|授权|允许/i,null);if(az){if(az.disabled){if(steps<MAX){setTimeout(step,600);return;}}window.__WL_AUTH_AT__=Date.now();try{az.click();}catch(e){}report({stage:'acted',what:'authorize'});return;}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(host==='connect.linux.do'||host==='linux.do'||/\\.linux\\.do$/.test(host)){if(document.querySelector('input[type=password]')){report({stage:'human',reason:'linuxdo-password'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<12000){if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}var laz=findBtn(/^(允许|授权|同意|确认授权|allow|authorize|approve)$/i,null)||document.querySelector('button[type=submit],a.btn-primary');if(laz&&vis(laz)&&!laz.disabled&&!/拒绝|取消|deny|cancel/i.test(txt(laz))){window.__WL_AUTH_AT__=Date.now();try{laz.click();}catch(e){}report({stage:'acted',what:'linuxdo-authorize'});return;}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&/\\/(oauth|auth\\/)/i.test(pth+' '+(location.hash||''))){try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&!isLoginLoc()){if(landedUrl!==location.href){landedUrl=location.href;landedSteps=0;vState=0;vUser=null;vHits=[];vRetries=0;}landedSteps++;var S=scanCapture();if(vState===1){var uid=S.userId||(vUser&&vUser.id!=null?String(vUser.id):'');var ur=S.userRaw||(vUser?JSON.stringify(vUser):'');var oa=0;try{oa=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;}catch(e){}report({stage:'done',verified:true,oauth:!!oa,via:vVia,token:S.token,refresh:S.refresh,user:ur,userId:uid,bearer:S.bearer,hits:vHits});return;}if(vState===0&&landedSteps>=1){verifyOnHome(S);}if(vState===-1){if(vRetries<5){vRetries++;vState=0;if(steps<MAX){setTimeout(step,1000);return;}}if(!homeGoLogin){homeGoLogin=1;var glk='__wl_gl_'+CB,glc=0;try{glc=parseInt(sessionStorage.getItem(glk)||'0',10)||0;sessionStorage.setItem(glk,String(glc+1));}catch(e){}if(glc>=2){report({stage:'human',reason:'oauth-fail'});return;}if(glc===1){try{localStorage.clear();}catch(e){}}location.href='/login';report({stage:'acted',what:'goto-login'});return;}if(steps>=12){report({stage:'human',reason:'oauth-fail'});return;}}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(window.__WL_ACT_AT__&&Date.now()-window.__WL_ACT_AT__<3200){if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}tickAgree();var ghTries=window.__WL_GH_TRIES__||0;var gh=findGh();if(gh&&ghTries<3){window.__WL_GH_TRIES__=ghTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}try{gh.click();}catch(e){}report({stage:'acted',what:'github'});return;}if(sameSiteOh(host)&&ghTries>=1&&!apiOauthTried){tryApiOAuth();if(steps<MAX){setTimeout(step,700);return;}report({stage:'wait'});return;}var ldTries=window.__WL_LD_TRIES__||0;var ld=findLd();if(ld&&ldTries<3){window.__WL_LD_TRIES__=ldTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(sameSiteOh(host)&&steps>=3&&!apiOauthTried){tryApiOAuth();}var pw=document.querySelector('input[type=password]');var un=document.querySelector('input[autocomplete=username],input[type=email],input[name*=user],input[name*=email]');var lb=findBtn(/登录|登入|sign\\s?in|log\\s?in/i,/github|linux/i);if(lb&&(!pw||pw.value)&&(!un||!vis(un)||un.value)){window.__WL_ACT_AT__=Date.now();try{lb.click();}catch(e){}report({stage:'acted',what:'form'});return;}if(pw&&!pw.value&&!window.__WL_OAUTH_GO__&&steps>=8){report({stage:'human',reason:'password'});return;}if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});}setTimeout(step,200);})";
     // ==LOGIN-JS-END==
 
     // ==LOGIN-PW-JS-BEGIN==
@@ -3034,6 +3144,45 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void acctSessionClear(final String origin, final String acctKey) {
             clearAcctCookieSnapshot(origin, acctKey);
+        }
+
+        @JavascriptInterface
+        public void oauthCookieSave(final String acctKey) {
+            saveOAuthCookieSnapshot(MainActivity.this, acctKey);
+        }
+
+        @JavascriptInterface
+        public void oauthCookieRestore(final String acctKey) {
+            restoreOAuthCookieSnapshot(MainActivity.this, acctKey);
+        }
+
+        /** v4.0.87: coarse network-environment signature (transport + VPN)
+         *  so the page can tell a proxy/VPN switch from the environment in
+         *  which a GitHub risk-control block was stamped. No addresses. */
+        @JavascriptInterface
+        public String netEnvSig() {
+            try {
+                android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                        getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm == null) return "unknown";
+                if (Build.VERSION.SDK_INT >= 23) {
+                    android.net.Network nw = cm.getActiveNetwork();
+                    if (nw == null) return "offline";
+                    android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+                    if (caps == null) return "unknown";
+                    StringBuilder sb = new StringBuilder();
+                    if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) sb.append("wifi");
+                    if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) sb.append("+cell");
+                    if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) sb.append("+eth");
+                    if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) sb.append("+vpn");
+                    return sb.length() > 0 ? sb.toString() : "other";
+                }
+                @SuppressWarnings("deprecation")
+                android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
+                return ni != null && ni.isConnected() ? ("type" + ni.getType()) : "offline";
+            } catch (Throwable ignored) {
+                return "unknown";
+            }
         }
 
         @JavascriptInterface
@@ -3450,6 +3599,13 @@ public class MainActivity extends Activity {
                     boolean truncated = false;
                     String reqHost = MirrorNativeKit.hostOfUrl(url);
                     try {
+                        try {
+                            String curNetSig = netEnvSig();
+                            if (curNetSig != null && !curNetSig.equals(lastKnownNetSig)) {
+                                lastKnownNetSig = curNetSig;
+                                dnsFailHosts.clear();
+                            }
+                        } catch (Throwable ignoredNetSig) {}
                         if (reqHost.length() > 0) {
                             Long expAt = dnsFailHosts.get(reqHost);
                             if (expAt != null) {
@@ -3888,7 +4044,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.63 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4064;
+            return 4104;
         }
 
         @JavascriptInterface
@@ -4595,17 +4751,38 @@ public class MainActivity extends Activity {
         public boolean hasSearchApiKey() { return WorkspaceKit.hasSearchApiKey(MainActivity.this); }
         @JavascriptInterface
         public void netWebSearch(final String query, final int maxResults, final String callbackId) {
-            pool.execute(new Runnable() {
+            netWebSearchEx(query, maxResults, "auto", "any", callbackId);
+        }
+        @JavascriptInterface
+        public void netWebSearchEx(final String query, final int maxResults, final String langHint, final String freshness, final String callbackId) {
+            wsIoPool.execute(new Runnable() {
                 @Override public void run() {
-                    deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.webSearch(MainActivity.this, query, maxResults, webUa).toString());
+                    JSONObject res = WorkspaceKit.webSearch(MainActivity.this, query, maxResults, webUa, langHint, freshness);
+                    if (res == null || !res.optBoolean("ok", false) || "wikipedia".equals(res.optString("engine", ""))) {
+                        JSONObject wvRes = runWebViewSearchFallbackSync(query, maxResults, langHint, freshness);
+                        if (wvRes != null && wvRes.optBoolean("ok", false)) {
+                            res = wvRes;
+                        }
+                    }
+                    deliverBackupResult("__museWsResult", callbackId, res != null ? res.toString() : "{\"ok\":false,\"error\":\"搜索失败\"}");
                 }
             });
         }
         @JavascriptInterface
         public void netFetchPage(final String url, final int maxChars, final String callbackId) {
-            pool.execute(new Runnable() {
+            wsIoPool.execute(new Runnable() {
                 @Override public void run() {
-                    deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.fetchWebPage(MainActivity.this, url, maxChars, webUa).toString());
+                    JSONObject res = WorkspaceKit.fetchWebPage(MainActivity.this, url, maxChars, webUa);
+                    boolean needBrowserRender = (res == null || !res.optBoolean("ok", false)
+                            || res.optString("text", "").trim().length() < 240);
+                    if (needBrowserRender && MirrorNativeKit.isHttpOrHttpsUrl(url)) {
+                        JSONObject wvPage = runWebViewFetchPageFallbackSync(url, maxChars);
+                        if (wvPage != null && wvPage.optBoolean("ok", false)
+                                && wvPage.optString("text", "").trim().length() > (res != null ? res.optString("text", "").trim().length() : 0)) {
+                            res = wvPage;
+                        }
+                    }
+                    deliverBackupResult("__museWsResult", callbackId, res != null ? res.toString() : "{\"ok\":false,\"error\":\"读取失败\"}");
                 }
             });
         }
@@ -4908,9 +5085,13 @@ public class MainActivity extends Activity {
             wsIoPool.execute(new Runnable() {
                 @Override public void run() {
                     deliverBackupResult("__museWsResult", callbackId,
-                            WorkspaceKit.httpRequestFull(MainActivity.this, url, method, headersJson, body, timeoutMs, webUa).toString());
+                            WorkspaceKit.httpRequestFull(MainActivity.this, url, method, headersJson, body, timeoutMs, webUa, callbackId).toString());
                 }
             });
+        }
+        @JavascriptInterface
+        public void httpRequestFullCancel(final String callbackId) {
+            WorkspaceKit.cancelHttpRequestFull(callbackId);
         }
         @JavascriptInterface
         public void chatDraftSave(final String sessId, final String jsonStr) {
@@ -5236,6 +5417,225 @@ public class MainActivity extends Activity {
 
 
     // =========================================================================
+    // v4.1.4: Real Chromium WebView Search & Dynamic JS Page Reader Fallback
+    // 解决 Java HttpURLConnection TLS 指纹被 Bing 静默返回无关缓存页（如亚马逊）
+    // 以及天气/SPA 网页需 JS 渲染才能读到实时数据的顽疾
+    // =========================================================================
+    private final Set<WebView> activeAuxWebViews = Collections.newSetFromMap(new ConcurrentHashMap<WebView, Boolean>());
+
+    private void destroyAllAuxWebViews() {
+        for (WebView wv : new ArrayList<WebView>(activeAuxWebViews)) {
+            activeAuxWebViews.remove(wv);
+            safeDestroyWebView(wv);
+        }
+    }
+
+    private String evalInEphemeralWebViewSync(final String targetUrl, final String extractJs,
+                                              final long settleMs, final long timeoutMs) {
+        if (isFinishing() || isDestroyed() || !MirrorNativeKit.isHttpOrHttpsUrl(targetUrl)) return null;
+        try {
+            WorkspaceKit.validatePublicUrl(MainActivity.this, targetUrl);
+        } catch (Exception ssrfEx) {
+            return null;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> outRef = new AtomicReference<String>(null);
+        final AtomicReference<WebView> wvRef = new AtomicReference<WebView>(null);
+        final AtomicBoolean done = new AtomicBoolean(false);
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (isFinishing() || isDestroyed() || offscreenHost == null) {
+                    latch.countDown();
+                    return;
+                }
+                try {
+                    final WebView wv = new WebView(MainActivity.this);
+                    wvRef.set(wv);
+                    activeAuxWebViews.add(wv);
+                    WebSettings s = wv.getSettings();
+                    s.setJavaScriptEnabled(true);
+                    s.setDomStorageEnabled(true);
+                    s.setDatabaseEnabled(false);
+                    s.setBlockNetworkImage(true);
+                    s.setAllowFileAccess(false);
+                    s.setAllowContentAccess(false);
+                    s.setGeolocationEnabled(false);
+                    s.setAllowFileAccessFromFileURLs(false);
+                    s.setAllowUniversalAccessFromFileURLs(false);
+                    s.setJavaScriptCanOpenWindowsAutomatically(false);
+                    if (Build.VERSION.SDK_INT >= 21) {
+                        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+                    }
+                    if (webUa != null && webUa.length() > 0) {
+                        s.setUserAgentString(webUa);
+                    }
+                    final Runnable[] evalTask = new Runnable[1];
+                    wv.setWebViewClient(new WebViewClient() {
+                        @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+                            WebResourceResponse blocked = maybeBlockOffscreenResource(req, false);
+                            return blocked != null ? blocked : super.shouldInterceptRequest(v, req);
+                        }
+                        @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                            Uri u = req != null ? req.getUrl() : null;
+                            return u == null || !MirrorNativeKit.isHttpOrHttpsUrl(u.toString())
+                                    || WorkspaceKit.isDisallowedHostLiteral(u.getHost());
+                        }
+                        @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError err) {
+                            if (h != null) h.cancel();
+                            if (done.compareAndSet(false, true)) latch.countDown();
+                        }
+                        @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
+                            if (req != null && !req.isForMainFrame()) return;
+                            if (done.compareAndSet(false, true)) latch.countDown();
+                        }
+                        @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
+                            if (done.compareAndSet(false, true)) latch.countDown();
+                            return true;
+                        }
+                        @Override public void onPageFinished(WebView v, String u) {
+                            if (done.get() || u == null || u.startsWith("about:")) return;
+                            if (evalTask[0] != null) uiHandler.removeCallbacks(evalTask[0]);
+                            evalTask[0] = new Runnable() {
+                                @Override public void run() {
+                                    if (done.get()) return;
+                                    try {
+                                        v.evaluateJavascript(extractJs, new ValueCallback<String>() {
+                                            @Override public void onReceiveValue(String value) {
+                                                if (done.compareAndSet(false, true)) {
+                                                    outRef.set(value);
+                                                    latch.countDown();
+                                                }
+                                            }
+                                        });
+                                    } catch (Exception e) {
+                                        if (done.compareAndSet(false, true)) latch.countDown();
+                                    }
+                                }
+                            };
+                            uiHandler.postDelayed(evalTask[0], settleMs);
+                        }
+                    });
+                    offscreenHost.addView(wv, new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                    wv.loadUrl(targetUrl);
+                } catch (Exception e) {
+                    if (done.compareAndSet(false, true)) latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {}
+        done.set(true);
+        final WebView toDestroy = wvRef.getAndSet(null);
+        if (toDestroy != null) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    activeAuxWebViews.remove(toDestroy);
+                    safeDestroyWebView(toDestroy);
+                }
+            });
+        }
+        String raw = outRef.get();
+        if (raw == null || "null".equals(raw) || raw.length() < 2) return null;
+        try {
+            if (raw.startsWith("\"") && raw.endsWith("\"")) {
+                return new JSONObject("{\"v\":" + raw + "}").optString("v", null);
+            }
+            return raw;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private JSONObject runWebViewSearchFallbackSync(String query, int maxResults, String langHint, String freshness) {
+        if (query == null || query.trim().length() == 0) return null;
+        try {
+            String q = query.trim();
+            boolean intl = WorkspaceKit.isInternationalOrTechQuery(q, langHint);
+            String encQ = java.net.URLEncoder.encode(q, "UTF-8");
+            String bingFresh = "";
+            if ("day".equalsIgnoreCase(freshness)) bingFresh = "&filters=ex1%3a%22ez1%22";
+            else if ("week".equalsIgnoreCase(freshness)) bingFresh = "&filters=ex1%3a%22ez2%22";
+            else if ("month".equalsIgnoreCase(freshness)) bingFresh = "&filters=ex1%3a%22ez3%22";
+
+            String[] urls = intl
+                    ? new String[]{ "https://www.bing.com/search?q=" + encQ + "&ensearch=1&setlang=en" + bingFresh }
+                    : new String[]{
+                        "https://cn.bing.com/search?q=" + encQ + "&setlang=zh-Hans" + bingFresh,
+                        "https://m.baidu.com/s?word=" + encQ
+                    };
+            String[] engines = intl
+                    ? new String[]{ "bing-chrome" }
+                    : new String[]{ "bing-chrome", "baidu-chrome" };
+
+            String extractBingJs = "(function(){try{"
+                    + "var ans='';var ansNodes=document.querySelectorAll('.b_ans .wtr_currTemp,.b_ans .wtr_caption,.b_ans .b_focusTextLarge,.b_ans .b_focusTextMedium,.b_ans .rwrl,#b_results>.b_ans');"
+                    + "for(var a=0;a<ansNodes.length;a++){var t=(ansNodes[a].innerText||'').replace(/\\s+/g,' ').trim();if(t.length>=8&&t.length<=600){ans=t;break;}}"
+                    + "var items=[];var lis=document.querySelectorAll('li.b_algo');"
+                    + "for(var i=0;i<lis.length&&items.length<12;i++){var li=lis[i];var lnk=li.querySelector('h2 a');if(!lnk)continue;"
+                    + "var href=lnk.href||'';var title=(lnk.innerText||lnk.textContent||'').replace(/\\s+/g,' ').trim();"
+                    + "var cap=li.querySelector('.b_caption p,.b_caption .b_lineclamp2,.b_caption .b_lineclamp3,.b_caption');var snip=cap?(cap.innerText||'').replace(/\\s+/g,' ').trim():'';"
+                    + "if(href&&title)items.push({title:title,url:href,snippet:snip.slice(0,320)});}"
+                    + "return JSON.stringify({ans:ans,items:items});}catch(e){return '{}';}})()";
+
+            String extractBaiduJs = "(function(){try{"
+                    + "var ans='';var items=[];var cards=document.querySelectorAll('.c-result,.result,.c-container');"
+                    + "for(var i=0;i<cards.length&&items.length<12;i++){var c=cards[i];var log=c.getAttribute('data-log')||'';var mu='';"
+                    + "try{var j=JSON.parse(log);if(j&&j.mu)mu=j.mu;}catch(e){}"
+                    + "if(!mu)mu=c.getAttribute('mu')||'';"
+                    + "var lnk=c.querySelector('a[href^=\"http\"]');var u=mu||(lnk?lnk.href:'');"
+                    + "var h=c.querySelector('h3,.c-title,.t');var title=h?(h.innerText||'').replace(/\\s+/g,' ').trim():'';"
+                    + "var txt=(c.innerText||'').replace(/\\s+/g,' ').trim();"
+                    + "if(!ans&&i===0&&txt.length>=16&&txt.length<=500&&/°C|℃|湿度|风力|空气质量|晴|多云|阴|雨|雪/.test(txt))ans=txt;"
+                    + "if(u&&/^https?:\\/\\//i.test(u)&&title){items.push({title:title,url:u,snippet:txt.replace(title,'').trim().slice(0,300)});}}"
+                    + "return JSON.stringify({ans:ans,items:items});}catch(e){return '{}';}})()";
+
+            for (int ui = 0; ui < urls.length; ui++) {
+                String js = engines[ui].startsWith("baidu") ? extractBaiduJs : extractBingJs;
+                String jsonStr = evalInEphemeralWebViewSync(urls[ui], js, 900L, 10000L);
+                if (jsonStr == null || !jsonStr.trim().startsWith("{")) continue;
+                JSONObject parsed = new JSONObject(jsonStr);
+                JSONObject filtered = WorkspaceKit.filterAndRankWebViewSearch(
+                        q, parsed.optJSONArray("items"), parsed.optString("ans", ""), maxResults, engines[ui]);
+                if (filtered.optBoolean("ok", false)) return filtered;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private JSONObject runWebViewFetchPageFallbackSync(String url, int maxChars) {
+        int cap = (maxChars <= 0 || maxChars > 24000) ? 10000 : maxChars;
+        try {
+            String extractPageJs = "(function(){try{"
+                    + "var title=(document.title||'').trim();"
+                    + "var clone=document.body?document.body.cloneNode(true):null;"
+                    + "if(!clone)return JSON.stringify({title:title,text:''});"
+                    + "var rm=clone.querySelectorAll('script,style,noscript,svg,nav,footer,aside,iframe');"
+                    + "for(var i=0;i<rm.length;i++)try{rm[i].remove();}catch(e){}"
+                    + "var main=clone.querySelector('article,main')||clone;"
+                    + "var txt=(main.innerText||main.textContent||'').replace(/[ \\t]+/g,' ').replace(/\\n\\s*\\n+/g,'\\n').trim();"
+                    + "if(txt.length<120)txt=(document.body.innerText||'').replace(/[ \\t]+/g,' ').replace(/\\n\\s*\\n+/g,'\\n').trim();"
+                    + "return JSON.stringify({title:title,text:txt.slice(0," + cap + ")});}catch(e){return '{}';}})()";
+            String jsonStr = evalInEphemeralWebViewSync(url.trim(), extractPageJs, 1400L, 11000L);
+            if (jsonStr == null || !jsonStr.trim().startsWith("{")) return null;
+            JSONObject parsed = new JSONObject(jsonStr);
+            String txt = parsed.optString("text", "").trim();
+            if (txt.length() == 0) return null;
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("url", url.trim());
+            out.put("title", parsed.optString("title", ""));
+            out.put("text", txt);
+            out.put("truncated", txt.length() >= cap);
+            out.put("rendered", true);
+            return out;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    // =========================================================================
     // v4.0.58 F-06 / F-09: Physically Isolated Native Preview & JS/Python Sandbox WebViews
     // =========================================================================
     private LinearLayout previewOverlay = null;
@@ -5296,7 +5696,7 @@ public class MainActivity extends Activity {
                 + "if(href.indexOf('data:')===0){ev.preventDefault();if(href.length>22*1024*1024){s('error',['下载文件超过 16MB 上限']);return;}try{if(window.JzPreviewSink)JzPreviewSink.requestDownload(N,fn,'',href,'');}catch(e){}}"
                 + "else if(href.indexOf('blob:')===0){ev.preventDefault();fetch(href).then(function(r){return r.blob();}).then(function(b){if(b.size>16*1024*1024){s('error',['下载文件超过 16MB 上限']);return;}var fr=new FileReader();fr.onloadend=function(){try{if(window.JzPreviewSink)JzPreviewSink.requestDownload(N,fn,b.type||'',String(fr.result||''),'');}catch(e){}};fr.readAsDataURL(b);}).catch(function(err){s('error',['下载失败: '+err]);});}"
                 + "else if(/^https?:\\/\\//i.test(href)){ev.preventDefault();try{if(window.JzPreviewSink)JzPreviewSink.requestDownload(N,fn,'','',href);}catch(e){}}"
-                + "},true);})();</script>";
+                + "},true);try{if(document.currentScript)document.currentScript.remove();}catch(e){}})();</script>";
         String src = rawHtml == null ? "" : rawHtml;
         if (Pattern.compile("(?i)<head[^>]*>").matcher(src).find()) return src.replaceFirst("(?i)(<head[^>]*>)", "$1" + java.util.regex.Matcher.quoteReplacement(hook));
         if (Pattern.compile("(?i)<html[^>]*>").matcher(src).find()) return src.replaceFirst("(?i)(<html[^>]*>)", "$1<head>" + java.util.regex.Matcher.quoteReplacement(hook) + "</head>");
@@ -5572,8 +5972,22 @@ public class MainActivity extends Activity {
                                 for (int di = 0; di < 25; di++) safeDf.put(df.optString(di, ""));
                                 ev.put("deletedFiles", safeDf);
                             }
-                            if (isPython) { sandboxPyActiveRunId = null; destroyIsolatedPySandbox(); }
-                            else { sandboxJsActiveRunId = null; destroyIsolatedJsSandbox(); }
+                            if (isPython) {
+                                if (sandboxPyWatchdog != null) {
+                                    uiHandler.removeCallbacks(sandboxPyWatchdog);
+                                    sandboxPyWatchdog = null;
+                                }
+                                sandboxPyActiveRunId = null;
+                                if (sandboxPyQueuedExec != null && sandboxPyWebView != null && sandboxPyReady) {
+                                    String[] nextQ = sandboxPyQueuedExec;
+                                    sandboxPyQueuedExec = null;
+                                    armSandboxWatchdogs(nextQ[0], true);
+                                    dispatchIsolatedPyExec(nextQ[0], nextQ[1], nextQ[2], nextQ[3], nextQ[4]);
+                                }
+                            } else {
+                                sandboxJsActiveRunId = null;
+                                destroyIsolatedJsSandbox();
+                            }
                         }
                         deliverSandboxEventToMain(runId, ev);
                     } catch (Exception ignored) {}
@@ -5679,7 +6093,7 @@ public class MainActivity extends Activity {
         String safeFiles = (filesJson != null && filesJson.trim().startsWith("{")) ? safeJsonObjectPayload(filesJson) : "{}";
         String safeArgs = "[]"; try { safeArgs = new JSONArray(argsJson == null ? "[]" : argsJson).toString(); } catch (Exception ignored) {}
         String html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script>(async function(){"
-                + "var _SINK=window.JzSandboxSink,_JSTR=JSON.stringify,_OKEYS=Object.keys,_HAS=Object.prototype.hasOwnProperty;"
+                + "var _SINK=window.JzSandboxSink,_JSTR=JSON.stringify,_OKEYS=Object.keys,_HAS=Object.prototype.hasOwnProperty;try{delete window.JzSandboxSink;window.JzSandboxSink=undefined;}catch(e){}"
                 + "var N=" + JSONObject.quote(nonce) + ",runId=" + JSONObject.quote(runId) + ";"
                 + "var code=" + JSONObject.quote(code == null ? "" : code) + ",entryPath=" + JSONObject.quote(entryPath == null ? "main.js" : entryPath) + ";"
                 + "var files=Object.assign(Object.create(null)," + safeFiles + "),orig=Object.assign(Object.create(null),files),args=" + safeArgs + ";var out=[],err=[],exitCode=0;"
@@ -5710,6 +6124,15 @@ public class MainActivity extends Activity {
                 deliverSandboxTerminal(oldPyRunId, 130, "已被新的运行取代", true, false);
             }
             try { JSONObject err = new JSONObject(); err.put("type", "done"); err.put("ok", false); err.put("exitCode", 1); err.put("stderr", "Python 沙盒宿主未就绪"); deliverSandboxEventToMain(runId, err); } catch (Exception ignored) {}
+            return;
+        }
+        if (sandboxPyWebView != null && sandboxPyReady && sandboxPyActiveRunId == null && sandboxPyQueuedExec == null) {
+            if (sandboxPyWatchdog != null) {
+                uiHandler.removeCallbacks(sandboxPyWatchdog);
+                sandboxPyWatchdog = null;
+            }
+            armSandboxWatchdogs(runId, true);
+            dispatchIsolatedPyExec(runId, code, entryPath, filesJson, argsJson);
             return;
         }
         destroyIsolatedPySandbox();
@@ -5754,7 +6177,7 @@ public class MainActivity extends Activity {
         String html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
                 + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://fastly.jsdelivr.net https://unpkg.com; connect-src https://cdn.jsdelivr.net https://fastly.jsdelivr.net https://unpkg.com; worker-src blob:; child-src 'none';\">"
                 + "<script>(function(){"
-                + "var _SINK=window.JzSandboxSink,_JSTR=JSON.stringify,_OKEYS=Object.keys;"
+                + "var _SINK=window.JzSandboxSink,_JSTR=JSON.stringify,_OKEYS=Object.keys;try{delete window.JzSandboxSink;window.JzSandboxSink=undefined;}catch(e){}"
                 + "var N=" + JSONObject.quote(nonce) + ",pyodideInstance=null,pyLoading=null;"
                 + "var CDNS=['https://cdn.jsdelivr.net/pyodide/v0.26.4/full/','https://fastly.jsdelivr.net/pyodide/v0.26.4/full/','https://unpkg.com/pyodide@0.26.4/'];"
                 + "function loadScript(u){return new Promise(function(res,rej){var s=document.createElement('script');s.src=u;s.onload=res;s.onerror=function(){rej(new Error('加载失败: '+u))};document.head.appendChild(s);});}"
@@ -5767,7 +6190,7 @@ public class MainActivity extends Activity {
                 + "py.setStdout({batched:function(s){emitLog('stdout',s+'\\n')}});py.setStderr({batched:function(s){emitLog('stderr',s+'\\n')}});"
                 + "var files=m.files||{},orig=Object.assign({},files);"
                 + "py.globals.set('__jz_files_json',JSON.stringify(files));py.globals.set('__jz_entry',String(m.entryPath||'main.py'));py.globals.set('__jz_args_json',JSON.stringify(m.args||[]));py.globals.set('__jz_code',String(m.code||''));"
-                + "await py.runPythonAsync('import os,sys,json,shutil\\nroot=\"/workspace\"\\nif os.path.exists(root): shutil.rmtree(root)\\nos.makedirs(root,exist_ok=True)\\nfor p,c in json.loads(__jz_files_json).items():\\n p2=p.lstrip(\"/\")\\n full=os.path.join(root,p2)\\n os.makedirs(os.path.dirname(full),exist_ok=True)\\n with open(full,\"w\",encoding=\"utf-8\") as f: f.write(c)\\nos.chdir(root)\\nif root not in sys.path: sys.path.insert(0,root)\\nsys.argv=[__jz_entry]+json.loads(__jz_args_json)\\n');"
+                + "await py.runPythonAsync('import os,sys,json,shutil\\nroot=os.path.realpath(\"/workspace\")\\nif os.path.exists(root): shutil.rmtree(root)\\nos.makedirs(root,exist_ok=True)\\nfor p,c in json.loads(__jz_files_json).items():\\n p2=str(p or \"\").replace(\"\\\\\",\"/\").lstrip(\"/\")\\n full=os.path.realpath(os.path.join(root,p2))\\n if not (full==root or full.startswith(root+os.sep)): continue\\n os.makedirs(os.path.dirname(full),exist_ok=True)\\n with open(full,\"w\",encoding=\"utf-8\") as f: f.write(c)\\nos.chdir(root)\\nif root not in sys.path: sys.path.insert(0,root)\\nsys.argv=[__jz_entry]+json.loads(__jz_args_json)\\n');"
                 + "try{await py.loadPackagesFromImports(String(m.code||''));}catch(ePkg){}"
                 + "try{await py.runPythonAsync(String(m.code||''));}catch(pyErr){exitCode=1;emitLog('stderr',String(pyErr)+'\\n');}"
                 + "var afterJson=await py.runPythonAsync('import os,json\\nout={}\\nfor dp,_,fns in os.walk(\"/workspace\"):\\n for fn in fns:\\n  full=os.path.join(dp,fn)\\n  rel=os.path.relpath(full,\"/workspace\").replace(\"\\\\\\\\\",\"/\")\\n  try:\\n   if os.path.getsize(full)<=524288:\\n    with open(full,\"r\",encoding=\"utf-8\") as f: out[rel]=f.read()\\n  except Exception: pass\\njson.dumps(out)\\n');"
@@ -5927,7 +6350,7 @@ public class MainActivity extends Activity {
                 return Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
             }
         } catch (Exception ignored) {}
-        return 4064L;
+        return 4104L;
     }
 
     @SuppressWarnings("deprecation")
@@ -6367,7 +6790,10 @@ public class MainActivity extends Activity {
                     if (v instanceof JSONObject && ((JSONObject) v).length() > 0) return true;
                     if (v instanceof JSONArray && ((JSONArray) v).length() > 0) return true;
                 }
-                if (isSensitiveHeaderName(k) && v instanceof String && ((String) v).trim().length() > 0 && !kl.endsWith("key") && !kl.equals("acctkey") && !kl.equals("vaultkey") && !kl.equals("credkey")) {
+                if (isSensitiveHeaderName(k) && v instanceof String && ((String) v).trim().length() > 0
+                        && !kl.endsWith("key") && !kl.equals("keypage") && !kl.equals("ckpage")
+                        && !kl.equals("keystations") && !kl.equals("acctkey")
+                        && !kl.equals("vaultkey") && !kl.equals("credkey")) {
                     return true;
                 }
                 if (scanJsonNodeSensitive(v, depth + 1)) return true;
@@ -6436,7 +6862,7 @@ public class MainActivity extends Activity {
                         for (Map.Entry<String, ?> ent : allC.entrySet()) {
                             String k = ent.getKey();
                             Object v = ent.getValue();
-                            if (k != null && k.startsWith("ck|") && v instanceof String && ((String) v).length() > 2) {
+                            if (k != null && k.startsWith("ck|") && !k.contains("|__oauth__:") && v instanceof String && ((String) v).length() > 2) {
                                 String dec = MirrorNativeKit.decryptAndMigratePref(MainActivity.this, sp, k, (String) v);
                                 if (dec != null && dec.length() > 2) {
                                     acctCkObj.put(k, dec);
@@ -6566,11 +6992,7 @@ public class MainActivity extends Activity {
             emitNativePolicyResult(kind, false, "应用已锁定，未开启" + label);
             return;
         }
-        if (System.currentTimeMillis() - lastNativeBioAuthAt <= 60000L) {
-            try { action.run(); } catch (Exception ignored) {}
-            emitNativePolicyResult(kind, true, null);
-            return;
-        }
+        // 高危能力（Shell/Root/控屏）授权严禁复用启动解锁宽限期，必须显式完成独立生物识别确认
         if (!isDeviceSecureForPolicy()) {
             emitNativePolicyResult(kind, false,
                     "设备未设置锁屏密码/指纹，为安全起见未开启" + label + "，请先设置锁屏后再开启");
@@ -7149,6 +7571,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         ContinuousTaskService.setAppForeground(false);
+        lastNativeBioAuthAt = 0L;
         if (activeBioCancel != null) {
             try { activeBioCancel.cancel(); } catch (Exception ignored) {}
             activeBioCancel = null;
@@ -7695,6 +8118,7 @@ public class MainActivity extends Activity {
         closeIsolatedNativePreview();
         destroyIsolatedJsSandbox();
         destroyIsolatedPySandbox();
+        destroyAllAuxWebViews();
         if (offscreenHost != null) {
             try { offscreenHost.removeAllViews(); } catch (Exception ignored) {}
         }
