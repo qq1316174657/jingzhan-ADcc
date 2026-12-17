@@ -39,9 +39,9 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
             }
             MirrorNativeKit.haptic(context, "tap");
             int stCode = MirrorNativeKit.enqueueImmediateBgJobStatus(context, false, true, false, true);
-            if (stCode == 1) updateAllWidgets(context, "刷新中…");
-            else if (stCode == 2) updateAllWidgets(context, "等待网络…");
-            else updateAllWidgets(context, null);
+            if (stCode == 1) setWidgetStatusOverride(context, "刷新中…");
+            else if (stCode == 2) setWidgetStatusOverride(context, "等待网络…");
+            else setWidgetStatusOverride(context, null);
         } else if (MirrorNativeKit.ACTION_WIDGET_CHECKIN.equals(act)) {
             if (!MirrorNativeKit.verifyInternalBroadcast(context, intent, MirrorNativeKit.ACTION_WIDGET_CHECKIN)) return;
             if (!MirrorNativeKit.allowWidgetActionNow(context)) {
@@ -50,9 +50,9 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
             }
             MirrorNativeKit.haptic(context, "medium");
             int stCode = MirrorNativeKit.enqueueImmediateBgJobStatus(context, true, true, true, true);
-            if (stCode == 1) updateAllWidgets(context, "签到中…");
-            else if (stCode == 2) updateAllWidgets(context, "等待网络…");
-            else updateAllWidgets(context, null);
+            if (stCode == 1) setWidgetStatusOverride(context, "签到中…");
+            else if (stCode == 2) setWidgetStatusOverride(context, "等待网络…");
+            else setWidgetStatusOverride(context, null);
         }
     }
 
@@ -207,7 +207,7 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
             leftK = connC > 0 ? ("总余额 · 已接 " + connC + " 家") : "总余额";
         }
         String ckText = snapStale ? "今日待同步" : snap.optString("ckText", "今日待同步");
-        String rightV = snap.optString("rightV", "");
+        String rightV = snapStale ? "" : snap.optString("rightV", "");
         if (rightV.length() == 0) {
             int okC = snap.optInt("okCount", snap.optInt("connCount", 0));
             int warnC = snap.optInt("warnCount", 0);
