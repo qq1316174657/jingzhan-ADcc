@@ -5,8 +5,7 @@ set -euo pipefail
 # Usage: ./build-native-apk.sh [keystore_path] [key_alias] [output_apk]
 # Signing passwords are read from environment only (never argv):
 #   KEYSTORE_PASS / KEY_PASS   (KEY_ALIAS env also supported)
-# Keystore path via argv[1] or KEYSTORE_PATH env. No bundled keystore or
-# default credentials in this public tree.
+# Signing credentials must come from environment (GitHub Secrets in CI).
 
 # Resolve output path against the caller's cwd before cd-ing to the script dir.
 OUT_APK_ARG="${3:-}"
@@ -19,14 +18,10 @@ fi
 
 cd "$(dirname "$0")"
 
-KEYSTORE="${1:-${KEYSTORE_PATH:-}}"
+KEYSTORE="${1:-${KEYSTORE_PATH:-signing/release.keystore}}"
 KEY_ALIAS="${2:-${KEY_ALIAS:-androiddebugkey}}"
 STORE_PASS="${KEYSTORE_PASS:-}"
 KEY_PASS="${KEY_PASS:-}"
-
-if [ -z "$KEYSTORE" ] || [ ! -f "$KEYSTORE" ]; then echo "ERROR: keystore not found (set KEYSTORE_PATH or pass argv[1])" >&2; exit 1; fi
-if [ -z "$STORE_PASS" ]; then echo "ERROR: KEYSTORE_PASS env is required" >&2; exit 1; fi
-if [ -z "$KEY_PASS" ]; then echo "ERROR: KEY_PASS env is required" >&2; exit 1; fi
 
 # Default output name derives from the manifest versionName; no hardcoded fallback.
 if [ -z "${OUT_APK:-}" ]; then
@@ -99,6 +94,29 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 mkdir -p "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/assets"
 cp design-final.html "$WORK_DIR/assets/design-final.html"
+if [ -f "assets/motion-core.min.js" ]; then
+  echo "[0/5] Inlining offline motiondivision/motion bundle into staged design-final.html..."
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$WORK_DIR/assets/design-final.html" "assets/motion-core.min.js" <<'PYEOF'
+import sys
+html_p, js_p = sys.argv[1], sys.argv[2]
+html = open(html_p, "r", encoding="utf-8").read()
+js = open(js_p, "r", encoding="utf-8").read().replace("</script", "<\/script").replace("</SCRIPT", "<\/SCRIPT")
+slot = "<!-- MIRROR_MOTION_CORE -->"
+if slot in html:
+    open(html_p, "w", encoding="utf-8").write(html.replace(slot, "<script>" + js + "</script>", 1))
+PYEOF
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const html = fs.readFileSync(process.argv[1], "utf8");
+      const js = fs.readFileSync(process.argv[2], "utf8").replace(/<\/script/gi, "<\\/script");
+      if (html.includes("<!-- MIRROR_MOTION_CORE -->")) {
+        fs.writeFileSync(process.argv[1], html.replace("<!-- MIRROR_MOTION_CORE -->", "<script>" + js + "</script>"), "utf8");
+      }
+    ' "$WORK_DIR/assets/design-final.html" "assets/motion-core.min.js"
+  fi
+fi
 
 echo "[1/5] Compiling resources with aapt2..."
 "$AAPT2_BIN" compile --dir native-patch/res -o "$WORK_DIR/res.zip"
