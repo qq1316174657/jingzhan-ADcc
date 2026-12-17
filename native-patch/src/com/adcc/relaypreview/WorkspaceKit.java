@@ -49,7 +49,9 @@ import java.io.OutputStream;
 import java.io.StringReader;
 import android.util.Xml;
 import org.xmlpull.v1.XmlPullParser;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
@@ -57,13 +59,14 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
-import java.util.concurrent.atomic.AtomicLong;
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSocketFactory;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -130,6 +133,7 @@ public final class WorkspaceKit {
             new ThreadPoolExecutor.AbortPolicy());
     private static final ConcurrentHashMap<String, StreamHandle> ACTIVE_STREAMS = new ConcurrentHashMap<String, StreamHandle>();
     private static final ConcurrentHashMap<String, ShellHandle> ACTIVE_SHELLS = new ConcurrentHashMap<String, ShellHandle>();
+    private static final ConcurrentHashMap<String, FullHttpHandle> ACTIVE_FULL_HTTP = new ConcurrentHashMap<String, FullHttpHandle>();
     private static final AtomicLong STREAM_GEN_SEQ = new AtomicLong(0L);
 
     public interface StreamEventSink {
@@ -150,6 +154,25 @@ public final class WorkspaceKit {
         final AtomicBoolean terminalEmitted = new AtomicBoolean(false);
         volatile Process proc;
         volatile StreamEventSink sink;
+    }
+
+    private static final class FullHttpHandle {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        volatile HttpURLConnection conn;
+    }
+
+    public static void cancelHttpRequestFull(String reqId) {
+        if (reqId == null || reqId.length() == 0) return;
+        FullHttpHandle h = ACTIVE_FULL_HTTP.remove(reqId);
+        if (h != null) {
+            h.cancelled.set(true);
+            final HttpURLConnection c = h.conn;
+            if (c != null) {
+                new Thread(new Runnable() {
+                    @Override public void run() { try { c.disconnect(); } catch (Exception ignored) {} }
+                }).start();
+            }
+        }
     }
 
     private static void emitStreamIfCurrent(String streamId, StreamHandle handle,
@@ -400,6 +423,7 @@ public final class WorkspaceKit {
     public static void cancelAllStreams() {
         for (String id : new ArrayList<String>(ACTIVE_STREAMS.keySet())) cancelHttpStream(id);
         for (String id : new ArrayList<String>(ACTIVE_SHELLS.keySet())) cancelShell(id);
+        for (String id : new ArrayList<String>(ACTIVE_FULL_HTTP.keySet())) cancelHttpRequestFull(id);
         cancelAllPhoneControl();
     }
 
@@ -712,23 +736,35 @@ public final class WorkspaceKit {
     private static boolean hasEffectiveProxy(Context ctx, URL u) {
         try {
             Proxy explicit = MirrorNativeKit.resolveProxyForUrl(ctx, u.toString());
-            if (explicit != null) return explicit.type() != Proxy.Type.DIRECT;
-            ProxySelector ps = ProxySelector.getDefault();
-            if (ps != null) {
-                List<Proxy> proxies = ps.select(u.toURI());
-                if (proxies != null) {
-                    for (Proxy p : proxies) { if (p != null && p.type() != Proxy.Type.DIRECT) return true; }
+            if (explicit != null && explicit.type() != Proxy.Type.DIRECT) return true;
+            boolean explicitDirect = (explicit != null && explicit.type() == Proxy.Type.DIRECT);
+            if (!explicitDirect) {
+                ProxySelector ps = ProxySelector.getDefault();
+                if (ps != null) {
+                    List<Proxy> proxies = ps.select(u.toURI());
+                    if (proxies != null) {
+                        for (Proxy p : proxies) { if (p != null && p.type() != Proxy.Type.DIRECT) return true; }
+                    }
+                }
+                String hp = System.getProperty("https.proxyHost");
+                String htp = System.getProperty("http.proxyHost");
+                String sp = System.getProperty("socksProxyHost");
+                if ((hp != null && hp.trim().length() > 0)
+                        || (htp != null && htp.trim().length() > 0)
+                        || (sp != null && sp.trim().length() > 0)) {
+                    return true;
                 }
             }
-            // v4.0.68: a phone proxy app (VPN/TUN) is transparent to Java —
-            // ProxySelector still reports DIRECT, but DNS answers are fake-ip
-            // (198.18/15) and routing goes through the TUN. Treat an active
-            // VPN transport as proxied so local DNS checks don't kill every
-            // request with a private-address SecurityException.
             if (ctx != null) {
                 android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
                         ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
                 if (cm != null) {
+                    if (!explicitDirect && Build.VERSION.SDK_INT >= 23) {
+                        android.net.ProxyInfo defProxy = cm.getDefaultProxy();
+                        if (defProxy != null && defProxy.getHost() != null && defProxy.getHost().trim().length() > 0 && defProxy.getPort() > 0) {
+                            return true;
+                        }
+                    }
                     android.net.Network[] nets = cm.getAllNetworks();
                     if (nets != null) {
                         for (android.net.Network n : nets) {
@@ -742,14 +778,23 @@ public final class WorkspaceKit {
         return false;
     }
 
-    // 198.18.0.0/15 is the benchmarking range proxy clients use for fake-ip
-    // DNS. A resolved answer in this range is a proxy mapping, not a LAN
-    // target, so it must not trip the SSRF private-address guard.
     private static boolean isFakeIpAddress(InetAddress addr) {
         if (addr == null) return false;
         byte[] raw = addr.getAddress();
-        return raw != null && raw.length == 4 && (raw[0] & 0xFF) == 198
-                && ((raw[1] & 0xFF) == 18 || (raw[1] & 0xFF) == 19);
+        if (raw == null) return false;
+        if (raw.length == 4) {
+            return (raw[0] & 0xFF) == 198 && ((raw[1] & 0xFF) == 18 || (raw[1] & 0xFF) == 19);
+        }
+        if (raw.length == 16) {
+            int b0 = raw[0] & 0xFF, b1 = raw[1] & 0xFF, b2 = raw[2] & 0xFF;
+            if (b0 == 0xFC && b1 == 0x00 && (b2 & 0xC0) == 0x00) return true;
+            boolean z10 = true;
+            for (int i = 0; i < 10; i++) { if (raw[i] != 0) { z10 = false; break; } }
+            if (z10 && (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF) {
+                return (raw[12] & 0xFF) == 198 && ((raw[13] & 0xFF) == 18 || (raw[13] & 0xFF) == 19);
+            }
+        }
+        return false;
     }
 
     private static final class ValidatingSSLSocketFactory extends SSLSocketFactory {
@@ -761,7 +806,7 @@ public final class WorkspaceKit {
             this.delegate = delegate; this.pinnedIp = pinnedIp; this.expectedHost = expectedHost; this.connectTimeoutMs = connectTimeoutMs;
         }
         private void verifyConnectedSocket(Socket s) throws IOException {
-            if (s == null || isDisallowedIpAddress(s.getInetAddress())) {
+            if (s == null || (!isFakeIpAddress(s.getInetAddress()) && isDisallowedIpAddress(s.getInetAddress()))) {
                 if (s != null) try { s.close(); } catch (Exception ignored) {}
                 throw new IOException("安全拦截：检测到目标地址解析到本机/私网/保留 IP（防 DNS 重绑定）");
             }
@@ -813,11 +858,12 @@ public final class WorkspaceKit {
         try {
             InetAddress[] resolved = InetAddress.getAllByName(cleanHost);
             if (resolved == null || resolved.length == 0) throw new UnknownHostException("域名解析为空: " + cleanHost);
+            boolean sawFakeIp = false;
             for (InetAddress ip : resolved) {
-                if (isFakeIpAddress(ip)) continue;
+                if (isFakeIpAddress(ip)) { sawFakeIp = true; continue; }
                 if (isDisallowedIpAddress(ip)) throw new SecurityException("安全拦截：目标域名解析到本机/私网/保留地址 (" + cleanHost + ")");
             }
-            return isFakeIpAddress(resolved[0]) ? null : resolved[0];
+            return sawFakeIp ? null : resolved[0];
         } catch (SecurityException se) {
             throw se;
         } catch (UnknownHostException uhe) {
@@ -845,11 +891,12 @@ public final class WorkspaceKit {
             try {
                 InetAddress[] resolved = InetAddress.getAllByName(cleanHost);
                 if (resolved == null || resolved.length == 0) throw new UnknownHostException("域名解析为空: " + cleanHost);
+                boolean sawFakeIp = false;
                 for (InetAddress ip : resolved) {
-                    if (isFakeIpAddress(ip)) continue;
+                    if (isFakeIpAddress(ip)) { sawFakeIp = true; continue; }
                     if (isDisallowedIpAddress(ip)) throw new SecurityException("安全拦截：目标域名解析到本机/私网/保留地址 (" + cleanHost + ")");
                 }
-                pinnedIp = isFakeIpAddress(resolved[0]) ? null : resolved[0];
+                pinnedIp = sawFakeIp ? null : resolved[0];
             } catch (SecurityException se) { throw se; }
             catch (UnknownHostException uhe) { throw uhe; }
         }
@@ -903,6 +950,7 @@ public final class WorkspaceKit {
                     continue;
                 }
                 if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+                String respCt = conn.getContentType();
                 InputStream is = conn.getInputStream();
                 if (is == null) return "";
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -914,7 +962,13 @@ public final class WorkspaceKit {
                         bos.write(buf, 0, n);
                     }
                 } finally { try { is.close(); } catch (Exception ignored) {} }
-                return new String(bos.toByteArray(), "UTF-8");
+                byte[] rawBytes = bos.toByteArray();
+                String cs = detectHtmlCharset(respCt, rawBytes);
+                try {
+                    return new String(rawBytes, cs);
+                } catch (Exception ignoredCs) {
+                    return new String(rawBytes, "UTF-8");
+                }
             }
             throw new Exception("重定向次数过多");
         } finally { if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {} }
@@ -925,7 +979,12 @@ public final class WorkspaceKit {
         String r = s.replace("&quot;", "\"").replace("&#34;", "\"")
                 .replace("&apos;", "'").replace("&#39;", "'")
                 .replace("&lt;", "<").replace("&gt;", ">")
-                .replace("&nbsp;", " ").replace("&amp;", "&");
+                .replace("&nbsp;", " ").replace("&ensp;", " ").replace("&emsp;", " ")
+                .replace("&thinsp;", " ").replace("&middot;", "·").replace("&bull;", "•")
+                .replace("&mdash;", "—").replace("&ndash;", "–").replace("&hellip;", "…")
+                .replace("&lsquo;", "‘").replace("&rsquo;", "’")
+                .replace("&ldquo;", "“").replace("&rdquo;", "”")
+                .replace("&amp;", "&");
         Matcher m = Pattern.compile("&#(x?[0-9a-fA-F]+);").matcher(r);
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
@@ -972,13 +1031,57 @@ public final class WorkspaceKit {
         return sb.toString();
     }
 
+    private static String detectHtmlCharset(String contentType, byte[] rawBytes) {
+        if (contentType != null) {
+            Matcher cm = Pattern.compile("(?i)charset\\s*=\\s*[\"']?([A-Za-z0-9_\\-]+)").matcher(contentType);
+            if (cm.find()) {
+                String cs = normalizeCharsetName(cm.group(1));
+                if (cs.length() > 0) return cs;
+            }
+        }
+        if (rawBytes != null && rawBytes.length > 0) {
+            try {
+                int headLen = Math.min(rawBytes.length, 4096);
+                String head = new String(rawBytes, 0, headLen, "ISO-8859-1");
+                Matcher m1 = Pattern.compile("(?i)<meta[^>]+charset\\s*=\\s*[\"']?([A-Za-z0-9_\\-]+)").matcher(head);
+                if (m1.find()) {
+                    String cs = normalizeCharsetName(m1.group(1));
+                    if (cs.length() > 0) return cs;
+                }
+            } catch (Exception ignored) {}
+        }
+        return "UTF-8";
+    }
+
+    private static String normalizeCharsetName(String raw) {
+        if (raw == null) return "";
+        String c = raw.trim().toUpperCase(Locale.US);
+        if ("GB2312".equals(c) || "GBK".equals(c) || "GB_2312-80".equals(c)) return "GB18030";
+        if ("UTF8".equals(c)) return "UTF-8";
+        try {
+            if (java.nio.charset.Charset.isSupported(c)) return c;
+        } catch (Exception ignored) {}
+        return "";
+    }
+
     private static String stripTagsClean(String html) {
+        return stripTagsClean(html, false);
+    }
+
+    private static String stripTagsClean(String html, boolean stripChromeBlocks) {
         if (html == null || html.length() == 0) return "";
         String s = html.length() > MAX_WEB_PAGE_BYTES ? html.substring(0, MAX_WEB_PAGE_BYTES) : html;
         s = stripHtmlBlockLinear(s, "script");
         s = stripHtmlBlockLinear(s, "style");
         s = stripHtmlBlockLinear(s, "noscript");
         s = stripHtmlBlockLinear(s, "svg");
+        if (stripChromeBlocks) {
+            s = stripHtmlBlockLinear(s, "nav");
+            s = stripHtmlBlockLinear(s, "header");
+            s = stripHtmlBlockLinear(s, "footer");
+            s = stripHtmlBlockLinear(s, "aside");
+            s = stripHtmlBlockLinear(s, "form");
+        }
         s = s.replaceAll("(?is)<(br|p|div|li|tr|h[1-6])[^>]{0,256}>", "\n")
                 .replaceAll("(?is)<[^>]{1,1024}>", " ");
         s = decodeHtmlEntities(s);
@@ -986,19 +1089,44 @@ public final class WorkspaceKit {
         return s;
     }
 
-    private static String unwrapBingRedirect(String rawHref) {
+    private static String extractMainHtmlFragment(String html) {
+        if (html == null || html.length() == 0) return "";
+        String low = html.toLowerCase(Locale.US);
+        for (String tag : new String[]{"article", "main"}) {
+            int start = low.indexOf("<" + tag);
+            if (start >= 0) {
+                int gt = low.indexOf('>', start);
+                int end = low.lastIndexOf("</" + tag + ">");
+                if (gt > start && end > gt) {
+                    String inner = html.substring(gt + 1, end);
+                    String text = stripTagsClean(inner, true);
+                    if (text.length() >= 200) return text;
+                }
+            }
+        }
+        return stripTagsClean(html, true);
+    }
+
+    public static String unwrapBingRedirect(String rawHref) {
         if (rawHref == null) return "";
         String h = decodeHtmlEntities(rawHref).trim();
-        if (h.contains("bing.com/ck/a") && h.contains("u=a1")) {
+        if (h.contains("bing.com/ck/a") && (h.contains("?u=") || h.contains("&u="))) {
             try {
-                int idx = h.indexOf("u=a1");
-                int end = h.indexOf('&', idx);
-                String b64 = (end > idx ? h.substring(idx + 4, end) : h.substring(idx + 4));
-                b64 = b64.replace('-', '+').replace('_', '/');
-                while (b64.length() % 4 != 0) b64 += "=";
-                String decoded = new String(Base64.decode(b64, Base64.DEFAULT), "UTF-8");
-                if (MirrorNativeKit.isHttpOrHttpsUrl(decoded)) return decoded;
+                int idx = h.indexOf("&u=");
+                if (idx < 0) idx = h.indexOf("?u=");
+                int valStart = idx + 3;
+                int end = h.indexOf('&', valStart);
+                String uParam = (end > valStart ? h.substring(valStart, end) : h.substring(valStart));
+                uParam = URLDecoder.decode(uParam, "UTF-8").trim();
+                if (MirrorNativeKit.isHttpOrHttpsUrl(uParam)) return uParam;
+                if (uParam.startsWith("a1")) {
+                    String b64 = uParam.substring(2).replace('-', '+').replace('_', '/');
+                    while (b64.length() % 4 != 0) b64 += "=";
+                    String decoded = new String(Base64.decode(b64, Base64.DEFAULT), "UTF-8").trim();
+                    if (MirrorNativeKit.isHttpOrHttpsUrl(decoded)) return decoded;
+                }
             } catch (Exception ignored) {}
+            return "";
         }
         return h;
     }
@@ -1019,6 +1147,625 @@ public final class WorkspaceKit {
         return h;
     }
 
+    /* v4.1.4: 全链路防反爬投毒与精准检索架构
+       1) 内置免费零密钥 Open-Meteo 实时天气直连（精准匹配省/市/县，解决国内天气站 JS 渲染读不到温度）
+       2) 硬核实体门控（严禁纯日期/年份如 2026/12月/今天 单独命中放行 Bing 缓存投毒页如 amazon.cn）
+       3) 整页反爬投毒检测（若某引擎返回的有机结果命中核心实体率 <25%，判定整页为反爬随机缓存并整批丢弃）
+       4) 360 搜索 + DuckDuckGo + Bing（严检）+ 真实 Chromium WebView 兜底（由 MainActivity 协同） */
+    private static final Set<String> CN_SEARCH_STOP = new HashSet<String>(Arrays.asList(
+            "帮我", "请问", "一下", "什么", "怎么", "如何", "为什么", "多少", "哪里", "哪些",
+            "有没有", "可以", "能否", "查询", "搜索", "查找", "告诉", "介绍", "看看", "帮忙",
+            "一个", "这个", "那个", "一下吧", "怎么样", "是不是", "现在", "今天", "今日",
+            "明天", "明日", "昨天", "昨日", "最新", "实时", "当前", "目前", "近期", "最近"
+    ));
+
+    private static final Set<String> EN_SEARCH_STOP = new HashSet<String>(Arrays.asList(
+            "the", "and", "for", "with", "from", "that", "this", "what", "how", "why",
+            "are", "was", "were", "can", "about", "today", "now", "latest", "recent", "current"
+    ));
+
+    private static final Set<String> GENERIC_TOPIC_TOKENS = new HashSet<String>(Arrays.asList(
+            "天气", "预报", "气温", "温度", "下雨", "降雨", "新闻", "资讯", "消息", "价格",
+            "报价", "行情", "教程", "指南", "攻略", "下载", "官网", "地址", "介绍", "评测",
+            "weather", "forecast", "news", "price", "guide", "tutorial", "download"
+    ));
+
+    private static final class QueryProfile {
+        final List<String> allTokens = new ArrayList<String>();
+        final List<String> coreEntities = new ArrayList<String>();
+        final List<String> specificEntities = new ArrayList<String>();
+        final String siteConstraint;
+        QueryProfile(String siteConstraint) {
+            this.siteConstraint = siteConstraint == null ? "" : siteConstraint;
+        }
+    }
+
+    private static final class ScoredSearchItem {
+        final JSONObject item;
+        final double score;
+        final int coreHits;
+        final int specificHits;
+        final int origIdx;
+        ScoredSearchItem(JSONObject item, double score, int coreHits, int specificHits, int origIdx) {
+            this.item = item; this.score = score; this.coreHits = coreHits; this.specificHits = specificHits; this.origIdx = origIdx;
+        }
+    }
+
+    public static boolean isInternationalOrTechQuery(String q, String langHint) {
+        if ("en".equalsIgnoreCase(langHint)) return true;
+        if ("zh".equalsIgnoreCase(langHint)) return false;
+        if (q == null) return false;
+        String s = q.trim();
+        String low = s.toLowerCase(Locale.US);
+        if (low.contains("github.com") || low.contains("npmjs.com") || low.contains("pypi.org")
+                || low.contains("stackoverflow.com") || low.contains("arxiv.org")
+                || low.contains("site:") || low.contains("http://") || low.contains("https://")) {
+            return true;
+        }
+        int asciiLetters = 0, cjkChars = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) asciiLetters++;
+            else if (c >= 0x4E00 && c <= 0x9FFF) cjkChars++;
+        }
+        return asciiLetters >= 4 && (cjkChars == 0 || asciiLetters >= cjkChars * 2);
+    }
+
+    private static boolean isEncyclopedicQuery(String q) {
+        if (q == null) return false;
+        String low = q.trim().toLowerCase(Locale.US);
+        if (low.length() == 0 || low.length() > 48) return false;
+        if (low.contains("site:") || low.contains("http://") || low.contains("https://")
+                || low.contains("github") || low.contains("error") || low.contains("exception")
+                || low.contains("bug") || low.contains("issue") || low.contains("npm")
+                || low.contains("pip") || low.contains("docker") || low.contains("apk")) {
+            return false;
+        }
+        if (Pattern.compile("(?:202[0-9]|今天|今日|明天|昨天|最新|实时|天气|气温|温度|预报|股价|汇率|价格|报价|发布|更新|报错|教程|下载|怎么修|v\\d+\\.\\d+)").matcher(low).find()) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isPureTemporalToken(String tok) {
+        if (tok == null || tok.length() == 0) return true;
+        if (tok.matches("^(?:19|20)\\d{2}$")) return true;
+        if (tok.matches("^\\d{1,2}[月日号时分]?$")) return true;
+        if (tok.matches("^\\d{4}[-/.]\\d{1,2}(?:[-/.]\\d{1,2})?$")) return true;
+        return false;
+    }
+
+    private static String extractSiteConstraint(String q) {
+        if (q == null) return "";
+        Matcher m = Pattern.compile("(?i)\\bsite:([^\\s]+)").matcher(q);
+        return m.find() ? m.group(1).toLowerCase(Locale.US) : "";
+    }
+
+    private static QueryProfile buildQueryProfile(String query) {
+        String siteC = extractSiteConstraint(query);
+        QueryProfile prof = new QueryProfile(siteC);
+        if (query == null) return prof;
+        // 先剔除日期与时间短语，避免 “2026年12月17日” 成为主要匹配词放行带日期的随机缓存页
+        String qNoSite = query.toLowerCase(Locale.US).replaceAll("(?i)\\bsite:[^\\s]+", " ");
+        String qNoDate = qNoSite
+                .replaceAll("(?:19|20)\\d{2}\\s*[年/-]\\s*\\d{1,2}\\s*[月/-]\\s*\\d{1,2}\\s*[日号]?", " ")
+                .replaceAll("(?:19|20)\\d{2}\\s*年", " ")
+                .replaceAll("\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]?", " ")
+                .replaceAll("\\d{1,2}\\s*[月日号]", " ");
+
+        Set<String> seenAll = new HashSet<String>();
+        Set<String> seenCore = new HashSet<String>();
+        Set<String> seenSpec = new HashSet<String>();
+
+        Matcher m = Pattern.compile("[a-z0-9][a-z0-9._+#-]{1,}").matcher(qNoDate);
+        while (m.find() && prof.allTokens.size() < 16) {
+            String w = m.group().replaceAll("^[._+-]+|[._+-]+$", "");
+            if (w.length() < 2 || EN_SEARCH_STOP.contains(w)) continue;
+            if (seenAll.add(w)) prof.allTokens.add(w);
+            if (!isPureTemporalToken(w)) {
+                if (seenCore.add(w)) prof.coreEntities.add(w);
+                if (!GENERIC_TOPIC_TOKENS.contains(w) && seenSpec.add(w)) prof.specificEntities.add(w);
+            }
+        }
+
+        String cleaned = qNoDate;
+        for (String sw : CN_SEARCH_STOP) cleaned = cleaned.replace(sw, " ");
+        // 把中文常见虚字作为切词边界，精准切出地名/专有名词（如 “湖北黄冈浠水的天气” -> “湖北黄冈浠水” + “天气”）
+        cleaned = cleaned.replaceAll("[的了吗呢吧呀啊哦喔和与及在到去查问看]", " ");
+        StringBuilder cjk = new StringBuilder();
+        for (int i = 0; i < cleaned.length(); i++) {
+            char c = cleaned.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) {
+                cjk.append(c);
+            } else {
+                collectCjkProfileTokens(cjk, seenAll, seenCore, seenSpec, prof);
+                cjk.setLength(0);
+            }
+        }
+        collectCjkProfileTokens(cjk, seenAll, seenCore, seenSpec, prof);
+        return prof;
+    }
+
+    private static void collectCjkProfileTokens(StringBuilder cjk, Set<String> seenAll,
+                                                Set<String> seenCore, Set<String> seenSpec,
+                                                QueryProfile prof) {
+        int len = cjk.length();
+        if (len == 0) return;
+        String chunk = cjk.toString();
+        // 先把尾部/头部出现的通用主题词（如“天气/预报”）拆开，避免“浠水天气”粘连成无法单独匹配“浠水”的块
+        for (String gt : GENERIC_TOPIC_TOKENS) {
+            if (gt.length() >= 2 && gt.charAt(0) >= 0x4E00 && chunk.length() > gt.length()) {
+                if (chunk.endsWith(gt)) {
+                    String prefix = chunk.substring(0, chunk.length() - gt.length());
+                    collectCjkChunkAtomic(prefix, seenAll, seenCore, seenSpec, prof);
+                    collectCjkChunkAtomic(gt, seenAll, seenCore, seenSpec, prof);
+                    return;
+                }
+                if (chunk.startsWith(gt)) {
+                    String suffix = chunk.substring(gt.length());
+                    collectCjkChunkAtomic(gt, seenAll, seenCore, seenSpec, prof);
+                    collectCjkChunkAtomic(suffix, seenAll, seenCore, seenSpec, prof);
+                    return;
+                }
+            }
+        }
+        collectCjkChunkAtomic(chunk, seenAll, seenCore, seenSpec, prof);
+    }
+
+    private static void collectCjkChunkAtomic(String chunk, Set<String> seenAll,
+                                              Set<String> seenCore, Set<String> seenSpec,
+                                              QueryProfile prof) {
+        if (chunk == null || chunk.length() == 0) return;
+        int len = chunk.length();
+        boolean isGeneric = GENERIC_TOPIC_TOKENS.contains(chunk);
+        if (len <= 3) {
+            if (seenAll.add(chunk) && prof.allTokens.size() < 20) prof.allTokens.add(chunk);
+            if (seenCore.add(chunk) && prof.coreEntities.size() < 16) prof.coreEntities.add(chunk);
+            if (!isGeneric && len >= 2 && seenSpec.add(chunk) && prof.specificEntities.size() < 14) {
+                prof.specificEntities.add(chunk);
+            }
+            return;
+        }
+        // 对于 4~8 字的连续地名/实体串（如“湖北黄冈浠水”），优先按 2 字切块（湖北/黄冈/浠水），避免跨边界伪词“北黄/冈浠”
+        if (len % 2 == 0 && len <= 8) {
+            for (int i = 0; i < len; i += 2) {
+                String seg = chunk.substring(i, i + 2);
+                boolean segGen = GENERIC_TOPIC_TOKENS.contains(seg);
+                if (seenAll.add(seg) && prof.allTokens.size() < 20) prof.allTokens.add(seg);
+                if (seenCore.add(seg) && prof.coreEntities.size() < 16) prof.coreEntities.add(seg);
+                if (!segGen && seenSpec.add(seg) && prof.specificEntities.size() < 14) prof.specificEntities.add(seg);
+            }
+            return;
+        }
+        for (int i = 0; i + 1 < len && prof.coreEntities.size() < 16; i++) {
+            String bg = chunk.substring(i, i + 2);
+            boolean bgGen = GENERIC_TOPIC_TOKENS.contains(bg);
+            if (seenAll.add(bg) && prof.allTokens.size() < 20) prof.allTokens.add(bg);
+            if (seenCore.add(bg) && prof.coreEntities.size() < 16) prof.coreEntities.add(bg);
+            if (!bgGen && seenSpec.add(bg) && prof.specificEntities.size() < 14) prof.specificEntities.add(bg);
+        }
+    }
+
+    private static ScoredSearchItem evaluateSearchCandidate(String query, QueryProfile prof,
+                                                            String title, String snippet, String url,
+                                                            int origIdx) {
+        String tLow = (title == null ? "" : title).toLowerCase(Locale.US);
+        String sLow = (snippet == null ? "" : snippet).toLowerCase(Locale.US);
+        String uLow = (url == null ? "" : url).toLowerCase(Locale.US);
+        String qLow = (query == null ? "" : query).toLowerCase(Locale.US);
+        String hay = tLow + " " + uLow + " " + sLow;
+
+        if (uLow.contains("bing.com/ck/a") || uLow.contains("bing.com/aclick")) return null;
+        if (prof.siteConstraint.length() > 0 && !uLow.contains(prof.siteConstraint)) return null;
+        if ((uLow.contains("support.microsoft.com") || uLow.contains("bing.com/rewards"))
+                && !qLow.contains("microsoft") && !qLow.contains("windows") && !qLow.contains("微软")
+                && !qLow.contains("bing") && !qLow.contains("office") && !qLow.contains("edge")) {
+            return null;
+        }
+
+        int coreHits = 0;
+        int specificHits = 0;
+        double weightedHits = 0.0;
+
+        for (String tok : prof.coreEntities) {
+            boolean inT = tLow.contains(tok);
+            boolean inU = uLow.contains(tok);
+            boolean inS = sLow.contains(tok);
+            if (inT || inU || inS) {
+                coreHits++;
+                if (inT) weightedHits += 1.0;
+                else if (inU) weightedHits += 0.85;
+                else weightedHits += 0.65;
+            }
+        }
+        for (String sp : prof.specificEntities) {
+            if (hay.contains(sp)) specificHits++;
+        }
+
+        // 硬核实体门控：
+        // 1) 若查询包含专有实体词（如 湖北/黄冈/浠水），结果必须至少命中 1 个专有实体词！
+        //    彻底杜绝仅靠“2026年11月3日”或“亚马逊海外购”混入！
+        if (!prof.specificEntities.isEmpty() && specificHits == 0) {
+            return null;
+        }
+        // 2) 若无专有实体词但有核心词，必须至少命中 1 个核心词
+        if (prof.specificEntities.isEmpty() && !prof.coreEntities.isEmpty() && coreHits == 0) {
+            return null;
+        }
+
+        double denom = Math.max(1.0, (double) prof.coreEntities.size());
+        double score = prof.coreEntities.isEmpty() ? 0.5 : (weightedHits / denom);
+        if (specificHits > 0 && !prof.specificEntities.isEmpty()) {
+            score += 0.30 * ((double) specificHits / (double) prof.specificEntities.size());
+        }
+        if (uLow.contains("github.com/") || uLow.contains("docs.") || uLow.contains("developer.")
+                || uLow.contains("arxiv.org/") || uLow.contains("npmjs.com/") || uLow.contains("pypi.org/")
+                || uLow.contains("gov.cn/") || uLow.contains("w3.org/") || uLow.contains("weather.com.cn")
+                || uLow.contains("cma.gov.cn") || uLow.contains("open-meteo.com")) {
+            score += 0.16;
+        }
+        if (uLow.contains("sohu.com/") || uLow.contains("baijiahao.baidu.com/")
+                || uLow.contains("163.com/dy/") || uLow.contains("mbd.baidu.com/")) {
+            score -= 0.14;
+        }
+
+        try {
+            JSONObject item = new JSONObject();
+            item.put("title", (title != null && title.length() > 0) ? title : url);
+            item.put("url", url);
+            item.put("snippet", snippet == null ? "" : snippet);
+            return new ScoredSearchItem(item, score, coreHits, specificHits, origIdx);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void rankAndAppendCandidates(List<ScoredSearchItem> cands, int cap, double minScore, JSONArray results) {
+        Collections.sort(cands, new Comparator<ScoredSearchItem>() {
+            @Override public int compare(ScoredSearchItem a, ScoredSearchItem b) {
+                if (b.specificHits != a.specificHits) return b.specificHits - a.specificHits;
+                int cmp = Double.compare(b.score, a.score);
+                return cmp != 0 ? cmp : (a.origIdx - b.origIdx);
+            }
+        });
+        for (int i = 0; i < cands.size() && results.length() < cap; i++) {
+            ScoredSearchItem sc = cands.get(i);
+            if (sc.score < minScore) continue;
+            results.put(sc.item);
+        }
+    }
+
+    /** 供 MainActivity 离屏 Chromium WebView 搜索结果复用的统一实体门控 + 投毒过滤 */
+    public static JSONObject filterAndRankWebViewSearch(String query, JSONArray rawItems,
+                                                        String instantAnswer, int maxResults, String engineName) {
+        JSONObject out = new JSONObject();
+        int cap = (maxResults <= 0 || maxResults > 12) ? 6 : maxResults;
+        try {
+            String q = query == null ? "" : query.trim();
+            QueryProfile prof = buildQueryProfile(q);
+            JSONArray results = new JSONArray();
+            List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
+            Set<String> seen = new HashSet<String>();
+            int rawValidCount = 0;
+
+            if (rawItems != null) {
+                for (int i = 0; i < rawItems.length(); i++) {
+                    JSONObject it = rawItems.optJSONObject(i);
+                    if (it == null) continue;
+                    String rawU = it.optString("url", "").trim();
+                    String u = rawU.contains("bing.com/ck/a") ? unwrapBingRedirect(rawU) : decodeHtmlEntities(rawU);
+                    if (!MirrorNativeKit.isHttpOrHttpsUrl(u) || seen.contains(u)) continue;
+                    seen.add(u);
+                    rawValidCount++;
+                    String t = decodeHtmlEntities(it.optString("title", "")).trim();
+                    String sn = decodeHtmlEntities(it.optString("snippet", "")).trim();
+                    ScoredSearchItem sc = evaluateSearchCandidate(q, prof, t, sn, u, i);
+                    if (sc != null) cands.add(sc);
+                }
+            }
+
+            // 整页反爬投毒检测：页面有 >=3 条结果但核心实体命中不足 25%，整页作废
+            boolean poisoned = rawValidCount >= 3 && (cands.size() * 4 < rawValidCount);
+            if (!poisoned) {
+                rankAndAppendCandidates(cands, cap, 0.12, results);
+            }
+
+            // 若 WebView 抓到引擎置顶直出卡片（如天气卡/知识卡），且包含核心实体词，放首位
+            String cleanAns = instantAnswer == null ? "" : decodeHtmlEntities(instantAnswer).trim();
+            if (cleanAns.length() >= 12) {
+                String ansLow = cleanAns.toLowerCase(Locale.US);
+                boolean ansHit = prof.specificEntities.isEmpty();
+                for (String sp : prof.specificEntities) {
+                    if (ansLow.contains(sp)) { ansHit = true; break; }
+                }
+                if (ansHit) {
+                    JSONArray withAns = new JSONArray();
+                    JSONObject ansObj = new JSONObject();
+                    ansObj.put("title", "搜索引擎实时摘要：" + q);
+                    ansObj.put("url", results.length() > 0 ? results.optJSONObject(0).optString("url", "https://cn.bing.com/") : "https://cn.bing.com/");
+                    ansObj.put("snippet", cleanAns.length() > 800 ? cleanAns.substring(0, 800) : cleanAns);
+                    withAns.put(ansObj);
+                    for (int ri = 0; ri < results.length() && withAns.length() < cap; ri++) {
+                        withAns.put(results.get(ri));
+                    }
+                    results = withAns;
+                }
+            }
+
+            out.put("ok", results.length() > 0);
+            out.put("engine", results.length() > 0 ? (engineName == null ? "webview" : engineName) : "");
+            out.put("poisoned", poisoned);
+            out.put("degraded", false);
+            out.put("sourceNote", poisoned ? "浏览器搜索结果未命中查询实体，已过滤" : "");
+            out.put("query", q);
+            out.put("count", results.length());
+            out.put("results", results);
+            if (results.length() == 0) out.put("error", "未检索到高相关实时网页");
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    // --- Direct Free Zero-Key Weather Resolver (Open-Meteo Geocoding + Forecast) ---
+    private static boolean isDirectWeatherQuery(String q) {
+        if (q == null) return false;
+        String low = q.trim().toLowerCase(Locale.US);
+        if (low.length() == 0 || low.length() > 64) return false;
+        if (low.contains("api") || low.contains("sdk") || low.contains("代码") || low.contains("组件")
+                || low.contains("接口") || low.contains("demo") || low.contains("爬虫") || low.contains("github")
+                || low.contains("site:") || low.contains("http://") || low.contains("https://")) {
+            return false;
+        }
+        return Pattern.compile("(?:天气|气温|温度|降雨|下雨|降雪|下雪|天气预报|\\bweather\\b|\\bforecast\\b)").matcher(low).find();
+    }
+
+    private static String wmoWeatherCodeZh(int code) {
+        if (code == 0) return "晴";
+        if (code == 1) return "大部晴朗";
+        if (code == 2) return "多云";
+        if (code == 3) return "阴";
+        if (code == 45 || code == 48) return "雾";
+        if (code >= 51 && code <= 55) return "毛毛雨";
+        if (code == 56 || code == 57) return "冻毛毛雨";
+        if (code == 61) return "小雨";
+        if (code == 63) return "中雨";
+        if (code == 65) return "大雨";
+        if (code == 66 || code == 67) return "冻雨";
+        if (code == 71) return "小雪";
+        if (code == 73) return "中雪";
+        if (code == 75) return "大雪";
+        if (code == 77) return "雪粒";
+        if (code >= 80 && code <= 82) return "阵雨";
+        if (code == 85 || code == 86) return "阵雪";
+        if (code == 95) return "雷阵雨";
+        if (code == 96 || code == 99) return "雷阵雨伴冰雹";
+        return "天气码" + code;
+    }
+
+    private static List<String> buildWeatherPlaceCandidates(String q) {
+        List<String> cands = new ArrayList<String>();
+        if (q == null) return cands;
+        String s = q.trim()
+                .replaceAll("(?:19|20)\\d{2}\\s*[年/-]\\s*\\d{1,2}\\s*[月/-]\\s*\\d{1,2}\\s*[日号]?", " ")
+                .replaceAll("(?:19|20)\\d{2}\\s*年?", " ")
+                .replaceAll("\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]?", " ")
+                .replaceAll("(?i)(?:今天|今日|明天|明日|后天|未来|实时|当前|最新|现在|本周|这周|一周|7天|七天|天气预报|天气情况|天气状况|天气|气温|温度|怎么样|如何|好不好|冷不冷|热不热|下雨吗|有没有雨|会下雨吗|查一下|请问|帮我查|帮我|查询|的|weather|forecast|today|tomorrow|temperature|in|of)", " ")
+                .replaceAll("[?？!！,，。、\\s]+", " ").trim();
+        if (s.length() == 0) return cands;
+        Set<String> seen = new HashSet<String>();
+        String compact = s.replace(" ", "");
+        // 带空格分段的优先取最后一段（通常是县/区/市名，如 “湖北 黄冈 浠水” -> “浠水”）
+        String[] parts = s.split("\\s+");
+        for (int i = parts.length - 1; i >= 0; i--) {
+            String p = parts[i].trim();
+            if (p.length() >= 2 && seen.add(p)) cands.add(p);
+            String pStrip = p.replaceAll("(?:省|市|自治州|地区|县|区)$", "");
+            if (pStrip.length() >= 2 && seen.add(pStrip)) cands.add(pStrip);
+        }
+        // 纯中文连写地址（如 “湖北黄冈浠水” / “湖北省黄冈市浠水县”）按行政区划或尾部 2 字提取最细粒度地名
+        String normDiv = compact.replaceAll("(省|市|自治州|地区|县|区)", "$1 ").trim();
+        String[] divParts = normDiv.split("\\s+");
+        for (int i = divParts.length - 1; i >= 0; i--) {
+            String p = divParts[i].trim();
+            if (p.length() >= 2 && seen.add(p)) cands.add(p);
+            String pStrip = p.replaceAll("(?:省|市|自治州|地区|县|区)$", "");
+            if (pStrip.length() >= 2 && seen.add(pStrip)) cands.add(pStrip);
+        }
+        if (compact.matches("^[\\u4e00-\\u9fff]{4,10}$")) {
+            // 尾部 2 字（如 “湖北黄冈浠水” -> “浠水”）、尾部 3 字、中段 2 字（“黄冈”）
+            String tail2 = compact.substring(compact.length() - 2);
+            if (seen.add(tail2)) cands.add(0, tail2);
+            if (compact.length() >= 5) {
+                String tail3 = compact.substring(compact.length() - 3);
+                if (seen.add(tail3)) cands.add(tail3);
+            }
+            if (compact.length() >= 6) {
+                String mid2 = compact.substring(compact.length() - 4, compact.length() - 2);
+                if (seen.add(mid2)) cands.add(mid2);
+            }
+        }
+        if (seen.add(compact)) cands.add(compact);
+        return cands;
+    }
+
+    private static JSONObject tryFetchWeatherDirect(Context ctx, String q) {
+        if (!isDirectWeatherQuery(q)) return null;
+        try {
+            List<String> placeCands = buildWeatherPlaceCandidates(q);
+            if (placeCands.isEmpty()) return null;
+            String qCompact = q.replaceAll("[省市县区\\s]+", "").toLowerCase(Locale.US);
+
+            JSONObject bestGeo = null;
+            int bestGeoScore = -1;
+            for (int ci = 0; ci < Math.min(4, placeCands.size()); ci++) {
+                String candName = placeCands.get(ci);
+                String geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name="
+                        + URLEncoder.encode(candName, "UTF-8") + "&count=6&language=zh&format=json";
+                try {
+                    String geoTxt = httpGetText(ctx, geoUrl, DESKTOP_UA, "zh-CN,zh;q=0.9,en;q=0.8", 8000);
+                    JSONObject gj = new JSONObject(geoTxt);
+                    JSONArray arr = gj.optJSONArray("results");
+                    if (arr == null || arr.length() == 0) continue;
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject g = arr.optJSONObject(i);
+                        if (g == null) continue;
+                        int sc = 10 - ci * 2;
+                        String name = g.optString("name", "");
+                        String a1 = g.optString("admin1", "");
+                        String a2 = g.optString("admin2", "");
+                        String a3 = g.optString("admin3", "");
+                        String cc = g.optString("country_code", "");
+                        String nClean = name.replaceAll("[省市县区\\s]+", "").toLowerCase(Locale.US);
+                        String a1Clean = a1.replaceAll("[省市县区\\s]+", "").toLowerCase(Locale.US);
+                        String a2Clean = a2.replaceAll("[省市县区\\s]+", "").toLowerCase(Locale.US);
+                        String a3Clean = a3.replaceAll("[省市县区\\s]+", "").toLowerCase(Locale.US);
+                        if (nClean.length() >= 2 && qCompact.contains(nClean)) sc += 30;
+                        if (a1Clean.length() >= 2 && qCompact.contains(a1Clean)) sc += 25;
+                        if (a2Clean.length() >= 2 && qCompact.contains(a2Clean)) sc += 25;
+                        if (a3Clean.length() >= 2 && qCompact.contains(a3Clean)) sc += 20;
+                        if ("CN".equalsIgnoreCase(cc) && Pattern.compile("[\\u4e00-\\u9fff]").matcher(q).find()) sc += 10;
+                        if (sc > bestGeoScore) {
+                            bestGeoScore = sc;
+                            bestGeo = g;
+                        }
+                    }
+                    if (bestGeo != null && bestGeoScore >= 55) break;
+                } catch (Exception ignoredGeo) {}
+            }
+            // 宁可不直出也不能错地：查询带省/市时必须行政区对上（同名地点如福建宁德浠水会被此门槛挡下）
+            if (bestGeo == null || bestGeoScore < 50) return null;
+
+            double lat = bestGeo.optDouble("latitude", Double.NaN);
+            double lon = bestGeo.optDouble("longitude", Double.NaN);
+            if (Double.isNaN(lat) || Double.isNaN(lon)) return null;
+
+            String fcUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
+                    + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m"
+                    + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                    + "&timezone=auto&forecast_days=5";
+            String fcTxt = httpGetText(ctx, fcUrl, DESKTOP_UA, "zh-CN,zh;q=0.9", 9000);
+            JSONObject fj = new JSONObject(fcTxt);
+            JSONObject cur = fj.optJSONObject("current");
+            JSONObject daily = fj.optJSONObject("daily");
+            if (cur == null && daily == null) return null;
+
+            StringBuilder locName = new StringBuilder();
+            String a1 = bestGeo.optString("admin1", "").trim();
+            String a2 = bestGeo.optString("admin2", "").trim();
+            String nm = bestGeo.optString("name", "").trim();
+            if (a1.length() > 0 && !a1.equals(nm)) locName.append(a1);
+            if (a2.length() > 0 && !a2.equals(a1) && !a2.equals(nm)) {
+                if (locName.length() > 0) locName.append(" ");
+                locName.append(a2);
+            }
+            if (nm.length() > 0) {
+                if (locName.length() > 0) locName.append(" ");
+                locName.append(nm);
+            }
+            String placeLabel = locName.length() > 0 ? locName.toString() : q;
+
+            StringBuilder desc = new StringBuilder();
+            if (cur != null) {
+                int wCode = cur.optInt("weather_code", -1);
+                desc.append("【实况（").append(cur.optString("time", "")).append("）】")
+                        .append(wmoWeatherCodeZh(wCode))
+                        .append("，当前气温 ").append(cur.optDouble("temperature_2m", 0)).append("°C")
+                        .append("，体感 ").append(cur.optDouble("apparent_temperature", 0)).append("°C")
+                        .append("，相对湿度 ").append(cur.optInt("relative_humidity_2m", 0)).append("%")
+                        .append("，风速 ").append(cur.optDouble("wind_speed_10m", 0)).append(" km/h")
+                        .append("，当前降水 ").append(cur.optDouble("precipitation", 0)).append(" mm。");
+            }
+            if (daily != null) {
+                JSONArray times = daily.optJSONArray("time");
+                JSONArray tmax = daily.optJSONArray("temperature_2m_max");
+                JSONArray tmin = daily.optJSONArray("temperature_2m_min");
+                JSONArray wcodes = daily.optJSONArray("weather_code");
+                JSONArray pprob = daily.optJSONArray("precipitation_probability_max");
+                if (times != null && times.length() > 0) {
+                    desc.append("【未来预报】");
+                    for (int i = 0; i < Math.min(5, times.length()); i++) {
+                        if (i > 0) desc.append("；");
+                        desc.append(times.optString(i, "")).append(" ")
+                                .append(wcodes != null ? wmoWeatherCodeZh(wcodes.optInt(i, -1)) : "")
+                                .append(" ")
+                                .append(tmin != null ? tmin.optDouble(i, 0) : 0).append("~")
+                                .append(tmax != null ? tmax.optDouble(i, 0) : 0).append("°C");
+                        if (pprob != null && !pprob.isNull(i)) {
+                            desc.append("（降水概率").append(pprob.optInt(i, 0)).append("%）");
+                        }
+                    }
+                    desc.append("。");
+                }
+            }
+
+            JSONObject item = new JSONObject();
+            item.put("title", placeLabel + " 实时天气与5日预报（Open-Meteo 气象实况）");
+            item.put("url", "https://open-meteo.com/en/docs#latitude=" + lat + "&longitude=" + lon);
+            item.put("snippet", desc.toString());
+
+            JSONArray results = new JSONArray();
+            results.put(item);
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("engine", "open-meteo");
+            out.put("degraded", false);
+            out.put("sourceNote", "");
+            out.put("query", q);
+            out.put("count", 1);
+            out.put("results", results);
+            return out;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String bingFreshnessParam(String freshness) {
+        if (freshness == null) return "";
+        String f = freshness.trim().toLowerCase(Locale.US);
+        if ("day".equals(f)) return "&filters=ex1%3a%22ez1%22";
+        if ("week".equals(f)) return "&filters=ex1%3a%22ez2%22";
+        if ("month".equals(f)) return "&filters=ex1%3a%22ez3%22";
+        return "";
+    }
+
+    private static String extractBingSnippet(String blk) {
+        if (blk == null || blk.length() == 0) return "";
+        Matcher capM = Pattern.compile("(?is)<div[^>]*class=\"[^\"]*b_caption[^\"]*\"[^>]*>(.*?)</div>").matcher(blk);
+        if (capM.find()) {
+            String t = stripTagsClean(capM.group(1));
+            if (t.length() > 0) return t;
+        }
+        Matcher pM = Pattern.compile("(?is)<p[^>]*class=\"[^\"]*b_lineclamp[^\"]*\"[^>]*>(.*?)</p>").matcher(blk);
+        if (pM.find()) {
+            String t = stripTagsClean(pM.group(1));
+            if (t.length() > 0) return t;
+        }
+        Matcher pAny = Pattern.compile("(?is)<p[^>]*>(.*?)</p>").matcher(blk);
+        while (pAny.find()) {
+            String t = stripTagsClean(pAny.group(1));
+            if (t.length() >= 12) return t;
+        }
+        return "";
+    }
+
+    private static String extract360Snippet(String blk) {
+        if (blk == null || blk.length() == 0) return "";
+        for (String pat : new String[]{
+                "(?is)<p[^>]*class=\"[^\"]*res-desc[^\"]*\"[^>]*>(.*?)</p>",
+                "(?is)<div[^>]*class=\"[^\"]*res-desc[^\"]*\"[^>]*>(.*?)</div>",
+                "(?is)<p[^>]*class=\"[^\"]*g-desc[^\"]*\"[^>]*>(.*?)</p>",
+                "(?is)<p[^>]*>(.*?)</p>"
+        }) {
+            Matcher m = Pattern.compile(pat).matcher(blk);
+            if (m.find()) {
+                String t = stripTagsClean(m.group(1));
+                if (t.length() >= 10) return t;
+            }
+        }
+        return "";
+    }
+
     public static void saveSearchApiKey(Context ctx, String apiKey) {
         if (apiKey == null || apiKey.trim().length() == 0) MirrorNativeKit.vaultRemove(ctx, "sys:tavily_key");
         else MirrorNativeKit.vaultWrite(ctx, "sys:tavily_key", apiKey.trim());
@@ -1030,17 +1777,28 @@ public final class WorkspaceKit {
     }
 
     public static JSONObject webSearch(Context ctx, String query, int maxResults, String webUa) {
+        return webSearch(ctx, query, maxResults, webUa, "auto", "any");
+    }
+
+    public static JSONObject webSearch(Context ctx, String query, int maxResults, String webUa,
+                                       String langHint, String freshness) {
         JSONObject out = new JSONObject();
         int cap = (maxResults <= 0 || maxResults > 12) ? 6 : maxResults;
         try {
             if (query == null || query.trim().length() == 0) throw new Exception("搜索关键词不能为空");
             String q = query.trim();
+            boolean intl = isInternationalOrTechQuery(q, langHint);
+            QueryProfile prof = buildQueryProfile(q);
+            double minRelScore = 0.12;
             JSONArray results = new JSONArray();
             String engine = "";
+            StringBuilder attempted = new StringBuilder();
+            boolean tavilyConfigured = false;
 
             // 1) Optional Tavily AI Search API if user configured key
             String tavilyKey = MirrorNativeKit.vaultRead(ctx, "sys:tavily_key");
             if (tavilyKey != null && tavilyKey.length() > 5) {
+                tavilyConfigured = true;
                 HttpURLConnection conn = null;
                 try {
                     conn = MirrorNativeKit.openConnection(ctx, "https://api.tavily.com/search");
@@ -1050,6 +1808,10 @@ public final class WorkspaceKit {
                     JSONObject req = new JSONObject();
                     req.put("api_key", tavilyKey); req.put("query", q); req.put("max_results", cap);
                     req.put("search_depth", "basic");
+                    if (freshness != null) {
+                        String fl = freshness.trim().toLowerCase(Locale.US);
+                        if ("day".equals(fl) || "week".equals(fl) || "month".equals(fl)) req.put("time_range", fl);
+                    }
                     OutputStream os = conn.getOutputStream();
                     try { os.write(req.toString().getBytes("UTF-8")); os.flush(); } finally { try { os.close(); } catch (Exception ignored) {} }
                     if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
@@ -1060,16 +1822,17 @@ public final class WorkspaceKit {
                         JSONObject j = new JSONObject(new String(bos.toByteArray(), "UTF-8"));
                         JSONArray arr = j.optJSONArray("results");
                         if (arr != null) {
-                            for (int i = 0; i < arr.length() && results.length() < cap; i++) {
+                            List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
+                            for (int i = 0; i < arr.length(); i++) {
                                 JSONObject it = arr.optJSONObject(i); if (it == null) continue;
                                 String u = it.optString("url", "");
                                 if (!MirrorNativeKit.isHttpOrHttpsUrl(u)) continue;
-                                JSONObject r = new JSONObject();
-                                r.put("title", it.optString("title", u));
-                                r.put("url", u);
-                                r.put("snippet", it.optString("content", "").trim());
-                                results.put(r);
+                                String t = decodeHtmlEntities(it.optString("title", u));
+                                String sn = decodeHtmlEntities(it.optString("content", "")).trim();
+                                ScoredSearchItem sc = evaluateSearchCandidate(q, prof, t, sn, u, i);
+                                if (sc != null) cands.add(sc);
                             }
+                            rankAndAppendCandidates(cands, cap, 0.12, results);
                             if (results.length() > 0) engine = "tavily";
                         }
                     }
@@ -1077,84 +1840,168 @@ public final class WorkspaceKit {
                 } finally { if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {} }
             }
 
-            // 2) Bing Web Search (cn.bing.com works both domestically and globally)
-            if (results.length() == 0) {
+            if (tavilyConfigured && results.length() == 0) attempted.append("tavily无高相关结果 ");
+
+            // 2) Direct structured weather resolver (Open-Meteo) — 零密钥直出实时温湿度与 5 日预报，绕过一切搜索引擎反爬与天气站 JS 空壳
+            if (results.length() == 0 && isDirectWeatherQuery(q)) {
+                JSONObject wDirect = tryFetchWeatherDirect(ctx, q);
+                if (wDirect != null && wDirect.optBoolean("ok", false)) {
+                    return wDirect;
+                }
+            }
+
+            // 3) 360 Search (www.so.com) — 国内中文检索干净直出（无 Bing TLS 反爬缓存投毒）
+            if (results.length() == 0 && !intl) {
                 try {
-                    String html = httpGetText(ctx,
-                            "https://cn.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(8, cap + 2),
-                            DESKTOP_UA, "zh-CN,zh;q=0.9,en;q=0.8", 14000);
-                    Pattern blockP = Pattern.compile("(?is)<li[^>]*class=\"[^\"]*b_algo[^\"]*\"[^>]*>(.*?)</li>");
-                    Pattern linkP = Pattern.compile("(?is)<h2[^>]*>\\s*<a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>");
-                    Pattern snipP = Pattern.compile("(?is)<p[^>]*>(.*?)</p>");
-                    Matcher bm = blockP.matcher(html);
+                    String soUrl = "https://www.so.com/s?ie=utf-8&q=" + URLEncoder.encode(q, "UTF-8");
+                    if ("day".equalsIgnoreCase(freshness)) soUrl += "&adv_t=d";
+                    else if ("week".equalsIgnoreCase(freshness)) soUrl += "&adv_t=w";
+                    else if ("month".equalsIgnoreCase(freshness)) soUrl += "&adv_t=m";
+                    String html = httpGetText(ctx, soUrl, DESKTOP_UA, "zh-CN,zh;q=0.9", 12000);
+                    String[] blocks = html.split("(?is)<li[^>]*class=\"[^\"]*res-list[^\"]*\"[^>]*>");
+                    Pattern h3P = Pattern.compile("(?is)<h3[^>]*class=\"[^\"]*res-title[^\"]*\"[^>]*>\\s*<a([^>]*)>(.*?)</a>");
+                    Pattern mdurlP = Pattern.compile("(?is)data-mdurl=\"([^\"]+)\"");
+                    Pattern hrefP = Pattern.compile("(?is)href=\"([^\"]+)\"");
                     Set<String> seen = new HashSet<String>();
-                    while (bm.find() && results.length() < cap) {
-                        String blk = bm.group(1);
-                        Matcher lm = linkP.matcher(blk);
-                        if (!lm.find()) continue;
-                        String u = unwrapBingRedirect(lm.group(1));
-                        if (!MirrorNativeKit.isHttpOrHttpsUrl(u) || seen.contains(u)) continue;
+                    List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
+                    int rawParsed = 0;
+                    for (int bi = 1; bi < blocks.length; bi++) {
+                        String blk = blocks[bi];
+                        Matcher hm = h3P.matcher(blk);
+                        if (!hm.find()) continue;
+                        String attrs = hm.group(1);
+                        String u = "";
+                        Matcher mdm = mdurlP.matcher(attrs);
+                        if (mdm.find()) u = decodeHtmlEntities(mdm.group(1)).trim();
+                        if (!MirrorNativeKit.isHttpOrHttpsUrl(u)) {
+                            Matcher hrm = hrefP.matcher(attrs);
+                            if (hrm.find()) u = decodeHtmlEntities(hrm.group(1)).trim();
+                        }
+                        if (!MirrorNativeKit.isHttpOrHttpsUrl(u) || u.contains("so.com/link?") || seen.contains(u)) continue;
                         seen.add(u);
-                        String title = stripTagsClean(lm.group(2));
-                        String snippet = "";
-                        Matcher sm = snipP.matcher(blk);
-                        if (sm.find()) snippet = stripTagsClean(sm.group(1));
-                        if (title.length() == 0) title = u;
-                        JSONObject item = new JSONObject();
-                        item.put("title", title); item.put("url", u); item.put("snippet", snippet);
-                        results.put(item);
+                        rawParsed++;
+                        String title = stripTagsClean(hm.group(2));
+                        String snippet = extract360Snippet(blk);
+                        ScoredSearchItem sc = evaluateSearchCandidate(q, prof, title, snippet, u, bi);
+                        if (sc != null) cands.add(sc);
                     }
-                    if (results.length() > 0) engine = "bing";
+                    boolean poisoned360 = rawParsed >= 3 && (cands.size() * 4 < rawParsed);
+                    if (!poisoned360) {
+                        rankAndAppendCandidates(cands, cap, minRelScore, results);
+                        if (results.length() > 0) engine = "360";
+                    }
                 } catch (Exception ignored) {}
             }
 
-            // 3) DuckDuckGo HTML fallback (block-scoped to prevent title/snippet desync)
+            if (results.length() == 0 && !intl) attempted.append("360无高相关结果 ");
+
+            // 4) DuckDuckGo HTML (英文/国际/代理环境干净结果)
             if (results.length() == 0) {
                 try {
-                    String html = httpGetText(ctx,
-                            "https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(q, "UTF-8"),
-                            DESKTOP_UA, "zh-CN,zh;q=0.9,en;q=0.8", 14000);
-                    Pattern blkP = Pattern.compile("(?is)<div[^>]*class=\"[^\"]*result__body[^\"]*\"[^>]*>(.*?)</div>\\s*</div>");
+                    String ddgUrl = "https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(q, "UTF-8");
+                    if ("day".equalsIgnoreCase(freshness)) ddgUrl += "&df=d";
+                    else if ("week".equalsIgnoreCase(freshness)) ddgUrl += "&df=w";
+                    else if ("month".equalsIgnoreCase(freshness)) ddgUrl += "&df=m";
+                    String html = httpGetText(ctx, ddgUrl, DESKTOP_UA, intl ? "en-US,en;q=0.9" : "zh-CN,zh;q=0.9,en;q=0.8", 12000);
+                    String[] blocks = html.split("(?is)<div[^>]*class=\"[^\"]*result\\b[^\"]*results_links[^\"]*\"[^>]*>");
                     Pattern aP = Pattern.compile("(?is)<a[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>");
                     Pattern sP = Pattern.compile("(?is)class=\"[^\"]*result__snippet[^\"]*\"[^>]*>(.*?)</(?:a|div|span)>");
-                    Matcher bm = blkP.matcher(html);
                     Set<String> seen = new HashSet<String>();
-                    while (bm.find() && results.length() < cap) {
-                        String blk = bm.group(1);
+                    List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
+                    int rawParsed = 0;
+                    for (int bi = 1; bi < blocks.length; bi++) {
+                        String blk = blocks[bi];
                         Matcher am = aP.matcher(blk);
                         if (!am.find()) continue;
                         String u = unwrapDdgRedirect(am.group(1));
                         if (!MirrorNativeKit.isHttpOrHttpsUrl(u) || seen.contains(u)) continue;
                         seen.add(u);
+                        rawParsed++;
+                        String title = stripTagsClean(am.group(2));
                         Matcher sm = sP.matcher(blk);
                         String snip = sm.find() ? stripTagsClean(sm.group(1)) : "";
-                        JSONObject item = new JSONObject();
-                        item.put("title", stripTagsClean(am.group(2))); item.put("url", u); item.put("snippet", snip);
-                        results.put(item);
+                        ScoredSearchItem sc = evaluateSearchCandidate(q, prof, title, snip, u, bi);
+                        if (sc != null) cands.add(sc);
                     }
-                    if (results.length() > 0) engine = "duckduckgo";
+                    boolean poisonedDdg = rawParsed >= 3 && (cands.size() * 4 < rawParsed);
+                    if (!poisonedDdg) {
+                        rankAndAppendCandidates(cands, cap, minRelScore, results);
+                        if (results.length() > 0) engine = "duckduckgo";
+                    }
                 } catch (Exception ignored) {}
             }
 
-            // 4) Wikipedia API fallback
+            if (results.length() == 0) attempted.append("duckduckgo无高相关结果 ");
+
+            // 5) Bing HTTP (严检模式：带硬核实体门控 + 整页反爬随机缓存投毒熔断，彻底杜绝返回 amazon.cn 等无关结果)
             if (results.length() == 0) {
+                String[] bingUrls = intl
+                        ? new String[]{
+                            "https://www.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(10, cap + 4) + "&ensearch=1&setlang=en" + bingFreshnessParam(freshness),
+                            "https://cn.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(10, cap + 4) + "&ensearch=1" + bingFreshnessParam(freshness)
+                        }
+                        : new String[]{
+                            "https://cn.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(10, cap + 4) + "&setlang=zh-Hans" + bingFreshnessParam(freshness)
+                        };
+                String acceptLang = intl ? "en-US,en;q=0.9,zh-CN;q=0.6" : "zh-CN,zh;q=0.9,en;q=0.8";
+                Pattern blockP = Pattern.compile("(?is)<li[^>]*class=\"[^\"]*b_algo[^\"]*\"[^>]*>(.*?)</li>");
+                Pattern linkP = Pattern.compile("(?is)<h2[^>]*>\\s*<a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>");
+                for (int bi = 0; bi < bingUrls.length && results.length() == 0; bi++) {
+                    try {
+                        String html = httpGetText(ctx, bingUrls[bi], DESKTOP_UA, acceptLang, 12000);
+                        Matcher bm = blockP.matcher(html);
+                        Set<String> seen = new HashSet<String>();
+                        List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
+                        int rawParsed = 0;
+                        int idx = 0;
+                        while (bm.find()) {
+                            String blk = bm.group(1);
+                            Matcher lm = linkP.matcher(blk);
+                            if (!lm.find()) continue;
+                            String u = unwrapBingRedirect(lm.group(1));
+                            if (!MirrorNativeKit.isHttpOrHttpsUrl(u) || seen.contains(u)) continue;
+                            seen.add(u);
+                            rawParsed++;
+                            String title = stripTagsClean(lm.group(2));
+                            String snippet = extractBingSnippet(blk);
+                            ScoredSearchItem sc = evaluateSearchCandidate(q, prof, title, snippet, u, idx++);
+                            if (sc != null) cands.add(sc);
+                        }
+                        // 关键防护：Bing 对 Java TLS 反爬会返回 200 OK 的随机缓存页（如亚马逊），命中率 <25% 整页作废！
+                        boolean poisonedBing = rawParsed >= 3 && (cands.size() * 4 < rawParsed);
+                        if (poisonedBing) {
+                            attempted.append("bing反爬返回无关缓存已拦截 ");
+                            continue;
+                        }
+                        rankAndAppendCandidates(cands, cap, minRelScore, results);
+                        if (results.length() > 0) engine = intl && bi == 0 ? "bing-global" : "bing";
+                    } catch (Exception ignored) {}
+                }
+            }
+
+            if (results.length() == 0) attempted.append("bing无高相关结果 ");
+
+            // 6) Wikipedia API fallback — 仅限纯百科概念词且必须通过硬核实体门控与高分阈值
+            if (results.length() == 0 && isEncyclopedicQuery(q)) {
                 try {
-                    String api = "https://zh.wikipedia.org/w/api.php?action=query&list=search&srsearch="
+                    String wikiHost = intl ? "en.wikipedia.org" : "zh.wikipedia.org";
+                    String api = "https://" + wikiHost + "/w/api.php?action=query&list=search&srsearch="
                             + URLEncoder.encode(q, "UTF-8") + "&utf8=1&format=json&srlimit=" + cap;
-                    String jsonTxt = httpGetText(ctx, api, DESKTOP_UA, "zh-CN,zh;q=0.9", 12000);
+                    String jsonTxt = httpGetText(ctx, api, DESKTOP_UA, intl ? "en-US,en;q=0.9" : "zh-CN,zh;q=0.9", 10000);
                     JSONObject j = new JSONObject(jsonTxt);
                     JSONArray sArr = j.optJSONObject("query") != null ? j.optJSONObject("query").optJSONArray("search") : null;
                     if (sArr != null) {
-                        for (int i = 0; i < sArr.length() && results.length() < cap; i++) {
+                        List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
+                        for (int i = 0; i < sArr.length(); i++) {
                             JSONObject it = sArr.optJSONObject(i); if (it == null) continue;
                             String t = it.optString("title", "");
                             if (t.length() == 0) continue;
-                            JSONObject item = new JSONObject();
-                            item.put("title", t);
-                            item.put("url", "https://zh.wikipedia.org/wiki/" + URLEncoder.encode(t.replace(' ', '_'), "UTF-8"));
-                            item.put("snippet", stripTagsClean(it.optString("snippet", "")));
-                            results.put(item);
+                            String u = "https://" + wikiHost + "/wiki/" + URLEncoder.encode(t.replace(' ', '_'), "UTF-8");
+                            String sn = stripTagsClean(it.optString("snippet", ""));
+                            ScoredSearchItem sc = evaluateSearchCandidate(q, prof, t, sn, u, i);
+                            if (sc != null) cands.add(sc);
                         }
+                        rankAndAppendCandidates(cands, cap, 0.45, results);
                         if (results.length() > 0) engine = "wikipedia";
                     }
                 } catch (Exception ignored) {}
@@ -1162,10 +2009,21 @@ public final class WorkspaceKit {
 
             out.put("ok", results.length() > 0);
             out.put("engine", engine);
+            String failedSources = attempted.toString().trim();
+            boolean degraded = failedSources.length() > 0 || "wikipedia".equals(engine);
+            out.put("degraded", degraded);
+            if (results.length() > 0 && degraded) {
+                out.put("sourceNote", "搜索源已降级：" + (failedSources.length() > 0 ? (failedSources + "，") : "")
+                        + "实际来源 " + engine + ("wikipedia".equals(engine) ? "（仅百科词条参考，非实时网页）" : ""));
+            } else if (results.length() == 0) {
+                out.put("sourceNote", "未命中高相关实时网页（" + (failedSources.length() > 0 ? failedSources : "无匹配结果") + "）");
+            } else {
+                out.put("sourceNote", "");
+            }
             out.put("query", q);
             out.put("count", results.length());
             out.put("results", results);
-            if (results.length() == 0) out.put("error", "未检索到联网结果，请检查网络或代理设置");
+            if (results.length() == 0) out.put("error", "未检索到高相关实时网页，请精简关键词、更换英文原词或使用 fetch_url 直读");
         } catch (Exception e) {
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
         }
@@ -1177,11 +2035,12 @@ public final class WorkspaceKit {
         int cap = (maxChars <= 0 || maxChars > 24000) ? 10000 : maxChars;
         try {
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) throw new Exception("无效的网页地址");
-            String html = httpGetText(ctx, url.trim(), (webUa != null && webUa.length() > 0) ? webUa : DESKTOP_UA, "zh-CN,zh;q=0.9,en;q=0.8", 18000);
+            String html = httpGetText(ctx, url.trim(), (webUa != null && webUa.length() > 0) ? webUa : DESKTOP_UA, "zh-CN,zh;q=0.9,en;q=0.8", 16000);
             String title = "";
             Matcher tm = Pattern.compile("(?is)<title[^>]*>(.*?)</title>").matcher(html);
             if (tm.find()) title = stripTagsClean(tm.group(1));
-            String clean = stripTagsClean(html);
+            String clean = extractMainHtmlFragment(html);
+            if (clean.length() < 120) clean = stripTagsClean(html, false);
             boolean truncated = clean.length() > cap;
             if (truncated) clean = clean.substring(0, cap);
             out.put("ok", true); out.put("url", url.trim()); out.put("title", title);
@@ -1198,14 +2057,16 @@ public final class WorkspaceKit {
         try {
             if (query == null || query.trim().length() == 0) throw new Exception("搜图关键词不能为空");
             String q = query.trim();
+            boolean intlImg = isInternationalOrTechQuery(q, "auto");
             JSONArray images = new JSONArray();
             String engine = "";
 
-            // 1) Bing Images Async HTML (contains structured m="{&quot;murl&quot;:...}" JSON)
+            // 1) Bing Images Async HTML (英文/国际词优先 www.bing.com，中文词走 cn.bing.com)
             try {
+                String imgHost = intlImg ? "https://www.bing.com/images/async?q=" : "https://cn.bing.com/images/async?q=";
                 String html = httpGetText(ctx,
-                        "https://cn.bing.com/images/async?q=" + URLEncoder.encode(q, "UTF-8") + "&first=1&count=" + Math.max(12, cap * 2) + "&mmasync=1",
-                        DESKTOP_UA, "zh-CN,zh;q=0.9,en;q=0.8", 14000);
+                        imgHost + URLEncoder.encode(q, "UTF-8") + "&first=1&count=" + Math.max(12, cap * 2) + "&mmasync=1",
+                        DESKTOP_UA, intlImg ? "en-US,en;q=0.9,zh-CN;q=0.6" : "zh-CN,zh;q=0.9,en;q=0.8", 14000);
                 Pattern mPat = Pattern.compile("(?is)\\bm=\"(\\{&quot;.*?\\})\"");
                 Matcher mm = mPat.matcher(html);
                 Set<String> seen = new HashSet<String>();
@@ -1455,7 +2316,7 @@ public final class WorkspaceKit {
         StringBuilder summary = new StringBuilder();
         summary.append("文件名: ").append(name)
                 .append("\n工作区路径: ").append(relPath)
-                .append("\n本地绝对路径: ").append(dst.getAbsolutePath())
+                // P1-20: never send local absolute path to model; relative wsPath only
                 .append("\n大小: ").append(formatBytesBriefJava(savedBytes))
                 .append(truncated ? "（已截断至 32MB 上限）" : "")
                 .append("\n类型: ").append(effMime);
@@ -2216,7 +3077,7 @@ public final class WorkspaceKit {
                 zipLocalDir(root, root, zos, new HashSet<String>());
             } else if ("saf".equals(meta.optString("kind", ""))) {
                 Uri treeUri = Uri.parse(meta.getString("treeUri"));
-                zipSafDir(ctx.getContentResolver(), treeUri, DocumentsContract.getTreeDocumentId(treeUri), "", zos);
+                zipSafDir(ctx.getContentResolver(), treeUri, DocumentsContract.getTreeDocumentId(treeUri), "", zos, 0, new int[]{0});
             }
             zos.finish(); zos.flush();
         } finally { try { zos.close(); } catch (Exception ignored) {} }
@@ -2245,7 +3106,8 @@ public final class WorkspaceKit {
         }
     }
 
-    private static void zipSafDir(ContentResolver cr, Uri treeUri, String parentDocId, String prefix, ZipOutputStream zos) throws Exception {
+    private static void zipSafDir(ContentResolver cr, Uri treeUri, String parentDocId, String prefix, ZipOutputStream zos, int depth, int[] fileCounter) throws Exception {
+        if (depth > 32 || fileCounter[0] >= MAX_ZIP_IMPORT_FILES) return;
         Cursor c = cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId), new String[]{
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE
         }, null, null, null);
@@ -2253,13 +3115,15 @@ public final class WorkspaceKit {
         byte[] buf = new byte[8192];
         try {
             while (c.moveToNext()) {
+                if (fileCounter[0] >= MAX_ZIP_IMPORT_FILES) break;
                 String docId = c.getString(0), name = c.getString(1), mime = c.getString(2);
                 if (name == null || name.length() == 0) continue;
                 String rel = prefix.length() == 0 ? name : (prefix + "/" + name);
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     if (SNAPSHOT_DIR_NAME.equals(name) || ".git".equals(name)) continue;
-                    zipSafDir(cr, treeUri, docId, rel, zos);
+                    zipSafDir(cr, treeUri, docId, rel, zos, depth + 1, fileCounter);
                 } else {
+                    fileCounter[0]++;
                     zos.putNextEntry(new ZipEntry(rel));
                     InputStream is = cr.openInputStream(DocumentsContract.buildDocumentUriUsingTree(treeUri, docId));
                     if (is != null) {
@@ -2943,7 +3807,7 @@ public final class WorkspaceKit {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(m);
                 conn.setRequestProperty("Accept", "github".equals(p) ? "application/vnd.github+json" : "application/json");
-                conn.setRequestProperty("User-Agent", (webUa != null && webUa.length() > 0) ? webUa : "MirrorStation/4.0.64");
+                conn.setRequestProperty("User-Agent", (webUa != null && webUa.length() > 0) ? webUa : "MirrorStation/4.1.4");
                 boolean sameConnOrig = origConnOrigin.length() > 0 && origConnOrigin.equals(MirrorNativeKit.originOfUrl(reqUrl));
                 if (sameConnOrig) {
                     if ("github".equals(p)) { conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28"); if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "Bearer " + token); }
@@ -2999,26 +3863,48 @@ public final class WorkspaceKit {
     private static final int MAX_IMAGE_SOURCE_BYTES = 20 * 1024 * 1024;
 
     private static boolean isNetworkThrowable(Throwable e) {
+        // 中途断连（SocketException: Connection abort/reset、Broken pipe 等）
+        // 与建连失败同属网络类：JS 侧据此触发重试/续写/转移，不能漏判。
+        StringBuilder sb = new StringBuilder();
         Throwable cur = e;
-        for (int depth = 0; cur != null && depth < 4; depth++) {
+        for (int depth = 0; cur != null && depth < 6; depth++) {
             if (cur instanceof UnknownHostException
                     || cur instanceof ConnectException
-                    || cur instanceof SocketTimeoutException) {
+                    || cur instanceof SocketException
+                    || cur instanceof SocketTimeoutException
+                    || cur instanceof InterruptedIOException
+                    || cur instanceof EOFException
+                    || cur instanceof SSLException) {
                 return true;
             }
+            sb.append(String.valueOf(cur)).append(' ');
             cur = cur.getCause();
         }
-        String s = String.valueOf(e).toLowerCase(Locale.US);
-        return s.contains("unknownhost") || s.contains("enetunreach") || s.contains("econnrefused")
+        String s = sb.toString().toLowerCase(Locale.US);
+        return s.contains("unknownhost") || s.contains("enetunreach") || s.contains("ehostunreach")
+                || s.contains("econnrefused") || s.contains("econnreset") || s.contains("econnaborted")
+                || s.contains("connection abort") || s.contains("connection reset")
+                || s.contains("connection closed") || s.contains("connection refused")
+                || s.contains("broken pipe") || s.contains("socket")
+                || s.contains("unexpected end of stream") || s.contains("premature")
+                || s.contains("network is unreachable") || s.contains("network unreachable")
                 || s.contains("failed to connect") || s.contains("timed out") || s.contains("dns");
     }
 
     public static JSONObject httpRequestFull(Context ctx, String url, String method,
                                              String headersJson, String body,
                                              int timeoutMs, String webUa) {
+        return httpRequestFull(ctx, url, method, headersJson, body, timeoutMs, webUa, null);
+    }
+
+    public static JSONObject httpRequestFull(Context ctx, String url, String method,
+                                             String headersJson, String body,
+                                             int timeoutMs, String webUa, String reqId) {
         JSONObject out = new JSONObject();
         HttpURLConnection conn = null;
         InputStream is = null;
+        FullHttpHandle fh = (reqId != null && reqId.length() > 0) ? new FullHttpHandle() : null;
+        if (fh != null) ACTIVE_FULL_HTTP.put(reqId, fh);
         try {
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) throw new Exception("无效的请求地址");
             String curUrl = url.trim();
@@ -3031,7 +3917,19 @@ public final class WorkspaceKit {
                     ? new JSONObject(headersJson) : null;
             int status = 0;
             for (int hop = 0; hop < 4; hop++) {
-                conn = openPublicHttpConnection(ctx, curUrl, 15000, effReadTimeout);
+                if (fh != null && fh.cancelled.get()) {
+                    out.put("ok", false); out.put("status", 0); out.put("cancelled", true); out.put("error", "已停止");
+                    return out;
+                }
+                conn = openPublicHttpConnection(ctx, curUrl, 25000, effReadTimeout);
+                if (fh != null) {
+                    fh.conn = conn;
+                    if (fh.cancelled.get()) {
+                        try { conn.disconnect(); } catch (Exception ignored) {}
+                        out.put("ok", false); out.put("status", 0); out.put("cancelled", true); out.put("error", "已停止");
+                        return out;
+                    }
+                }
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(effReadTimeout);
@@ -3091,10 +3989,14 @@ public final class WorkspaceKit {
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
                 byte[] buf = new byte[8192];
                 int n; int total = 0;
-                while ((n = is.read(buf)) != -1) {
+                while ((fh == null || !fh.cancelled.get()) && (n = is.read(buf)) != -1) {
                     total += n;
                     if (total > MAX_FULL_HTTP_BYTES) break;
                     bos.write(buf, 0, n);
+                }
+                if (fh != null && fh.cancelled.get()) {
+                    out.put("ok", false); out.put("status", 0); out.put("cancelled", true); out.put("error", "已停止");
+                    return out;
                 }
                 respBody = new String(bos.toByteArray(), "UTF-8");
             }
@@ -3105,12 +4007,20 @@ public final class WorkspaceKit {
             out.put("body", respBody);
         } catch (Exception e) {
             try {
+                boolean wasCancelled = (fh != null && fh.cancelled.get());
                 out.put("ok", false);
                 out.put("status", 0);
-                out.put("isNetworkErr", isNetworkThrowable(e));
-                out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e));
+                if (wasCancelled) {
+                    out.put("cancelled", true);
+                    out.put("isNetworkErr", false);
+                    out.put("error", "已停止");
+                } else {
+                    out.put("isNetworkErr", isNetworkThrowable(e));
+                    out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e));
+                }
             } catch (Exception ignored) {}
         } finally {
+            if (fh != null && reqId != null) ACTIVE_FULL_HTTP.remove(reqId, fh);
             if (is != null) try { is.close(); } catch (Exception ignored) {}
             if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
         }
@@ -4362,7 +5272,7 @@ public final class WorkspaceKit {
                     if (withUiTree && PHONE_CTRL_ENABLED.get()) {
                         try {
                             // Tight 2.6s timeout so animated screens never block for 9 seconds
-                            String xml = execRootText("uiautomator dump /data/local/tmp/jz_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/jz_ui.xml", 2600, true);
+                            String xml = execRootText("uiautomator dump /data/local/tmp/jz_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/jz_ui.xml; rm -f /data/local/tmp/jz_ui.xml", 2600, true);
                             uiRef[0] = parseUiAutomatorXmlNodes(xml);
                         } catch (Exception ignoredUi) {}
                     }
@@ -4529,7 +5439,7 @@ public final class WorkspaceKit {
                 cmd.append("input tap ").append(tapX).append(" ").append(tapY).append("; sleep 0.16; ");
             }
             if (clearFirst) {
-                cmd.append("(input keycombination 113 29 2>/dev/null && input keyevent 67) || input keyevent 123 67 67 67 67 67 67 67 67 67 67 67 67; sleep 0.08; ");
+                cmd.append("(input keycombination 113 29 2>/dev/null && input keyevent 67) || (input keyevent 123 && for _i in 1 2 3 4 5; do input keyevent 67 67 67 67 67 67 67 67 67 67 67 67 67 67 67 67; done); sleep 0.08; ");
             }
             if (!useClip && isPurePrintableAscii(txt) && txt.length() <= 300) {
                 cmd.append("input text ").append(shellSingleQuote(txt));
