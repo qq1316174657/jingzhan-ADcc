@@ -90,6 +90,7 @@ public final class MirrorNativeKit {
     public static final int JOB_ID_ONESHOT = 4202;
     public static final int JOB_ID_ONESHOT_REFRESH = 4202;
     public static final int JOB_ID_ONESHOT_CHECKIN = 4203;
+    public static final int JOB_ID_RETRY_CHECKIN = 4204;
 
     private static final String VAULT_KEY_ALIAS = "relay_vault";
     private static final String ENC_PREFIX = "enc:v1:";
@@ -116,11 +117,13 @@ public final class MirrorNativeKit {
                     t.setDaemon(true);
                     return t;
                 }
-            });
+            },
+            new ThreadPoolExecutor.DiscardOldestPolicy());
     static void enqueuePersist(Runnable task) {
-        while (!PERSIST_EXEC.getQueue().offer(task)) {
-            PERSIST_EXEC.getQueue().poll(); // drop oldest, keep newest
-        }
+        if (task == null) return;
+        try {
+            PERSIST_EXEC.execute(task);
+        } catch (Throwable ignored) {}
     }
 
     // v4.0.67: encryption circuit breaker. If Keystore encryption keeps
@@ -930,9 +933,9 @@ public final class MirrorNativeKit {
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.0.57");
-            o.put("versionCode", 4057);
-            o.put("apiLevel", 4057);
+            o.put("versionName", "4.1.4");
+            o.put("versionCode", 4104);
+            o.put("apiLevel", 4104);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -1025,12 +1028,14 @@ public final class MirrorNativeKit {
                     t.setDaemon(true);
                     return t;
                 }
-            });
+            },
+            new ThreadPoolExecutor.DiscardOldestPolicy());
 
     private static void enqueueDiag(Runnable task) {
-        while (!DIAG_EXEC.getQueue().offer(task)) {
-            DIAG_EXEC.getQueue().poll(); // full: drop oldest, keep newest
-        }
+        if (task == null) return;
+        try {
+            DIAG_EXEC.execute(task);
+        } catch (Throwable ignored) {}
     }
 
     private static JSONObject buildDiagItem(String lvl, String cat, String target,
@@ -1353,9 +1358,12 @@ public final class MirrorNativeKit {
                     path = dirUrl;
                 }
             } else {
-                if (pinnedIp == null) return;
                 raw = new Socket();
-                raw.connect(new InetSocketAddress(pinnedIp, port), 10000);
+                if (pinnedIp != null) {
+                    raw.connect(new InetSocketAddress(pinnedIp, port), 10000);
+                } else {
+                    raw.connect(new InetSocketAddress(host, port), 10000);
+                }
             }
             raw.setSoTimeout(12000);
             if (isHttps) {
@@ -1375,7 +1383,7 @@ public final class MirrorNativeKit {
             StringBuilder req = new StringBuilder();
             req.append("MKCOL ").append(path).append(" HTTP/1.1\r\n");
             req.append("Host: ").append(hostHdr).append("\r\n");
-            req.append("User-Agent: MirrorStation/4.0.12\r\n");
+            req.append("User-Agent: MirrorStation/4.1.4\r\n");
             if (user != null && user.length() > 0) {
                 req.append("Authorization: ").append(basicAuthHeader(user, pass)).append("\r\n");
             }
@@ -1812,19 +1820,28 @@ public final class MirrorNativeKit {
             pb.putInt("doRefresh", doRefresh ? 1 : 0);
             pb.putInt("notify", notify ? 1 : 0);
             int jobId = doCheckin ? JOB_ID_ONESHOT_CHECKIN : JOB_ID_ONESHOT_REFRESH;
-            JobInfo.Builder b = new JobInfo.Builder(jobId, new ComponentName(ctx, BgTaskJobService.class))
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    // R-21: survive reboot and do not wait forever for network;
-                    // deadline forces a run (which records the outcome) today.
-                    .setPersisted(true)
-                    .setOverrideDeadline(6L * 60L * 60L * 1000L)
-                    .setExtras(pb);
+            int res = JobScheduler.RESULT_FAILURE;
             if (userInitiated && Build.VERSION.SDK_INT >= 31) {
                 try {
-                    b.setExpedited(true);
-                } catch (Exception ignored) {}
+                    JobInfo expJob = new JobInfo.Builder(jobId, new ComponentName(ctx, BgTaskJobService.class))
+                            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                            .setExpedited(true)
+                            .setExtras(pb)
+                            .build();
+                    res = js.schedule(expJob);
+                } catch (Throwable ignoredExp) {
+                    res = JobScheduler.RESULT_FAILURE;
+                }
             }
-            int res = js.schedule(b.build());
+            if (res != JobScheduler.RESULT_SUCCESS) {
+                JobInfo normalJob = new JobInfo.Builder(jobId, new ComponentName(ctx, BgTaskJobService.class))
+                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                        .setPersisted(true)
+                        .setOverrideDeadline(6L * 60L * 60L * 1000L)
+                        .setExtras(pb)
+                        .build();
+                res = js.schedule(normalJob);
+            }
             if (res != JobScheduler.RESULT_SUCCESS) return 0;
             return isDeviceNetworkAvailable(ctx) ? 1 : 2;
         } catch (Exception e) {
@@ -2668,8 +2685,10 @@ public final class MirrorNativeKit {
             String failMsg = (txt != null && txt.trim().length() > 0)
                     ? txt : r.optString("error", "HTTP " + code + " 空响应");
             appendDiagLog(ctx, "bg-ck", url, code, failMsg);
+            if (code == 0 || code >= 500 || code == 429 || code == 408) return "retry";
         } catch (Exception e) {
             appendDiagLog(ctx, "bg-ck", st.optString("name", ""), 0, String.valueOf(e));
+            return "retry";
         }
         return "manual";
     }
@@ -2817,7 +2836,7 @@ public final class MirrorNativeKit {
                                                          boolean doRefresh, boolean notifyUser) {
         synchronized (BG_SYNC_LOCK) {
             JSONObject summary = new JSONObject();
-            int okCk = 0, alreadyCk = 0, manualCk = 0, expiredN = 0, lowBalN = 0, refOk = 0;
+            int okCk = 0, alreadyCk = 0, manualCk = 0, retryableCk = 0, expiredN = 0, lowBalN = 0, refOk = 0;
             double totalDeltaUsd = 0.0;
             StringBuilder alertNames = new StringBuilder();
             String today = todayStr();
@@ -3011,6 +3030,9 @@ public final class MirrorNativeKit {
                                     metaMutated = true;
                                     if (alertNames.length() > 0) alertNames.append("、");
                                     alertNames.append(dispName).append("(掉线)");
+                                } else if ("retry".equals(ckOutcome)) {
+                                    manualCk++;
+                                    retryableCk++;
                                 } else {
                                     manualCk++;
                                 }
@@ -3407,6 +3429,7 @@ public final class MirrorNativeKit {
                 summary.put("okCk", okCk);
                 summary.put("alreadyCk", alreadyCk);
                 summary.put("manualCk", manualCk);
+            summary.put("retryableCk", retryableCk);
                 summary.put("expired", expiredN);
                 summary.put("lowBal", lowBalN);
                 summary.put("deltaUsd", totalDeltaUsd);
