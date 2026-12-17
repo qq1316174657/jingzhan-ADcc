@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="w_ink">#181A2A</color>
-    <color name="w_sub">#5E647B</color>
-    <color name="w_dim">#525972</color>
-    <color name="w_hair">#1C181A2A</color>
-    <color name="w_accent">#4338CA</color>
+    <color name="w_ink">#1D1D1F</color>
+    <color name="w_sub">#6E6E73</color>
+    <color name="w_dim">#515154</color>
+    <color name="w_hair">#18000000</color>
+    <color name="w_accent">#0071E3</color>
     <color name="w_on_accent">#FFFFFF</color>
-    <color name="w_green">#047857</color>
+    <color name="w_green">#15803D</color>
     <color name="w_amber">#B45309</color>
-    <color name="w_red">#BE123C</color>
+    <color name="w_red">#D70015</color>
 </resources>
