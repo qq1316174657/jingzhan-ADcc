@@ -99,6 +99,8 @@ public class LoginActivity extends Activity {
             if (acctKey != null && acctKey.length() > 0 && startOrigin != null && startOrigin.length() > 0) {
                 MainActivity.saveOriginCookieSnapshot(LoginActivity.this, startOrigin, acctKey);
             }
+            MainActivity.saveOAuthCookieSnapshot(LoginActivity.this,
+                    (acctKey != null && acctKey.length() > 0) ? acctKey : "__global__");
         } catch (Exception ignored) {}
     }
 
@@ -106,8 +108,14 @@ public class LoginActivity extends Activity {
         final String ak = acctKey;
         final String orig = startOrigin;
         final android.content.Context appCtx = getApplicationContext();
+        final String oauthAk = (ak != null && ak.length() > 0) ? ak : "__global__";
         if (ak == null || ak.length() == 0 || orig == null || orig.length() == 0) {
-            try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                    try { MainActivity.saveOAuthCookieSnapshot(appCtx, oauthAk); } catch (Exception ignored) {}
+                }
+            }).start();
             return;
         }
         // R-10: capture the origin session generation now; if the account is
@@ -118,6 +126,9 @@ public class LoginActivity extends Activity {
             @Override public void run() {
                 try {
                     MainActivity.saveOriginCookieSnapshotChecked(appCtx, orig, ak, expectedGen);
+                } catch (Exception ignored) {}
+                try {
+                    MainActivity.saveOAuthCookieSnapshot(appCtx, oauthAk);
                 } catch (Exception ignored) {}
             }
         }).start();
@@ -464,7 +475,8 @@ public class LoginActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (finished || pickingBtn || nonce == null || !sessionNonce.equals(nonce)) return;
-                    if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) return;
+                    if (webView == null || !sameSiteHost(webView.getUrl())) return;
+                    if (!MirrorNativeKit.isHttpOrHttpsUrl(url) || !sameSiteHost(url)) return;
                     learnedCkUrl = url;
                     learnedCkSel = (sel != null && sel.trim().length() > 0) ? sel.trim().substring(0, Math.min(200, sel.trim().length())) : null;
                     learnedCkTxt = (txt != null && txt.trim().length() > 0) ? txt.trim().substring(0, Math.min(40, txt.trim().length())) : null;
@@ -500,7 +512,7 @@ public class LoginActivity extends Activity {
                         try {
                             JSONObject ao = new JSONObject(apiJson);
                             String au = ao.optString("url", "").trim();
-                            if (MirrorNativeKit.isHttpOrHttpsUrl(au)) {
+                            if (MirrorNativeKit.isHttpOrHttpsUrl(au) && sameSiteHost(au)) {
                                 JSONObject cleanApi = new JSONObject();
                                 cleanApi.put("url", au);
                                 cleanApi.put("method", ao.optString("method", "POST").toUpperCase(java.util.Locale.US));
@@ -689,7 +701,7 @@ public class LoginActivity extends Activity {
     // ==AUTOCK-JS-BEGIN==
     private static final String AUTOCK_JS =
             "(function(__NONCE__,H){if(window.__JZ_AUTOCK_ON__)return;window.__JZ_AUTOCK_ON__=1;var D=document,dn=0;"
-            + "function ban(msg,ok){try{var b=D.getElementById('__jz_autock_ban');if(!b){b=D.createElement('div');b.id='__jz_autock_ban';b.style.cssText='position:fixed;left:12px;right:12px;top:10px;z-index:2147483647;padding:9px 14px;border-radius:12px;font-size:13px;font-weight:700;text-align:center;color:#fff;box-shadow:0 6px 20px rgba(0,0,0,.24);pointer-events:none;transition:background .2s ease;';(D.body||D.documentElement).appendChild(b);}b.style.background=ok?'#0e9f6e':'#5b5cf6';b.textContent=msg;}catch(e){}}"
+            + "function ban(msg,ok){try{var b=D.getElementById('__jz_autock_ban');if(!b){b=D.createElement('div');b.id='__jz_autock_ban';b.style.cssText='position:fixed;left:12px;right:12px;top:10px;z-index:2147483647;padding:9px 14px;border-radius:12px;font-size:13px;font-weight:700;text-align:center;color:#fff;box-shadow:0 6px 20px rgba(0,0,0,.24);pointer-events:none;transition:background .2s ease;';(D.body||D.documentElement).appendChild(b);}b.style.background=ok?'#0e9f6e':'#0071e3';b.textContent=msg;}catch(e){}}"
             + "function rp(o){if(dn)return;dn=1;try{RelayAutoCkSink.done(__NONCE__,JSON.stringify(o||{}));}catch(e){}}"
             + "function vs(e){if(!e||e.nodeType!==1)return 0;var p=e,w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var isFix=0;while(p&&p.nodeType===1){if(p.hidden||p.getAttribute('aria-hidden')==='true')return 0;try{var s=w.getComputedStyle(p);if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0')return 0;if(s.position==='fixed')isFix=1;if(p===e&&s.pointerEvents==='none')return 0;}catch(ex){}if(p.tagName==='BODY')break;p=p.parentElement;}if(w.innerWidth>40){var r=e.getClientRects();if(!r||!r.length)return 0;var b=e.getBoundingClientRect();if(b.width<1||b.height<1)return 0;if(b.right<=0||b.left>=w.innerWidth)return 0;if(isFix&&(b.bottom<=0||b.top>=w.innerHeight))return 0;}return 1;}"
             + "function isDis(e){if(!e)return 0;if(e.disabled||e.getAttribute('aria-disabled')==='true')return 1;var cl=String((typeof e.className==='string'?e.className:(e.getAttribute&&e.getAttribute('class')))||'');if(/(?:^|\\s)(?:is-disabled|disabled|ant-btn-disabled|n-button--disabled|semi-button-disabled|el-button--disabled|btn-disabled)(?:\\s|$)/i.test(cl))return 1;try{var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;if(w.getComputedStyle(e).pointerEvents==='none')return 1;}catch(ex){}return 0;}"
@@ -889,7 +901,7 @@ public class LoginActivity extends Activity {
             + "b.style.cssText='box-sizing:border-box;flex:'+(grow?'1 1 0':'0 0 auto')+';margin:0;width:auto;min-width:0;height:34px;padding:0 '+(grow?'6':'8')+'px;border-radius:9px;font-size:12px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border:'+(active?'2px solid #fff':'1px solid rgba(255,255,255,.22)')+';background:'+bg+';opacity:'+(dis?'.45':'1')+';';"
             + "b.addEventListener('click',function(ev){ev.preventDefault();ev.stopPropagation();if(!dis)fn();},false);return b;}"
             + "var stepBtnTxt=steps.length>=4?'已满4步':'+第'+nextN+'步';"
-            + "row.appendChild(mkBtn(stepBtnTxt,subMode==='step'?'#4f46e5':'rgba(79,70,229,.45)',subMode==='step',steps.length>=4,true,function(){subMode='step';try{RelayPickSink.setSubMode(__NONCE__,'step');}catch(e){}renderBar();}));"
+            + "row.appendChild(mkBtn(stepBtnTxt,subMode==='step'?'#0071e3':'rgba(0,113,227,.45)',subMode==='step',steps.length>=4,true,function(){subMode='step';try{RelayPickSink.setSubMode(__NONCE__,'step');}catch(e){}renderBar();}));"
             + "row.appendChild(mkBtn('✓选签到钮',subMode==='final'?'#059669':'rgba(5,150,105,.45)',subMode==='final',false,true,function(){subMode='final';try{RelayPickSink.setSubMode(__NONCE__,'final');}catch(e){}renderBar();}));"
             + "if(steps.length>0){"
             + "row.appendChild(mkBtn('撤销','rgba(100,116,139,.65)',false,false,false,function(){steps.pop();try{RelayPickSink.undoStep(__NONCE__);}catch(e){}renderBar();}));"
@@ -998,7 +1010,7 @@ public class LoginActivity extends Activity {
                     == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         }
         activityStartedAt = System.currentTimeMillis();
-        int barBg = night ? Color.parseColor("#0b0e14") : Color.parseColor("#f7f8fc");
+        int barBg = night ? Color.parseColor("#000000") : Color.parseColor("#f5f5f7");
         int barTx = night ? Color.parseColor("#f2f6ff") : Color.parseColor("#181a2a");
         int accent = night ? Color.parseColor("#00e5b0") : Color.parseColor("#5b5cf6");
         int hairColor = night ? 0x2194AFEB : 0x16181A2A;
@@ -1349,22 +1361,22 @@ public class LoginActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String u) {
                 CookieManager.getInstance().flush();
-                if ("keys".equals(mode) && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u)) {
+                if ("keys".equals(mode) && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u) && sameSiteHost(u)) {
                     try { webView.evaluateJavascript(KEYS_PASSIVE_JS + "(" + JSONObject.quote(sessionNonce) + ")", null); } catch (Exception ignored) {}
                 }
-                if ("browse".equals(mode) && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u)) {
+                if ("browse".equals(mode) && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u) && sameSiteHost(u)) {
                     handler.postDelayed(new Runnable() {
                         @Override public void run() {
-                            if (!finished && webView != null && MirrorNativeKit.isHttpOrHttpsUrl(webView.getUrl())) {
+                            if (!finished && webView != null && MirrorNativeKit.isHttpOrHttpsUrl(webView.getUrl()) && sameSiteHost(webView.getUrl())) {
                                 try { webView.evaluateJavascript(STEP_REC_JS + "(" + JSONObject.quote(sessionNonce) + ")", null); } catch (Exception ignored) {}
                             }
                         }
                     }, 220);
                 }
-                if (pickingBtn && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u)) {
+                if (pickingBtn && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u) && sameSiteHost(u)) {
                     handler.postDelayed(new Runnable() {
                         @Override public void run() {
-                            if (pickingBtn && !finished && webView != null && MirrorNativeKit.isHttpOrHttpsUrl(webView.getUrl())) {
+                            if (pickingBtn && !finished && webView != null && MirrorNativeKit.isHttpOrHttpsUrl(webView.getUrl()) && sameSiteHost(webView.getUrl())) {
                                 try { webView.evaluateJavascript(PICK_ON_JS + "(" + JSONObject.quote(sessionNonce) + "," + buildPickInitJson() + ")", null); } catch (Exception ignored) {}
                             }
                         }
@@ -1483,7 +1495,11 @@ public class LoginActivity extends Activity {
     private boolean isTelegramBotDeepLink(Uri u) {
         if (u == null) return false;
         String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.US);
-        if ("tg".equals(scheme)) return true;
+        if ("tg".equals(scheme)) {
+            String th = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.US);
+            return "resolve".equals(th) || "login".equals(th) || "auth".equals(th)
+                    || "msg".equals(th) || "openmessage".equals(th);
+        }
         if ("http".equals(scheme) || "https".equals(scheme)) {
             String h = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.US);
             if ("t.me".equals(h) || "telegram.me".equals(h) || "telegram.dog".equals(h)) {
@@ -1523,7 +1539,14 @@ public class LoginActivity extends Activity {
                 return false;
             }
         }
-        return !("http".equals(scheme) || "https".equals(scheme));
+        if ("http".equals(scheme) || "https".equals(scheme)) {
+            String nh = u.getHost();
+            if (WorkspaceKit.isDisallowedHostLiteral(nh) && !sameSiteHost(u.toString())) {
+                return true;
+            }
+            return false;
+        }
+        return true;
     }
 
     private void openPopupAuthWindow(WebView.WebViewTransport transport, Message resultMsg) {
@@ -2426,6 +2449,12 @@ public class LoginActivity extends Activity {
             saveAcctCookiesAsync();
         }
         super.onPause();
+    }
+
+    @Override
+    public void finish() {
+        super.finish();
+        try { overridePendingTransition(R.anim.ios_pop_enter, R.anim.ios_pop_exit); } catch (Throwable ignore) {}
     }
 
     @Override

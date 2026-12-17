@@ -19,8 +19,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -48,10 +50,19 @@ public class BgTaskJobService extends JobService {
     private final ConcurrentHashMap<Integer, Future<?>> runningTasks = new ConcurrentHashMap<Integer, Future<?>>();
     private final ConcurrentHashMap<Integer, AtomicBoolean> stoppedFlags = new ConcurrentHashMap<Integer, AtomicBoolean>();
 
+    private static ExecutorService newBgPool() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                1, 2, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<Runnable>(8),
+                new ThreadPoolExecutor.DiscardOldestPolicy());
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
-        bgPool = Executors.newSingleThreadExecutor();
+        bgPool = newBgPool();
         watchdog = Executors.newSingleThreadScheduledExecutor();
     }
 
@@ -72,7 +83,7 @@ public class BgTaskJobService extends JobService {
         final boolean doCheckin = wantCheckin;
 
         if (bgPool == null || bgPool.isShutdown()) {
-            bgPool = Executors.newSingleThreadExecutor();
+            bgPool = newBgPool();
         }
         if (watchdog == null || watchdog.isShutdown()) {
             watchdog = Executors.newSingleThreadScheduledExecutor();

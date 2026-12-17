@@ -15,7 +15,20 @@ import android.widget.RemoteViews;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+
 public class MirrorWidgetProvider extends AppWidgetProvider {
+
+    private static final ExecutorService WIDGET_EXEC = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "jz-widget-bg");
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     // R-40: transient status ("签到中…" etc.) persisted so a process death or
     // system onUpdate redraw does not revert to a stale snapshot mid-task.
@@ -59,7 +72,26 @@ public class MirrorWidgetProvider extends AppWidgetProvider {
     @Override
     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
         if (context == null || appWidgetManager == null || appWidgetIds == null) return;
-        maybeSelfHealAndSync(context);
+        final Context appCtx = context.getApplicationContext();
+        final PendingResult pr = goAsync();
+        try {
+            WIDGET_EXEC.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        maybeSelfHealAndSync(appCtx);
+                    } finally {
+                        if (pr != null) {
+                            try { pr.finish(); } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+            if (pr != null) {
+                try { pr.finish(); } catch (Throwable ignored2) {}
+            }
+        }
         for (int id : appWidgetIds) {
             try {
                 Bundle opts = appWidgetManager.getAppWidgetOptions(id);

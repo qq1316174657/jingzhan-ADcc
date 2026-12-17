@@ -94,6 +94,9 @@ public final class MirrorNativeKit {
 
     private static final String VAULT_KEY_ALIAS = "relay_vault";
     private static final String ENC_PREFIX = "enc:v1:";
+    private static final String ENC_SW_PREFIX = "enc:v2:";
+    private static final String PREF_SW_KEY_FILE = "relay_vault_sw";
+    private static final String KEY_SW_AES = "sw_aes_256_b64";
     private static final Object VAULT_LOCK = new Object();
     private static final Object BG_SYNC_LOCK = new Object();
     private static final Object DIAG_LOCK = new Object();
@@ -110,7 +113,7 @@ public final class MirrorNativeKit {
     // JS bridge thread. Bounded; oldest queued write is dropped when full
     // (a newer write of the same data supersedes it).
     private static final ThreadPoolExecutor PERSIST_EXEC = new ThreadPoolExecutor(
-            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(64),
+            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(256),
             new ThreadFactory() {
                 @Override public Thread newThread(Runnable r) {
                     Thread t = new Thread(r, "mirror-persist");
@@ -118,7 +121,7 @@ public final class MirrorNativeKit {
                     return t;
                 }
             },
-            new ThreadPoolExecutor.DiscardOldestPolicy());
+            new ThreadPoolExecutor.CallerRunsPolicy());
     static void enqueuePersist(Runnable task) {
         if (task == null) return;
         try {
@@ -132,10 +135,13 @@ public final class MirrorNativeKit {
     // hard failure, encrypt writes fail fast for 10 minutes (callers fall
     // back / skip); decrypt reads are NOT gated so old ciphertext stays
     // readable.
-    private static volatile long vaultEncBrokenUntilMs = 0L;
+    private static volatile long vaultKeystoreSkipUntilMs = 0L;
     private static volatile boolean vaultEncBrokenDiagLogged = false;
     static boolean vaultEncBroken() {
-        return System.currentTimeMillis() < vaultEncBrokenUntilMs;
+        return false;
+    }
+    private static boolean shouldSkipKeystore() {
+        return System.currentTimeMillis() < vaultKeystoreSkipUntilMs;
     }
     private static volatile boolean crashHandlerInstalled = false;
     private static final int DIAG_MAX_ENTRIES = 200;
@@ -197,7 +203,11 @@ public final class MirrorNativeKit {
 
     public static void setAppLockedRuntime(boolean locked) {
         APP_LOCKED_RUNTIME = locked;
-        if (!locked) LAST_UNLOCK_MS = System.currentTimeMillis();
+        if (locked) {
+            STORE_MEM_CACHE.clear();
+        } else {
+            LAST_UNLOCK_MS = System.currentTimeMillis();
+        }
     }
 
     public static boolean isAppLockedRuntime(Context ctx) {
@@ -270,16 +280,27 @@ public final class MirrorNativeKit {
         }
     }
 
+    private static volatile String ephemeralInternalSig = null;
+
     private static String getInternalBroadcastSecret(Context ctx) {
         synchronized (SIG_LOCK) {
             SharedPreferences sp = nativePrefs(ctx);
             String raw = sp.getString(KEY_INTERNAL_SIG, null);
             String sig = decryptAndMigratePref(ctx, sp, KEY_INTERNAL_SIG, raw);
             if (sig == null || sig.length() < 24) {
+                if (ephemeralInternalSig != null && ephemeralInternalSig.length() >= 24 && vaultEncBroken()) {
+                    return ephemeralInternalSig;
+                }
                 byte[] buf = new byte[32];
                 new SecureRandom().nextBytes(buf);
                 sig = Base64.encodeToString(buf, Base64.NO_WRAP);
-                sp.edit().putString(KEY_INTERNAL_SIG, encryptPrefValue(ctx, sig)).commit();
+                ephemeralInternalSig = sig;
+                try {
+                    sp.edit().putString(KEY_INTERNAL_SIG, encryptPrefValue(ctx, sig)).commit();
+                } catch (Exception e) {
+                    appendDiagLogEx(ctx, "WARN", "vault", "internal-sig", 0,
+                            "内部广播密钥落盘失败，暂用进程级临时密钥: " + formatThrowableBrief(e), false);
+                }
             }
             return sig;
         }
@@ -453,6 +474,19 @@ public final class MirrorNativeKit {
     }
 
     private static volatile SecretKey cachedVaultKey = null;
+    private static volatile SecretKey cachedSwKey = null;
+    private static final SecureRandom SW_GCM_RNG = new SecureRandom();
+
+    private static void resetVaultKey() {
+        cachedVaultKey = null;
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(VAULT_KEY_ALIAS)) {
+                ks.deleteEntry(VAULT_KEY_ALIAS);
+            }
+        } catch (Throwable ignored) {}
+    }
 
     private static SecretKey vaultKey() throws Exception {
         SecretKey k = cachedVaultKey;
@@ -462,8 +496,15 @@ public final class MirrorNativeKit {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
             if (ks.containsAlias(VAULT_KEY_ALIAS)) {
-                cachedVaultKey = ((KeyStore.SecretKeyEntry) ks.getEntry(VAULT_KEY_ALIAS, null)).getSecretKey();
-                return cachedVaultKey;
+                KeyStore.Entry entry = ks.getEntry(VAULT_KEY_ALIAS, null);
+                if (entry instanceof KeyStore.SecretKeyEntry) {
+                    SecretKey sk = ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+                    if (sk != null) {
+                        cachedVaultKey = sk;
+                        return cachedVaultKey;
+                    }
+                }
+                try { ks.deleteEntry(VAULT_KEY_ALIAS); } catch (Throwable ignored) {}
             }
             KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
             kg.init(new KeyGenParameterSpec.Builder(
@@ -478,57 +519,102 @@ public final class MirrorNativeKit {
         }
     }
 
+    // App-private MODE_PRIVATE AES-256-GCM fallback key (requires zero storage permissions).
+    private static SecretKey softwareFallbackKey(Context ctx) throws Exception {
+        SecretKey k = cachedSwKey;
+        if (k != null) return k;
+        if (ctx == null) throw new IllegalStateException("Context required for app-private AES key");
+        synchronized (VAULT_LOCK) {
+            if (cachedSwKey != null) return cachedSwKey;
+            SharedPreferences sp = ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_SW_KEY_FILE, Context.MODE_PRIVATE);
+            String b64 = sp.getString(KEY_SW_AES, null);
+            byte[] raw = null;
+            if (b64 != null && b64.length() > 0) {
+                try {
+                    byte[] dec = Base64.decode(b64, Base64.NO_WRAP);
+                    if (dec != null && dec.length == 32) raw = dec;
+                } catch (Throwable ignored) {}
+            }
+            if (raw == null) {
+                raw = new byte[32];
+                SW_GCM_RNG.nextBytes(raw);
+                sp.edit().putString(KEY_SW_AES, Base64.encodeToString(raw, Base64.NO_WRAP)).apply();
+            }
+            cachedSwKey = new SecretKeySpec(raw, "AES");
+            return cachedSwKey;
+        }
+    }
+
+    private static String encryptWithSoftwareKey(Context ctx, String plain, String prefix, String aad) throws Exception {
+        byte[] iv = new byte[12];
+        SW_GCM_RNG.nextBytes(iv);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, softwareFallbackKey(ctx), new GCMParameterSpec(128, iv));
+        if (aad != null) c.updateAAD(aad.getBytes("UTF-8"));
+        byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
+        return prefix + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+    }
+
     public static String encryptPrefValue(Context ctx, String plain) {
         if (plain == null) return null;
         if (plain.length() == 0) return "";
-        // v4.0.67 circuit breaker: fail fast while broken, no Keystore retry.
-        if (vaultEncBroken()) {
-            throw new IllegalStateException("Keystore encryption circuit open");
-        }
         synchronized (VAULT_LOCK) {
-            for (int attempt = 0; attempt < 2; attempt++) {
-                try {
-                    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                    c.init(Cipher.ENCRYPT_MODE, vaultKey());
-                    byte[] iv = c.getIV();
-                    byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
-                    String out = ENC_PREFIX + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
-                    if (vaultEncBrokenDiagLogged) {
-                        vaultEncBrokenDiagLogged = false;
-                        vaultEncBrokenUntilMs = 0L;
-                        if (ctx != null) {
-                            appendDiagLogEx(ctx, "INFO", "vault", "pref-enc", 0, "存储加密已恢复", false);
+            Exception lastKsErr = null;
+            if (!shouldSkipKeystore()) {
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                        c.init(Cipher.ENCRYPT_MODE, vaultKey());
+                        byte[] iv = c.getIV();
+                        byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
+                        String out = ENC_PREFIX + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+                        if (vaultEncBrokenDiagLogged) {
+                            vaultEncBrokenDiagLogged = false;
+                            vaultKeystoreSkipUntilMs = 0L;
+                            if (ctx != null) {
+                                appendDiagLogEx(ctx, "INFO", "vault", "pref-enc", 0, "Keystore 存储加密已恢复", false);
+                            }
                         }
-                    }
-                    return out;
-                } catch (Exception e) {
-                    cachedVaultKey = null;
-                    if (attempt == 1) {
-                        vaultEncBrokenUntilMs = System.currentTimeMillis() + 10L * 60L * 1000L;
-                        if (ctx != null && !vaultEncBrokenDiagLogged) {
-                            vaultEncBrokenDiagLogged = true;
-                            appendDiagLogEx(ctx, "ERR", "vault", "pref-enc", 0, "存储加密失败，熔断 10 分钟（已拒绝明文落盘）: " + formatThrowableBrief(e), false);
+                        return out;
+                    } catch (Exception e) {
+                        lastKsErr = e;
+                        if (attempt == 0) {
+                            resetVaultKey();
+                        } else {
+                            cachedVaultKey = null;
                         }
-                        throw new IllegalStateException("Keystore encryption failed", e);
                     }
                 }
+                vaultKeystoreSkipUntilMs = System.currentTimeMillis() + 2L * 60L * 1000L;
+                if (ctx != null && !vaultEncBrokenDiagLogged) {
+                    vaultEncBrokenDiagLogged = true;
+                    appendDiagLogEx(ctx, "WARN", "vault", "pref-enc", 0, "Keystore 异常，已自动切换至应用私有 AES-256-GCM 加密: " + formatThrowableBrief(lastKsErr), false);
+                }
             }
-            throw new IllegalStateException("Keystore encryption failed");
+            try {
+                return encryptWithSoftwareKey(ctx, plain, ENC_SW_PREFIX, null);
+            } catch (Exception swErr) {
+                throw new IllegalStateException("Encrypted storage failed", swErr);
+            }
         }
     }
 
     public static String decryptPrefValue(Context ctx, String stored) {
         if (stored == null) return null;
-        if (!stored.startsWith(ENC_PREFIX)) return stored;
+        boolean isSw = stored.startsWith(ENC_SW_PREFIX);
+        boolean isKs = !isSw && stored.startsWith(ENC_PREFIX);
+        if (!isSw && !isKs) return stored;
         synchronized (VAULT_LOCK) {
             try {
-                String body = stored.substring(ENC_PREFIX.length());
+                String body = stored.substring(isSw ? ENC_SW_PREFIX.length() : ENC_PREFIX.length());
                 int idx = body.indexOf(':');
                 if (idx < 0) return null;
                 byte[] iv = Base64.decode(body.substring(0, idx), Base64.NO_WRAP);
                 byte[] ct = Base64.decode(body.substring(idx + 1), Base64.NO_WRAP);
                 Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                c.init(Cipher.DECRYPT_MODE, vaultKey(), new GCMParameterSpec(128, iv));
+                SecretKey key = isSw ? softwareFallbackKey(ctx) : vaultKey();
+                c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
                 return new String(c.doFinal(ct), "UTF-8");
             } catch (Exception e) {
                 if (ctx != null) {
@@ -541,7 +627,7 @@ public final class MirrorNativeKit {
 
     /**
      * Decrypt a preference value and, when it was stored as legacy plaintext
-     * (no enc:v1: prefix), rewrite it encrypted in place (N-05 migration).
+     * (no enc:v1: / enc:v2: prefix), rewrite it encrypted in place (N-05 migration).
      * The plaintext is still returned so callers keep working even if the
      * rewrite fails.
      */
@@ -549,7 +635,7 @@ public final class MirrorNativeKit {
         if (raw == null) return null;
         String plain = decryptPrefValue(ctx, raw);
         if (plain != null && sp != null && key != null && raw.length() > 0
-                && !raw.startsWith(ENC_PREFIX) && !vaultEncBroken()) {
+                && !raw.startsWith(ENC_PREFIX) && !raw.startsWith(ENC_SW_PREFIX)) {
             try {
                 sp.edit().putString(key, encryptPrefValue(ctx, plain)).apply();
             } catch (Exception ignoredMig) {}
@@ -566,10 +652,10 @@ public final class MirrorNativeKit {
         synchronized (STORE_LOCK) {
             try {
                 String enc = value == null ? null : encryptPrefValue(ctx, value);
-                boolean ok = ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
-                        .edit().putString(key, enc).commit();
-                if (ok) STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
-                return ok;
+                ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
+                        .edit().putString(key, enc).apply();
+                STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
+                return true;
             } catch (Exception e) {
                 appendDiagLogEx(ctx, "ERR", "vault", "storePut:" + key, 0, formatThrowableBrief(e), false);
                 return false;
@@ -632,16 +718,37 @@ public final class MirrorNativeKit {
     public static boolean vaultWrite(Context ctx, String key, String plain) {
         if (ctx == null || key == null || plain == null) return false;
         synchronized (VAULT_LOCK) {
+            String aad = "vault:" + key;
+            if (!shouldSkipKeystore()) {
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                        c.init(Cipher.ENCRYPT_MODE, vaultKey());
+                        c.updateAAD(aad.getBytes("UTF-8"));
+                        byte[] iv = c.getIV();
+                        byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
+                        String stored = "v2:" + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+                        ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
+                                .edit().putString(key, stored).apply();
+                        return true;
+                    } catch (Exception e) {
+                        if (attempt == 0) {
+                            resetVaultKey();
+                        } else {
+                            cachedVaultKey = null;
+                            vaultKeystoreSkipUntilMs = System.currentTimeMillis() + 2L * 60L * 1000L;
+                            appendDiagLogEx(ctx, "WARN", "vault", key, 0, "Keystore 写入异常，降级应用私有 AES-GCM: " + formatThrowableBrief(e), false);
+                        }
+                    }
+                }
+            }
             try {
-                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                c.init(Cipher.ENCRYPT_MODE, vaultKey());
-                byte[] iv = c.getIV();
-                byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
-                String stored = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
-                return ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
-                        .edit().putString(key, stored).commit();
-            } catch (Exception e) {
-                appendDiagLogEx(ctx, "ERR", "vault", key, 0, "Keystore 加密写入失败: " + formatThrowableBrief(e), false);
+                String stored = encryptWithSoftwareKey(ctx, plain, "v2sw:", aad);
+                ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
+                        .edit().putString(key, stored).apply();
+                return true;
+            } catch (Exception swErr) {
+                appendDiagLogEx(ctx, "ERR", "vault", key, 0, "加密存储写入失败: " + formatThrowableBrief(swErr), false);
                 return false;
             }
         }
@@ -655,15 +762,23 @@ public final class MirrorNativeKit {
                         .getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
                         .getString(key, null);
                 if (stored == null) return null;
-                int idx = stored.indexOf(':');
+                boolean isSw = stored.startsWith("v2sw:");
+                boolean hasAad = isSw || stored.startsWith("v2:");
+                String payload = isSw ? stored.substring(5) : (stored.startsWith("v2:") ? stored.substring(3) : stored);
+                int idx = payload.indexOf(':');
                 if (idx < 0) return null;
-                byte[] iv = Base64.decode(stored.substring(0, idx), Base64.NO_WRAP);
-                byte[] ct = Base64.decode(stored.substring(idx + 1), Base64.NO_WRAP);
+                byte[] iv = Base64.decode(payload.substring(0, idx), Base64.NO_WRAP);
+                byte[] ct = Base64.decode(payload.substring(idx + 1), Base64.NO_WRAP);
                 Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                c.init(Cipher.DECRYPT_MODE, vaultKey(), new GCMParameterSpec(128, iv));
+                SecretKey sk = isSw ? softwareFallbackKey(ctx) : vaultKey();
+                c.init(Cipher.DECRYPT_MODE, sk, new GCMParameterSpec(128, iv));
+                if (hasAad) {
+                    c.updateAAD(("vault:" + key).getBytes("UTF-8"));
+                }
                 return new String(c.doFinal(ct), "UTF-8");
             } catch (Exception e) {
-                appendDiagLogEx(ctx, "ERR", "vault", key, 0, "Keystore 解密读取失败: " + formatThrowableBrief(e), false);
+                cachedVaultKey = null;
+                appendDiagLogEx(ctx, "ERR", "vault", key, 0, "加密存储解密失败: " + formatThrowableBrief(e), false);
                 return null;
             }
         }
@@ -685,56 +800,74 @@ public final class MirrorNativeKit {
             } catch (Exception ignored) {}
         }
         byte[] pwBytes = new String(password).getBytes("UTF-8");
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(pwBytes, "HmacSHA256"));
-        int hLen = mac.getMacLength();
-        int blocks = (keyLenBytes + hLen - 1) / hLen;
-        byte[] dk = new byte[blocks * hLen];
-        byte[] intBuf = new byte[4];
-        for (int i = 1; i <= blocks; i++) {
-            intBuf[0] = (byte) (i >>> 24);
-            intBuf[1] = (byte) (i >>> 16);
-            intBuf[2] = (byte) (i >>> 8);
-            intBuf[3] = (byte) i;
-            mac.reset();
-            mac.update(salt);
-            mac.update(intBuf);
-            byte[] u = mac.doFinal();
-            byte[] t = new byte[hLen];
-            System.arraycopy(u, 0, t, 0, hLen);
-            for (int c = 1; c < iterations; c++) {
+        byte[] dk = null;
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(pwBytes, "HmacSHA256"));
+            int hLen = mac.getMacLength();
+            int blocks = (keyLenBytes + hLen - 1) / hLen;
+            dk = new byte[blocks * hLen];
+            byte[] intBuf = new byte[4];
+            for (int i = 1; i <= blocks; i++) {
+                intBuf[0] = (byte) (i >>> 24);
+                intBuf[1] = (byte) (i >>> 16);
+                intBuf[2] = (byte) (i >>> 8);
+                intBuf[3] = (byte) i;
                 mac.reset();
-                u = mac.doFinal(u);
-                for (int j = 0; j < hLen; j++) t[j] ^= u[j];
+                mac.update(salt);
+                mac.update(intBuf);
+                byte[] u = mac.doFinal();
+                byte[] t = new byte[hLen];
+                System.arraycopy(u, 0, t, 0, hLen);
+                for (int c = 1; c < iterations; c++) {
+                    mac.reset();
+                    u = mac.doFinal(u);
+                    for (int j = 0; j < hLen; j++) t[j] ^= u[j];
+                }
+                System.arraycopy(t, 0, dk, (i - 1) * hLen, hLen);
             }
-            System.arraycopy(t, 0, dk, (i - 1) * hLen, hLen);
+            byte[] out = new byte[keyLenBytes];
+            System.arraycopy(dk, 0, out, 0, keyLenBytes);
+            return out;
+        } finally {
+            java.util.Arrays.fill(pwBytes, (byte) 0);
+            if (dk != null) java.util.Arrays.fill(dk, (byte) 0);
         }
-        byte[] out = new byte[keyLenBytes];
-        System.arraycopy(dk, 0, out, 0, keyLenBytes);
-        return out;
     }
 
     public static String encryptWithPassword(String plaintext, String password) throws Exception {
-        if (password == null || password.length() == 0) return plaintext;
+        if (password == null || password.length() == 0) {
+            throw new IllegalArgumentException("加密口令不能为空");
+        }
         SecureRandom rng = new SecureRandom();
         byte[] salt = new byte[16];
         byte[] iv = new byte[12];
         rng.nextBytes(salt);
         rng.nextBytes(iv);
         int iter = 120000;
-        byte[] keyBytes = pbkdf2HmacSha256(password.toCharArray(), salt, iter, 32);
-        SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, keySpec, new GCMParameterSpec(128, iv));
-        byte[] ct = cipher.doFinal(plaintext.getBytes("UTF-8"));
-        JSONObject env = new JSONObject();
-        env.put("schema", "jingzhan-encrypted-v1");
-        env.put("alg", "PBKDF2-SHA256-AES256-GCM");
-        env.put("iter", iter);
-        env.put("salt", Base64.encodeToString(salt, Base64.NO_WRAP));
-        env.put("iv", Base64.encodeToString(iv, Base64.NO_WRAP));
-        env.put("ct", Base64.encodeToString(ct, Base64.NO_WRAP));
-        return env.toString(2);
+        String alg = "PBKDF2-SHA256-AES256-GCM";
+        char[] pwChars = password.toCharArray();
+        byte[] keyBytes = null;
+        try {
+            keyBytes = pbkdf2HmacSha256(pwChars, salt, iter, 32);
+            SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, new GCMParameterSpec(128, iv));
+            cipher.updateAAD(("jingzhan-encrypted-v1|" + alg + "|" + iter).getBytes("UTF-8"));
+            byte[] ct = cipher.doFinal(plaintext.getBytes("UTF-8"));
+            JSONObject env = new JSONObject();
+            env.put("schema", "jingzhan-encrypted-v1");
+            env.put("alg", alg);
+            env.put("iter", iter);
+            env.put("aad", true);
+            env.put("salt", Base64.encodeToString(salt, Base64.NO_WRAP));
+            env.put("iv", Base64.encodeToString(iv, Base64.NO_WRAP));
+            env.put("ct", Base64.encodeToString(ct, Base64.NO_WRAP));
+            return env.toString(2);
+        } finally {
+            java.util.Arrays.fill(pwChars, '\0');
+            if (keyBytes != null) java.util.Arrays.fill(keyBytes, (byte) 0);
+        }
     }
 
     public static String decryptWithPassword(String envelopeJson, String password) throws Exception {
@@ -742,17 +875,34 @@ public final class MirrorNativeKit {
         if (!"jingzhan-encrypted-v1".equals(env.optString("schema", ""))) {
             throw new Exception("不是有效的加密备份格式");
         }
+        String alg = env.optString("alg", "");
+        if (alg.length() > 0 && !"PBKDF2-SHA256-AES256-GCM".equals(alg)) {
+            throw new Exception("不支持的加密算法: " + alg);
+        }
         int iter = env.optInt("iter", 120000);
-        if (iter < 10000 || iter > 500000) iter = 120000;
+        if (iter < 100000 || iter > 500000) {
+            throw new Exception("加密迭代次数超出安全范围: " + iter);
+        }
         byte[] salt = Base64.decode(env.getString("salt"), Base64.NO_WRAP);
         byte[] iv = Base64.decode(env.getString("iv"), Base64.NO_WRAP);
         byte[] ct = Base64.decode(env.getString("ct"), Base64.NO_WRAP);
-        byte[] keyBytes = pbkdf2HmacSha256(password.toCharArray(), salt, iter, 32);
-        SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, keySpec, new GCMParameterSpec(128, iv));
-        byte[] plain = cipher.doFinal(ct);
-        return new String(plain, "UTF-8");
+        char[] pwChars = (password == null ? "" : password).toCharArray();
+        byte[] keyBytes = null;
+        try {
+            keyBytes = pbkdf2HmacSha256(pwChars, salt, iter, 32);
+            SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, keySpec, new GCMParameterSpec(128, iv));
+            if (env.optBoolean("aad", false)) {
+                String effAlg = alg.length() > 0 ? alg : "PBKDF2-SHA256-AES256-GCM";
+                cipher.updateAAD(("jingzhan-encrypted-v1|" + effAlg + "|" + iter).getBytes("UTF-8"));
+            }
+            byte[] plain = cipher.doFinal(ct);
+            return new String(plain, "UTF-8");
+        } finally {
+            java.util.Arrays.fill(pwChars, '\0');
+            if (keyBytes != null) java.util.Arrays.fill(keyBytes, (byte) 0);
+        }
     }
 
     private static volatile String proxyMapCache = null;
@@ -766,9 +916,8 @@ public final class MirrorNativeKit {
         enqueuePersist(new Runnable() {
             @Override public void run() {
                 if (vaultEncBroken()) {
-                    // Breaker open: write plaintext directly, no encrypt try.
-                    try { nativePrefs(ctx).edit().putString(KEY_PROXY_MAP, plain).apply(); }
-                    catch (Exception ignored) {}
+                    appendDiagLogEx(ctx, "WARN", "vault", "proxy-map-enc", 0,
+                            "Keystore 熔断期，代理表仅保留内存缓存，拒绝明文落盘", false);
                     return;
                 }
                 try {
@@ -776,18 +925,20 @@ public final class MirrorNativeKit {
                             .putString(KEY_PROXY_MAP, encryptPrefValue(ctx, plain))
                             .apply();
                 } catch (Exception e) {
-                    // v4.0.66: never silently keep a stale proxy map. Proxy
-                    // endpoints are not credential-grade secrets (the same
-                    // values live in the frontend station data), so fall
-                    // back to plaintext storage and leave a diag trail
-                    // instead of breaking every proxied request.
-                    appendDiagLogEx(ctx, "WARN", "vault", "proxy-map-enc", 0,
-                            "代理表加密失败，已回退明文存储: " + formatThrowableBrief(e), false);
-                    try { nativePrefs(ctx).edit().putString(KEY_PROXY_MAP, plain).apply(); }
-                    catch (Exception ignored) {}
+                    appendDiagLogEx(ctx, "ERR", "vault", "proxy-map-enc", 0,
+                            "代理表加密失败，已拒绝明文落盘: " + formatThrowableBrief(e), false);
                 }
             }
         });
+    }
+
+    public static String getBgStationsMetaJson(Context ctx) {
+        if (ctx == null) return "[]";
+        try {
+            return readMetaPrefDecrypted(ctx, nativePrefs(ctx), KEY_BG_META, "[]");
+        } catch (Exception ignored) {
+            return "[]";
+        }
     }
 
     public static String getProxyMapJson(Context ctx) {
@@ -977,6 +1128,7 @@ public final class MirrorNativeKit {
         r = r.replaceAll("\\bAIza[0-9A-Za-z_\\-]{20,}", "AIza***");
         r = r.replaceAll("(?i)Bearer\\s+[A-Za-z0-9._\\-]{8,}", "Bearer ***");
         r = r.replaceAll("(?i)Basic\\s+[A-Za-z0-9+/=]{6,}", "Basic ***");
+        r = r.replaceAll("(?i)Authorization\\s*[:=]\\s*token\\s+[A-Za-z0-9._\\-]{6,}", "Authorization: token ***");
         r = r.replaceAll("eyJ[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]{8,}(\\.[A-Za-z0-9_\\-]{6,})?", "jwt.***");
         r = r.replaceAll("(?i)\"(password|passwd|secret|access_token|accessToken|refresh_token|refreshToken|auth_token|api_key|apiKey|apikey|webToken|webRefresh|webAccessToken|webSid|token|session|cookie|authorization)\"\\s*:\\s*\"[^\"]{3,}\"", "\"$1\":\"***\"");
         r = r.replaceAll("(?i)\\b(cookie|set-cookie)\\s*[:=]\\s*[^\\r\\n\"'}]{4,}", "$1=***");
@@ -1080,11 +1232,7 @@ public final class MirrorNativeKit {
                 try {
                     diagStoreVal = encryptPrefValue(ctx, trimmed.toString());
                 } catch (Exception encDiagEx) {
-                    // Encryption broken (breaker): keep the log readable by
-                    // storing plaintext JSON rather than dropping entries.
-                    SharedPreferences.Editor ed = sp.edit()
-                            .putString(KEY_DIAG_LOGS, trimmed.toString());
-                    if (syncCommit) ed.commit(); else ed.apply();
+                    // Never downgrade encrypted diagnostic logs to plaintext on disk.
                     return;
                 }
                 SharedPreferences.Editor ed = sp.edit().putString(KEY_DIAG_LOGS, diagStoreVal);
@@ -1335,6 +1483,12 @@ public final class MirrorNativeKit {
             String host = u.getHost();
             int port = u.getPort() > 0 ? u.getPort() : (isHttps ? 443 : 80);
             String path = (u.getPath() == null || u.getPath().length() == 0) ? "/" : u.getPath();
+            if (host == null || host.length() == 0
+                    || host.indexOf('\r') >= 0 || host.indexOf('\n') >= 0 || host.indexOf('\0') >= 0
+                    || path.indexOf('\r') >= 0 || path.indexOf('\n') >= 0 || path.indexOf('\0') >= 0
+                    || dirUrl.indexOf('\r') >= 0 || dirUrl.indexOf('\n') >= 0 || dirUrl.indexOf('\0') >= 0) {
+                return;
+            }
             Proxy px = resolveProxyForUrl(ctx, dirUrl);
             Socket raw;
             if (px != null && px.type() == Proxy.Type.SOCKS) {
@@ -1385,7 +1539,9 @@ public final class MirrorNativeKit {
             req.append("Host: ").append(hostHdr).append("\r\n");
             req.append("User-Agent: MirrorStation/4.1.4\r\n");
             if (user != null && user.length() > 0) {
-                req.append("Authorization: ").append(basicAuthHeader(user, pass)).append("\r\n");
+                String authHdr = basicAuthHeader(user, pass);
+                if (authHdr.indexOf('\r') >= 0 || authHdr.indexOf('\n') >= 0) return;
+                req.append("Authorization: ").append(authHdr).append("\r\n");
             }
             req.append("Content-Length: 0\r\n");
             req.append("Connection: close\r\n\r\n");
@@ -1963,7 +2119,8 @@ public final class MirrorNativeKit {
             String curBody = body;
             int code = 0;
             for (int hop = 0; hop < 4; hop++) {
-                conn = WorkspaceKit.openPublicHttpConnection(ctx, curUrl, 9000, 12000);
+                boolean allowLanBg = (hop == 0 && WorkspaceKit.isUserConfiguredStationUrl(ctx, curUrl));
+                conn = WorkspaceKit.openHttpConnectionWithPolicy(ctx, curUrl, 9000, 12000, allowLanBg);
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(curMethod);
                 conn.setRequestProperty("User-Agent", getWebUa(ctx));
@@ -2397,7 +2554,7 @@ public final class MirrorNativeKit {
             if (pUa.length() > 0) uaList.add(pUa);
             else uaList.add("OpenAI/JS 4.77.0");
             for (String fbUa : new String[]{
-                    "codex_cli_rs/0.174.0 (Linux 6.6.0; aarch64) xterm-256color",
+                    "codex_cli_rs/0.178.0 (Linux 6.6.0; aarch64) xterm-256color",
                     "claude-cli/2.1.337 (external, cli)",
                     "opencode/2.4.1"}) {
                 if (!uaList.contains(fbUa)) uaList.add(fbUa);
@@ -2409,8 +2566,15 @@ public final class MirrorNativeKit {
                 hd.put("Authorization", "Bearer " + key);
                 hd.put("User-Agent", curUa);
                 if (curUa.startsWith("codex_cli_rs")) {
+                    String codexSid = java.util.UUID.randomUUID().toString();
                     hd.put("originator", "codex_cli_rs");
-                    hd.put("version", "0.174.0");
+                    hd.put("version", "0.178.0");
+                    hd.put("session_id", codexSid);
+                    hd.put("session-id", codexSid);
+                    hd.put("thread_id", codexSid);
+                    hd.put("thread-id", codexSid);
+                    hd.put("x-client-request-id", codexSid);
+                    hd.put("x-codex-window-id", codexSid + ":0");
                 } else if (curUa.startsWith("claude-cli")) {
                     hd.put("x-app", "cli");
                     hd.put("anthropic-version", "2023-06-01");

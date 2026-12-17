@@ -49,6 +49,7 @@ public class ContinuousTaskService extends Service {
 
     public static final String EXTRA_GENERATION = "generation";
 
+    private static final Object STATE_LOCK = new Object();
     private static volatile ActionListener actionListener = null;
     private static volatile int svcState = STATE_STOPPED;
     private static volatile boolean pendingStop = false;
@@ -64,15 +65,24 @@ public class ContinuousTaskService extends Service {
     private static volatile boolean pendingStartPaused = false;
 
     public static void setAppForeground(boolean fg) {
-        appInForeground = fg;
-        if (fg) {
-            Context ctx = pendingStartCtx;
-            String[] args = pendingStartArgs;
-            if (ctx != null && args != null && svcState != STATE_RUNNING && !pendingStop) {
+        Context ctx = null;
+        String[] args = null;
+        int step = 0;
+        boolean paused = false;
+        synchronized (STATE_LOCK) {
+            appInForeground = fg;
+            if (fg && pendingStartCtx != null && pendingStartArgs != null
+                    && svcState != STATE_RUNNING && !pendingStop) {
+                ctx = pendingStartCtx;
+                args = pendingStartArgs;
+                step = pendingStartStep;
+                paused = pendingStartPaused;
                 pendingStartCtx = null;
                 pendingStartArgs = null;
-                startOrUpdate(ctx, args[0], args[1], pendingStartStep, pendingStartPaused);
             }
+        }
+        if (ctx != null && args != null) {
+            startOrUpdate(ctx, args[0], args[1], step, paused);
         }
     }
 
@@ -105,43 +115,50 @@ public class ContinuousTaskService extends Service {
     public static void startOrUpdate(Context ctx, String title, String detail, int step, boolean paused) {
         if (ctx == null) return;
         try {
-            pendingStop = false;
-            pendingStartCtx = null;
-            pendingStartArgs = null;
-            final ContinuousTaskService inst = activeInstance;
-            if ((svcState == STATE_RUNNING || svcState == STATE_STARTING) && inst != null) {
-                final String fTitle = title;
-                final String fDetail = detail;
-                final int fStep = step;
-                final boolean fPaused = paused;
-                inst.mainHandler.post(new Runnable() {
-                    @Override public void run() {
-                        if (activeInstance != inst || svcState == STATE_STOPPED || svcState == STATE_STOPPING) return;
-                        if (fTitle != null && fTitle.length() > 0) inst.curTitle = fTitle;
-                        if (fDetail != null) inst.curDetail = fDetail;
-                        inst.curStep = fStep;
-                        inst.curPaused = fPaused;
-                        if (fPaused) inst.releaseWakeLock();
-                        else inst.acquireOrRenewWakeLock();
-                        inst.scheduleWakeLockRenewal();
-                        inst.updateNotif();
-                    }
-                });
-                return;
+            final ContinuousTaskService inst;
+            boolean alreadyRunning;
+            int gen;
+            synchronized (STATE_LOCK) {
+                pendingStop = false;
+                pendingStartCtx = null;
+                pendingStartArgs = null;
+                inst = activeInstance;
+                if ((svcState == STATE_RUNNING || svcState == STATE_STARTING) && inst != null) {
+                    final String fTitle = title;
+                    final String fDetail = detail;
+                    final int fStep = step;
+                    final boolean fPaused = paused;
+                    inst.mainHandler.post(new Runnable() {
+                        @Override public void run() {
+                            synchronized (STATE_LOCK) {
+                                if (activeInstance != inst || svcState == STATE_STOPPED || svcState == STATE_STOPPING) return;
+                            }
+                            if (fTitle != null && fTitle.length() > 0) inst.curTitle = fTitle;
+                            if (fDetail != null) inst.curDetail = fDetail;
+                            inst.curStep = fStep;
+                            inst.curPaused = fPaused;
+                            if (fPaused) inst.releaseWakeLock();
+                            else inst.acquireOrRenewWakeLock();
+                            inst.scheduleWakeLockRenewal();
+                            inst.updateNotif();
+                        }
+                    });
+                    return;
+                }
+                if (svcState != STATE_RUNNING && Build.VERSION.SDK_INT >= 31 && !appInForeground) {
+                    // R-19: do not drop the request; retry when foregrounded.
+                    pendingStartCtx = ctx.getApplicationContext();
+                    pendingStartArgs = new String[]{title, detail};
+                    pendingStartStep = step;
+                    pendingStartPaused = paused;
+                    MirrorNativeKit.appendDiagLogEx(ctx, "INFO", "cont-svc", "skip-bg-start", 0,
+                            "App已在后台且保活未提前启动，暂缓 startForegroundService，回到前台后自动补启", false);
+                    return;
+                }
+                alreadyRunning = (svcState == STATE_RUNNING);
+                if (!alreadyRunning) svcState = STATE_STARTING;
+                gen = generation.incrementAndGet();
             }
-            if (svcState != STATE_RUNNING && Build.VERSION.SDK_INT >= 31 && !appInForeground) {
-                // R-19: do not drop the request; retry when foregrounded.
-                pendingStartCtx = ctx.getApplicationContext();
-                pendingStartArgs = new String[]{title, detail};
-                pendingStartStep = step;
-                pendingStartPaused = paused;
-                MirrorNativeKit.appendDiagLogEx(ctx, "INFO", "cont-svc", "skip-bg-start", 0,
-                        "App已在后台且保活未提前启动，暂缓 startForegroundService，回到前台后自动补启", false);
-                return;
-            }
-            boolean alreadyRunning = (svcState == STATE_RUNNING);
-            if (!alreadyRunning) svcState = STATE_STARTING;
-            int gen = generation.incrementAndGet();
             Intent i = new Intent(ctx.getApplicationContext(), ContinuousTaskService.class);
             i.setAction(alreadyRunning ? ACTION_UPDATE : ACTION_START);
             i.putExtra(EXTRA_GENERATION, gen);
@@ -155,7 +172,9 @@ public class ContinuousTaskService extends Service {
                 ctx.getApplicationContext().startService(i);
             }
         } catch (Throwable e) {
-            if (svcState == STATE_STARTING) svcState = STATE_STOPPED;
+            synchronized (STATE_LOCK) {
+                if (svcState == STATE_STARTING) svcState = STATE_STOPPED;
+            }
             MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "cont-svc", "start", 0,
                     MirrorNativeKit.formatThrowableBrief(e), false);
         }
@@ -163,14 +182,18 @@ public class ContinuousTaskService extends Service {
 
     public static void stopServiceSafe(Context ctx) {
         if (ctx == null) return;
-        generation.incrementAndGet(); // R-17: invalidate any queued START intent
-        pendingStop = true;
-        pendingStartCtx = null;
-        pendingStartArgs = null;
-        int st = svcState;
-        if (st == STATE_STOPPED) return;
-        svcState = STATE_STOPPING;
-        ContinuousTaskService inst = activeInstance;
+        int st;
+        ContinuousTaskService inst;
+        synchronized (STATE_LOCK) {
+            generation.incrementAndGet(); // R-17: invalidate any queued START intent
+            pendingStop = true;
+            pendingStartCtx = null;
+            pendingStartArgs = null;
+            st = svcState;
+            if (st == STATE_STOPPED) return;
+            svcState = STATE_STOPPING;
+            inst = activeInstance;
+        }
         if (inst != null) {
             try { inst.stopSelfSafely(); return; } catch (Throwable ignoredInst) {}
         }
@@ -277,24 +300,28 @@ public class ContinuousTaskService extends Service {
     }
 
     private void acquireOrRenewWakeLock() {
-        try {
-            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-            if (pm == null) return;
-            if (wakeLock == null) {
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MirrorStation:ContinuousTask");
-                wakeLock.setReferenceCounted(false);
-            }
-            wakeLock.acquire(30L * 60L * 1000L);
-        } catch (Throwable ignored) {}
+        synchronized (STATE_LOCK) {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm == null) return;
+                if (wakeLock == null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MirrorStation:ContinuousTask");
+                    wakeLock.setReferenceCounted(false);
+                }
+                wakeLock.acquire(30L * 60L * 1000L);
+            } catch (Throwable ignored) {}
+        }
     }
 
     private void releaseWakeLock() {
-        try {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                wakeLock.release();
-            }
-        } catch (Throwable ignored) {}
-        wakeLock = null;
+        synchronized (STATE_LOCK) {
+            try {
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+            } catch (Throwable ignored) {}
+            wakeLock = null;
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -388,11 +415,13 @@ public class ContinuousTaskService extends Service {
     }
 
     private void stopSelfSafely() {
-        svcState = STATE_STOPPED;
+        synchronized (STATE_LOCK) {
+            svcState = STATE_STOPPED;
+            if (activeInstance == this) activeInstance = null;
+        }
         // R-17: do not clear pendingStop here; only an explicit new
         // startOrUpdate clears it, so queued START intents stay invalid.
         mainHandler.removeCallbacks(wakeLockRenewRunnable);
-        if (activeInstance == this) activeInstance = null;
         releaseWakeLock();
         try {
             if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
@@ -450,9 +479,11 @@ public class ContinuousTaskService extends Service {
 
     @Override
     public void onDestroy() {
-        svcState = STATE_STOPPED;
+        synchronized (STATE_LOCK) {
+            svcState = STATE_STOPPED;
+            if (activeInstance == this) activeInstance = null;
+        }
         mainHandler.removeCallbacks(wakeLockRenewRunnable);
-        if (activeInstance == this) activeInstance = null;
         releaseWakeLock();
         super.onDestroy();
     }
