@@ -5,7 +5,7 @@
   <p><strong>简体中文</strong> | <a href="README_EN.md">English</a></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v4.0.65-5b5cf6?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Version-v4.1.4-4338ca?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024--34)-10b981?style=flat-square" alt="Android" />
     <img src="https://img.shields.io/badge/Build-Zero%20Gradle%20%7C%20Native%20aapt2%20%2B%20d8-2563eb?style=flat-square" alt="Build" />
     <img src="https://img.shields.io/badge/Security-Android%20Keystore%20AES--256--GCM-f59e0b?style=flat-square" alt="Security" />
@@ -81,7 +81,7 @@
 ### 方式二：GitHub Actions 自动构建
 1. Fork 本仓库。
 2. 在仓库 `Settings → Secrets and variables → Actions` 配置自己的签名 Secrets：`KEYSTORE_BASE64`、`KEYSTORE_PASS`、`KEY_ALIAS`、`KEY_PASS` 四个必须全配（只配一部分构建会直接报错）。不要使用他人的 keystore 签名发布。
-3. 推送代码或在 **Actions** 页面手动触发工作流，只会产出构建产物（artifact）；只有推送 `v*` 格式的 tag（如 `v4.0.65`，须与 manifest 的 versionName 一致）才会生成 Release。
+3. 推送代码或在 **Actions** 页面手动触发工作流，只会产出构建产物（artifact）；只有推送 `v*` 格式的 tag（如 `v4.0.98`，须与 manifest 的 versionName 一致）才会生成 Release。
 
 ### 方式三：本地命令行极速编译（无需 Gradle）
 环境要求：JDK 17、bash、Android SDK（`platforms;android-34` 及 `build-tools;34.0.0`，版本固定，缺失时脚本会报错并提示安装命令）、`zip`。
