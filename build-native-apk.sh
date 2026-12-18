@@ -159,4 +159,9 @@ export STORE_PASS KEY_PASS
   "$WORK_DIR/aligned.apk"
 
 "$APKSIGNER_BIN" verify --verbose "$OUT_APK"
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$(dirname "$OUT_APK")" && sha256sum "$(basename "$OUT_APK")" > "$(basename "$OUT_APK").sha256")
+elif command -v shasum >/dev/null 2>&1; then
+  (cd "$(dirname "$OUT_APK")" && shasum -a 256 "$(basename "$OUT_APK")" > "$(basename "$OUT_APK").sha256")
+fi
 echo "DONE! Full native APK ready: $OUT_APK"
