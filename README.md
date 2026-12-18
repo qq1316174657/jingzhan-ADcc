@@ -5,7 +5,7 @@
   <p><strong>简体中文</strong> | <a href="README_EN.md">English</a></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v4.1.4-4338ca?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Version-v4.1.9-4338ca?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024--34)-10b981?style=flat-square" alt="Android" />
     <img src="https://img.shields.io/badge/Build-Zero%20Gradle%20%7C%20Native%20aapt2%20%2B%20d8-2563eb?style=flat-square" alt="Build" />
     <img src="https://img.shields.io/badge/Security-Android%20Keystore%20AES--256--GCM-f59e0b?style=flat-square" alt="Security" />
