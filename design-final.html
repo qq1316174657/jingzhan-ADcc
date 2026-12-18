@@ -916,6 +916,8 @@
     opacity: 1; visibility: visible; pointer-events: auto;
   }
   .sheet2.modal2, #confirmSheet, #dupSheet, #menuSheet, #ckModeSheet { width: min(86vw, 20.25rem); }
+  #confirmBackdrop, #dupBackdrop { z-index: 70; }
+  #confirmSheet, #dupSheet { z-index: 75; }
 
   .pop-head {
     padding: 0.9375rem 1.125rem 0.8125rem; border-bottom: 1px solid var(--hair2); flex: none;
@@ -3519,7 +3521,7 @@
   /* v4.2.4: 单站模型列表浮层叠在「一键拉取模型」之上，返回时保留批量列表与滚动位置 */
   #modelOverlay { z-index: 70; }
   #modelOverlay.stacked-over { background: rgba(15, 23, 42, 0.14); }
-  [data-theme="dark"] #modelOverlay.stacked-over { background: rgba(0, 0, 0, 0.24); }
+  html.dark #modelOverlay.stacked-over { background: rgba(0, 0, 0, 0.24); }
   #keysOverlay .prog-meta b, #modelsBatchOverlay .prog-meta b { color: var(--blue); }
 
   #ovRefreshProg .live-prog-inner, #detailConnProg .live-prog-inner {
@@ -4444,12 +4446,16 @@
       inset 0 0 0 1px rgba(255, 255, 255, .08);
   }
   html.dark[data-palette="viridian"] {
+    --bg: #04100E;
+    --bg-sub: #0B1B18;
     --ambient-bg:
       radial-gradient(84% 50% at 12% 4%, rgba(16, 185, 129, .24) 0%, rgba(16, 185, 129, 0) 68%),
       radial-gradient(76% 46% at 90% 15%, rgba(20, 184, 166, .20) 0%, rgba(20, 184, 166, 0) 66%),
       radial-gradient(86% 42% at 74% 94%, rgba(14, 165, 233, .18) 0%, rgba(14, 165, 233, 0) 70%);
   }
   html.dark[data-palette="crimson"] {
+    --bg: #11060A;
+    --bg-sub: #1E0D13;
     --ambient-bg:
       radial-gradient(84% 50% at 12% 4%, rgba(225, 29, 72, .24) 0%, rgba(225, 29, 72, 0) 68%),
       radial-gradient(76% 46% at 90% 15%, rgba(249, 115, 22, .16) 0%, rgba(249, 115, 22, 0) 66%),
@@ -4510,11 +4516,12 @@
     box-shadow: 0 8px 24px -12px rgba(15, 38, 86, .14), inset 0 -1px 0 var(--mirror-rim-soft) !important;
   }
   /* 独立 GPU 合成层锁定，避免固定悬浮岛触发整页重绘 */
-  .liquid-tabbar, .detail-dock, #toast {
+  .liquid-tabbar, .detail-dock {
     transform: translateZ(0);
     backface-visibility: hidden;
   }
-  #toast { transform: translate3d(-50%, 0, 0); }
+  #toast { backface-visibility: hidden; }
+  #toast.show { transform: translate3d(-50%, 0, 0); }
 
   /* 2. Tier-2 镜面透光玻璃卡片（滚动内容区：零 backdrop-filter 损耗，纯光学半透渐变 + 镜面斜高光边 = 120Hz 丝滑） */
   html:not(.fx-simple) .hero-top,
@@ -6163,7 +6170,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.1.8</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.1.9</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -6719,7 +6726,473 @@
 <div id="toast" role="status" aria-live="polite" onclick="hideToast()"><span class="toast-dot" id="toastDot"></span><span id="toastText">界面预览 · 数据待接入</span></div>
 
 <!-- MIRROR_MOTION_CORE -->
-<script>  /* ================================================================
+<script>/* ================= v4.1.6 Phase 8 · MirrorRustCore + MirrorDb SQLite 全生命周期运行时 ================= */
+(function (global) {
+  function parseSafe(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    try { return JSON.parse(raw); } catch (e) { return null; }
+  }
+  function invokeRust(cmd, payload) {
+    if (typeof window === 'undefined' || !window.MuseBridge || typeof MuseBridge.invokeRust !== 'function') return null;
+    try {
+      return parseSafe(MuseBridge.invokeRust(String(cmd || ''), JSON.stringify(payload || {})));
+    } catch (e) {
+      return null;
+    }
+  }
+  function queryRustEngineInfo() {
+    var viaRpc = invokeRust('engine_info', {});
+    if (viaRpc && typeof viaRpc === 'object' && viaRpc.engine) return viaRpc;
+    if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.getEngineInfo === 'function') {
+      var direct = parseSafe(MuseBridge.getEngineInfo());
+      if (direct && typeof direct === 'object') return direct;
+    }
+    return { engine: 'java-fallback', phase: 8, version: '4.1.6' };
+  }
+  function parseCheckinResponse(family, httpStatus, rawBody) {
+    if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
+      try {
+        var r = parseSafe(MuseBridge.rustParseCheckinResponse(String(family || 'newapi'), Number(httpStatus) || 0, String(rawBody || '')));
+        if (r && typeof r === 'object' && r.kind) return r;
+      } catch (e) {}
+    }
+    return invokeRust('parse_checkin_response', {
+      family: String(family || 'newapi'),
+      status: Number(httpStatus) || 0,
+      rawBody: String(rawBody || '')
+    });
+  }
+  function buildClientHeaders(ua, shape, sessionId, stripBeta, uid, veloera) {
+    if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustBuildClientHeadersEx === 'function') {
+      try {
+        var r = parseSafe(MuseBridge.rustBuildClientHeadersEx(
+          String(ua || ''), String(shape || ''), String(sessionId || ''),
+          !!stripBeta, String(uid || ''), !!veloera
+        ));
+        if (r && r.ok && r.headers && typeof r.headers === 'object') return r.headers;
+      } catch (e) {}
+    }
+    return null;
+  }
+  function parseModelsCatalog(rawBody) {
+    if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseModelsCatalog === 'function') {
+      try {
+        return parseSafe(MuseBridge.rustParseModelsCatalog(String(rawBody || '')));
+      } catch (e) {}
+    }
+    return invokeRust('parse_models_catalog', { rawBody: String(rawBody || '') });
+  }
+  function parseStationSnapshot(family, rawBody, quotaPerUnit) {
+    if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseStationSnapshot === 'function') {
+      try {
+        return parseSafe(MuseBridge.rustParseStationSnapshot(String(family || 'newapi'), String(rawBody || ''), Number(quotaPerUnit) || 500000));
+      } catch (e) {}
+    }
+    return invokeRust('parse_station_snapshot', {
+      family: String(family || 'newapi'),
+      rawBody: String(rawBody || ''),
+      quotaPerUnit: Number(quotaPerUnit) || 500000
+    });
+  }
+
+  /* ---------------- SQLite v2 Full Lifecycle Runtime (Step 1 / 2 / 3 / 4) ---------------- */
+  var _dbCbSeq = 0;
+  var _dbCbs = {};
+  var _dbBootCache = null;
+  var _dbReady = false;
+  var _dbReadOnly = false;
+  var _dbStorageMode = 'sqlite_only'; // Pure SQLite mode locked in by default
+  var _dbMigErr = '';
+  var _dbHydratingKv = false;
+  var _dbChatSyncTimer = null;
+  var _dbTelSyncTimer = null;
+
+  var KV_KEYS = [
+    'relayTheme', 'relay_filter', 'relayHaptics', 'relayDisplayScale', 'relayLockMode',
+    'relayAutoCheckinCfg', 'relayAutoReloginCfg', 'relayAutoRefresh', 'relayBgSched',
+    'relayUpdateCfg', 'relayFxMode', 'relayNames', 'relayToolsLeftCard', 'relay_palette_v3',
+    'relayDailyCk', 'relayAutoCkCatchup', 'relayNodeLatency', 'relayCkLedgerAggV1',
+    'relayChatCfg_v3', 'relayChatConnectors_v2', 'relayChatWsMeta_v1',
+    'relayChatPersistCompat_v1', 'relayChatPrompts_v1', 'relayModelSpeed_v1'
+  ];
+  var KV_SET = {};
+  for (var _ki = 0; _ki < KV_KEYS.length; _ki++) KV_SET[KV_KEYS[_ki]] = true;
+
+  var SHADOW_PURGE_KEYS = [
+    'relayStations', 'relayStations.bak', 'relayCkLedger', 'relayChatSessions_v1',
+    'relayChatRouteCache_v1', 'relayChatModelHealth_v1', 'relayModelPricing_v1',
+    'relayChatWsMem_v1'
+  ];
+
+  global.__museDbResult = function (cbId, payload) {
+    var fn = _dbCbs[cbId];
+    if (fn) {
+      delete _dbCbs[cbId];
+      try { fn(payload); } catch (e) {}
+    }
+  };
+
+  function hasDbBridge() {
+    return typeof window !== 'undefined' && window.MuseBridge
+      && typeof MuseBridge.dbInvokeSync === 'function'
+      && typeof MuseBridge.dbInvokeAsync === 'function';
+  }
+
+  function dbSync(cmd, payload) {
+    if (!hasDbBridge()) return null;
+    try {
+      return parseSafe(MuseBridge.dbInvokeSync(String(cmd), JSON.stringify(payload || {})));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function dbAsync(cmd, payload, cb) {
+    if (!hasDbBridge() || _dbReadOnly) {
+      if (typeof cb === 'function') cb({ ok: false, error: _dbReadOnly ? 'db_readonly' : 'no_bridge' });
+      return;
+    }
+    var cbId = '';
+    if (typeof cb === 'function') {
+      cbId = 'db_' + (++_dbCbSeq);
+      _dbCbs[cbId] = cb;
+    }
+    try {
+      MuseBridge.dbInvokeAsync(String(cmd), JSON.stringify(payload || {}), cbId);
+    } catch (e) {
+      if (cbId && _dbCbs[cbId]) {
+        delete _dbCbs[cbId];
+        try { cb({ ok: false, error: String(e) }); } catch (e2) {}
+      }
+    }
+  }
+
+  function collectKvMapFromLocalStorage() {
+    var kv = {};
+    for (var i = 0; i < KV_KEYS.length; i++) {
+      var k = KV_KEYS[i];
+      try {
+        var v = localStorage.getItem(k);
+        if (v !== null) kv[k] = v;
+      } catch (eKv) {}
+    }
+    return kv;
+  }
+
+  function collectLocalStorageSnapshot() {
+    var snap = { appVersion: 'v4.1.6', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    try {
+      var stRaw = localStorage.getItem('relayStations');
+      if (stRaw) {
+        var stArr = parseSafe(stRaw);
+        if (Array.isArray(stArr)) snap.stations = stArr;
+      }
+    } catch (e) {}
+    try {
+      var lgRaw = localStorage.getItem('relayCkLedger');
+      if (lgRaw) {
+        var lgArr = parseSafe(lgRaw);
+        if (Array.isArray(lgArr)) snap.ckLedger = lgArr;
+      }
+    } catch (e) {}
+    try {
+      var csRaw = localStorage.getItem('relayChatSessions_v1');
+      if (csRaw) {
+        var csArr = parseSafe(csRaw);
+        if (Array.isArray(csArr)) snap.chatSessions = csArr;
+      }
+    } catch (e) {}
+    try {
+      var wmRaw = localStorage.getItem('relayChatWsMem_v1');
+      if (wmRaw) {
+        var wmObj = parseSafe(wmRaw);
+        if (wmObj && typeof wmObj === 'object') snap.wsMemories = wmObj;
+      }
+    } catch (e) {}
+    try {
+      var rcObj = parseSafe(localStorage.getItem('relayChatRouteCache_v1') || '');
+      if (rcObj && typeof rcObj === 'object') snap.telemetry.routeCache = rcObj;
+      var mhObj = parseSafe(localStorage.getItem('relayChatModelHealth_v1') || '');
+      if (mhObj && typeof mhObj === 'object') snap.telemetry.modelHealth = mhObj;
+      var mpObj = parseSafe(localStorage.getItem('relayModelPricing_v1') || '');
+      if (mpObj && typeof mpObj === 'object') snap.telemetry.modelPricing = mpObj;
+    } catch (e) {}
+    try {
+      for (var di = 0; di < localStorage.length; di++) {
+        var dk = localStorage.key(di);
+        if (dk && dk.indexOf('relayChatDraft_') === 0) {
+          var sid = dk.slice(15);
+          var dv = localStorage.getItem(dk);
+          if (sid && dv) snap.drafts[sid] = dv;
+        }
+      }
+    } catch (eDr) {}
+    return snap;
+  }
+
+  function installKvAutoWriteThrough() {
+    if (typeof window === 'undefined' || !window.Storage || !Storage.prototype || window.__jzKvHooked) return;
+    window.__jzKvHooked = true;
+    var origSet = Storage.prototype.setItem;
+    var origRemove = Storage.prototype.removeItem;
+    Storage.prototype.setItem = function (k, v) {
+      origSet.call(this, k, v);
+      try {
+        if (this === window.localStorage && !_dbHydratingKv && _dbReady && KV_SET[String(k)]) {
+          dbAsync('db.putKv', { key: String(k), value: v == null ? null : String(v) });
+        }
+      } catch (eHook) {}
+    };
+    Storage.prototype.removeItem = function (k) {
+      origRemove.call(this, k);
+      try {
+        if (this === window.localStorage && !_dbHydratingKv && _dbReady && KV_SET[String(k)]) {
+          dbAsync('db.putKv', { key: String(k), value: null });
+        }
+      } catch (eHook2) {}
+    };
+  }
+
+  function autoPurgeLegacyShadowsIfSafe(bootObj) {
+    if (_dbReadOnly || !bootObj || !bootObj.ok || !bootObj.migrated) return;
+    try {
+      // Safety guard: if old localStorage has stations, only purge once SQLite bootstrap confirms stations exist
+      var hadOldStations = false;
+      try {
+        var oldSt = localStorage.getItem('relayStations');
+        if (oldSt && oldSt.length > 4) hadOldStations = true;
+      } catch (eOld) {}
+      if (hadOldStations && (!Array.isArray(bootObj.stations) || !bootObj.stations.length)) return;
+      for (var i = 0; i < SHADOW_PURGE_KEYS.length; i++) {
+        var k = SHADOW_PURGE_KEYS[i];
+        if (localStorage.getItem(k) !== null) localStorage.removeItem(k);
+      }
+      var extraKeys = [];
+      for (var j = 0; j < localStorage.length; j++) {
+        var lk = localStorage.key(j);
+        if (lk && (lk.indexOf('relayChatDraft_') === 0 || lk.indexOf('relayStations.corrupt.') === 0)) {
+          extraKeys.push(lk);
+        }
+      }
+      for (var e = 0; e < extraKeys.length; e++) {
+        localStorage.removeItem(extraKeys[e]);
+      }
+    } catch (ePurge) {}
+  }
+
+  function ensureInitialized() {
+    if (_dbBootCache !== null) return _dbBootCache;
+    if (!hasDbBridge()) {
+      _dbBootCache = { ok: false, migrated: false };
+      return _dbBootCache;
+    }
+    var boot = dbSync('db.bootstrap', {});
+    if (boot && boot.readOnly) _dbReadOnly = true;
+    if (boot && boot.storageMode) _dbStorageMode = String(boot.storageMode);
+    if (boot && boot.ok && boot.migrated) {
+      _dbReady = true;
+      _dbBootCache = boot;
+      if (boot.kv && typeof boot.kv === 'object') {
+        _dbHydratingKv = true;
+        try {
+          Object.keys(boot.kv).forEach(function (k) {
+            try {
+              if (localStorage.getItem(k) === null && boot.kv[k] != null) {
+                localStorage.setItem(k, String(boot.kv[k]));
+              }
+            } catch (eR) {}
+          });
+        } finally {
+          _dbHydratingKv = false;
+        }
+      }
+      _dbStorageMode = 'sqlite_only';
+      installKvAutoWriteThrough();
+      autoPurgeLegacyShadowsIfSafe(boot);
+      return _dbBootCache;
+    }
+    if (!_dbReadOnly) {
+      var snap = collectLocalStorageSnapshot();
+      var mig = dbSync('db.migrateFromLocalStorage', snap);
+      if (mig && mig.ok) {
+        _dbReady = true;
+        _dbStorageMode = 'sqlite_only';
+        _dbBootCache = dbSync('db.bootstrap', {}) || { ok: true, migrated: true };
+        installKvAutoWriteThrough();
+        autoPurgeLegacyShadowsIfSafe(_dbBootCache);
+        return _dbBootCache;
+      } else {
+        _dbMigErr = (mig && mig.error) ? String(mig.error) : 'migration_failed';
+      }
+    }
+    _dbBootCache = { ok: false, migrated: false, error: _dbMigErr };
+    return _dbBootCache;
+  }
+
+  ensureInitialized();
+
+  var MirrorDb = {
+    isReady: function () { return _dbReady; },
+    isReadOnly: function () { return _dbReadOnly; },
+    getStorageMode: function () { return _dbStorageMode; },
+    isSqliteOnly: function () { return _dbReady && !_dbReadOnly && _dbStorageMode === 'sqlite_only'; },
+    getMigrationError: function () { return _dbMigErr; },
+    getStatus: function () { return dbSync('db.status', {}); },
+    getBootstrap: function () { return ensureInitialized(); },
+    hydrateStations: function () {
+      var b = ensureInitialized();
+      if (b && b.ok && b.migrated && Array.isArray(b.stations) && b.stations.length) return b.stations;
+      return null;
+    },
+    hydrateLedger: function () {
+      var b = ensureInitialized();
+      if (b && b.ok && b.migrated && Array.isArray(b.ckLedger) && b.ckLedger.length) return b.ckLedger;
+      return null;
+    },
+    hydrateChatSessions: function () {
+      var b = ensureInitialized();
+      if (b && b.ok && b.migrated && Array.isArray(b.chatSessions) && b.chatSessions.length) return b.chatSessions;
+      return null;
+    },
+    hydrateWsMemories: function () {
+      var b = ensureInitialized();
+      if (b && b.ok && b.migrated && b.wsMemories && typeof b.wsMemories === 'object' && Object.keys(b.wsMemories).length) return b.wsMemories;
+      return null;
+    },
+    hydrateRouteCache: function () {
+      var b = ensureInitialized();
+      if (b && b.ok && b.migrated && b.routeCache && typeof b.routeCache === 'object' && Object.keys(b.routeCache).length) return b.routeCache;
+      return null;
+    },
+    hydrateModelPricing: function () {
+      var b = ensureInitialized();
+      if (b && b.ok && b.migrated && b.modelPricing && typeof b.modelPricing === 'object' && Object.keys(b.modelPricing).length) return b.modelPricing;
+      return null;
+    },
+    setStorageModeAsync: function (mode, cb) {
+      var m = (mode === 'sqlite_only') ? 'sqlite_only' : 'dual';
+      dbAsync('db.setStorageMode', { mode: m }, function (res) {
+        if (res && res.ok) _dbStorageMode = m;
+        if (typeof cb === 'function') cb(res);
+      });
+    },
+    purgeLegacyShadowKeys: function () {
+      if (!_dbReady || _dbReadOnly) return { ok: false, removed: 0, error: 'SQLite 未就绪' };
+      var removed = 0;
+      try {
+        for (var i = 0; i < SHADOW_PURGE_KEYS.length; i++) {
+          var k = SHADOW_PURGE_KEYS[i];
+          if (localStorage.getItem(k) !== null) {
+            localStorage.removeItem(k);
+            removed++;
+          }
+        }
+        var extraKeys = [];
+        for (var j = 0; j < localStorage.length; j++) {
+          var lk = localStorage.key(j);
+          if (lk && (lk.indexOf('relayChatDraft_') === 0 || lk.indexOf('relayStations.corrupt.') === 0)) {
+            extraKeys.push(lk);
+          }
+        }
+        for (var e = 0; e < extraKeys.length; e++) {
+          localStorage.removeItem(extraKeys[e]);
+          removed++;
+        }
+        return { ok: true, removed: removed };
+      } catch (err) {
+        return { ok: false, removed: removed, error: String(err) };
+      }
+    },
+    exportEncryptedDbAsync: function (password, cb) {
+      dbAsync('db.exportEncryptedDb', { password: String(password || '') }, cb);
+    },
+    restoreEncryptedDbAsync: function (envelope, password, cb) {
+      dbAsync('db.restoreEncryptedDb', {
+        envelope: String(envelope || ''),
+        password: String(password || '')
+      }, cb);
+    },
+    syncStationsAsync: function (stationsArr) {
+      if (!_dbReady || !Array.isArray(stationsArr)) return;
+      dbAsync('db.syncStations', { stations: stationsArr, prune: true });
+    },
+    syncLedgerAsync: function (ledgerArr, aggObj) {
+      if (!_dbReady || !Array.isArray(ledgerArr)) return;
+      dbAsync('db.syncLedger', {
+        ledger: ledgerArr,
+        aggJson: aggObj ? JSON.stringify(aggObj) : null
+      });
+    },
+    syncChatSessionsAsync: function (sessionsArr, prune) {
+      if (!_dbReady || !Array.isArray(sessionsArr)) return;
+      if (_dbChatSyncTimer) clearTimeout(_dbChatSyncTimer);
+      var snapshot = sessionsArr;
+      _dbChatSyncTimer = setTimeout(function () {
+        _dbChatSyncTimer = null;
+        dbAsync('db.syncChatSessions', { sessions: snapshot, prune: !!prune });
+      }, 180);
+    },
+    syncTelemetryAsync: function (partial) {
+      if (!_dbReady || !partial || typeof partial !== 'object') return;
+      if (_dbTelSyncTimer) clearTimeout(_dbTelSyncTimer);
+      _dbTelSyncTimer = setTimeout(function () {
+        _dbTelSyncTimer = null;
+        dbAsync('db.syncTelemetry', partial);
+      }, 300);
+    },
+    putDraftAsync: function (sessionId, draftStr) {
+      if (!_dbReady || !sessionId) return;
+      dbAsync('db.putDraft', {
+        sessionId: String(sessionId),
+        draft: draftStr == null ? null : String(draftStr)
+      });
+    },
+    putKvAsync: function (key, value) {
+      if (!_dbReady || !key) return;
+      dbAsync('db.putKv', { key: String(key), value: value == null ? null : String(value) });
+    },
+    putKvBatchAsync: function (kvObj) {
+      if (!_dbReady || !kvObj || typeof kvObj !== 'object') return;
+      dbAsync('db.putKvBatch', { kv: kvObj });
+    },
+    listMessagesAsync: function (sessionId, beforeSeq, limit, cb) {
+      dbAsync('db.listMessages', {
+        sessionId: String(sessionId || ''),
+        beforeSeq: beforeSeq == null ? 2147483647 : Number(beforeSeq),
+        limit: limit || 50
+      }, cb);
+    },
+    checkpointAsync: function (cb) {
+      dbAsync('db.checkpoint', {}, cb);
+    },
+    syncAfterRestore: function (stationsArr, ledgerArr, aggObj) {
+      if (!_dbReady) return;
+      if (Array.isArray(stationsArr)) {
+        dbAsync('db.syncStations', { stations: stationsArr, prune: true });
+      }
+      if (Array.isArray(ledgerArr)) {
+        dbAsync('db.syncLedger', {
+          ledger: ledgerArr,
+          aggJson: aggObj ? JSON.stringify(aggObj) : null
+        });
+      }
+      dbAsync('db.putKvBatch', { kv: collectKvMapFromLocalStorage() });
+      dbAsync('db.checkpoint', {});
+    }
+  };
+
+  global.MirrorDb = MirrorDb;
+  global.MirrorRustCore = {
+    invokeRust: invokeRust,
+    queryRustEngineInfo: queryRustEngineInfo,
+    isRustCoreActive: function () { return queryRustEngineInfo().engine === 'rust+web'; },
+    buildClientHeaders: buildClientHeaders,
+    parseModelsCatalog: parseModelsCatalog,
+    parseStationSnapshot: parseStationSnapshot,
+    parseCheckinResponse: parseCheckinResponse
+  };
+})(typeof window !== 'undefined' ? window : this);
+  /* ================================================================
      v2.2 数据版主脚本
      分层：原生桥（MuseBridge，缺失时回退浏览器 fetch＋内存存储）
           → 站点清单（localStorage relayStations，凭据只走原生存储）
@@ -6731,8 +7204,20 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.1.8';
-  var APP_VERSION_CODE = 4108;
+  var APP_VERSION = 'v4.1.9';
+  var APP_VERSION_CODE = 4109;
+  window.getRustEngineInfo = function () {
+    try {
+      if (window.MirrorRustCore && typeof window.MirrorRustCore.queryRustEngineInfo === 'function') {
+        return window.MirrorRustCore.queryRustEngineInfo();
+      }
+      if (window.MuseBridge && typeof MuseBridge.getEngineInfo === 'function') {
+        var j = JSON.parse(MuseBridge.getEngineInfo());
+        if (j && typeof j === 'object') return j;
+      }
+    } catch (e) {}
+    return { engine: 'java-fallback', phase: 6, version: APP_VERSION };
+  };
 
   /* ================= v4.0.98 MirrorMotion（motiondivision/motion + 离线 RK4 WAAPI 物理弹簧） ================= */
   var MirrorMotion = (function () {
@@ -8223,7 +8708,9 @@
     if (_saveStationsT) { clearTimeout(_saveStationsT); _saveStationsT = null; }
     stations.forEach(function (st) { syncActiveToAccount(st); if (st && st.customHeaders && Object.keys(st.customHeaders).some(isSensitiveHeaderKey)) splitAndStoreStationCustomHeaders(st, st.customHeaders); });
     var savedOk = false;
-    try {
+    if (window.MirrorDb && typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly()) {
+      savedOk = true;
+    } else try {
       /* F-06 修复：覆盖前把上一版轮换到 .bak，写坏了还能捞。
          v4.0.67 降频：全量轮转是同步大 IO，60 秒内只轮一次 */
       var _nowBak = Date.now();
@@ -8245,6 +8732,9 @@
       }
     }
     if (savedOk) {
+      if (window.MirrorDb && typeof window.MirrorDb.syncStationsAsync === 'function') {
+        try { window.MirrorDb.syncStationsAsync(stations); } catch (eDbSt) {}
+      }
       if (typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(false);
       if (typeof syncNativeProxyMap === 'function') syncNativeProxyMap();
     }
@@ -8271,7 +8761,13 @@
   function loadStations() {
     var arr = null;
     var _corruptRaw = null;
-    try {
+    if (window.MirrorDb && typeof window.MirrorDb.hydrateStations === 'function') {
+      try {
+        var dbArr = window.MirrorDb.hydrateStations();
+        if (Array.isArray(dbArr) && dbArr.length) arr = dbArr;
+      } catch (eDbLd) {}
+    }
+    if (arr === null) try {
       var raw = localStorage.getItem(LS_KEY);
       if (raw !== null && raw !== '') {
         var p = safeJsonParseNoProto(raw);
@@ -10097,6 +10593,12 @@ try {
 var CK_LEDGER_LS = 'relayCkLedger';
 var ckLedger = [];
 (function loadCkLedger() {
+  if (window.MirrorDb && typeof window.MirrorDb.hydrateLedger === 'function') {
+    try {
+      var dbLg = window.MirrorDb.hydrateLedger();
+      if (Array.isArray(dbLg) && dbLg.length) { ckLedger = dbLg; return; }
+    } catch (eDbLg) {}
+  }
   try {
     var raw = localStorage.getItem(CK_LEDGER_LS);
     if (raw) {
@@ -10165,6 +10667,10 @@ function upsertCkLedgerAggEntry(entry) {
 }
 function saveCkLedger() {
   saveCkLedgerAgg();
+  if (window.MirrorDb && typeof window.MirrorDb.syncLedgerAsync === 'function') {
+    try { window.MirrorDb.syncLedgerAsync(ckLedger, ckLedgerAgg); } catch (eDbLgW) {}
+    if (typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly()) return true;
+  }
   try { localStorage.setItem(CK_LEDGER_LS, JSON.stringify(ckLedger.slice(-200))); return true; }
   catch (e) { pushLocalDiag('storage-err', CK_LEDGER_LS, 0, '签到收益账本写入失败: ' + String(e), 'ERR'); return false; }
 }
@@ -10179,7 +10685,6 @@ function recordCkIncome(st, usdAmt, src, overrideDay) {
   var c = dispCur(st);
   var isVoCny = !!(root && root.voCurrency && String(root.voCurrency).toUpperCase() === 'CNY');
   var rawAmt = Number(usdAmt);
-  var isBgSrc = (src === 'bg');
   /* F-07 修复：人民币收益按原币种记账，不换算美元 */
   var dispAmt = rawAmt;
   var usdVal = (c.tokens || c.points || isVoCny) ? 0 : rawAmt;
@@ -11167,11 +11672,21 @@ function buildTools() {
         '<div class="tool-pair-txt"><div class="tool-pair-title">数据与高级</div><div class="tool-pair-sub" id="toolsDataSummary">' + esc(dataAdvSummary) + '</div></div>' +
         '<span class="tool-pair-chev">›</span></div>' +
     '</div>' +
-    '<div id="appUpdateRow" class="tool-ver-row" role="button" tabindex="0" onclick="openUpdateSheet()">' +
+    (function () {
+      var engTag = '';
+      try {
+        var ei = typeof window.getRustEngineInfo === 'function' ? window.getRustEngineInfo() : null;
+        if (ei && ei.engine === 'rust+web') {
+          var modCnt = Array.isArray(ei.modules) ? ei.modules.length : 0;
+          engTag = ' · Rust Core' + (modCnt ? (' (' + modCnt + ')') : '');
+        }
+      } catch (eEng) {}
+      return '<div id="appUpdateRow" class="tool-ver-row" role="button" tabindex="0" onclick="openUpdateSheet()">' +
       '<div class="tool-ver-left">' +
-        '<span class="tool-ver-tag">镜站 ' + APP_VERSION + '</span>' +
+        '<span class="tool-ver-tag">镜站 ' + APP_VERSION + esc(engTag) + '</span>' +
         '<span class="tool-ver-sub" id="appUpdateDesc">' + esc(appUpdateSummaryText()) + '</span>' +
-      '</div>' +
+      '</div>';
+    })() +
       (appUpdateState.hasNew && appUpdateState.latestTag ? ('<span class="tool-badge ok">新版 ' + esc(appUpdateState.latestTag) + '</span>') : '') +
       '<span class="tool-pair-chev">›</span></div>';
 }
@@ -11425,7 +11940,35 @@ function buildDetailInner(st) {
   var sessOk = !!(cred0 && cred0.sessionOk);
   var hasReloginBlock = st.state === 'needlogin' && !!st.reloginBlock;
   var guideHtml = '';
-  if (!hasReloginBlock && !direct0 && st.webLogin && !(cred0 && (cred0.sessionOk || cred0.webToken))) {
+  var _errStr0 = String(st.lastFail || st.sessionError || st.tokenError || '');
+  if (!hasReloginBlock && st.state === 'needlogin' && !direct0 && st.webLogin) {
+    guideHtml = '<button type="button" class="alert-banner site-link guide-link" onclick="doLogin(\'' + escJs(st.id) + '\')"><span>登录态已失效（401）· 请检查网络/代理后点击重新登录恢复</span><span class="chev">›</span></button>';
+  } else if (!hasReloginBlock && st.state === 'error' && /无法解析|unknownhost|dns|nxdomain/i.test(_errStr0)) {
+    guideHtml = '<div class="alert-banner"><span>域名无法解析（DNS 失败）· 请检查网络、切换代理，或核对站点是否更换了新域名</span>' +
+      '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">配代理/域名</button></div>';
+  } else if (!hasReloginBlock && st.state === 'error' && /402|余额不足|欠费|insufficient_quota|quota/i.test(_errStr0)) {
+    guideHtml = '<div class="alert-banner"><span>账号额度不足或欠费（402）· 请前往官网充值，或先点击签到领取每日额度</span>' +
+      (!ckDis ? ('<button type="button" class="alert-banner-retry" onclick="doCheckin(\'' + escJs(st.id) + '\')">去签到</button>') : '') +
+      '</div>';
+  } else if (!hasReloginBlock && st.state === 'error' && /429|限流|频繁|rate.?limit/i.test(_errStr0)) {
+    guideHtml = '<div class="alert-banner"><span>请求触发站点限流（429）· 请稍等片刻后重试，或切换代理出口 IP</span>' +
+      '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">配代理</button></div>';
+  } else if (!hasReloginBlock && (st.tokenError || (st.state === 'error' && /密钥被拒|invalid_api_key|api.?key|401|403/i.test(_errStr0) && (direct0 || !st.webLogin)))) {
+    guideHtml = '<div class="alert-banner"><span>API 密钥或访问令牌已失效（401/403）· 请更换有效密钥或前往站内重新生成</span>' +
+      '<button type="button" class="alert-banner-retry" onclick="openKeyEdit(\'' + escJs(st.id) + '\')">换密钥</button></div>';
+  } else if (!hasReloginBlock && st.state === 'error' && /超时|timeout|webfetch|failed to fetch|网络|err_connection|人机盾|502|503|504/i.test(_errStr0)) {
+    guideHtml = '<div class="alert-banner"><span>当前线路响应超时、站点维护或触发人机盾 · 可切换代理节点或打开登录页过盾后重试</span>' +
+      '<span style="display:flex;gap:6px;flex-shrink:0">' +
+      '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">配代理</button>' +
+      (st.webLogin ? ('<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">过盾登录</button>') : '') +
+      '</span></div>';
+  } else if (!hasReloginBlock && st.state === 'error') {
+    guideHtml = '<div class="alert-banner"><span>站点读取异常 · 请检查网络/代理或核对站点地址，也可尝试手动登录恢复</span>' +
+      '<span style="display:flex;gap:6px;flex-shrink:0">' +
+      '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">站点设置</button>' +
+      (st.webLogin ? ('<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">手动登录</button>') : '') +
+      '</span></div>';
+  } else if (!hasReloginBlock && !direct0 && st.webLogin && !(cred0 && (cred0.sessionOk || cred0.webToken))) {
     guideHtml = '<button type="button" class="alert-banner site-link guide-link" onclick="doLogin(\'' + escJs(st.id) + '\')"><span>先登录才能读数 · 去登录</span><span class="chev">›</span></button>';
   } else if (!hasReloginBlock && !callKeysOf(cred0).length) {
     var canJumpKeyPage = !!(st.webLogin && (cred0 && (cred0.sessionOk || cred0.webToken)) && hasWebBridge());
@@ -11460,10 +12003,52 @@ function buildDetailInner(st) {
 
   var bannerHtml = '';
   if (hasReloginBlock && note) {
-    var cdMs = reloginCooldownRemainingMs(st);
-    var cdText = cdMs > 0 ? (' · ' + fmtCooldownRemaining(cdMs) + '后自动重试') : ' · 可立即自动重试';
-    bannerHtml = '<div class="alert-banner"><span>' + esc(note + cdText) + '</span>' +
-      '<button type="button" class="alert-banner-retry" onclick="retryReloginNow(\'' + escJs(st.id) + '\')">立即重试</button></div>';
+    var rb = st.reloginBlock;
+    if (rb === 'origin_unbound' || rb === 'origin_mismatch' || rb === 'password') {
+      bannerHtml = '<div class="alert-banner"><span>' + esc(note) + '</span>' +
+        '<span style="display:flex;gap:6px;flex-shrink:0">' +
+        '<button type="button" class="alert-banner-retry" onclick="openPwEdit(\'' + escJs(st.id) + '\')">去重存密码</button>' +
+        '<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">手动登录</button>' +
+        '</span></div>';
+    } else if (rb === 'github-password' || rb === 'github-2fa' || rb === 'github-device' || rb === 'linuxdo-password' || rb === 'oauth-fail') {
+      bannerHtml = '<div class="alert-banner"><span>' + esc(note) + '</span>' +
+        '<span style="display:flex;gap:6px;flex-shrink:0">' +
+        '<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">去登录验证</button>' +
+        '<button type="button" class="alert-banner-retry" onclick="openPwEdit(\'' + escJs(st.id) + '\')">重登方式</button>' +
+        '</span></div>';
+    } else if (rb === 'cross-account') {
+      bannerHtml = '<div class="alert-banner"><span>' + esc(note) + '</span>' +
+        '<span style="display:flex;gap:6px;flex-shrink:0">' +
+        '<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">登录本账号</button>' +
+        '<button type="button" class="alert-banner-retry" onclick="openAcctSheet(\'' + escJs(st.id) + '\')">账号管理</button>' +
+        '</span></div>';
+    } else if (rb === 'blocked' || rb === 'redirect') {
+      bannerHtml = '<div class="alert-banner"><span>' + esc(note) + '</span>' +
+        '<span style="display:flex;gap:6px;flex-shrink:0">' +
+        '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">改代理/地址</button>' +
+        '<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">手动登录</button>' +
+        '</span></div>';
+    } else if (rb === 'net-error' || rb === 'timeout' || rb === 'challenge') {
+      var cdMsN = reloginCooldownRemainingMs(st);
+      var cdTextN = cdMsN > 0 ? (' · ' + fmtCooldownRemaining(cdMsN) + '后自动重试') : '';
+      bannerHtml = '<div class="alert-banner"><span>' + esc(note + cdTextN) + '</span>' +
+        '<span style="display:flex;gap:6px;flex-shrink:0">' +
+        '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">配代理</button>' +
+        '<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">手动登录</button>' +
+        '<button type="button" class="alert-banner-retry" onclick="retryReloginNow(\'' + escJs(st.id) + '\')">重试</button>' +
+        '</span></div>';
+    } else if (rb === 'unknown' || rb === 'stuck' || rb === 'verify') {
+      bannerHtml = '<div class="alert-banner"><span>' + esc(note) + '</span>' +
+        '<span style="display:flex;gap:6px;flex-shrink:0">' +
+        '<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">手动登录</button>' +
+        '<button type="button" class="alert-banner-retry" onclick="retryReloginNow(\'' + escJs(st.id) + '\')">重试</button>' +
+        '</span></div>';
+    } else {
+      var cdMs = reloginCooldownRemainingMs(st);
+      var cdText = cdMs > 0 ? (' · ' + fmtCooldownRemaining(cdMs) + '后自动重试') : ' · 可立即自动重试';
+      bannerHtml = '<div class="alert-banner"><span>' + esc(note + cdText) + '</span>' +
+        '<button type="button" class="alert-banner-retry" onclick="retryReloginNow(\'' + escJs(st.id) + '\')">立即重试</button></div>';
+    }
     note = '';
   }
   else if (guideHtml) { bannerHtml = guideHtml; note = ''; }
@@ -12953,9 +13538,13 @@ function refreshUiSync() {
        并记 cumMissing（详情出部分成功类注记、总览行不标满格实时）。
        字段真实为 0（新号没用过）是合法读数：pickNum 对 0 照实返回 0，
        不与「缺失」混淆。 */
-    var balQ = pickNum(dd, ['quota']);
-    var usedQ = pickNum(dd, ['used_quota']);
-    var reqC = pickNum(dd, ['request_count']);
+    var rSnapNa = null;
+    if (window.MuseBridge && typeof MuseBridge.rustParseStationSnapshot === 'function') {
+      try { rSnapNa = parseJsonSafe(MuseBridge.rustParseStationSnapshot('newapi', ures.text || '', unit)); } catch (eRNa) {}
+    }
+    var balQ = (rSnapNa && rSnapNa.ok && rSnapNa.balance != null) ? (rSnapNa.balance * unit) : pickNum(dd, ['quota']);
+    var usedQ = (rSnapNa && rSnapNa.ok && rSnapNa.totalCost != null) ? (rSnapNa.totalCost * unit) : pickNum(dd, ['used_quota']);
+    var reqC = (rSnapNa && rSnapNa.ok && rSnapNa.requests != null) ? rSnapNa.requests : pickNum(dd, ['request_count']);
     if (usedQ == null || reqC == null) {
       var mergeSrc = mergeUserByStation[acctKeyOf(st)];
       if (mergeSrc && typeof mergeSrc === 'object') {
@@ -13067,7 +13656,11 @@ function refreshUiSync() {
     if (stRes.status === 401 || stRes.status === 403) throw loginFail('GET /api/v1/usage/dashboard/stats', stRes);
     var stats = null;
     if (stRes.ok) { try { stats = unwrapData(JSON.parse(stRes.text)); } catch (e) {} }
-    var balance = user ? numOrNull(user.balance) : null;
+    var rSnapSub = null;
+    if (meRes && meRes.ok && window.MuseBridge && typeof MuseBridge.rustParseStationSnapshot === 'function') {
+      try { rSnapSub = parseJsonSafe(MuseBridge.rustParseStationSnapshot('sub2', meRes.text || '', 500000)); } catch (eRSub) {}
+    }
+    var balance = (rSnapSub && rSnapSub.ok && rSnapSub.balance != null) ? rSnapSub.balance : (user ? numOrNull(user.balance) : null);
     if (balance == null && stats) balance = numOrNull(stats.balance);
     var subFastSameDay = fastMode && liveUpdatedToday(st);
     var today = stats ? numOrNull(stats.today_actual_cost) : (subFastSameDay ? st.live.todayCost : null);
@@ -13157,13 +13750,18 @@ function refreshUiSync() {
     }
     assertNoCrossAccount(st, cred, d);
     saveUserIdentityToCred(st, getCred(st) || cred, d, null);
-    var balance = (bb || 0) + (bd || 0);
+    var rSnapVo = null;
+    if (res && res.ok && window.MuseBridge && typeof MuseBridge.rustParseStationSnapshot === 'function') {
+      try { rSnapVo = parseJsonSafe(MuseBridge.rustParseStationSnapshot('voapi', res.text || '', 500000)); } catch (eRVo) {}
+    }
+    var balance = (rSnapVo && rSnapVo.ok && rSnapVo.balance != null) ? rSnapVo.balance : ((bb || 0) + (bd || 0));
     /* v2.5.2：VoAPI 币种随 UserInfo 的 currency 字段定（展示层
        dispCur 读 st.voCurrency），金额本身即该币种不换算 */
-    if (d.currency) st.voCurrency = String(d.currency);
+    if (rSnapVo && rSnapVo.voCurrency) st.voCurrency = String(rSnapVo.voCurrency);
+    else if (d.currency) st.voCurrency = String(d.currency);
     var ub = numOrNull(d.usedBasicBalance), ud = numOrNull(d.usedBindBalance);
-    var total = (ub == null && ud == null) ? null : (ub || 0) + (ud || 0);
-    var reqs = numOrNull(d.totalRequest);
+    var total = (rSnapVo && rSnapVo.ok && rSnapVo.totalCost != null) ? rSnapVo.totalCost : ((ub == null && ud == null) ? null : (ub || 0) + (ud || 0));
+    var reqs = (rSnapVo && rSnapVo.ok && rSnapVo.requests != null) ? rSnapVo.requests : numOrNull(d.totalRequest);
     /* 今日口径：dash/statistics 的当日已用两桶（字段据 AAH 适配
        的 statistics 形状推定，读不到就 null，不编） */
     var today = null;
@@ -13542,10 +14140,14 @@ function refreshUiSync() {
         if (rXk && rXk.ok) res = rXk;
       }
       if (res && res.ok) {
-        var j = parseJsonSafe(res.text);
+        var rCat = null;
+        if (window.MuseBridge && typeof MuseBridge.rustParseModelsCatalog === 'function') {
+          try { rCat = parseJsonSafe(MuseBridge.rustParseModelsCatalog(res.text || '')); } catch (eRCat) {}
+        }
+        var j = (rCat && rCat.hasStruct) ? { success: true } : parseJsonSafe(res.text);
         if (j && j.success !== false) {
-          var ids = extractModelIdsFromJson(j);
-          var hasModelStruct = Array.isArray(j) || Array.isArray(j.data) || Array.isArray(j.models) || ids.length > 0;
+          var ids = (rCat && Array.isArray(rCat.models) && rCat.hasStruct) ? rCat.models : extractModelIdsFromJson(j);
+          var hasModelStruct = (rCat && rCat.hasStruct) || Array.isArray(j) || Array.isArray(j.data) || Array.isArray(j.models) || ids.length > 0;
           if (hasModelStruct) {
             if (probe && res.truncated) probe.truncated = true;
             var nm = { state: 'ok', at: Date.now(),
@@ -13589,7 +14191,8 @@ function refreshUiSync() {
     items: 1, models: 1, data: 1, list: 1, total: 1, count: 1, page: 1, page_size: 1,
     success: 1, ok: 1, code: 1, message: 1, msg: 1, error: 1,
     group_ratio: 1, usable_group: 1, auto_groups: 1, vendors: 1, supported_endpoint: 1,
-    quota_per_unit: 1, usd_exchange_rate: 1, status: 1, timestamp: 1
+    quota_per_unit: 1, usd_exchange_rate: 1, status: 1, timestamp: 1,
+    pool_id: 1, pool_name: 1, channel_id: 1, owner: 1, object: 1, created: 1, permission: 1, group: 1, groups: 1
   };
   function extractModelIdsFromJson(j) {
     if (!j) return [];
@@ -15587,17 +16190,25 @@ function renderKeysList() {
               /* 并发保护：本次旧刷新请求发出后该账号已重新登录成功，直接丢弃过期 needlogin 且不污染 lastFail */
               return 'skip';
             }
-            st.lastFail = (e && e.info) || (e && e.message) || null;
+            var _rawNeedFail = (e && e.info) || (e && e.message) || '';
+            st.lastFail = _rawNeedFail
+              ? (_rawNeedFail + ' · 请检查网络/代理后点击「重新登录」恢复')
+              : '登录态已过期（401）· 请点击「重新登录」恢复';
             sessionNeedLogin = true;
             st.state = 'needlogin';
-            st.sessionError = '登录已失效，请重新登录';
+            st.sessionError = '登录已失效 · 请点击「重新登录」恢复';
             st.loginCheck = { state: 'expired', at: Date.now(), text: '登录已失效' };
             if (c3.sessionOk) {
               c3.sessionOk = false; setCred(st, c3);
               delete autoKeyTried[acctKeyOf(st)];
             }
           } else {
-            st.lastFail = (e && e.info) || (e && e.message) || null;
+            var _rawNetFail = (e && e.info) || (e && e.message) || '';
+            if (/超时|timeout|webfetch|failed to fetch|网络错误|err_connection|人机盾|502|503/i.test(String(_rawNetFail))) {
+              st.lastFail = _rawNetFail + ' · 可能代理线路较慢或命中人机盾，请切换代理节点或点「重新登录」过盾后重试';
+            } else {
+              st.lastFail = _rawNetFail || null;
+            }
             if (isDnsError(e)) dnsAborted = true;
             st.sessionError = (e && e.message) || '读取失败';
             if (st.state !== 'error') st.state = 'error';
@@ -18045,6 +18656,14 @@ function renderKeysList() {
     var path = '/api/v1/user/checkin';
     var res = await stationFetcher(st)(originOf(st.apiHost || st.siteUrl || '') + path,
       { method: 'POST', headers: sub2CkHeaders(cred) });
+    var rCkS1 = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
+      ? window.MirrorRustCore.parseCheckinResponse('sub2', res.status || 0, res.text || '') : null;
+    if (rCkS1 && rCkS1.kind === 'waf') return { error: 'POST ' + path + ' · 人机盾拦截' };
+    if (rCkS1 && rCkS1.kind === 'expired') return { needLogin: true, info: ckHttpInfo('POST ' + path, res) };
+    if (rCkS1 && rCkS1.kind === 'already') return { already: true };
+    if (rCkS1 && rCkS1.kind === 'done') {
+      return { ok: true, amount: rCkS1.amount != null ? Number(rCkS1.amount) : null };
+    }
     if (res.ok) {
       var j = parseJsonSafe(res.text);
       var d = (j && j.data && typeof j.data === 'object') ? j.data : (j || {});
@@ -18086,6 +18705,14 @@ function renderKeysList() {
     var path = '/api/checkin';
     var res = await stationFetcher(st)(siteOrigin(st) + path,
       { method: 'POST', headers: sub2CkHeaders(cred) });
+    var rCkS2 = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
+      ? window.MirrorRustCore.parseCheckinResponse('sub2', res.status || 0, res.text || '') : null;
+    if (rCkS2 && rCkS2.kind === 'waf') return { error: 'POST ' + path + ' · 人机盾拦截' };
+    if (rCkS2 && rCkS2.kind === 'expired') return { needLogin: true, info: ckHttpInfo('POST ' + path, res) };
+    if (rCkS2 && rCkS2.kind === 'already') return { already: true };
+    if (rCkS2 && rCkS2.kind === 'done') {
+      return { ok: true, amount: rCkS2.amount != null ? Number(rCkS2.amount) : null };
+    }
     var j = parseJsonSafe(res.text);
     if (res.ok && j && (j.code === 0 || j.code == null)) {
       var d = (j.data && typeof j.data === 'object') ? j.data : {};
@@ -18498,8 +19125,20 @@ function renderKeysList() {
       }
     }
     var p = await ckApiFetch(st, auth.fetcher, base + '/api/user/check_in', { method: 'POST', headers: auth.headers });
+    var rCkVel = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
+      ? window.MirrorRustCore.parseCheckinResponse('veloera', p.status || 0, p.text || '') : null;
+    if (rCkVel && rCkVel.kind === 'waf') {
+      return ckNewApiPageFallback(st, 'POST /api/user/check_in · 人机盾拦截', before, opts);
+    }
+    if (rCkVel && rCkVel.kind === 'expired') {
+      return { kind: 'expired', text: '登录已失效', action: 'login' };
+    }
+    if (rCkVel && rCkVel.kind === 'already') {
+      markCheckinDone(st); saveStations();
+      return { kind: 'already', text: '今日已领（无新进账）' };
+    }
     var pj = parseJsonSafe(p.text);
-    if (p.ok && pj && pj.success !== false && pj.data) {
+    if ((rCkVel && rCkVel.kind === 'done') || (p.ok && pj && pj.success !== false && pj.data)) {
       var v = await verifyBalanceCredited(st, before, { wait1: 350, wait2: 1400, wait3: 2200 });
       if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
       if (v.credited) {
@@ -18507,14 +19146,15 @@ function renderKeysList() {
         markCheckinDone(st); saveStations();
         return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
       }
-      var qaV = numOrNull(pj.data.quota_awarded != null ? pj.data.quota_awarded : pj.data.quota);
+      var qaFromR = (rCkVel && rCkVel.quota != null) ? Number(rCkVel.quota) : null;
+      var qaV = qaFromR != null ? qaFromR : numOrNull(pj && pj.data && (pj.data.quota_awarded != null ? pj.data.quota_awarded : pj.data.quota));
       var amtV = (qaV != null && qaV > 0) ? (qaV / (st.quotaPerUnit || 500000)) : null;
       if (amtV) recordCkIncome(st, amtV, 'veloera');
       markCheckinDone(st); saveStations();
       return { kind: 'done', amtSrc: amtV ? 'api' : 'confirmed',
         text: amtV ? ('签到成功 ' + fmtMoneyDelta(st, amtV) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
     }
-    var msg = (pj && pj.message) || '';
+    var msg = (rCkVel && rCkVel.message) || (pj && pj.message) || '';
     if (/already|已签到|重复/i.test(msg)) {
       markCheckinDone(st); saveStations();
       return { kind: 'already', text: '今日已领（无新进账）' };
@@ -18562,8 +19202,20 @@ function renderKeysList() {
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
     var p = await ckApiFetch(st, auth.fetcher, base + '/api/user/checkin', { method: 'POST', headers: auth.headers });
+    var rCkNa = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
+      ? window.MirrorRustCore.parseCheckinResponse('newapi', p.status || 0, p.text || '') : null;
+    if (rCkNa && rCkNa.kind === 'waf' && useSession) {
+      return ckNewApiPageFallback(st, 'POST /api/user/checkin · 人机盾拦截', before, opts);
+    }
+    if (rCkNa && rCkNa.kind === 'expired' && useSession) {
+      return { kind: 'expired', text: '登录已失效', action: 'login' };
+    }
+    if (rCkNa && rCkNa.kind === 'already') {
+      markCheckinDone(st); saveStations();
+      return { kind: 'already', text: '今日已领（无新进账）' };
+    }
     var pj = parseJsonSafe(p.text);
-    if (p.ok && pj && pj.success !== false && pj.data) {
+    if ((rCkNa && rCkNa.kind === 'done') || (p.ok && pj && pj.success !== false && pj.data)) {
       var v = await verifyBalanceCredited(st, before, { wait1: 350, wait2: 1400, wait3: 2200 });
       if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
       if (v.credited) {
@@ -18571,14 +19223,15 @@ function renderKeysList() {
         markCheckinDone(st); saveStations();
         return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
       }
-      var qaN = numOrNull(pj.data.quota_awarded != null ? pj.data.quota_awarded : pj.data.quota);
+      var qaFromRust = (rCkNa && rCkNa.quota != null) ? Number(rCkNa.quota) : null;
+      var qaN = qaFromRust != null ? qaFromRust : numOrNull(pj && pj.data && (pj.data.quota_awarded != null ? pj.data.quota_awarded : pj.data.quota));
       var amtN = (qaN != null && qaN > 0) ? (qaN / (st.quotaPerUnit || 500000)) : null;
       if (amtN) recordCkIncome(st, amtN, 'newapi');
       markCheckinDone(st); saveStations();
       return { kind: 'done', amtSrc: amtN ? 'api' : 'confirmed',
         text: amtN ? ('签到成功 ' + fmtMoneyDelta(st, amtN) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
     }
-    var msg = (pj && pj.message) || '';
+    var msg = (rCkNa && rCkNa.message) || (pj && pj.message) || '';
     if (/already|已签到|重复/i.test(msg)) {
       markCheckinDone(st); saveStations();
       return { kind: 'already', text: '今日已领（无新进账）' };
@@ -18616,6 +19269,14 @@ function renderKeysList() {
     var fetcher = stationFetcher(st, { skipCheckinMark: true });
     var headers = { 'Authorization': 'Bearer ' + cred.webToken };
     var p = await ckApiFetch(st, fetcher, siteOrigin(st) + '/api/check_in', { method: 'POST', headers: headers });
+    var rCkVo = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
+      ? window.MirrorRustCore.parseCheckinResponse('voapi', p.status || 0, p.text || '') : null;
+    if (rCkVo && rCkVo.kind === 'waf') return ckNewApiPageFallback(st, 'POST /api/check_in · 人机盾拦截', before, opts);
+    if (rCkVo && rCkVo.kind === 'expired') return { kind: 'expired', text: '登录已失效', action: 'login' };
+    if (rCkVo && rCkVo.kind === 'already') {
+      markCheckinDone(st); saveStations();
+      return { kind: 'already', text: '今日已领（无新进账）' };
+    }
     if (wafShielded(p)) return ckNewApiPageFallback(st, 'POST /api/check_in · 人机盾拦截', before, opts);
     if (p.status === 401 || p.status === 403) {
       return { kind: 'expired', text: '登录已失效', action: 'login' };
@@ -18626,7 +19287,7 @@ function renderKeysList() {
       markCheckinDone(st); saveStations();
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
-    if (pj && pj.code === 0) {
+    if ((rCkVo && rCkVo.kind === 'done') || (pj && pj.code === 0)) {
       var v = await verifyBalanceCredited(st, before, { wait1: 350, wait2: 1400, wait3: 2200 });
       if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
       if (v.credited) {
@@ -18634,10 +19295,13 @@ function renderKeysList() {
         markCheckinDone(st); saveStations();
         return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
       }
+      var voAmt = (rCkVo && rCkVo.amount != null && Number(rCkVo.amount) > 0) ? Number(rCkVo.amount) : null;
+      if (voAmt) recordCkIncome(st, voAmt, 'voapi');
       markCheckinDone(st); saveStations();
-      return { kind: 'done', amtSrc: 'confirmed', text: '签到已确认（余额稍后更新）' };
+      return { kind: 'done', amtSrc: voAmt ? 'api' : 'confirmed',
+        text: voAmt ? ('签到成功 ' + fmtMoneyDelta(st, voAmt) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
     }
-    return ckNewApiPageFallback(st, 'POST /api/check_in · ' + ((pj && pj.msg) || '接口异常'), before, opts);
+    return ckNewApiPageFallback(st, 'POST /api/check_in · ' + ((rCkVo && rCkVo.message) || (pj && pj.msg) || '接口异常'), before, opts);
   }
 
   /* ---------- 通用「首登 / 首访即领」型签到（v4.0.20 替代原 freegg 硬编码） ---------- */
@@ -19942,6 +20606,21 @@ function syncCkUi() {
   function buildClientIdentityHeaders(ua, shape, opts) {
     opts = opts || {};
     var u = String(ua || '').trim();
+    if (window.MuseBridge && typeof MuseBridge.rustBuildClientHeadersEx === 'function') {
+      try {
+        var rSid = (u.indexOf('codex_cli_rs') === 0 || u.indexOf('codex_vscode') === 0)
+          ? _getClientSessionUuid(opts.stId, 'codex')
+          : (u.indexOf('claude-cli') === 0 ? _getClientSessionUuid(opts.stId, 'claude') : '');
+        var rRaw = MuseBridge.rustBuildClientHeadersEx(
+          u, String(shape || ''), String(rSid || ''), !!opts.stripBeta,
+          opts.uid ? String(opts.uid) : '', !!opts.veloera
+        );
+        var rObj = parseJsonSafe(rRaw);
+        if (rObj && rObj.ok && rObj.headers && typeof rObj.headers === 'object') {
+          return rObj.headers;
+        }
+      } catch (eRustHdr) {}
+    }
     var h = {};
     if (u) h['User-Agent'] = u;
     if (u.indexOf('codex_cli_rs') === 0 || u.indexOf('codex_vscode') === 0) {
@@ -22151,26 +22830,26 @@ function renderConnList() {
   }
 
   var RELOGIN_REASON_TEXT = {
-    'challenge': '页面要人机验证',
-    'github-password': 'GitHub 需要输入密码',
-    'github-2fa': 'GitHub 需要两步验证',
-    'github-device': 'GitHub 需要设备验证或通行密钥',
-    'linuxdo-password': 'Linux.do 需要输入密码',
-    'oauth-fail': 'GitHub 回调未完成登录，请点重新登录完成一次',
-    'password': '站点需要输入密码',
-    'timeout': '重登超时（将自动重试）',
-    'net-error': '登录页加载异常（网络/代理波动），将自动重试',
-    'blocked': '登录地址被网络策略拦截（请检查代理/域名）',
+    'challenge': '页面触发人机验证 · 请点「重新登录」手动过盾恢复',
+    'github-password': 'GitHub 需要输入密码 · 请点「重新登录」完成验证',
+    'github-2fa': 'GitHub 需要两步验证 · 请点「重新登录」完成验证',
+    'github-device': 'GitHub 需要设备验证或通行密钥 · 请点「重新登录」完成验证',
+    'linuxdo-password': 'Linux.do 需要输入密码 · 请点「重新登录」完成验证',
+    'oauth-fail': 'GitHub 回调未完成登录 · 请点「重新登录」完成一次',
+    'password': '站点需要输入密码 · 请点「去重存密码」或「重新登录」',
+    'timeout': '自动重登超时 · 请检查代理线路或点「重新登录」手动恢复',
+    'net-error': '登录页加载超时（网络/代理波动）· 请检查代理节点，或点「重新登录」恢复',
+    'blocked': '登录地址被网络策略拦截 · 请检查站点代理或域名配置',
     'queue_full': '重登队列繁忙，稍后自动重试',
     'queue_timeout': '重登排队超时，稍后自动重试',
     'session_switched': '会话切换中断，稍后自动重试',
-    'redirect': '登录页发生异常跨站跳转',
-    'origin_unbound': '旧版密码未绑定站点，请重新保存密码',
-    'origin_mismatch': '保存的密码与当前站点不匹配',
-    'unknown': '没认出登录页',
-    'stuck': '自动重登卡住了',
-    'verify': '重登后仍读不到数据',
-    'cross-account': '自动登录命中同站其他账号，已拦截防串号',
+    'redirect': '登录页发生异常跨站跳转 · 请点「重新登录」核对站点地址',
+    'origin_unbound': '旧版密码未绑定站点源 · 请进「自动重登方式」重新保存一次密码即可恢复',
+    'origin_mismatch': '已存密码与当前站点不匹配 · 请进「自动重登方式」重新保存密码',
+    'unknown': '未识别到登录页结构 · 请点「手动登录」完成一次登录，或核对站点地址',
+    'stuck': '自动重登流程卡住 · 请点「手动登录」完成一次登录恢复',
+    'verify': '登录后仍未读到账号数据 · 请点「手动登录」确认进入控制台，或检查代理/站内权限',
+    'cross-account': '自动登录命中同站其他账号，已拦截防串号 · 请点「登录本账号」用当前账号重新登录',
     'skipped': '已手动跳过'
   };
   async function prepareCleanRelogin(st) {
@@ -24225,7 +24904,7 @@ function handleNativeBack() {
       editSnap = {
         name: st.name, siteUrl: st.siteUrl, webUrl: st.webUrl, type: st.type,
         webLogin: st.webLogin, proxy: st.proxy, ckPage: st.ckPage, keyPage: st.keyPage,
-        customHeaders: st.customHeaders, hasSensitiveHeaders: !!st.hasSensitiveHeaders, _mergedHeaders: getMergedStationCustomHeaders(st), _prevCredSnap: _prevCredSnap, remark: st.remark || null,
+        customHeaders: st.customHeaders, hasSensitiveHeaders: !!st.hasSensitiveHeaders, _mergedHeaders: getMergedStationCustomHeaders(st), _prevCredSnap: _prevCredSnap, _prevAcctsJson: JSON.stringify(ensureAccounts(st)), remark: st.remark || null,
         checkinDisabled: !!st.checkinDisabled, checkin: st.checkin,
         ckFound: st.ckFound, ckTriedAt: st.ckTriedAt
       };
@@ -24339,9 +25018,20 @@ function handleNativeBack() {
       if (editingId && editSnap) {
         var prevMergedH = editSnap._mergedHeaders;
         var prevCredsMap = editSnap._prevCredSnap || {};
+        var prevAcctsRaw = editSnap._prevAcctsJson;
         delete editSnap._mergedHeaders;
         delete editSnap._prevCredSnap;
+        delete editSnap._prevAcctsJson;
         Object.assign(st, editSnap);
+        if (prevAcctsRaw) {
+          try {
+            var restoredAccts = JSON.parse(prevAcctsRaw);
+            if (Array.isArray(restoredAccts) && restoredAccts.length) {
+              st.accounts = restoredAccts;
+              hydrateAccountToStation(st, activeAcctOf(st));
+            }
+          } catch (eRbA) {}
+        }
         splitAndStoreStationCustomHeaders(st, prevMergedH);
         Object.keys(prevCredsMap).forEach(function (ckR) {
           try {
@@ -26815,8 +27505,23 @@ function goHome() { if (current !== 0) goPage(0); }
             if (!vst.checkinDay || resolvedCkDay >= vst.checkinDay) { vst.checkin = 'done'; vst.checkinDay = resolvedCkDay; recNeedsStation = true; }
           }
           if (Array.isArray(up.deltaLedger) && up.deltaLedger.length) {
-            up.deltaLedger.forEach(function (dl) { if (dl && dl.usd > 0.0001) { var dlDay = dl.day || up.checkinDay || ''; if (dl.at) dlDay = resolveBgRecordBizDay(vst, up, dlDay, dl.at); else if (resolvedCkDay && (!dl.day || dl.day === up.checkinDay)) dlDay = resolvedCkDay; if (!recordCkIncome(vst, dl.usd, 'bg', dlDay)) recLedgerOk = false; else anyUiChanged = true; } });
-          } else if (up.deltaUsd > 0.0001) { var dDay = resolvedCkDay || resolveBgRecordBizDay(vst, up, up.deltaDay || up.checkinDay || '', up.checkinAt || up.at); if (!recordCkIncome(vst, up.deltaUsd, 'bg', dDay)) recLedgerOk = false; else anyUiChanged = true; }
+            up.deltaLedger.forEach(function (dl) {
+              if (!dl) return;
+              var dlAmt = (dl.usd > 0.0001) ? dl.usd : ((dl.points > 0.0001) ? dl.points : ((dl.cny > 0.0001) ? dl.cny : 0));
+              if (dlAmt > 0.0001) {
+                var dlDay = dl.day || up.checkinDay || '';
+                if (dl.at) dlDay = resolveBgRecordBizDay(vst, up, dlDay, dl.at);
+                else if (resolvedCkDay && (!dl.day || dl.day === up.checkinDay)) dlDay = resolvedCkDay;
+                if (!recordCkIncome(vst, dlAmt, 'bg', dlDay)) recLedgerOk = false; else anyUiChanged = true;
+              }
+            });
+          } else {
+            var bgAmt = (up.deltaUsd > 0.0001) ? up.deltaUsd : ((up.deltaPoints > 0.0001) ? up.deltaPoints : ((up.deltaCny > 0.0001) ? up.deltaCny : 0));
+            if (bgAmt > 0.0001) {
+              var dDay = resolvedCkDay || resolveBgRecordBizDay(vst, up, up.deltaDay || up.checkinDay || '', up.checkinAt || up.at);
+              if (!recordCkIncome(vst, bgAmt, 'bg', dDay)) recLedgerOk = false; else anyUiChanged = true;
+            }
+          }
           if (isFreshBg) { if (up.expired && !up.wafBlocked) { vst.state = 'needlogin'; recNeedsStation = true; } else if (up.netError && !up.wafBlocked) { vst.state = 'error'; recNeedsStation = true; } }
           var curCs = connSummaryOf(vst), curCsAt = (curCs && Number(curCs.at)) || 0;
           if (up.apiProbe === 'fail' || up.apiProbe === 'net_err') { if ((!curCs || curCs.ok) && (!upAt || upAt >= curCsAt)) { var bgRsn = up.apiProbe === 'fail' ? '密钥被拒' : '接口不可达', cWr = getCred(vst) || {}; cWr.connSummary = { ok: false, cat: bgRsn, reason: bgRsn, text: '不通 · ' + bgRsn, at: upAt || Date.now(), bg: true }; if (!setCred(vst, cWr)) recCredOk = false; else anyUiChanged = true; } }
@@ -26904,10 +27609,13 @@ function goHome() { if (current !== 0) goPage(0); }
 
   /* ================= v4.0.16 应用内更新检查 + 流式下载 + 签名校验 + 拉起系统安装 ================= */
   var DEFAULT_UPDATE_REPO = 'qq1316174657/jingzhan-ADcc';
+  var DEFAULT_UPDATE_MIRROR = 'https://ghfast.top/';
+  var FALLBACK_UPDATE_MIRRORS = ['https://ghfast.top/', 'https://gh-proxy.com/', 'https://ghproxy.net/'];
   var UPDATE_CFG_LS = 'relayUpdateCfg';
   var appUpdateCfg = {
     repo: DEFAULT_UPDATE_REPO,
-    mirror: '',
+    mirror: DEFAULT_UPDATE_MIRROR,
+    mirrorCustom: false,
     autoCheck: true,
     lastCheckDay: '',
     lastCheckAt: 0,
@@ -26916,7 +27624,11 @@ function goHome() { if (current !== 0) goPage(0); }
   try {
     var _uc = JSON.parse(localStorage.getItem(UPDATE_CFG_LS) || 'null');
     if (_uc && typeof _uc === 'object') {
-      if (typeof _uc.mirror === 'string') appUpdateCfg.mirror = _uc.mirror.trim();
+      if (typeof _uc.mirrorCustom === 'boolean') appUpdateCfg.mirrorCustom = _uc.mirrorCustom;
+      if (typeof _uc.mirror === 'string') {
+        var _mTrim = _uc.mirror.trim();
+        appUpdateCfg.mirror = (_mTrim || appUpdateCfg.mirrorCustom) ? _mTrim : DEFAULT_UPDATE_MIRROR;
+      }
       if (typeof _uc.autoCheck === 'boolean') appUpdateCfg.autoCheck = _uc.autoCheck;
       if (typeof _uc.lastCheckDay === 'string') appUpdateCfg.lastCheckDay = _uc.lastCheckDay;
       if (isFinite(Number(_uc.lastCheckAt)) && Number(_uc.lastCheckAt) > 0) appUpdateCfg.lastCheckAt = Number(_uc.lastCheckAt);
@@ -26974,9 +27686,9 @@ function goHome() { if (current !== 0) goPage(0); }
     }
     return '';
   }
-  function applyUpdateMirror(url) {
+  function applyUpdateMirror(url, overrideMirror) {
     var u = String(url || '').trim();
-    var m = String(appUpdateCfg.mirror || '').trim();
+    var m = String(overrideMirror !== undefined ? overrideMirror : (appUpdateCfg.mirror || '')).trim();
     if (!u || !m) return u;
     if (!/^https:\/\//i.test(m)) return u;
     if (m.charAt(m.length - 1) !== '/') m += '/';
@@ -27169,6 +27881,7 @@ function goHome() { if (current !== 0) goPage(0); }
     }
     appUpdateCfg.repo = DEFAULT_UPDATE_REPO;
     appUpdateCfg.mirror = rawMirror;
+    appUpdateCfg.mirrorCustom = true;
     var aEl = document.getElementById('updAutoCheck');
     appUpdateCfg.autoCheck = aEl ? !!aEl.checked : true;
     saveAppUpdateCfg();
@@ -27208,33 +27921,77 @@ function goHome() { if (current !== 0) goPage(0); }
       var res = await bridgeFetch(apiUrl, {
         method: 'GET',
         headers: { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-        timeoutMs: 12000
+        timeoutMs: 8000
       });
       var j = (res && res.ok) ? parseJsonSafe(res.text) : null;
       if (!j || !j.tag_name) {
-        /* GitHub API 限流 (403/429) 兜底：通过公开网页 releases/latest 重定向解析最新 tag 与安装包 */
-        var webRes = await bridgeFetch('https://github.com/' + repo + '/releases/latest', {
-          method: 'GET',
-          headers: { 'Accept': 'text/html' },
-          timeoutMs: 12000
-        });
-        var finalU = (webRes && webRes.url) ? String(webRes.url) : '';
-        var tm = finalU.match(/\/releases\/tag\/([^/?#]+)/i);
-        if (!tm && webRes && webRes.text) {
-          tm = String(webRes.text).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+[^"'<\s]*)/i);
+        /* 直连 GitHub API 失败或限流时：自动走加速镜像池拉取 releases.atom / releases/latest */
+        var mirrorPool = [];
+        if (appUpdateCfg.mirror && /^https:\/\//i.test(appUpdateCfg.mirror)) mirrorPool.push(appUpdateCfg.mirror);
+        for (var mpi = 0; mpi < FALLBACK_UPDATE_MIRRORS.length; mpi++) {
+          if (mirrorPool.indexOf(FALLBACK_UPDATE_MIRRORS[mpi]) < 0) mirrorPool.push(FALLBACK_UPDATE_MIRRORS[mpi]);
         }
-        if (tm && tm[1]) {
-          var fbTag = decodeURIComponent(tm[1]).trim();
-          var fbApkName = 'jingzhan-' + fbTag + '-full-native.apk';
+        mirrorPool.push('');
+        var fbTag = '';
+        var usedMirror = appUpdateCfg.mirror || DEFAULT_UPDATE_MIRROR;
+        var atomRawUrl = 'https://github.com/' + repo + '/releases.atom';
+        var latestPageUrl = 'https://github.com/' + repo + '/releases/latest';
+        for (var mi = 0; mi < mirrorPool.length && !fbTag; mi++) {
+          var mPrefix = mirrorPool[mi];
+          try {
+            var atomRes = await bridgeFetch(applyUpdateMirror(atomRawUrl, mPrefix), {
+              method: 'GET',
+              headers: { 'Accept': 'application/atom+xml, application/xml, text/xml, */*' },
+              timeoutMs: 8000
+            });
+            if (atomRes && atomRes.ok && atomRes.text) {
+              var am = String(atomRes.text).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+[^"'<\s]*)/i);
+              if (am && am[1]) {
+                fbTag = decodeURIComponent(am[1]).trim();
+                if (mPrefix) usedMirror = mPrefix;
+                break;
+              }
+            }
+          } catch (eAtom) {}
+          try {
+            var webRes = await bridgeFetch(applyUpdateMirror(latestPageUrl, mPrefix), {
+              method: 'GET',
+              headers: { 'Accept': 'text/html' },
+              timeoutMs: 8000
+            });
+            var finalU = (webRes && webRes.url) ? String(webRes.url) : '';
+            var tm = finalU.match(/\/releases\/tag\/([^/?#]+)/i);
+            if (!tm && webRes && webRes.text) {
+              tm = String(webRes.text).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+[^"'<\s]*)/i);
+            }
+            if (tm && tm[1]) {
+              fbTag = decodeURIComponent(tm[1]).trim();
+              if (mPrefix) usedMirror = mPrefix;
+              break;
+            }
+          } catch (eWebRel) {}
+        }
+        if (fbTag) {
+          var fbCands = ['jingzhan-' + fbTag + '-rust-web-mobile.apk', 'jingzhan-' + fbTag + '-full-native.apk'];
+          var fbApkName = fbCands[0];
           var fbApkUrl = 'https://github.com/' + repo + '/releases/download/' + encodeURIComponent(fbTag) + '/' + fbApkName;
           var fbSha = '';
-          try {
-            var shaRes = await bridgeFetch(fbApkUrl + '.sha256', { method: 'GET', timeoutMs: 8000 });
-            if (shaRes && shaRes.ok && shaRes.text) {
-              var sm = String(shaRes.text).match(/\b([a-f0-9]{64})\b/i);
-              if (sm) fbSha = sm[1].toLowerCase();
-            }
-          } catch (eSha) {}
+          for (var fbi = 0; fbi < fbCands.length; fbi++) {
+            var candName = fbCands[fbi];
+            var candUrl = 'https://github.com/' + repo + '/releases/download/' + encodeURIComponent(fbTag) + '/' + candName;
+            try {
+              var shaRes = await bridgeFetch(applyUpdateMirror(candUrl + '.sha256', usedMirror), { method: 'GET', timeoutMs: 8000 });
+              if (shaRes && shaRes.ok && shaRes.text) {
+                var sm = String(shaRes.text).match(/\b([a-f0-9]{64})\b/i);
+                if (sm) {
+                  fbSha = sm[1].toLowerCase();
+                  fbApkName = candName;
+                  fbApkUrl = candUrl;
+                  break;
+                }
+              }
+            } catch (eSha) {}
+          }
           j = {
             tag_name: fbTag,
             name: fbTag,
@@ -27257,14 +28014,35 @@ function goHome() { if (current !== 0) goPage(0); }
       var tag = String(j.tag_name).trim();
       var assets = Array.isArray(j.assets) ? j.assets : [];
       var apkAsset = null;
+      var shaAsset = null;
       for (var i = 0; i < assets.length; i++) {
         var a = assets[i];
-        if (a && typeof a.name === 'string' && /\.apk$/i.test(a.name) && a.browser_download_url) {
-          apkAsset = a;
-          break;
+        if (!a || typeof a.name !== 'string' || !a.browser_download_url) continue;
+        if (/\.apk$/i.test(a.name)) {
+          if (!apkAsset || /rust-web/i.test(a.name)) apkAsset = a;
+        } else if (/\.sha256$/i.test(a.name)) {
+          if (!shaAsset || /rust-web/i.test(a.name)) shaAsset = a;
+        }
+      }
+      if (apkAsset) {
+        var exactShaName = (apkAsset.name + '.sha256').toLowerCase();
+        for (var si = 0; si < assets.length; si++) {
+          var sa = assets[si];
+          if (sa && typeof sa.name === 'string' && sa.name.toLowerCase() === exactShaName && sa.browser_download_url) {
+            shaAsset = sa;
+            break;
+          }
         }
       }
       var sha256 = extractSha256FromRelease(j.body, apkAsset ? apkAsset.name : '');
+      if (!sha256 && shaAsset && shaAsset.browser_download_url) {
+        try {
+          var shaAssetRes = await bridgeFetch(applyUpdateMirror(String(shaAsset.browser_download_url)), { method: 'GET', timeoutMs: 8000 });
+          if (shaAssetRes && shaAssetRes.ok && shaAssetRes.text) {
+            sha256 = extractSha256FromRelease(shaAssetRes.text, apkAsset ? apkAsset.name : '');
+          }
+        } catch (eShaA) {}
+      }
       appUpdateState.latestTag = tag;
       appUpdateState.releaseName = String(j.name || tag);
       appUpdateState.releaseNotes = String(j.body || '').trim().slice(0, 2000);
@@ -27766,14 +28544,58 @@ function goHome() { if (current !== 0) goPage(0); }
       listEl.innerHTML = '<div class="mo-empty">' + emptyMsg + '</div>';
       return;
     }
+    function diagRecoveryHintFor(it) {
+      var cat = String((it && it.cat) || '').toLowerCase();
+      var stCode = Number(it && it.status) || 0;
+      var msg = String((it && it.msg) || '');
+      if (/origin_unbound|origin_mismatch|未绑定站点源|未绑定站点|与当前站点不匹配/i.test(msg)) {
+        return '恢复建议：进入该站「详情 → 更多 → 自动重登方式」重新保存一次密码，即可恢复自动重登';
+      }
+      if (/cross-account|串号/i.test(msg)) {
+        return '恢复建议：同站多账号串号已被拦截，请进入该站点击「登录本账号」用对应小号独立登录';
+      }
+      if (/github-2fa|github-password|github-device|linuxdo-password|oauth-fail|两步验证|通行密钥/i.test(msg)) {
+        return '恢复建议：第三方 OAuth/2FA 需人工确认，请进入该站点点击「重新登录」手动完成一次验证';
+      }
+      if (cat === 'dns-err' || /UnknownHostException|DNS_FAIL|域名无法解析|Unable to resolve host/i.test(msg)) {
+        return '恢复建议：域名解析失败，请检查网络连接、切换代理节点，或在「站点与代理配置」核对站点是否更换了新域名';
+      }
+      if (stCode === 402 || /余额不足|欠费|insufficient_quota/i.test(msg)) {
+        return '恢复建议：账号额度已耗尽（402），请先尝试「去签到」领取额度或前往官网充值';
+      }
+      if (stCode === 429 || /rate.?limit|限流|过于频繁/i.test(msg)) {
+        return '恢复建议：请求触发站点限流（429），请稍等片刻后重试，或切换代理出口 IP';
+      }
+      if (stCode === 401 || /登录失效|登录已失效|401\/403|ERR_CONNECTION_TIMED_OUT|net-error/i.test(msg)) {
+        if (cat === 'weblogin' || cat === 'relogin' || cat === 'bg-ref' || cat === 'webfetch' || cat === 'http-rust') {
+          return '恢复建议：登录态已过期或登录页连接超时，请先检查代理/网络，再点该站「重新登录」恢复';
+        }
+      }
+      if (stCode === 403 || /密钥被拒|invalid_api_key/i.test(msg)) {
+        return '恢复建议：API 密钥被拒或无权限（403），请进该站「密钥与地址」更换有效密钥，或去站内检查分组/模型权限';
+      }
+      if (stCode === 500 || stCode === 502 || stCode === 503 || stCode === 504) {
+        return '恢复建议：站点服务端临时异常或维护（HTTP ' + stCode + '），请稍后刷新重试';
+      }
+      if (/离屏源页面加载超时|webFetch 请求超时|webfetch page error|Failed to fetch|会话读取异常|人机盾|challenge/i.test(msg)) {
+        return '恢复建议：当前网络/代理线路较慢或触发站点人机盾，请切换代理节点或在站内点击「过盾登录」手动通过验证';
+      }
+      if (cat === 'sqlite' || cat === 'storage-err' || /只读模式|空间不足/i.test(msg)) {
+        return '恢复建议：本地存储或数据库异常，请进「工具 → 数据与高级」执行「WAL 落盘」或先导出加密备份留底';
+      }
+      return '';
+    }
     listEl.innerHTML = logs.slice().reverse().map(function (it) {
       var lv = String(it.lvl || inferLocalDiagLvl(it.cat, it.status)).toUpperCase();
       var badgeCls = lv === 'CRASH' ? ' crash' : (lv === 'WARN' ? ' warn' : (lv === 'INFO' ? ' info' : ''));
       var tStr = it.ts ? (fmtLocalDate(new Date(it.ts)) + ' ' + fmtTime(it.ts)) : '';
       var tagTxt = lv + ' · ' + (it.cat || 'net') + (it.status ? (' ' + it.status) : '');
+      var hint = diagRecoveryHintFor(it);
+      var hintHtml = hint ? ('<div class="diag-hint" style="margin-top:4px;font-size:11.5px;color:var(--accent,#0071E3);line-height:1.4">💡 ' + esc(hint) + '</div>') : '';
       return '<div class="diag-item">' +
         '<div class="diag-top"><span class="diag-cat' + badgeCls + '">' + esc(tagTxt) + '</span><span class="diag-ts">' + esc(tStr) + '</span></div>' +
         '<div class="diag-msg">' + esc((it.target ? (it.target + ' · ') : '') + (it.msg || '')) + '</div>' +
+        hintHtml +
       '</div>';
     }).join('');
   }
@@ -27806,11 +28628,26 @@ function goHome() { if (current !== 0) goPage(0); }
     }
     var totalAccts = 0;
     stations.forEach(function (s) { totalAccts += ensureAccounts(s).length; });
+    var engInfo = (typeof window.getRustEngineInfo === 'function') ? window.getRustEngineInfo() : null;
+    var engStr = (engInfo && engInfo.engine === 'rust+web')
+      ? ('Rust+Web P' + (engInfo.phase || 3) + ' (' + (engInfo.arch || 'arm64') + '/' + (engInfo.tls || 'rustls') + '/' + (Array.isArray(engInfo.modules) ? engInfo.modules.length : 0) + ' mods)')
+      : 'Java-Fallback';
     var envLine = devInfo
-      ? ('环境: Android ' + (devInfo.release || '?') + ' (SDK ' + (devInfo.sdkInt || '?') + ') · ' + (devInfo.manufacturer || '') + ' ' + (devInfo.model || '') + ' | NativeAPI: ' + (devInfo.apiLevel || '?'))
-      : ('环境: WebView/Browser | NativeAPI: ' + (window.MuseBridge && typeof MuseBridge.getNativeApiLevel === 'function' ? MuseBridge.getNativeApiLevel() : 'none'));
+      ? ('环境: Android ' + (devInfo.release || '?') + ' (SDK ' + (devInfo.sdkInt || '?') + ') · ' + (devInfo.manufacturer || '') + ' ' + (devInfo.model || '') + ' | NativeAPI: ' + (devInfo.apiLevel || '?') + ' | 引擎: ' + engStr)
+      : ('环境: WebView/Browser | NativeAPI: ' + (window.MuseBridge && typeof MuseBridge.getNativeApiLevel === 'function' ? MuseBridge.getNativeApiLevel() : 'none') + ' | 引擎: ' + engStr);
+    var dbInfoLine = '';
+    try {
+      if (window.MirrorDb && typeof window.MirrorDb.getStatus === 'function') {
+        var dbs = window.MirrorDb.getStatus();
+        if (dbs && dbs.ok) {
+          var dc = dbs.counts || {};
+          dbInfoLine = ' | SQLite v' + dbs.schemaVersion + (dbs.readOnly ? '(只读)' : '(WAL)')
+            + ' ' + (dbs.migrated ? ('已迁移 st=' + (dc.stations || 0) + '/acct=' + (dc.accounts || 0) + '/msg=' + (dc.chat_messages || 0)) : '未迁移');
+        }
+      }
+    } catch (eDbRep) {}
     var header = '镜站 ' + APP_VERSION + ' (' + APP_VERSION_CODE + ') 真实脱敏诊断报告 (' + new Date().toISOString() + ')\n' +
-      envLine + ' | 站点: ' + stations.length + ' 家 (' + totalAccts + ' 账号) | 共 ' + logs.length + ' 条 (软件故障 ' + appFaults + ' 条)\n';
+      envLine + dbInfoLine + ' | 站点: ' + stations.length + ' 家 (' + totalAccts + ' 账号) | 共 ' + logs.length + ' 条 (软件故障 ' + appFaults + ' 条)\n';
     var body = logs.length
       ? logs.map(function (it) {
           var lv = String(it.lvl || inferLocalDiagLvl(it.cat, it.status)).toUpperCase();
@@ -27912,6 +28749,9 @@ function goHome() { if (current !== 0) goPage(0); }
   function buildBackupPayload(opts) {
     opts = opts || getBackupOptions();
     stations.forEach(function (st) { syncActiveToAccount(st); });
+    if (window.MirrorDb && typeof window.MirrorDb.checkpointAsync === 'function') {
+      try { window.MirrorDb.checkpointAsync(); } catch (eDbCkpt) {}
+    }
     var vaultKeys = [];
     var credCount = 0;
     var payload = {
@@ -28562,7 +29402,7 @@ function goHome() { if (current !== 0) goPage(0); }
         if (dsP.dpiMode === 'auto' || dsP.dpiMode === 'custom') displayScaleCfg.dpiMode = dsP.dpiMode;
         if (isFinite(Number(dsP.dpiPct))) displayScaleCfg.dpiPct = Math.max(80, Math.min(120, Math.round(Number(dsP.dpiPct))));
         if (dsP.fontMode === 'system' || dsP.fontMode === 'custom') displayScaleCfg.fontMode = dsP.fontMode;
-        if (isFinite(Number(dsP.fontPct))) displayScaleCfg.fontPct = Math.max(85, Math.min(125, Math.round(Number(dsP.fontPct))));
+        if (isFinite(Number(dsP.fontPct))) displayScaleCfg.fontPct = Math.max(85, Math.min(160, Math.round(Number(dsP.fontPct))));
         saveDisplayScale();
         applyDisplayScale();
       }
@@ -28599,6 +29439,9 @@ function goHome() { if (current !== 0) goPage(0); }
       }
     }
     saveStations();
+    if (window.MirrorDb && typeof window.MirrorDb.syncAfterRestore === 'function') {
+      try { window.MirrorDb.syncAfterRestore(stations, ckLedger, ckLedgerAgg); } catch (eDbRes) {}
+    }
     syncNativeProxyMap();
     syncNativeMetaToAndroid(true);
     closeBackupSheet();
@@ -29075,18 +29918,33 @@ function goHome() { if (current !== 0) goPage(0); }
       hKeys.forEach(function (k) { hKeep[k] = chatModelHealth[k]; });
       var dKeys = Object.keys(drawModelHealth).sort(function (a, b) { return ((drawModelHealth[b] && drawModelHealth[b].at) || 0) - ((drawModelHealth[a] && drawModelHealth[a].at) || 0); }).slice(0, 300);
       var dKeep = {}; dKeys.forEach(function (k) { dKeep[k] = drawModelHealth[k]; });
-      localStorage.setItem(CHAT_HEALTH_LS, JSON.stringify({ stBreaker: stB, mBreaker: mB, health: hKeep, draw: dKeep }));
+      var mhPayload = { stBreaker: stB, mBreaker: mB, health: hKeep, draw: dKeep };
+      if (window.MirrorDb && typeof window.MirrorDb.syncTelemetryAsync === 'function') {
+        try { window.MirrorDb.syncTelemetryAsync({ modelHealth: mhPayload }); } catch (eDbMh) {}
+      }
+      if (!(window.MirrorDb && typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly())) {
+        localStorage.setItem(CHAT_HEALTH_LS, JSON.stringify(mhPayload));
+      }
     } catch (e) {}
   }
   try {
-    var _rcRaw = localStorage.getItem(CHAT_ROUTE_CACHE_LS);
-    if (_rcRaw) { var _rcP = JSON.parse(_rcRaw); if (_rcP && typeof _rcP === 'object') chatRouteCache = _rcP; }
+    var _rcDb = (window.MirrorDb && typeof window.MirrorDb.hydrateRouteCache === 'function') ? window.MirrorDb.hydrateRouteCache() : null;
+    if (_rcDb) { chatRouteCache = _rcDb; }
+    else {
+      var _rcRaw = localStorage.getItem(CHAT_ROUTE_CACHE_LS);
+      if (_rcRaw) { var _rcP = JSON.parse(_rcRaw); if (_rcP && typeof _rcP === 'object') chatRouteCache = _rcP; }
+    }
   } catch (eRc) {}
   try {
     var _pcRaw = localStorage.getItem(CHAT_PERSIST_COMPAT_LS);
     if (_pcRaw) { var _pcP = JSON.parse(_pcRaw); if (_pcP && typeof _pcP === 'object') chatPersistCompatCache = _pcP; }
   } catch (ePc) {}
-  function saveChatRouteCache() { try { localStorage.setItem(CHAT_ROUTE_CACHE_LS, JSON.stringify(chatRouteCache)); } catch (e) {} }
+  function saveChatRouteCache() {
+    if (window.MirrorDb) window.MirrorDb.syncTelemetryAsync({ routeCache: chatRouteCache });
+    if (!(window.MirrorDb && typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly())) {
+      try { localStorage.setItem(CHAT_ROUTE_CACHE_LS, JSON.stringify(chatRouteCache)); } catch (e) {}
+    }
+  }
   function saveChatPersistCompatCache() { try { localStorage.setItem(CHAT_PERSIST_COMPAT_LS, JSON.stringify(chatPersistCompatCache)); } catch (e) {} }
   /* v4.0.83 健康/画图/路由缓存全部加载后清指向已删站点/账号/模型的条目并落盘 */
   try { pruneStaleModelRecords(); } catch (ePr2) {}
@@ -29115,11 +29973,20 @@ function goHome() { if (current !== 0) goPage(0); }
     if (_wmRaw) { var _wmP = JSON.parse(_wmRaw); if (_wmP && typeof _wmP === 'object') chatWsMeta = _wmP; }
   } catch (eWm) {}
   try {
-    var _mmRaw = localStorage.getItem(CHAT_WS_MEM_LS);
-    if (_mmRaw) { var _mmP = JSON.parse(_mmRaw); if (_mmP && typeof _mmP === 'object') chatWsMemories = _mmP; }
+    var _mmDb = (window.MirrorDb && typeof window.MirrorDb.hydrateWsMemories === 'function') ? window.MirrorDb.hydrateWsMemories() : null;
+    if (_mmDb) { chatWsMemories = _mmDb; }
+    else {
+      var _mmRaw = localStorage.getItem(CHAT_WS_MEM_LS);
+      if (_mmRaw) { var _mmP = JSON.parse(_mmRaw); if (_mmP && typeof _mmP === 'object') chatWsMemories = _mmP; }
+    }
   } catch (eMm) {}
   function saveChatWsMeta() { try { localStorage.setItem(CHAT_WS_META_LS, JSON.stringify(chatWsMeta)); } catch (e) {} }
-  function saveChatWsMemories() { try { localStorage.setItem(CHAT_WS_MEM_LS, JSON.stringify(chatWsMemories)); } catch (e) {} }
+  function saveChatWsMemories() {
+    if (window.MirrorDb) window.MirrorDb.syncTelemetryAsync({ wsMemories: chatWsMemories });
+    if (!(window.MirrorDb && typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly())) {
+      try { localStorage.setItem(CHAT_WS_MEM_LS, JSON.stringify(chatWsMemories)); } catch (e) {}
+    }
+  }
   function getCurrentWsId() {
     if (chatActiveWs && chatActiveWs.id) return String(chatActiveWs.id);
     if (chatCfg && chatCfg.activeWsId) return String(chatCfg.activeWsId);
@@ -29785,8 +30652,12 @@ function goHome() { if (current !== 0) goPage(0); }
       if (!latest) return;
       try {
         var safeObj = Object.assign({}, latest);
+        var draftJsonStr = JSON.stringify(safeObj);
+        if (window.MirrorDb && typeof window.MirrorDb.putDraftAsync === 'function') {
+          try { window.MirrorDb.putDraftAsync(sessId, draftJsonStr); } catch (eDbDr) {}
+        }
         if (window.MuseBridge && typeof MuseBridge.chatDraftSave === 'function') {
-          MuseBridge.chatDraftSave(sessId, JSON.stringify(safeObj));
+          MuseBridge.chatDraftSave(sessId, draftJsonStr);
         } else {
           var maxLocalChars = 110000;
           var payload = JSON.stringify(safeObj);
@@ -29823,6 +30694,9 @@ function goHome() { if (current !== 0) goPage(0); }
     delete _latestDraftBySessId[sessId];
     if (_draftSaveTimers[sessId]) { clearTimeout(_draftSaveTimers[sessId]); delete _draftSaveTimers[sessId]; }
     try {
+      if (window.MirrorDb && typeof window.MirrorDb.putDraftAsync === 'function') {
+        try { window.MirrorDb.putDraftAsync(sessId, null); } catch (eDbDrC) {}
+      }
       if (window.MuseBridge && typeof MuseBridge.chatDraftClear === 'function') MuseBridge.chatDraftClear(sessId);
       else localStorage.removeItem('relayChatDraft_' + sessId);
     } catch (e) {}
@@ -30009,9 +30883,15 @@ function goHome() { if (current !== 0) goPage(0); }
   }
   function loadChatSessions() {
     try {
-      var raw = localStorage.getItem(CHAT_SESS_LS);
-      if (raw) {
-        var arr = JSON.parse(raw);
+      var arr = null;
+      if (window.MirrorDb && typeof window.MirrorDb.hydrateChatSessions === 'function') {
+        try { arr = window.MirrorDb.hydrateChatSessions(); } catch (eDbCs) {}
+      }
+      if (!Array.isArray(arr) || !arr.length) {
+        var raw = localStorage.getItem(CHAT_SESS_LS);
+        if (raw) arr = JSON.parse(raw);
+      }
+      if (arr) {
         if (Array.isArray(arr)) {
           chatSessions = arr.filter(Boolean).map(function (s) {
             if (!s.wsId) s.wsId = 'ws_workstation';
@@ -30051,8 +30931,12 @@ function goHome() { if (current !== 0) goPage(0); }
     var archWsId = String(targetWsId || getCurrentWsId());
     var ordered = sortSessionsByRecentStable(chatSessions);
     scheduleSaveWorkspaceArchive(archWsId);
+    var payload = ordered.map(stripHeavyForStorage);
+    if (window.MirrorDb && typeof window.MirrorDb.syncChatSessionsAsync === 'function') {
+      try { window.MirrorDb.syncChatSessionsAsync(payload, true); } catch (eDbCsW) {}
+      if (typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly()) return true;
+    }
     try {
-      var payload = ordered.map(stripHeavyForStorage);
       localStorage.setItem(CHAT_SESS_LS, JSON.stringify(payload));
       return true;
     } catch (e) {
@@ -30167,7 +31051,24 @@ function goHome() { if (current !== 0) goPage(0); }
     syncChatTopbar(); syncChatResumeBanner(); renderChatPlanBox(); renderChatMessages(false); syncChatPinnedChips();
   }
   function onChatInputResize(el) { if (!el) return; el.style.height = 'auto'; el.style.height = Math.min(120, Math.max(36, el.scrollHeight)) + 'px'; if (chatRunState.running) syncChatTopbar(); }
-  function onChatInputFocus(focused) { if (activeTab !== 'chat') return; document.body.classList.toggle('chat-typing', !!focused); }
+  function onChatInputFocus(focused) {
+    if (activeTab !== 'chat') { document.body.classList.remove('chat-typing'); return; }
+    document.body.classList.toggle('chat-typing', !!focused);
+  }
+  (function bindChatViewportKeyboardSync() {
+    if (typeof window === 'undefined' || !window.visualViewport || window.__jzVpKbBound) return;
+    window.__jzVpKbBound = true;
+    var baseH = window.innerHeight || 0;
+    window.visualViewport.addEventListener('resize', function () {
+      var curH = window.visualViewport.height || window.innerHeight || 0;
+      if (curH > baseH) baseH = curH;
+      if (document.body.classList.contains('chat-typing') && baseH > 0 && (baseH - curH) < 90) {
+        document.body.classList.remove('chat-typing');
+        var ci = document.getElementById('chatInput');
+        if (ci && document.activeElement === ci) { try { ci.blur(); } catch (eB) {} }
+      }
+    });
+  })();
 
   function providerDisplayName(p) {
     return p === 'github' ? 'GitHub' : (p === 'gitee' ? 'Gitee' : (p === 'gitlab' ? 'GitLab' : (p === 'gitea' ? 'Gitea' : (p === 'custom' ? (chatConnCfg.custom.name || '自定义') : '工作台'))));
@@ -32626,7 +33527,7 @@ function goHome() { if (current !== 0) goPage(0); }
   }
   function loadExternalMdImg(btn, iIdx) {
     if (!btn) return;
-    var im = _chatImgRegistry[iIdx];
+    var im = _chatImgBuf[iIdx];
     if (!im || !im.imageUrl) return;
     var fig = document.createElement('figure');
     fig.className = 'md-img-wrap';
@@ -33531,7 +34432,14 @@ function goHome() { if (current !== 0) goPage(0); }
     box.setAttribute('data-rsid', curSidM);
     box.setAttribute('data-rcnt', String(msgs.length));
     _chatCodeCopyBuf = []; _chatCredCopyBuf = []; _chatLinkBuf = []; _chatImgBuf = []; _chatCardIdBuf = [];
-    box.innerHTML = msgs.map(function (m, idx) {
+    var loadMoreHtml = '';
+    if (s && s._hasMoreMessages && Number(s._oldestSeq) > 0 && window.MirrorDb && typeof window.MirrorDb.listMessagesAsync === 'function') {
+      var remEst = Math.max(1, Number(s._oldestSeq));
+      loadMoreHtml = '<div class="chat-load-more-wrap" style="text-align:center;padding:8px 0 12px">' +
+        '<button type="button" class="mini-act" id="chatLoadMoreBtn" onclick="loadEarlierChatMessages(\'' + esc(s.id) + '\')">' +
+        '加载更早消息（剩余 ' + remEst + ' 条）</button></div>';
+    }
+    box.innerHTML = loadMoreHtml + msgs.map(function (m, idx) {
       var enterCls = idx >= animNewFrom ? ' msg-enter' : '';
       if (m.role === 'user') {
         var fHtml = (Array.isArray(m.files) && m.files.length) ? '<div class="chat-msg-files">' + m.files.map(function (fp) { return '<span class="chat-file-tag">' + esc(fp) + '</span>'; }).join('') + '</div>' : '';
@@ -33569,6 +34477,45 @@ function goHome() { if (current !== 0) goPage(0); }
       var dBot2 = box.scrollHeight - box.scrollTop - box.clientHeight;
       updateChatScrollBottomBtn(dBot2 > 80);
     }
+  }
+  var _chatLoadingEarlier = false;
+  function loadEarlierChatMessages(sessId) {
+    if (_chatLoadingEarlier || !sessId) return;
+    if (!window.MirrorDb || typeof window.MirrorDb.listMessagesAsync !== 'function') return;
+    var s = activeChatSess();
+    if (!s || s.id !== sessId || !s._hasMoreMessages) return;
+    var beforeSeq = Number(s._oldestSeq) || 0;
+    if (beforeSeq <= 0) { s._hasMoreMessages = false; renderChatMessages(false); return; }
+    _chatLoadingEarlier = true;
+    var btn = document.getElementById('chatLoadMoreBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '加载中…'; }
+    var box = document.getElementById('chatMessages');
+    var prevScrollH = box ? box.scrollHeight : 0;
+    var prevScrollTop = box ? box.scrollTop : 0;
+    window.MirrorDb.listMessagesAsync(sessId, beforeSeq, 50, function (res) {
+      _chatLoadingEarlier = false;
+      var curS = activeChatSess();
+      if (!curS || curS.id !== sessId) return;
+      if (res && res.ok && Array.isArray(res.messages) && res.messages.length) {
+        var minSeq = beforeSeq;
+        res.messages.forEach(function (pm) {
+          if (pm && typeof pm._seq === 'number' && pm._seq < minSeq) minSeq = pm._seq;
+        });
+        curS.messages = res.messages.concat(Array.isArray(curS.messages) ? curS.messages : []);
+        curS._oldestSeq = minSeq;
+        curS._hasMoreMessages = minSeq > 0 && res.messages.length >= 50;
+        renderChatMessages(false);
+        var boxAfter = document.getElementById('chatMessages');
+        if (boxAfter && prevScrollH > 0) {
+          var deltaH = boxAfter.scrollHeight - prevScrollH;
+          if (deltaH > 0) setChatScrollTopSafe(boxAfter, prevScrollTop + deltaH);
+        }
+      } else {
+        curS._hasMoreMessages = false;
+        renderChatMessages(false);
+        if (typeof tipMsg === 'function') tipMsg('已加载全部历史消息');
+      }
+    });
   }
   var _chatRenderTimer = null;
   var _chatPendingScroll = false;
@@ -34744,7 +35691,12 @@ function goHome() { if (current !== 0) goPage(0); }
           }
         }
         sseCarry = work + tailCr;
-        if (str && !settled) { if (parser.hasActivity()) sawContent = true; bumpIdleWatchdog(); }
+        if (str && !settled) {
+          var nonHeartbeat = false;
+          if (parser.hasActivity()) { sawContent = true; nonHeartbeat = true; }
+          else if (/^(?!\s*:)(?!\s*$).+/m.test(str)) { nonHeartbeat = true; }
+          if (nonHeartbeat) bumpIdleWatchdog();
+        }
       }
       function finishTurn(ok, errMsg, cancelled) {
         if (settled) return;
@@ -38606,10 +39558,18 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
   /* ---------- 模型费率倍率缓存 + 真实速度（tok/s）滚动表 + 三档自动选模策略 ---------- */
   var modelPricingCache = {};
   var modelSpeedStats = {};
-  try { modelPricingCache = JSON.parse(localStorage.getItem(MODEL_PRICING_LS) || '{}') || {}; } catch (e) {}
+  try {
+    var _mpDb = (window.MirrorDb && typeof window.MirrorDb.hydrateModelPricing === 'function') ? window.MirrorDb.hydrateModelPricing() : null;
+    modelPricingCache = _mpDb || JSON.parse(localStorage.getItem(MODEL_PRICING_LS) || '{}') || {};
+  } catch (e) {}
   try { modelSpeedStats = JSON.parse(localStorage.getItem(MODEL_SPEED_LS) || '{}') || {}; } catch (e) {}
-  function saveModelPricingCache() { try { localStorage.setItem(MODEL_PRICING_LS, JSON.stringify(modelPricingCache)); } catch (e) {} }
-  function saveModelSpeedStats() { try { localStorage.setItem(MODEL_SPEED_LS, JSON.stringify(modelSpeedStats)); } catch (e) {} }
+  function saveModelPricingCache() {
+    if (window.MirrorDb) window.MirrorDb.syncTelemetryAsync({ modelPricing: modelPricingCache });
+    if (!(window.MirrorDb && typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly())) {
+      try { localStorage.setItem(MODEL_PRICING_LS, JSON.stringify(modelPricingCache)); } catch (e) {}
+    }
+  }
+  function saveModelSpeedStats() { try { localStorage.setItem(MODEL_SPEED_LS, JSON.stringify(modelSpeedStats)); } catch (e) {} if (window.MirrorDb) window.MirrorDb.putKvAsync(MODEL_SPEED_LS, JSON.stringify(modelSpeedStats)); }
 
   /* P1-22: 倍率缓存带时间戳，超 24h 视为过期：标签标「旧」、选模降权、
      并静默自动刷新（10 分钟节流，失败不打扰）。旧格式缓存无时间戳按过期处理。 */
