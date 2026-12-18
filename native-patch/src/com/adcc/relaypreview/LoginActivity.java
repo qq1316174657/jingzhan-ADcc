@@ -921,6 +921,19 @@ public class LoginActivity extends Activity {
             + "if(r.width>6&&r.height>6&&x>=r.left-8&&x<=r.right+8&&y>=r.top-8&&y<=r.bottom+8){"
             + "var area=r.width*r.height;if(area<bestArea){bestArea=area;btn=c;}}}}catch(e){}"
             + "if(btn)return btn;"
+            + "try{var vw=Math.max(1,window.innerWidth||390),vh=Math.max(1,window.innerHeight||800),maxA=vw*vh*0.15;var pBest=null,pArea=1e12;"
+            + "var roots=[d];var allN=d.querySelectorAll('*');for(var ri=0;ri<allN.length;ri++)if(allN[ri].shadowRoot)roots.push(allN[ri].shadowRoot);"
+            + "for(var rj=0;rj<roots.length;rj++){var pels=roots[rj].querySelectorAll('div,span,li,p,label');"
+            + "for(var pi=0;pi<pels.length;pi++){var pe=pels[pi];if(!isBoxVis(pe)||pe.children.length>3)continue;"
+            + "var pr=pe.getBoundingClientRect();if(pr.width<16||pr.height<16||pr.width*pr.height>maxA)continue;"
+            + "if(x<pr.left-6||x>pr.right+6||y<pr.top-6||y>pr.bottom+6)continue;"
+            + "var pt=String(pe.innerText||pe.textContent||'').replace(/\\s+/g,' ').trim();"
+            + "if(!pt||pt.length>28)continue;"
+            + "var pcs=null;try{pcs=((pe.ownerDocument&&pe.ownerDocument.defaultView)||window).getComputedStyle(pe);}catch(eCs){}"
+            + "var pcl=String((typeof pe.className==='string'?pe.className:'')||'');"
+            + "if((pcs&&(pcs.pointerEvents==='none'||pcs.cursor==='pointer'||pcs.cursor==='not-allowed'))||/btn|button|disabled|check|sign|claim|pill|badge/i.test(pcl)){"
+            + "var pa=pr.width*pr.height;if(pa<pArea){pArea=pa;pBest=pe;}}}}"
+            + "if(pBest)return pBest;}catch(eP){}"
             + "var el=(raw&&raw.nodeType===1)?raw:(raw&&raw.parentElement?raw.parentElement:null);"
             + "try{var fp=d.elementFromPoint(x,y);if(fp&&fp.nodeType===1&&!inBar(fp))el=fp;"
             + "while(el&&el.shadowRoot&&el.shadowRoot.elementFromPoint){var sr=el.shadowRoot.elementFromPoint(x,y);if(!sr||sr===el)break;el=sr;}}catch(e){}"
@@ -931,7 +944,8 @@ public class LoginActivity extends Activity {
             + "for(var j=0;j<ws.length;j++){try{var w=ws[j];w.__ckPickOn=false;"
             + "if(w.__ckTs)w.removeEventListener('touchstart',w.__ckTs,true);"
             + "if(w.__ckTe)w.removeEventListener('touchend',w.__ckTe,true);"
-            + "if(w.__ckCk)w.removeEventListener('click',w.__ckCk,true);}catch(e){}}}"
+            + "if(w.__ckCk)w.removeEventListener('click',w.__ckCk,true);"
+            + "if(w.__ckScr){w.removeEventListener('scroll',w.__ckScr,true);w.removeEventListener('resize',w.__ckScr,false);w.__ckScr=null;}}catch(e){}}}"
             + "window.__ckPickOff=offAll;"
             + "function triggerRealClick(el){window.__ckBypass=1;try{var vw=(el.ownerDocument&&el.ownerDocument.defaultView)||window;var cx=0,cy=0;try{var b=el.getBoundingClientRect();cx=b.left+b.width/2;cy=b.top+b.height/2;}catch(e0){}var needPtr=el.hasAttribute&&(el.hasAttribute('data-state')||el.hasAttribute('aria-haspopup')||/radix|headlessui/i.test(String(el.id||'')+' '+String(typeof el.className==='string'?el.className:'')));if(needPtr&&typeof vw.PointerEvent==='function'){el.dispatchEvent(new vw.PointerEvent('pointerdown',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0,buttons:1,isPrimary:true,pointerType:'touch'}));el.dispatchEvent(new vw.PointerEvent('pointerup',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0,buttons:0,isPrimary:true,pointerType:'touch'}));}if(typeof el.click==='function')el.click();else el.dispatchEvent(new vw.MouseEvent('click',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0}));}catch(e){}setTimeout(function(){window.__ckBypass=0;},180);}"
             + "function pickElem(w,el){var now=Date.now();if(now-lastPickTs<320)return;lastPickTs=now;if(!el||el.nodeType!==1||inBar(el))return;"
@@ -977,7 +991,7 @@ public class LoginActivity extends Activity {
             + "})";
 
     private static final String PICK_OFF_JS =
-            "(function(){try{if(window.__ckPickOff)window.__ckPickOff(false);else{window.__ckPickOn=false;var b=document.getElementById('__jz_pick_bar');if(b)b.remove();var b2=document.getElementById('__jz_pick_ban');if(b2)b2.remove();}}catch(e){}})()";
+            "(function(){try{if(window.__ckPickOff)window.__ckPickOff(false);else{window.__ckPickOn=false;var b=document.getElementById('__jz_pick_bar');if(b)b.remove();var b2=document.getElementById('__jz_pick_ban');if(b2)b2.remove();var bx=document.getElementById('__jz_pick_box');if(bx)bx.remove();}}catch(e){}})()";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

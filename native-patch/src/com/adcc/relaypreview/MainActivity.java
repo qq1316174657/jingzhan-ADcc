@@ -354,21 +354,24 @@ public class MainActivity extends Activity {
                         parseCookieStringIntoMap(cm.getCookie(origin + path), map);
                     }
                     if (map.isEmpty()) continue;
+                    // Only snapshot when an actual live session cookie is present (and for GitHub, not logged_in=no)
+                    int origIdx = java.util.Arrays.asList(OAUTH_COOKIE_ORIGINS).indexOf(origin);
+                    boolean hasLiveSess = false;
+                    if (origIdx >= 0) {
+                        for (String sk : OAUTH_SESSION_COOKIES[origIdx]) {
+                            String sv = map.get(sk);
+                            if (sv != null && sv.length() > 0) { hasLiveSess = true; break; }
+                        }
+                    }
+                    if (!hasLiveSess) continue;
+                    if ("https://github.com".equals(origin) && "no".equalsIgnoreCase(map.get("logged_in"))) continue;
                     JSONObject obj = new JSONObject();
                     for (Map.Entry<String, String> ent : map.entrySet()) {
                         obj.put(ent.getKey(), ent.getValue());
                     }
                     String encVal = MirrorNativeKit.encryptPrefValue(ctx, obj.toString());
                     ed.putString(acctCookieKey(origin, "__oauth__:" + acctKey), encVal);
-                    // Only promote to shared fallback when live session cookie is actually present
-                    boolean hasLiveSess = false;
-                    for (String sk : OAUTH_SESSION_COOKIES[java.util.Arrays.asList(OAUTH_COOKIE_ORIGINS).indexOf(origin)]) {
-                        String sv = map.get(sk);
-                        if (sv != null && sv.length() > 0) { hasLiveSess = true; break; }
-                    }
-                    if (hasLiveSess) {
-                        ed.putString(acctCookieKey(origin, "__oauth_global__"), encVal);
-                    }
+                    ed.putString(acctCookieKey(origin, "__oauth_global__"), encVal);
                     changed = true;
                 }
                 if (changed) ed.commit();
@@ -412,7 +415,7 @@ public class MainActivity extends Activity {
                             }
                         }
                     }
-                    // Only skip if ALL session cookies present in the snapshot are already live
+                    // Only skip if ALL session cookies AND GitHub logged_in/dotcom_user state are already live
                     boolean allSavedSessLive = true;
                     boolean anySavedSess = false;
                     for (String sk : sessNames) {
@@ -420,6 +423,15 @@ public class MainActivity extends Activity {
                             anySavedSess = true;
                             String lv = live.get(sk);
                             if (lv == null || lv.length() == 0) { allSavedSessLive = false; break; }
+                        }
+                    }
+                    if (allSavedSessLive && "https://github.com".equals(origin)) {
+                        if ("yes".equalsIgnoreCase(obj.optString("logged_in", "")) && !"yes".equalsIgnoreCase(live.get("logged_in"))) {
+                            allSavedSessLive = false;
+                        }
+                        if (obj.optString("dotcom_user", "").length() > 0
+                                && (live.get("dotcom_user") == null || live.get("dotcom_user").length() == 0)) {
+                            allSavedSessLive = false;
                         }
                     }
                     if (anySavedSess && allSavedSessLive) continue;
@@ -455,6 +467,41 @@ public class MainActivity extends Activity {
                     if (any) awaitCookieManagerBarrier(cm, origin);
                 }
                 cm.flush();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    static void clearOAuthCookieSnapshots(Context ctx, String acctKey) {
+        if (ctx == null) return;
+        synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
+            try {
+                SharedPreferences sp = ctx.getApplicationContext()
+                        .getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                SharedPreferences.Editor ed = sp.edit();
+                boolean changed = false;
+                boolean hasAk = acctKey != null && acctKey.length() > 0 && acctKey.length() <= 128;
+                for (String origin : OAUTH_COOKIE_ORIGINS) {
+                    if (hasAk) {
+                        ed.remove(acctCookieKey(origin, "__oauth__:" + acctKey));
+                        changed = true;
+                    }
+                    ed.remove(acctCookieKey(origin, "__oauth_global__"));
+                    changed = true;
+                    clearWebViewCookiesForOrigin(origin);
+                }
+                if (!hasAk) {
+                    Map<String, ?> all = sp.getAll();
+                    if (all != null) {
+                        for (String k : all.keySet()) {
+                            if (k != null && (k.contains("|__oauth__:") || k.endsWith("|__oauth_global__"))) {
+                                ed.remove(k);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if (changed) ed.commit();
+                CookieManager.getInstance().flush();
             } catch (Exception ignored) {}
         }
     }
@@ -1626,6 +1673,7 @@ public class MainActivity extends Activity {
     private final String[] webActHints = new String[WEB_ACT_POOL_SIZE];
     private final Runnable[] webActEvalTasks = new Runnable[WEB_ACT_POOL_SIZE];
     private final long[] webActGens = new long[WEB_ACT_POOL_SIZE];
+    private final boolean[] webActPromoted = new boolean[WEB_ACT_POOL_SIZE];
     private final ArrayDeque<String[]> webActQueue = new ArrayDeque<String[]>();
 
     /** Receives results from any slot in the off-screen webAct pool. */
@@ -1697,20 +1745,18 @@ public class MainActivity extends Activity {
     private void promoteWebActForChallenge(int slot, boolean want) {
         WebView wv = webActViews[slot];
         if (wv == null || rootContainer == null || offscreenHost == null) return;
+        webActPromoted[slot] = want;
         try {
             if (want) {
+                try { wv.getSettings().setBlockNetworkImage(false); } catch (Exception ignoredImg) {}
                 if (wv.getParent() != rootContainer) {
                     if (wv.getParent() instanceof ViewGroup) {
                         ((ViewGroup) wv.getParent()).removeView(wv);
                     }
-                    try { wv.getSettings().setBlockNetworkImage(false); } catch (Exception ignoredImg) {}
                     wv.setAlpha(0.02f);
                     wv.setClickable(false);
                     wv.setFocusable(false);
                     wv.setFocusableInTouchMode(false);
-                    wv.setOnTouchListener(new View.OnTouchListener() {
-                        @Override public boolean onTouch(View v, android.view.MotionEvent ev) { return false; }
-                    });
                     rootContainer.addView(wv, new FrameLayout.LayoutParams(
                             FrameLayout.LayoutParams.MATCH_PARENT,
                             FrameLayout.LayoutParams.MATCH_PARENT));
@@ -1718,8 +1764,8 @@ public class MainActivity extends Activity {
                 wv.setVisibility(View.VISIBLE);
                 wv.onResume();
             } else {
+                try { wv.getSettings().setBlockNetworkImage(true); } catch (Exception ignoredImg) {}
                 wv.setAlpha(1.0f);
-                wv.setOnTouchListener(null);
                 if (wv.getParent() != offscreenHost) {
                     if (wv.getParent() instanceof ViewGroup) {
                         ((ViewGroup) wv.getParent()).removeView(wv);
@@ -1734,11 +1780,11 @@ public class MainActivity extends Activity {
 
     private void attachWebActSlot(int slot) {
         WebView wv = webActViews[slot];
+        webActPromoted[slot] = false;
         if (wv == null || offscreenHost == null) return;
         try {
             try { wv.getSettings().setBlockNetworkImage(true); } catch (Exception ignoredImg) {}
             wv.setAlpha(1.0f);
-            wv.setOnTouchListener(null);
             if (wv.getParent() != offscreenHost) {
                 if (wv.getParent() instanceof ViewGroup) {
                     ((ViewGroup) wv.getParent()).removeView(wv);
@@ -1753,9 +1799,10 @@ public class MainActivity extends Activity {
     }
 
     private void detachWebActSlot(int slot) {
+        webActPromoted[slot] = false;
         WebView wv = webActViews[slot];
         if (wv == null) return;
-        try { wv.setAlpha(1.0f); wv.setOnTouchListener(null); } catch (Exception ignored) {}
+        try { wv.setAlpha(1.0f); } catch (Exception ignored) {}
         try { wv.stopLoading(); } catch (Exception ignored) {}
         try { wv.loadUrl("about:blank"); } catch (Exception ignored) {}
         try { wv.onPause(); } catch (Exception ignored) {}
@@ -1805,7 +1852,13 @@ public class MainActivity extends Activity {
 
     private void ensureWebActSlot(final int slot) {
         if (webActViews[slot] != null) return;
-        WebView wv = new WebView(this);
+        WebView wv = new WebView(this) {
+            @Override
+            public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+                if (webActPromoted[slot]) return false;
+                return super.dispatchTouchEvent(ev);
+            }
+        };
         WebSettings s = wv.getSettings();
         hardenRemoteWebSettings(s);
         s.setBlockNetworkImage(true);
@@ -1837,7 +1890,7 @@ public class MainActivity extends Activity {
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
-                WebResourceResponse blocked = maybeBlockOffscreenResource(req, false);
+                WebResourceResponse blocked = maybeBlockOffscreenResource(req, webActPromoted[slot]);
                 return blocked != null ? blocked : super.shouldInterceptRequest(v, req);
             }
             @Override
@@ -3318,6 +3371,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void oauthCookieRestore(final String acctKey) {
             restoreOAuthCookieSnapshot(MainActivity.this, acctKey);
+        }
+
+        @JavascriptInterface
+        public void oauthCookieClear(final String acctKey) {
+            clearOAuthCookieSnapshots(MainActivity.this, acctKey);
         }
 
         @JavascriptInterface
@@ -8394,14 +8452,17 @@ public class MainActivity extends Activity {
                     getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return;
             android.net.ConnectivityManager.NetworkCallback cb = new android.net.ConnectivityManager.NetworkCallback() {
-                private void pushState() {
-                    uiHandler.post(new Runnable() {
-                        @Override public void run() { syncWebViewNetworkState(); }
-                    });
+                private final Runnable syncRun = new Runnable() {
+                    @Override public void run() { syncWebViewNetworkState(); }
+                };
+                private void pushState(long delayMs) {
+                    uiHandler.removeCallbacks(syncRun);
+                    if (delayMs > 0) uiHandler.postDelayed(syncRun, delayMs);
+                    else uiHandler.post(syncRun);
                 }
-                @Override public void onAvailable(android.net.Network network) { pushState(); }
-                @Override public void onLost(android.net.Network network) { pushState(); }
-                @Override public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities caps) { pushState(); }
+                @Override public void onAvailable(android.net.Network network) { pushState(0); }
+                @Override public void onLost(android.net.Network network) { pushState(300); }
+                @Override public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities caps) { pushState(0); }
             };
             cm.registerDefaultNetworkCallback(cb);
             webNetCallback = cb;

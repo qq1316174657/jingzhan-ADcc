@@ -4195,7 +4195,7 @@ public final class WorkspaceKit {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(m);
                 conn.setRequestProperty("Accept", "github".equals(p) ? "application/vnd.github+json" : "application/json");
-                conn.setRequestProperty("User-Agent", (webUa != null && webUa.length() > 0) ? webUa : "MirrorStation/4.1.4");
+                conn.setRequestProperty("User-Agent", (webUa != null && webUa.length() > 0) ? webUa : ("MirrorStation/" + MirrorNativeKit.getAppVersionName(ctx)));
                 boolean sameConnOrig = origConnOrigin.length() > 0 && origConnOrigin.equals(MirrorNativeKit.originOfUrl(reqUrl));
                 if (sameConnOrig) {
                     if ("github".equals(p)) { conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28"); if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "Bearer " + token); }

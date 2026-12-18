@@ -1081,12 +1081,24 @@ public final class MirrorNativeKit {
         }
     }
 
+    public static String getAppVersionName(Context ctx) {
+        if (ctx != null) {
+            try {
+                android.content.pm.PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+                if (pi != null && pi.versionName != null && pi.versionName.trim().length() > 0) {
+                    return pi.versionName.trim();
+                }
+            } catch (Throwable ignored) {}
+        }
+        return "4.1.8";
+    }
+
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.1.4");
-            o.put("versionCode", 4104);
-            o.put("apiLevel", 4104);
+            o.put("versionName", "4.1.8");
+            o.put("versionCode", 4108);
+            o.put("apiLevel", 4108);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -1537,7 +1549,7 @@ public final class MirrorNativeKit {
             StringBuilder req = new StringBuilder();
             req.append("MKCOL ").append(path).append(" HTTP/1.1\r\n");
             req.append("Host: ").append(hostHdr).append("\r\n");
-            req.append("User-Agent: MirrorStation/4.1.4\r\n");
+            req.append("User-Agent: MirrorStation/4.1.8\r\n");
             if (user != null && user.length() > 0) {
                 String authHdr = basicAuthHeader(user, pass);
                 if (authHdr.indexOf('\r') >= 0 || authHdr.indexOf('\n') >= 0) return;
