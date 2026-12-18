@@ -1,0 +1,20 @@
+{
+  "name": "jingzhan-web",
+  "version": "4.1.6",
+  "private": true,
+  "type": "module",
+  "description": "MirrorStation (镜站) Modular Web Frontend for Rust+Web+SQLite Mobile Stack",
+  "scripts": {
+    "build": "python3 ../scripts/build-web.py",
+    "build:core": "vite build --mode core",
+    "build:vite": "vite build && python3 ../scripts/build-web.py --verify",
+    "typecheck": "tsc --noEmit",
+    "dev": "vite",
+    "audit": "python3 ../scripts/impeccable-ui-audit.py"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vite": "^5.4.0",
+    "vite-plugin-singlefile": "^2.0.0"
+  }
+}

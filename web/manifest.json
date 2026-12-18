@@ -1,0 +1,29 @@
+{
+  "head": "src/head.html",
+  "styles": [
+    "src/styles/01-base-layout.css",
+    "src/styles/02-motion-gestures.css",
+    "src/styles/03-workstation-chat.css",
+    "src/styles/04-liquid-glass.css"
+  ],
+  "body": "src/body.html",
+  "modules": [
+    "src/modules/00-rust-core-runtime.js",
+    "src/modules/01-core-bridge-state.js",
+    "src/modules/02-views-render.js",
+    "src/modules/03-adapters-refresh.js",
+    "src/modules/04-checkin-engine.js",
+    "src/modules/05-connectivity-probe.js",
+    "src/modules/06-relogin-daily.js",
+    "src/modules/07-station-modals-accounts.js",
+    "src/modules/08-theme-gestures-motion.js",
+    "src/modules/09-native-ops-backup.js",
+    "src/modules/10-chat-core-sandbox.js",
+    "src/modules/11-chat-connectors-files.js",
+    "src/modules/12-chat-tools-executor.js",
+    "src/modules/13-chat-continuous-loop.js",
+    "src/modules/14-chat-canvas-pk-voice.js",
+    "src/modules/15-oklch-palette-boot.js"
+  ],
+  "output": "../design-final.html"
+}

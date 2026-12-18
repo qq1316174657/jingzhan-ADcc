@@ -132,8 +132,12 @@ ma_java = open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/MainAc
 hp_m = re.search(r"boolean hasEffectiveProxy\(Context ctx, URL u\)\s*\{(.*?)\n    \}", wk_java, re.S)
 check(bool(hp_m and "TRANSPORT_VPN" in hp_m.group(1)),
       "P0 Proxy/VPN Connectivity: WorkspaceKit.hasEffectiveProxy MUST check TRANSPORT_VPN so Clash/V2Ray/Sing-box connectivity tests do not fail")
-check("openHttpConnectionWithPolicy(MainActivity.this, curUrl" in ma_java,
-      "P0 Proxy/VPN Connectivity: MainActivity.fetchInternal MUST use openHttpConnectionWithPolicy with user-configured station allowlist")
+check("RustCoreBridge.httpFetch(" in ma_java and "isUserConfiguredStationUrl(MainActivity.this, curUrl)" in ma_java,
+      "P0 Proxy/VPN Connectivity: MainActivity.fetchInternal MUST route through RustCoreBridge.httpFetch with user-configured station allowlist")
+for _jf_chk in sorted(os.listdir(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview"))):
+    if _jf_chk.endswith(".java"):
+        _jt_chk = open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview", _jf_chk), "r", encoding="utf-8").read()
+        check("HttpURLConnection" not in _jt_chk, f"P0 Pure-Rust Network Gate: leftover HttpURLConnection in {_jf_chk}")
 
 # 9. Permanent regression gate: Anti-false-offline (WebView navigator.onLine MUST NOT veto native MuseBridge)
 mk_java = open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/MirrorNativeKit.java"), "r", encoding="utf-8").read()
@@ -163,7 +167,8 @@ if vname_m and vcode_m:
     vname, vcode = vname_m.group(1), vcode_m.group(1)
     check(f'o.put("versionName", "{vname}")' in mk_java, f"P1 Version Sync: MirrorNativeKit fallback versionName != {vname}")
     check(f'o.put("versionCode", {vcode})' in mk_java, f"P1 Version Sync: MirrorNativeKit fallback versionCode != {vcode}")
-    check(f"MirrorStation/{vname}" in mk_java, f"P1 Version Sync: MirrorNativeKit User-Agent != MirrorStation/{vname}")
+    cargo_txt = open(os.path.join(ROOT, "rust-core/Cargo.toml"), "r", encoding="utf-8").read()
+    check(f'version = "{vname}"' in cargo_txt, f"P1 Version Sync: rust-core/Cargo.toml version != {vname}")
 check("public void oauthCookieClear(" in ma_java and "MuseBridge.oauthCookieClear" in script,
       "P0 OAuth Gate: MainActivity MUST expose oauthCookieClear and clearOAuthCookies() MUST call it")
 check("webActPromoted[slot]" in ma_java and "dispatchTouchEvent(" in ma_java,
@@ -174,6 +179,95 @@ check("if (tip) tipMsg(tip, 3600, 'warn');" not in script,
       "P1 Toast Tone Gate: checkStationLoginStatus must not hardcode 'warn' for valid login status")
 check("if (glyphHint === 'ok'" in script,
       "P1 Toast Tone Gate: tipMsg must prioritize explicit ✓/✔ success glyph over heuristic warn/err keywords")
+
+# 11. Rust+Web architecture integrity gates
+check(os.path.isfile(os.path.join(ROOT, "rust-core/Cargo.toml")), "P1 Rust+Web: missing rust-core/Cargo.toml")
+check(os.path.isfile(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/RustCoreBridge.java")),
+      "P1 Rust+Web: missing RustCoreBridge.java")
+check(os.path.isfile(os.path.join(ROOT, "web/manifest.json")), "P1 Rust+Web: missing web/manifest.json")
+check('android:extractNativeLibs="true"' in man_txt,
+      "P0 Rust+Web: AndroidManifest.xml must set android:extractNativeLibs=\"true\" for zip-packed libmirror_core.so")
+check(os.path.isfile(os.path.join(ROOT, "rust-core/src/webdav.rs")), "P1 Rust+Web Phase 2: missing rust-core/src/webdav.rs")
+check(os.path.isfile(os.path.join(ROOT, "rust-core/src/zip_ops.rs")), "P1 Rust+Web Phase 2: missing rust-core/src/zip_ops.rs")
+check(os.path.isfile(os.path.join(ROOT, "rust-core/src/search.rs")), "P1 Rust+Web Phase 3: missing rust-core/src/search.rs")
+check(os.path.isfile(os.path.join(ROOT, "rust-core/src/protocol.rs")), "P1 Rust+Web Phase 3: missing rust-core/src/protocol.rs")
+check(os.path.isfile(os.path.join(ROOT, "web/src/core/index.ts")), "P1 Rust+Web Phase 4: missing web/src/core/index.ts")
+check("MuseBridge.rustBuildClientHeadersEx" in script, "P1 Rust+Web Phase 4: frontend must wire buildClientIdentityHeaders to Rust")
+check("MuseBridge.rustParseModelsCatalog" in script, "P1 Rust+Web Phase 4: frontend must wire fetchModels to Rust")
+check("MuseBridge.rustParseStationSnapshot" in script, "P1 Rust+Web Phase 5: frontend must wire station snapshot parsing to Rust")
+cargo_toml = open(os.path.join(ROOT, "rust-core/Cargo.toml"), "r", encoding="utf-8").read()
+check('panic = "abort"' not in cargo_toml and 'panic = "unwind"' in cargo_toml,
+      'P0 Rust Panic Safety: Cargo.toml MUST use panic = "unwind" so JNI catch_unwind prevents app aborts')
+rcb_path = os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/RustCoreBridge.java")
+jni_path = os.path.join(ROOT, "rust-core/src/jni_bridge.rs")
+if os.path.isfile(rcb_path) and os.path.isfile(jni_path):
+    rcb_txt = open(rcb_path, "r", encoding="utf-8").read()
+    jni_txt = open(jni_path, "r", encoding="utf-8").read()
+    check("catch_unwind(" in jni_txt and "jni_guard_str(" in jni_txt,
+          "P0 Rust Panic Safety: jni_bridge.rs MUST guard JNI exports with catch_unwind")
+    j_nats = set(re.findall(r"private static native [A-Za-z0-9_<>]+\s+([A-Za-z0-9_]+)\s*\(", rcb_txt))
+    r_exps = set(re.findall(r'pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_([A-Za-z0-9_]+)\s*\(', jni_txt))
+    check(j_nats == r_exps and len(j_nats) >= 36,
+          f"P0 Rust+Web JNI Contract: RustCoreBridge ({len(j_nats)}) != jni_bridge.rs ({len(r_exps)})")
+rs_dir = os.path.join(ROOT, "rust-core/src")
+rs_test_cnt = 0
+rs_prod_panics = []
+for rf in sorted(os.listdir(rs_dir)):
+    if not rf.endswith(".rs"):
+        continue
+    rtxt = open(os.path.join(rs_dir, rf), "r", encoding="utf-8").read()
+    rs_test_cnt += rtxt.count("#[test]")
+    prod_part = rtxt.split("#[cfg(test)]", 1)[0]
+    for lno, rline in enumerate(prod_part.splitlines(), 1):
+        if ".unwrap()" in rline or ".expect(" in rline:
+            rs_prod_panics.append(f"{rf}:L{lno}")
+check(len(rs_prod_panics) == 0, f"P0 Rust Panic Safety: production unwrap/expect forbidden: {rs_prod_panics}")
+check(rs_test_cnt >= 25, f"P0 Rust Tests: expected >=25 #[test] cases, found {rs_test_cnt}")
+check(os.path.isfile(os.path.join(ROOT, "rust-core/src/bg_engine.rs")), "P1 Rust+Web Phase 7: missing rust-core/src/bg_engine.rs")
+check(os.path.isfile(os.path.join(ROOT, "web/src/core/db.ts")), "P1 Web TS Phase 7: missing web/src/core/db.ts")
+
+# 12. Phase 6 security, wiring & regression permanent gates
+check(os.path.isfile(os.path.join(ROOT, ".gitignore")), "P0 Repo Hygiene: missing .gitignore")
+check(os.path.isfile(os.path.join(ROOT, "web/src/modules/00-rust-core-runtime.js")),
+      "P1 Rust+Web Phase 6: missing 00-rust-core-runtime.js in web/src/modules")
+check("_chatImgRegistry" not in script, "P0 Chat Bug: undefined _chatImgRegistry must not be referenced (use _chatImgBuf)")
+check("MuseBridge.rustParseCheckinResponse" in script, "P1 Rust+Web Phase 6: frontend must wire checkin_parser to Rust")
+check("MuseBridge.invokeRust" in script, "P1 Rust+Web Phase 6: frontend runtime must wire unified invokeRust RPC")
+http_rs = open(os.path.join(ROOT, "rust-core/src/http.rs"), "r", encoding="utf-8").read()
+check("struct SafeDnsResolver" in http_rs, "P0 Rust SSRF Gate: http.rs MUST use SafeDnsResolver for post-DNS IP validation")
+check("html.dark[data-palette=\"viridian\"]" in css and "--bg: #04100E" in css,
+      "P1 Dark Theme Gate: html.dark[data-palette=viridian] MUST override --bg to prevent white-on-white")
+db_helper_p = os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/MirrorDbHelper.java")
+check(os.path.isfile(db_helper_p), "P1 SQLite Gate: missing MirrorDbHelper.java")
+if os.path.isfile(db_helper_p):
+    dbh = open(db_helper_p, "r", encoding="utf-8").read()
+    check("enableWriteAheadLogging()" in dbh and "setForeignKeyConstraintsEnabled(true)" in dbh,
+          "P1 SQLite Gate: MirrorDbHelper MUST enable WAL + Foreign Keys")
+    check("MuseBridge.dbInvokeSync" in script and "MuseBridge.dbInvokeAsync" in script,
+          "P1 SQLite Gate: frontend must wire semantic dbInvokeSync/dbInvokeAsync")
+    check("handlePutDraft(" in dbh and "listAllWorkspaceArchivesForMigration(" in dbh,
+          "P1 SQLite Gate: MirrorDbHelper MUST support draft writes & native workspace archive migration")
+    check("installKvAutoWriteThrough()" in script and "MirrorDb.syncAfterRestore" in script and "MirrorDb.checkpointAsync" in script and "MirrorDb.putDraftAsync" in script,
+          "P1 SQLite Gate: frontend MUST wire KV write-through, draft sync, backup restore sync & checkpoint")
+    check("dbExecPool.shutdown()" in open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/MainActivity.java"), "r", encoding="utf-8").read(),
+          "P1 SQLite Gate: MainActivity MUST checkpoint & shutdown dbExecPool on destroy")
+    for fam_ck in ("'newapi'", "'sub2'", "'voapi'", "'veloera'"):
+        check(f"parseCheckinResponse({fam_ck}" in script,
+              f"P1 Rust Checkin Gate: 04-checkin-engine.js must wire {fam_ck} to Rust parseCheckinResponse")
+    check("loadEarlierChatMessages(" in script and "MirrorDb.listMessagesAsync(" in script,
+          "P1 SQLite Phase 7: chat UI must wire MirrorDb.listMessagesAsync pagination")
+    check("sqliteEngineRow" not in body,
+          "P1 Clean UI Gate: #sqliteEngineRow must be hidden/removed from #dataAdvSheet")
+    check("backupExportCbs" not in script,
+          "P0 JS Bug Gate: undefined backupExportCbs must not be referenced")
+    check("applyBackgroundUpdates(" in mk_java and "bgBuildWidgetSnapshot(" in mk_java and "bgSyncAccountViaRust(" in mk_java,
+          "P1 Rust+SQLite Phase 8: MirrorNativeKit must wire Rust bg_engine widget snapshot, bgSyncAccountViaRust & SQLite background writes")
+    check("handleExportEncryptedDb(" in dbh and "handleRestoreEncryptedDb(" in dbh and "loadStationsMetaForBg(" in dbh,
+          "P1 SQLite Phase 8: MirrorDbHelper MUST support pure sqlite_only mode, encrypted full-DB & bg meta read")
+    check('sMode = "sqlite_only"' in dbh and "autoPurgeLegacyShadowsIfSafe(" in script,
+          "P1 Pure SQLite Gate: SQLite must default to sqlite_only and auto-purge verified legacy shadow keys")
+    check(os.path.isfile(os.path.join(ROOT, "web/src/core/runtime.ts")),
+          "P1 Web TS Phase 8: missing web/src/core/runtime.ts")
 
 if warnings:
     print("UI AUDIT WARNINGS:")

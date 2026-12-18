@@ -7,7 +7,6 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
-import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -26,17 +25,8 @@ import android.webkit.CookieManager;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
-import java.net.Socket;
-import java.net.URL;
-import java.net.URLEncoder;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -62,14 +52,8 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.Mac;
 import javax.crypto.SecretKey;
-import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
-import javax.net.ssl.HostnameVerifier;
-import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLSocket;
-import javax.net.ssl.SSLSocketFactory;
 
 public final class MirrorNativeKit {
 
@@ -792,117 +776,21 @@ public final class MirrorNativeKit {
         }
     }
 
-    private static byte[] pbkdf2HmacSha256(char[] password, byte[] salt, int iterations, int keyLenBytes) throws Exception {
-        if (Build.VERSION.SDK_INT >= 26) {
-            try {
-                SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
-                return skf.generateSecret(new PBEKeySpec(password, salt, iterations, keyLenBytes * 8)).getEncoded();
-            } catch (Exception ignored) {}
-        }
-        byte[] pwBytes = new String(password).getBytes("UTF-8");
-        byte[] dk = null;
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(pwBytes, "HmacSHA256"));
-            int hLen = mac.getMacLength();
-            int blocks = (keyLenBytes + hLen - 1) / hLen;
-            dk = new byte[blocks * hLen];
-            byte[] intBuf = new byte[4];
-            for (int i = 1; i <= blocks; i++) {
-                intBuf[0] = (byte) (i >>> 24);
-                intBuf[1] = (byte) (i >>> 16);
-                intBuf[2] = (byte) (i >>> 8);
-                intBuf[3] = (byte) i;
-                mac.reset();
-                mac.update(salt);
-                mac.update(intBuf);
-                byte[] u = mac.doFinal();
-                byte[] t = new byte[hLen];
-                System.arraycopy(u, 0, t, 0, hLen);
-                for (int c = 1; c < iterations; c++) {
-                    mac.reset();
-                    u = mac.doFinal(u);
-                    for (int j = 0; j < hLen; j++) t[j] ^= u[j];
-                }
-                System.arraycopy(t, 0, dk, (i - 1) * hLen, hLen);
-            }
-            byte[] out = new byte[keyLenBytes];
-            System.arraycopy(dk, 0, out, 0, keyLenBytes);
-            return out;
-        } finally {
-            java.util.Arrays.fill(pwBytes, (byte) 0);
-            if (dk != null) java.util.Arrays.fill(dk, (byte) 0);
-        }
-    }
-
     public static String encryptWithPassword(String plaintext, String password) throws Exception {
         if (password == null || password.length() == 0) {
             throw new IllegalArgumentException("加密口令不能为空");
         }
-        SecureRandom rng = new SecureRandom();
-        byte[] salt = new byte[16];
-        byte[] iv = new byte[12];
-        rng.nextBytes(salt);
-        rng.nextBytes(iv);
-        int iter = 120000;
-        String alg = "PBKDF2-SHA256-AES256-GCM";
-        char[] pwChars = password.toCharArray();
-        byte[] keyBytes = null;
-        try {
-            keyBytes = pbkdf2HmacSha256(pwChars, salt, iter, 32);
-            SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, keySpec, new GCMParameterSpec(128, iv));
-            cipher.updateAAD(("jingzhan-encrypted-v1|" + alg + "|" + iter).getBytes("UTF-8"));
-            byte[] ct = cipher.doFinal(plaintext.getBytes("UTF-8"));
-            JSONObject env = new JSONObject();
-            env.put("schema", "jingzhan-encrypted-v1");
-            env.put("alg", alg);
-            env.put("iter", iter);
-            env.put("aad", true);
-            env.put("salt", Base64.encodeToString(salt, Base64.NO_WRAP));
-            env.put("iv", Base64.encodeToString(iv, Base64.NO_WRAP));
-            env.put("ct", Base64.encodeToString(ct, Base64.NO_WRAP));
-            return env.toString(2);
-        } finally {
-            java.util.Arrays.fill(pwChars, '\0');
-            if (keyBytes != null) java.util.Arrays.fill(keyBytes, (byte) 0);
+        if (!RustCoreBridge.isAvailable()) {
+            throw new Exception("Rust 核心库未加载，无法执行备份加密");
         }
+        return RustCoreBridge.encryptBackup(plaintext == null ? "" : plaintext, password);
     }
 
     public static String decryptWithPassword(String envelopeJson, String password) throws Exception {
-        JSONObject env = new JSONObject(envelopeJson);
-        if (!"jingzhan-encrypted-v1".equals(env.optString("schema", ""))) {
-            throw new Exception("不是有效的加密备份格式");
+        if (!RustCoreBridge.isAvailable()) {
+            throw new Exception("Rust 核心库未加载，无法执行备份解密");
         }
-        String alg = env.optString("alg", "");
-        if (alg.length() > 0 && !"PBKDF2-SHA256-AES256-GCM".equals(alg)) {
-            throw new Exception("不支持的加密算法: " + alg);
-        }
-        int iter = env.optInt("iter", 120000);
-        if (iter < 100000 || iter > 500000) {
-            throw new Exception("加密迭代次数超出安全范围: " + iter);
-        }
-        byte[] salt = Base64.decode(env.getString("salt"), Base64.NO_WRAP);
-        byte[] iv = Base64.decode(env.getString("iv"), Base64.NO_WRAP);
-        byte[] ct = Base64.decode(env.getString("ct"), Base64.NO_WRAP);
-        char[] pwChars = (password == null ? "" : password).toCharArray();
-        byte[] keyBytes = null;
-        try {
-            keyBytes = pbkdf2HmacSha256(pwChars, salt, iter, 32);
-            SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, keySpec, new GCMParameterSpec(128, iv));
-            if (env.optBoolean("aad", false)) {
-                String effAlg = alg.length() > 0 ? alg : "PBKDF2-SHA256-AES256-GCM";
-                cipher.updateAAD(("jingzhan-encrypted-v1|" + effAlg + "|" + iter).getBytes("UTF-8"));
-            }
-            byte[] plain = cipher.doFinal(ct);
-            return new String(plain, "UTF-8");
-        } finally {
-            java.util.Arrays.fill(pwChars, '\0');
-            if (keyBytes != null) java.util.Arrays.fill(keyBytes, (byte) 0);
-        }
+        return RustCoreBridge.decryptBackup(envelopeJson == null ? "" : envelopeJson, password == null ? "" : password);
     }
 
     private static volatile String proxyMapCache = null;
@@ -956,38 +844,6 @@ public final class MirrorNativeKit {
         }
         proxyMapCache = dec;
         return dec;
-    }
-
-    public static HttpURLConnection openConnection(Context ctx, String urlStr) throws Exception {
-        String safeUrl = normalizeHttpUrl(urlStr);
-        URL u = new URL(safeUrl);
-        if (ctx != null) {
-            JSONObject cfg = null;
-            try {
-                String origin = originOfUrl(safeUrl);
-                String raw = getProxyMapJson(ctx);
-                if (raw != null && raw.length() > 2) {
-                    JSONObject map = new JSONObject(raw);
-                    cfg = map.optJSONObject(origin);
-                    if (cfg == null) cfg = map.optJSONObject("_default_");
-                }
-            } catch (Exception ignored) {}
-            if (cfg != null) {
-                String mode = cfg.optString("mode", "system");
-                if ("direct".equals(mode)) {
-                    return (HttpURLConnection) u.openConnection(Proxy.NO_PROXY);
-                } else if ("http".equals(mode) || "socks".equals(mode)) {
-                    String host = cfg.optString("host", "").trim();
-                    int port = cfg.optInt("port", 0);
-                    if (host.length() == 0 || port <= 0 || port > 65535) {
-                        throw new Exception("代理配置无效 (" + mode + ")");
-                    }
-                    Proxy.Type pt = "socks".equals(mode) ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
-                    return (HttpURLConnection) u.openConnection(new Proxy(pt, new InetSocketAddress(host, port)));
-                }
-            }
-        }
-        return (HttpURLConnection) u.openConnection();
     }
 
     public static void saveAcctLs(Context ctx, String origin, String acctKey, String pairsJson) {
@@ -1090,19 +946,28 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.1.8";
+        return "4.1.9";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.1.8");
-            o.put("versionCode", 4108);
-            o.put("apiLevel", 4108);
+            o.put("versionName", "4.1.9");
+            o.put("versionCode", 4109);
+            o.put("apiLevel", 4109);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
             o.put("model", Build.MODEL == null ? "" : Build.MODEL);
+            try {
+                JSONObject rInfo = new JSONObject(RustCoreBridge.engineInfoJson());
+                o.put("rustEngine", rInfo.optString("engine", "java-fallback"));
+                o.put("rustPhase", rInfo.optInt("phase", 0));
+                o.put("rustArch", rInfo.optString("arch", ""));
+                o.put("rustTls", rInfo.optString("tls", ""));
+                org.json.JSONArray rMods = rInfo.optJSONArray("modules");
+                o.put("rustModules", rMods != null ? rMods.length() : 0);
+            } catch (Throwable ignoredRustInfo) {}
             if (ctx != null) {
                 try {
                     android.content.pm.PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
@@ -1371,95 +1236,6 @@ public final class MirrorNativeKit {
         }
     }
 
-    private static String encodePathSegments(String path) {
-        if (path == null || path.length() == 0) return "";
-        String[] segs = path.split("/");
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < segs.length; i++) {
-            if (i > 0) sb.append("/");
-            String seg = segs[i];
-            if (seg.length() == 0) continue;
-            try {
-                sb.append(URLEncoder.encode(seg, "UTF-8").replace("+", "%20"));
-            } catch (Exception e) {
-                sb.append(seg);
-            }
-        }
-        return sb.toString();
-    }
-
-    private static String joinWebDavUrl(String base, String file) throws Exception {
-        String b = normalizeHttpUrl(base);
-        String f = (file == null || file.trim().length() == 0) ? "jingzhan-backup.json" : file.trim();
-        if (b.endsWith(".json")) return b;
-        if (!b.endsWith("/")) b = b + "/";
-        while (f.startsWith("/")) f = f.substring(1);
-        return b + encodePathSegments(f);
-    }
-
-    private static String parentDirUrl(String fileUrl) {
-        if (fileUrl == null) return "";
-        int schemeIdx = fileUrl.indexOf("://");
-        int lastSlash = fileUrl.lastIndexOf('/');
-        if (lastSlash <= schemeIdx + 3) return "";
-        return fileUrl.substring(0, lastSlash + 1);
-    }
-
-    private static String basicAuthHeader(String user, String pass) {
-        try {
-            String raw = (user == null ? "" : user) + ":" + (pass == null ? "" : pass);
-            return "Basic " + Base64.encodeToString(raw.getBytes("UTF-8"), Base64.NO_WRAP);
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    private static HttpURLConnection executeWebDavReq(Context ctx, String startUrl, String method,
-                                                      String user, String pass,
-                                                      byte[] bodyBytes, String contentType) throws Exception {
-        String curUrl = normalizeHttpUrl(startUrl);
-        String origOrigin = originOfUrl(curUrl);
-        if (origOrigin.length() == 0) throw new Exception("WebDAV 地址无效");
-        for (int hop = 0; hop < 4; hop++) {
-            HttpURLConnection conn = WorkspaceKit.openPublicHttpConnection(ctx, curUrl, 12000, 20000);
-            conn.setInstanceFollowRedirects(false);
-            conn.setRequestMethod(method);
-            if (user != null && user.length() > 0 && origOrigin.equals(originOfUrl(curUrl))) {
-                conn.setRequestProperty("Authorization", basicAuthHeader(user, pass));
-            }
-            if (contentType != null && contentType.length() > 0) {
-                conn.setRequestProperty("Content-Type", contentType);
-            }
-            if (bodyBytes != null) {
-                conn.setDoOutput(true);
-                OutputStream os = conn.getOutputStream();
-                try {
-                    os.write(bodyBytes);
-                    os.flush();
-                } finally {
-                    try { os.close(); } catch (Exception ignored) {}
-                }
-            }
-            int code = conn.getResponseCode();
-            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                String loc = conn.getHeaderField("Location");
-                try { conn.disconnect(); } catch (Exception ignored) {}
-                if (loc == null || loc.length() == 0) {
-                    throw new Exception("重定向缺少目标地址 (HTTP " + code + ")");
-                }
-                URL resolved = new URL(new URL(curUrl), loc);
-                String nextUrl = resolved.toString();
-                if (!isHttpOrHttpsUrl(nextUrl) || !origOrigin.equals(originOfUrl(nextUrl))) {
-                    throw new Exception("已拦截跨源或协议降级重定向 (" + originOfUrl(nextUrl) + ")");
-                }
-                curUrl = nextUrl;
-                continue;
-            }
-            return conn;
-        }
-        throw new Exception("WebDAV 重定向次数过多");
-    }
-
     public static Proxy resolveProxyForUrl(Context ctx, String urlStr) {
         if (ctx == null || urlStr == null) return null;
         try {
@@ -1486,98 +1262,10 @@ public final class MirrorNativeKit {
         return null;
     }
 
-    private static void sendRawMkcol(Context ctx, String dirUrl, String user, String pass) {
-        Socket sock = null;
-        try {
-            java.net.InetAddress pinnedIp = WorkspaceKit.validatePublicUrl(ctx, dirUrl);
-            URL u = new URL(dirUrl);
-            boolean isHttps = "https".equalsIgnoreCase(u.getProtocol());
-            String host = u.getHost();
-            int port = u.getPort() > 0 ? u.getPort() : (isHttps ? 443 : 80);
-            String path = (u.getPath() == null || u.getPath().length() == 0) ? "/" : u.getPath();
-            if (host == null || host.length() == 0
-                    || host.indexOf('\r') >= 0 || host.indexOf('\n') >= 0 || host.indexOf('\0') >= 0
-                    || path.indexOf('\r') >= 0 || path.indexOf('\n') >= 0 || path.indexOf('\0') >= 0
-                    || dirUrl.indexOf('\r') >= 0 || dirUrl.indexOf('\n') >= 0 || dirUrl.indexOf('\0') >= 0) {
-                return;
-            }
-            Proxy px = resolveProxyForUrl(ctx, dirUrl);
-            Socket raw;
-            if (px != null && px.type() == Proxy.Type.SOCKS) {
-                raw = new Socket(px);
-                raw.connect(new InetSocketAddress(host, port), 10000);
-            } else if (px != null && px.type() == Proxy.Type.HTTP && px.address() instanceof InetSocketAddress) {
-                raw = new Socket();
-                raw.connect(px.address(), 10000);
-                raw.setSoTimeout(12000);
-                if (isHttps) {
-                    String connectReq = "CONNECT " + host + ":" + port + " HTTP/1.1\r\nHost: " + host + ":" + port + "\r\n\r\n";
-                    OutputStream pos = raw.getOutputStream();
-                    pos.write(connectReq.getBytes("UTF-8"));
-                    pos.flush();
-                    BufferedReader pbr = new BufferedReader(new InputStreamReader(raw.getInputStream(), "UTF-8"));
-                    String statusLn = pbr.readLine();
-                    if (statusLn == null || !statusLn.contains(" 200")) { raw.close(); return; }
-                    String hLn;
-                    while ((hLn = pbr.readLine()) != null && hLn.length() > 0) {}
-                } else {
-                    path = dirUrl;
-                }
-            } else {
-                raw = new Socket();
-                if (pinnedIp != null) {
-                    raw.connect(new InetSocketAddress(pinnedIp, port), 10000);
-                } else {
-                    raw.connect(new InetSocketAddress(host, port), 10000);
-                }
-            }
-            raw.setSoTimeout(12000);
-            if (isHttps) {
-                SSLSocketFactory sf = HttpsURLConnection.getDefaultSSLSocketFactory();
-                SSLSocket ssl = (SSLSocket) sf.createSocket(raw, host, port, true);
-                ssl.startHandshake();
-                HostnameVerifier hv = HttpsURLConnection.getDefaultHostnameVerifier();
-                if (!hv.verify(host, ssl.getSession())) {
-                    ssl.close();
-                    return;
-                }
-                sock = ssl;
-            } else {
-                sock = raw;
-            }
-            String hostHdr = ((isHttps && port == 443) || (!isHttps && port == 80)) ? host : (host + ":" + port);
-            StringBuilder req = new StringBuilder();
-            req.append("MKCOL ").append(path).append(" HTTP/1.1\r\n");
-            req.append("Host: ").append(hostHdr).append("\r\n");
-            req.append("User-Agent: MirrorStation/4.1.8\r\n");
-            if (user != null && user.length() > 0) {
-                String authHdr = basicAuthHeader(user, pass);
-                if (authHdr.indexOf('\r') >= 0 || authHdr.indexOf('\n') >= 0) return;
-                req.append("Authorization: ").append(authHdr).append("\r\n");
-            }
-            req.append("Content-Length: 0\r\n");
-            req.append("Connection: close\r\n\r\n");
-            OutputStream os = sock.getOutputStream();
-            os.write(req.toString().getBytes("UTF-8"));
-            os.flush();
-            BufferedReader br = new BufferedReader(new InputStreamReader(sock.getInputStream(), "UTF-8"));
-            br.readLine();
-        } catch (Exception ignored) {
-        } finally {
-            if (sock != null) try { sock.close(); } catch (Exception ignored) {}
-        }
-    }
-
-    private static void tryMkcolParent(Context ctx, String targetFileUrl, String user, String pass) {
-        String parent = parentDirUrl(targetFileUrl);
-        if (parent.length() == 0) return;
-        sendRawMkcol(ctx, parent, user, pass);
-    }
-
     public static JSONObject webdavTest(Context ctx, String url, String user, String pass) {
         JSONObject res = new JSONObject();
-        HttpURLConnection conn = null;
         try {
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
             String safeUrl = normalizeHttpUrl(url);
             String actualPass = pass;
             if (actualPass == null || actualPass.length() == 0) {
@@ -1587,32 +1275,27 @@ public final class MirrorNativeKit {
                     actualPass = vaultRead(ctx, "sys:webdav_pass");
                 }
             }
-            conn = executeWebDavReq(ctx, safeUrl, "OPTIONS", user, actualPass, null, null);
-            int code = conn.getResponseCode();
-            boolean ok = (code >= 200 && code < 300) || code == 405;
-            if (!ok) {
-                appendDiagLogEx(ctx, code >= 500 ? "ERR" : "WARN", "webdav", url, code, "OPTIONS 失败 HTTP " + code, false);
+            JSONObject rDav = RustCoreBridge.webdavTest(ctx, safeUrl, user, actualPass);
+            if (!rDav.optBoolean("ok", false)) {
+                int rc = rDav.optInt("status", 0);
+                appendDiagLogEx(ctx, rc >= 500 || rc == 0 ? "ERR" : "WARN", "webdav-rust", url, rc,
+                        rDav.optString("message", "OPTIONS 失败"), false);
             }
-            res.put("ok", ok);
-            res.put("status", code);
-            res.put("message", ok ? ("连接成功 (HTTP " + code + ")") : ("认证或路径错误 (HTTP " + code + ")"));
+            return rDav;
         } catch (Exception e) {
             appendDiagLogEx(ctx, "ERR", "webdav", url, 0, "OPTIONS 异常: " + formatThrowableBrief(e), false);
             try {
-                res.put("ok", false);
-                res.put("status", 0);
+                res.put("ok", false); res.put("status", 0);
                 res.put("message", String.valueOf(e.getMessage() != null ? e.getMessage() : e));
             } catch (Exception ignored) {}
-        } finally {
-            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
+            return res;
         }
-        return res;
     }
 
     public static JSONObject webdavUpload(Context ctx, String content) {
         JSONObject res = new JSONObject();
-        HttpURLConnection conn = null;
         try {
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
             JSONObject cfg = new JSONObject(readWebDavCfgRaw(ctx));
             String base = cfg.optString("url", "");
             String user = cfg.optString("user", "");
@@ -1620,46 +1303,29 @@ public final class MirrorNativeKit {
             String pass = vaultRead(ctx, "sys:webdav_pass");
             String encPass = vaultRead(ctx, "sys:webdav_enc");
             if (base.length() == 0) throw new Exception("请先配置 WebDAV 地址");
-            String payload = (encPass != null && encPass.length() > 0)
-                    ? encryptWithPassword(content, encPass) : content;
-            String targetUrl = joinWebDavUrl(base, rfile);
-            byte[] bytes = payload.getBytes("UTF-8");
-            conn = executeWebDavReq(ctx, targetUrl, "PUT", user, pass, bytes, "application/json; charset=utf-8");
-            int code = conn.getResponseCode();
-            if (code == 404 || code == 409) {
-                try { conn.disconnect(); } catch (Exception ignored) {}
-                conn = null;
-                tryMkcolParent(ctx, targetUrl, user, pass);
-                conn = executeWebDavReq(ctx, targetUrl, "PUT", user, pass, bytes, "application/json; charset=utf-8");
-                code = conn.getResponseCode();
-            }
-            boolean ok = code >= 200 && code < 300;
-            if (ok) {
+            JSONObject rUp = RustCoreBridge.webdavUpload(ctx, normalizeHttpUrl(base), rfile, user, pass, encPass, content);
+            if (rUp.optBoolean("ok", false)) {
                 nativePrefs(ctx).edit().putString(KEY_WEBDAV_LAST_DAY, todayStr()).apply();
             } else {
-                appendDiagLogEx(ctx, code >= 500 ? "ERR" : "WARN", "webdav", targetUrl, code, "PUT 上传失败 HTTP " + code, false);
+                int rc = rUp.optInt("status", 0);
+                appendDiagLogEx(ctx, rc >= 500 || rc == 0 ? "ERR" : "WARN", "webdav-rust", base, rc,
+                        rUp.optString("message", "PUT 上传失败"), false);
             }
-            res.put("ok", ok);
-            res.put("status", code);
-            res.put("encrypted", encPass != null && encPass.length() > 0);
-            res.put("message", ok ? ("上传成功 (" + rfile + ")") : ("上传失败 HTTP " + code));
+            return rUp;
         } catch (Exception e) {
             appendDiagLogEx(ctx, "ERR", "webdav", "upload", 0, formatThrowableBrief(e), false);
             try {
-                res.put("ok", false);
-                res.put("status", 0);
+                res.put("ok", false); res.put("status", 0);
                 res.put("message", String.valueOf(e.getMessage() != null ? e.getMessage() : e));
             } catch (Exception ignored) {}
-        } finally {
-            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
+            return res;
         }
-        return res;
     }
 
     public static JSONObject webdavDownload(Context ctx, String overrideEncPass) {
         JSONObject res = new JSONObject();
-        HttpURLConnection conn = null;
         try {
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
             JSONObject cfg = new JSONObject(readWebDavCfgRaw(ctx));
             String base = cfg.optString("url", "");
             String user = cfg.optString("user", "");
@@ -1668,73 +1334,21 @@ public final class MirrorNativeKit {
             String encPass = (overrideEncPass != null && overrideEncPass.length() > 0)
                     ? overrideEncPass : vaultRead(ctx, "sys:webdav_enc");
             if (base.length() == 0) throw new Exception("请先配置 WebDAV 地址");
-            String targetUrl = joinWebDavUrl(base, rfile);
-            conn = executeWebDavReq(ctx, targetUrl, "GET", user, pass, null, null);
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                appendDiagLogEx(ctx, code >= 500 ? "ERR" : "WARN", "webdav", targetUrl, code, "GET 拉取失败 HTTP " + code, false);
-                res.put("ok", false);
-                res.put("status", code);
-                res.put("message", code == 404 ? "云端暂无备份文件 (404)" : ("拉取失败 HTTP " + code));
-                return res;
+            JSONObject rDown = RustCoreBridge.webdavDownload(ctx, normalizeHttpUrl(base), rfile, user, pass, encPass);
+            if (!rDown.optBoolean("ok", false) && !rDown.optBoolean("needPassword", false)) {
+                int rc = rDown.optInt("status", 0);
+                appendDiagLogEx(ctx, rc >= 500 || rc == 0 ? "ERR" : "WARN", "webdav-rust", base, rc,
+                        rDown.optString("message", "GET 拉取失败"), false);
             }
-            InputStream is = conn.getInputStream();
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            try {
-                byte[] buf = new byte[8192];
-                int n;
-                int total = 0;
-                while ((n = is.read(buf)) != -1) {
-                    total += n;
-                    if (total > 12 * 1024 * 1024) {
-                        throw new Exception("云端文件超过 12MB 上限");
-                    }
-                    bos.write(buf, 0, n);
-                }
-            } finally {
-                try { is.close(); } catch (Exception ignored) {}
-            }
-            String raw = new String(bos.toByteArray(), "UTF-8").trim();
-            JSONObject probe;
-            try {
-                probe = new JSONObject(raw);
-            } catch (Exception jsonEx) {
-                res.put("ok", false);
-                res.put("status", code);
-                res.put("message", "云端返回非 JSON 内容，请检查 WebDAV 地址或文件名");
-                return res;
-            }
-            if ("jingzhan-encrypted-v1".equals(probe.optString("schema", ""))) {
-                if (encPass == null || encPass.length() == 0) {
-                    res.put("ok", false);
-                    res.put("needPassword", true);
-                    res.put("message", "云端备份已加密，请在上方填入加密口令后重试");
-                    return res;
-                }
-                try {
-                    raw = decryptWithPassword(raw, encPass);
-                } catch (Exception decEx) {
-                    res.put("ok", false);
-                    res.put("needPassword", true);
-                    res.put("message", "解密失败，请核对云端加密口令是否正确");
-                    return res;
-                }
-            }
-            res.put("ok", true);
-            res.put("status", code);
-            res.put("name", rfile);
-            res.put("content", raw);
+            return rDown;
         } catch (Exception e) {
             appendDiagLogEx(ctx, "ERR", "webdav", "download", 0, formatThrowableBrief(e), false);
             try {
-                res.put("ok", false);
-                res.put("status", 0);
+                res.put("ok", false); res.put("status", 0);
                 res.put("message", String.valueOf(e.getMessage() != null ? e.getMessage() : e));
             } catch (Exception ignored) {}
-        } finally {
-            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
+            return res;
         }
-        return res;
     }
 
     public static void ensureNotificationChannels(Context ctx) {
@@ -1893,7 +1507,7 @@ public final class MirrorNativeKit {
                     cal.set(Calendar.MILLISECOND, 0);
                     long nowMs = System.currentTimeMillis();
                     boolean ranToday = todayStr().equals(nativePrefs(ctx).getString(KEY_LAST_DAILY_RUN_DAY, ""));
-                    boolean targetPassed = cal.getTimeInMillis() <= nowMs + 60000L;
+                    boolean targetPassed = cal.getTimeInMillis() <= nowMs;
                     if (targetPassed || ranToday) {
                         cal.add(Calendar.DAY_OF_MONTH, 1);
                     }
@@ -2147,115 +1761,61 @@ public final class MirrorNativeKit {
     private static JSONObject simpleHttp(Context ctx, String urlStr, String method,
                                          JSONObject headers, String body) {
         JSONObject out = new JSONObject();
-        HttpURLConnection conn = null;
         try {
+            if (!RustCoreBridge.isAvailable()) {
+                out.put("status", 0); out.put("ok", false); out.put("error", "Rust 核心库未加载");
+                return out;
+            }
             String curUrl = normalizeHttpUrl(urlStr);
             String origOrigin = originOfUrl(curUrl);
             String curMethod = (method == null || method.trim().length() == 0) ? "GET" : method.trim().toUpperCase(Locale.US);
-            String curBody = body;
-            int code = 0;
-            for (int hop = 0; hop < 4; hop++) {
-                boolean allowLanBg = (hop == 0 && WorkspaceKit.isUserConfiguredStationUrl(ctx, curUrl));
-                conn = WorkspaceKit.openHttpConnectionWithPolicy(ctx, curUrl, 9000, 12000, allowLanBg);
-                conn.setInstanceFollowRedirects(false);
-                conn.setRequestMethod(curMethod);
-                conn.setRequestProperty("User-Agent", getWebUa(ctx));
-                if (headers != null) {
-                    Iterator<String> it = headers.keys();
-                    while (it.hasNext()) {
-                        String k = it.next();
-                        conn.setRequestProperty(k, headers.optString(k, ""));
-                    }
+            JSONObject rHdrs = new JSONObject();
+            rHdrs.put("User-Agent", getWebUa(ctx));
+            if (headers != null) {
+                Iterator<String> itR = headers.keys();
+                while (itR.hasNext()) {
+                    String rk = itR.next();
+                    rHdrs.put(rk, headers.optString(rk, ""));
                 }
-                if (!"GET".equals(curMethod) && !"HEAD".equals(curMethod) && origOrigin.length() > 0) {
-                    if (conn.getRequestProperty("Origin") == null) conn.setRequestProperty("Origin", origOrigin);
-                    if (conn.getRequestProperty("Referer") == null) conn.setRequestProperty("Referer", origOrigin + "/");
-                    if (conn.getRequestProperty("X-CSRF-Token") == null) {
-                        String ckHdr = conn.getRequestProperty("Cookie");
-                        if (ckHdr != null && ckHdr.contains("chatgpt2api_csrf=")) {
-                            for (String cp : ckHdr.split(";")) {
-                                String tr = cp.trim();
-                                if (tr.startsWith("chatgpt2api_csrf=")) {
-                                    try {
-                                        String csrfV = java.net.URLDecoder.decode(tr.substring(17), "UTF-8");
-                                        if (csrfV.length() > 0) conn.setRequestProperty("X-CSRF-Token", csrfV);
-                                    } catch (Exception ignored) {}
-                                    break;
-                                }
+            }
+            if (!"GET".equals(curMethod) && !"HEAD".equals(curMethod) && origOrigin.length() > 0) {
+                if (!rHdrs.has("Origin")) rHdrs.put("Origin", origOrigin);
+                if (!rHdrs.has("Referer")) rHdrs.put("Referer", origOrigin + "/");
+                if (!rHdrs.has("X-CSRF-Token")) {
+                    String ckHdrR = rHdrs.optString("Cookie", "");
+                    if (ckHdrR.contains("chatgpt2api_csrf=")) {
+                        for (String cp : ckHdrR.split(";")) {
+                            String tr = cp.trim();
+                            if (tr.startsWith("chatgpt2api_csrf=")) {
+                                try {
+                                    String csrfV = java.net.URLDecoder.decode(tr.substring(17), "UTF-8");
+                                    if (csrfV.length() > 0) rHdrs.put("X-CSRF-Token", csrfV);
+                                } catch (Exception ignored) {}
+                                break;
                             }
                         }
                     }
                 }
-                if (curBody != null && curBody.length() > 0 && !"GET".equals(curMethod) && !"HEAD".equals(curMethod)) {
-                    conn.setDoOutput(true);
-                    OutputStream os = conn.getOutputStream();
-                    try {
-                        os.write(curBody.getBytes("UTF-8"));
-                        os.flush();
-                    } finally {
-                        try { os.close(); } catch (Exception ignored) {}
-                    }
-                }
-                code = conn.getResponseCode();
-                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                    String loc = conn.getHeaderField("Location");
-                    try { conn.disconnect(); } catch (Exception ignored) {}
-                    conn = null;
-                    if (loc == null || loc.length() == 0) break;
-                    URL resolved = new URL(new URL(curUrl), loc);
-                    String nextUrl = resolved.toString();
-                    if (!isHttpOrHttpsUrl(nextUrl) || !origOrigin.equals(originOfUrl(nextUrl))) {
-                        out.put("status", 0);
-                        out.put("ok", false);
-                        out.put("error", "blocked cross-origin redirect");
-                        return out;
-                    }
-                    curUrl = nextUrl;
-                    if (code == 303 || ((code == 301 || code == 302) && "POST".equals(curMethod))) {
-                        curMethod = "GET";
-                        curBody = null;
-                    }
-                    continue;
-                }
-                break;
             }
-            if (conn == null) {
-                out.put("status", code);
-                out.put("ok", false);
-                out.put("error", "too many redirects");
+            boolean allowLanBgR = WorkspaceKit.isUserConfiguredStationUrl(ctx, curUrl);
+            JSONObject rResp = RustCoreBridge.httpFetchEx(
+                    ctx, "bg-" + System.nanoTime(), curUrl, curMethod, rHdrs, body,
+                    12000, 512 * 1024, 4, false, true, false, allowLanBgR, "", getWebUa(ctx));
+            String rErr = rResp.optString("error", "");
+            if (rErr.length() > 0) {
+                out.put("status", 0); out.put("ok", false); out.put("error", rErr);
                 return out;
             }
-            InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String text = "";
-            if (is != null) {
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                try {
-                    byte[] buf = new byte[4096];
-                    int n;
-                    int total = 0;
-                    while ((n = is.read(buf)) != -1) {
-                        total += n;
-                        if (total > 512 * 1024) break;
-                        bos.write(buf, 0, n);
-                    }
-                } finally {
-                    try { is.close(); } catch (Exception ignored) {}
-                }
-                text = new String(bos.toByteArray(), "UTF-8");
-            }
-            out.put("status", code);
-            out.put("ok", code >= 200 && code < 300);
-            out.put("text", text);
-            String dateHdr = conn.getHeaderField("Date");
-            if (dateHdr != null && dateHdr.length() > 0) out.put("date", dateHdr);
+            int rCode = rResp.optInt("status", 0);
+            out.put("status", rCode);
+            out.put("ok", rCode >= 200 && rCode < 300);
+            out.put("text", rResp.optString("text", ""));
+            String rDate = rResp.optString("date", "");
+            if (rDate.length() > 0) out.put("date", rDate);
         } catch (Exception e) {
             try {
-                out.put("status", 0);
-                out.put("ok", false);
-                out.put("error", String.valueOf(e));
+                out.put("status", 0); out.put("ok", false); out.put("error", String.valueOf(e));
             } catch (Exception ignored) {}
-        } finally {
-            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
         }
         return out;
     }
@@ -2424,6 +1984,13 @@ public final class MirrorNativeKit {
                 if (isWafShielded(code, txt)) { out.wafBlocked = true; return out; }
                 if (code == 401 || code == 403) { out.expired = true; return out; }
                 if (r.optBoolean("ok")) {
+                    if (RustCoreBridge.isAvailable()) {
+                        JSONObject rSnap = new JSONObject(RustCoreBridge.parseStationSnapshot("sub2", txt, qpu));
+                        if (rSnap.optBoolean("ok", false) && rSnap.has("balance") && !rSnap.isNull("balance")) {
+                            out.balance = rSnap.optDouble("balance", 0.0);
+                            return out;
+                        }
+                    }
                     JSONObject j = new JSONObject(txt);
                     JSONObject u = j.optJSONObject("data") != null ? j.optJSONObject("data") : j;
                     if (u != null && u.has("balance") && !u.isNull("balance")) {
@@ -2461,9 +2028,19 @@ public final class MirrorNativeKit {
                 JSONObject rP = simpleHttp(ctx, siteOrig + "/api/user/profile", "GET", hd, null);
                 int pCode = rP.optInt("status", 0);
                 String pTxt = rP.optString("text", "");
+                out.status = pCode;
+                captureClockOffset(rP, out);
                 if (isWafShielded(pCode, pTxt)) { out.wafBlocked = true; return out; }
                 if (pCode == 401 || pCode == 403) { out.expired = true; return out; }
+                if (pCode == 0 || pCode >= 500 || !rP.optBoolean("ok")) { out.netError = true; }
                 if (rP.optBoolean("ok")) {
+                    if (RustCoreBridge.isAvailable()) {
+                        JSONObject rSnapG = new JSONObject(RustCoreBridge.parseStationSnapshot("generic", pTxt, qpu));
+                        if (rSnapG.optBoolean("ok", false) && rSnapG.has("balance") && !rSnapG.isNull("balance")) {
+                            out.balance = rSnapG.optDouble("balance", 0.0);
+                            return out;
+                        }
+                    }
                     JSONObject pj = new JSONObject(pTxt);
                     JSONObject pd = pj.optJSONObject("data") != null ? pj.optJSONObject("data") : pj;
                     if (pd != null) {
@@ -2485,6 +2062,13 @@ public final class MirrorNativeKit {
                 if (r.optBoolean("ok")) {
                     JSONObject j = new JSONObject(txt);
                     if (j.optInt("code", -1) == 2) { out.expired = true; return out; }
+                    if (RustCoreBridge.isAvailable()) {
+                        JSONObject rSnapV = new JSONObject(RustCoreBridge.parseStationSnapshot("voapi", txt, qpu));
+                        if (rSnapV.optBoolean("ok", false) && rSnapV.has("balance") && !rSnapV.isNull("balance")) {
+                            out.balance = rSnapV.optDouble("balance", 0.0);
+                            return out;
+                        }
+                    }
                     JSONObject d = j.optJSONObject("data");
                     if (d != null) {
                         out.balance = d.optDouble("basicBalance", 0.0) + d.optDouble("bindBalance", 0.0);
@@ -2528,6 +2112,13 @@ public final class MirrorNativeKit {
                         }
                         return out;
                     }
+                    if (RustCoreBridge.isAvailable()) {
+                        JSONObject rSnap = new JSONObject(RustCoreBridge.parseStationSnapshot("newapi", txt, qpu));
+                        if (rSnap.optBoolean("ok", false) && rSnap.has("balance") && !rSnap.isNull("balance")) {
+                            out.balance = rSnap.optDouble("balance", 0.0);
+                            return out;
+                        }
+                    }
                     JSONObject d = j.optJSONObject("data");
                     if (d != null && d.has("quota") && !d.isNull("quota")) {
                         out.balance = d.optDouble("quota", 0.0) / qpu;
@@ -2540,6 +2131,54 @@ public final class MirrorNativeKit {
             out.netError = true;
         }
         return out;
+    }
+
+    /** Execute per-account background refresh/probe/checkin via Rust bg_engine state machine. */
+    public static JSONObject bgSyncAccountViaRust(Context ctx, JSONObject st, JSONObject cred,
+                                                  String acctKey, boolean allowCmFallback,
+                                                  boolean doRefresh, boolean doProbeKey, boolean doCheckin) {
+        try {
+            if (!RustCoreBridge.isAvailable() || st == null) {
+                return new JSONObject("{\"ok\":false,\"error\":\"rust_unavailable\"}");
+            }
+            String siteUrl = st.optString("siteUrl", st.optString("url", ""));
+            String siteOrig = originOfUrl(siteUrl);
+            String fam = st.optString("adapterResolved", "");
+            if (fam.length() == 0) fam = "webview".equals(st.optString("type", "")) ? "sub2" : "newapi";
+            JSONObject req = new JSONObject();
+            req.put("stId", st.optString("id", ""));
+            req.put("acctId", st.optString("activeAcctId", "default"));
+            req.put("family", fam);
+            req.put("genStyle", st.optString("genStyle", ""));
+            req.put("siteUrl", siteUrl);
+            req.put("apiBase", st.optString("apiBase", ""));
+            String ck = readCookieHeaderForAcct(ctx, siteOrig, acctKey, allowCmFallback);
+            if (ck != null && ck.length() > 0) req.put("cookie", ck);
+            if (cred != null) {
+                req.put("webToken", cred.optString("webToken", ""));
+                req.put("webAccessToken", cred.optString("webAccessToken", ""));
+                req.put("apiToken", cred.optString("token", ""));
+                req.put("userId", cred.optString("userId", cred.optString("webUserId", "")));
+                req.put("primaryApiKey", pickPrimaryKeyBg(cred));
+            }
+            req.put("probeUa", st.optString("probeUa", ""));
+            req.put("veloera", st.optBoolean("veloera", false));
+            req.put("visitCk", st.optBoolean("visitCk", false));
+            req.put("ckPage", st.optString("ckPage", ""));
+            req.put("quotaPerUnit", st.optDouble("quotaPerUnit", 500000.0));
+            req.put("isPoints", isPointsStation(st));
+            req.put("isTokens", isTokensStation(st));
+            req.put("isVoCny", st.optBoolean("voCny", false));
+            req.put("doRefresh", doRefresh);
+            req.put("doProbeKey", doProbeKey);
+            req.put("doCheckin", doCheckin);
+            req.put("proxySpec", RustCoreBridge.resolveProxySpec(ctx, siteUrl));
+            req.put("defaultUa", getWebUa(ctx));
+            return RustCoreBridge.bgSyncAccount(req);
+        } catch (Throwable t) {
+            try { return new JSONObject().put("ok", false).put("error", String.valueOf(t)); }
+            catch (Exception e) { return new JSONObject(); }
+        }
     }
 
     private static String pickPrimaryKeyBg(JSONObject cred) {
@@ -2567,14 +2206,22 @@ public final class MirrorNativeKit {
         String url = apiBase + "/models";
         try {
             String pUa = st.optString("probeUa", "").trim();
-            JSONObject customHdrs = st.optJSONObject("customHeaders");
+            JSONObject rawCustomHdrs = st.optJSONObject("customHeaders");
+            JSONObject customHdrs = new JSONObject();
+            if (rawCustomHdrs != null) {
+                Iterator<String> cIt0 = rawCustomHdrs.keys();
+                while (cIt0.hasNext()) {
+                    String ck0 = cIt0.next();
+                    String cv0 = rawCustomHdrs.optString(ck0, "");
+                    if (ck0 != null && ck0.length() > 0 && cv0.length() > 0) customHdrs.put(ck0, cv0);
+                }
+            }
             try {
                 String stIdForHdr = st.optString("id", "");
                 if (stIdForHdr.length() > 0) {
                     String sensRaw = getStationSensitiveHeaders(ctx, stIdForHdr);
                     if (sensRaw != null && sensRaw.length() > 2) {
                         JSONObject sensObj = new JSONObject(sensRaw);
-                        if (customHdrs == null) customHdrs = new JSONObject();
                         Iterator<String> sIt = sensObj.keys();
                         while (sIt.hasNext()) {
                             String sk = sIt.next();
@@ -2600,25 +2247,22 @@ public final class MirrorNativeKit {
                 String curUa = uaList.get(ui);
                 JSONObject hd = new JSONObject();
                 hd.put("Authorization", "Bearer " + key);
-                hd.put("User-Agent", curUa);
-                if (curUa.startsWith("codex_cli_rs")) {
-                    String codexSid = java.util.UUID.randomUUID().toString();
-                    hd.put("originator", "codex_cli_rs");
-                    hd.put("version", "0.178.0");
-                    hd.put("session_id", codexSid);
-                    hd.put("session-id", codexSid);
-                    hd.put("thread_id", codexSid);
-                    hd.put("thread-id", codexSid);
-                    hd.put("x-client-request-id", codexSid);
-                    hd.put("x-codex-window-id", codexSid + ":0");
-                } else if (curUa.startsWith("claude-cli")) {
-                    hd.put("x-app", "cli");
-                    hd.put("anthropic-version", "2023-06-01");
-                    hd.put("anthropic-client-platform", "claude-code");
-                }
-                if (uid.length() > 0) {
-                    hd.put("New-Api-User", uid);
-                    if (st.optBoolean("veloera", false)) hd.put("Veloera-User", uid);
+                String shapeBg = curUa.startsWith("claude-cli") ? "messages" : "chat";
+                JSONObject rHdrRes = new JSONObject(RustCoreBridge.buildClientHeadersEx(
+                        curUa, shapeBg, "", false, uid, st.optBoolean("veloera", false)));
+                JSONObject rBuilt = rHdrRes.optBoolean("ok", false) ? rHdrRes.optJSONObject("headers") : null;
+                if (rBuilt != null) {
+                    Iterator<String> rIt = rBuilt.keys();
+                    while (rIt.hasNext()) {
+                        String rk = rIt.next();
+                        hd.put(rk, rBuilt.optString(rk, ""));
+                    }
+                } else {
+                    hd.put("User-Agent", curUa);
+                    if (uid.length() > 0) {
+                        hd.put("New-Api-User", uid);
+                        if (st.optBoolean("veloera", false)) hd.put("Veloera-User", uid);
+                    }
                 }
                 if (customHdrs != null) {
                     Iterator<String> ckIt = customHdrs.keys();
@@ -2835,6 +2479,23 @@ public final class MirrorNativeKit {
                     txt = r.optString("text", "");
                 }
             }
+            if (RustCoreBridge.isAvailable() && code > 0 && code < 500) {
+                try {
+                    JSONObject rCk = new JSONObject(RustCoreBridge.parseCheckinResponse(fam, code, txt));
+                    String rKind = rCk.optString("kind", "");
+                    if ("waf".equals(rKind)) {
+                        appendDiagLog(ctx, "bg-ck", url, code, "HTML/人机盾页面拦截，保留登录态并降级页面签到");
+                        return "manual";
+                    }
+                    if ("expired".equals(rKind)) return "expired";
+                    if ("already".equals(rKind)) return "already";
+                    if ("done".equals(rKind)) return "done";
+                    if (code >= 200 && code < 300) {
+                        appendDiagLog(ctx, "bg-ck", url, code, rCk.optString("message", "签到未确认，降级页面签到"));
+                        return "manual";
+                    }
+                } catch (Exception ignoredRustCk) {}
+            }
             if (isWafShielded(code, txt)) {
                 appendDiagLog(ctx, "bg-ck", url, code, "HTML/人机盾页面拦截，保留登录态并降级页面签到");
                 return "manual";
@@ -2920,6 +2581,24 @@ public final class MirrorNativeKit {
     }
 
     private static JSONObject buildWidgetSnapshotFromMeta(JSONArray arr, JSONObject prevSnap, String today, double addedDeltaUsd) throws Exception {
+        if (RustCoreBridge.isAvailable()) {
+            try {
+                JSONObject rReq = new JSONObject();
+                rReq.put("stations", arr != null ? arr : new JSONArray());
+                if (prevSnap != null) rReq.put("prevSnap", prevSnap);
+                rReq.put("today", today == null ? "" : today);
+                rReq.put("nowHm", nowHm());
+                long nowMsW = System.currentTimeMillis();
+                rReq.put("nowMs", nowMsW);
+                rReq.put("tzOffsetMs", java.util.TimeZone.getDefault().getOffset(nowMsW));
+                rReq.put("addedDeltaUsd", addedDeltaUsd);
+                JSONObject rOut = RustCoreBridge.bgBuildWidgetSnapshot(rReq);
+                if (rOut != null && rOut.optBoolean("ok", false) && rOut.has("items")) {
+                    rOut.remove("ok");
+                    return rOut;
+                }
+            } catch (Throwable ignoredRustWidget) {}
+        }
         List<WidgetRowCand> rows = new ArrayList<WidgetRowCand>();
         int totalElig = 0, totalDone = 0, connectedN = 0, warnStN = 0, okStN = 0;
         double totalUsd = 0.0;
@@ -3055,6 +2734,10 @@ public final class MirrorNativeKit {
                     prevSnap = ps;
                 }
                 JSONArray stArr = new JSONArray(metaRaw);
+                if (stArr.length() == 0) {
+                    JSONArray dbStArr = MirrorDbHelper.getInstance(ctx).loadStationsMetaForBg();
+                    if (dbStArr != null && dbStArr.length() > 0) stArr = dbStArr;
+                }
                 JSONObject cfg = new JSONObject(getBgScheduleConfigJson(ctx));
                 double lowThresh = cfg.optDouble("lowBalanceThreshold", 0.0);
 
@@ -3190,7 +2873,7 @@ public final class MirrorNativeKit {
                             boolean ckEligible = !stCkDisabled && !"none".equals(aCkState) && ("todo".equals(aCkState) || "done".equals(aCkState));
                             boolean ckDone = ckEligible && "done".equals(aCkState) && stToday.equals(a.optString("checkinDay", ""));
                             if (ckEligible) { totalElig++; stAnyCkElig = true; }
-                            String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0;
+                            String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0, deltaCny = 0.0;
                             if (doCheckin && ckEligible && !ckDone && !isExpired
                                     && (!hasAuth || st.optBoolean("reloginCk", false))) {
                                 // R-02: eligible but cannot run in background (no
@@ -3205,13 +2888,14 @@ public final class MirrorNativeKit {
                                 if (st.has("srvClockOffsetMs")) acctClockOffMs = clampClockOffsetMs(st.optLong("srvClockOffsetMs", acctClockOffMs));
                                 if ("done".equals(ckOutcome)) {
                                     BgBalResult afterRes = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
-                                    if (afterRes.hasClockOffset) { acctClockOffMs = afterRes.clockOffsetMs; stClockOffMs = afterRes.clockOffsetMs; st.put("srvClockOffsetMs", stClockOffMs); }
+                                    if (afterRes.hasClockOffset) { acctClockOffMs = afterRes.clockOffsetMs; stClockOffMs = afterRes.clockOffsetMs; st.put("srvClockOffsetMs", stClockOffMs); metaMutated = true; }
                                     stToday = stationDayAt(ckOccurredAt, acctClockOffMs);
                                     if (afterRes.balance != null && afterRes.balance >= 0) {
                                         if (curBal != null && afterRes.balance > curBal + 0.0001) {
                                             double rawDelta = afterRes.balance - curBal;
                                             if (isPts) deltaPts = rawDelta;
-                                            else if (!isTok && !isVoCny) { deltaUsd = rawDelta; totalDeltaUsd += deltaUsd; } // CNY 收益原币记账，不折美元
+                                            else if (isVoCny) deltaCny = rawDelta;
+                                            else if (!isTok) { deltaUsd = rawDelta; totalDeltaUsd += deltaUsd; }
                                         }
                                         curBal = afterRes.balance; a.put("balance", curBal); a.put("state", "ok"); refSucceeded = true; isNetErr = false;
                                     }
@@ -3319,6 +3003,7 @@ public final class MirrorNativeKit {
                                 if ("done".equals(ckOutcome) || "already".equals(ckOutcome)) { up.put("checkinDone", true); up.put("checkinDay", effBizDay); up.put("checkinAt", effCkAt); }
                                 if (deltaUsd > 0.0001) { up.put("deltaUsd", deltaUsd); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("usd", deltaUsd).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 else if (deltaPts > 0.0001) { up.put("deltaPoints", deltaPts); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("points", deltaPts).put("at", effCkAt)); up.put("deltaLedger", dl); }
+                                else if (deltaCny > 0.0001) { up.put("deltaCny", deltaCny); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("cny", deltaCny).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 if (isExpired) up.put("expired", true);
                                 else if (refSucceeded) up.put("expired", false);
                                 if (isNetErr) up.put("netError", true);
@@ -3360,6 +3045,15 @@ public final class MirrorNativeKit {
                     else cand.priority = 4;
                     allWidgetRows.add(cand);
                 }
+
+                // Mirror background updates directly into SQLite (accounts + checkin_ledger) for instant durability
+                try {
+                    if (!newUpdates.isEmpty()) {
+                        JSONArray dbBgUps = new JSONArray();
+                        for (JSONObject nuObj : newUpdates.values()) dbBgUps.put(nuObj);
+                        MirrorDbHelper.getInstance(ctx).applyBackgroundUpdates(dbBgUps);
+                    }
+                } catch (Throwable ignoredBgDb) {}
 
                 // Merge pending updates safely under UPDATES_LOCK without discarding prior unconsumed valid data
                 synchronized (UPDATES_LOCK) {

@@ -22,7 +22,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.pdf.PdfRenderer;
 import android.os.ParcelFileDescriptor;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 import android.os.Environment;
@@ -53,21 +52,16 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
-import java.net.HttpURLConnection;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
-import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
-import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLException;
-import javax.net.ssl.SSLSocketFactory;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -79,8 +73,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -153,7 +145,6 @@ public final class WorkspaceKit {
         final long generation = STREAM_GEN_SEQ.incrementAndGet();
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         final AtomicBoolean terminalEmitted = new AtomicBoolean(false);
-        volatile HttpURLConnection conn;
         volatile StreamEventSink sink;
     }
 
@@ -167,23 +158,13 @@ public final class WorkspaceKit {
 
     private static final class FullHttpHandle {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
-        volatile HttpURLConnection conn;
     }
 
     public static void cancelHttpRequestFull(String reqId) {
         if (reqId == null || reqId.length() == 0) return;
+        RustCoreBridge.httpCancelReq(reqId);
         FullHttpHandle h = ACTIVE_FULL_HTTP.remove(reqId);
-        if (h != null) {
-            h.cancelled.set(true);
-            final HttpURLConnection c = h.conn;
-            if (c != null) {
-                try {
-                    CANCEL_EXEC.execute(new Runnable() {
-                        @Override public void run() { try { c.disconnect(); } catch (Exception ignored) {} }
-                    });
-                } catch (Throwable ignored) {}
-            }
-        }
+        if (h != null) h.cancelled.set(true);
     }
 
     private static void emitStreamIfCurrent(String streamId, StreamHandle handle,
@@ -237,176 +218,38 @@ public final class WorkspaceKit {
             ACTIVE_STREAMS.remove(streamId, handle);
             return;
         }
+        if (!RustCoreBridge.isAvailable()) {
+            emitStreamIfCurrent(streamId, handle, simpleEvent("error", 0, "Rust 核心库未加载，无法建立流式连接"), true);
+            ACTIVE_STREAMS.remove(streamId, handle);
+            return;
+        }
         try {
-        STREAM_POOL.execute(new Runnable() {
-            @Override
-            public void run() {
-                HttpURLConnection conn = null;
-                InputStream is = null;
-                try {
-                    String curUrl = url.trim();
-                    String origOrigin = MirrorNativeKit.originOfUrl(curUrl);
-                    String curMethod = (method == null || method.trim().length() == 0)
-                            ? "POST" : method.trim().toUpperCase(Locale.US);
-                    String curBody = body;
-                    int effReadTimeout = (timeoutMs >= 5000 && timeoutMs <= 300000) ? timeoutMs : 180000;
-                    JSONObject parsedHeaders = (headersJson != null && headersJson.length() > 1)
-                            ? new JSONObject(headersJson) : null;
-                    int status = 0;
-                    for (int hop = 0; hop < 4; hop++) {
-                        if (handle.cancelled.get()) {
-                            emitStreamIfCurrent(streamId, handle, simpleEvent("cancelled", 0, "cancelled"), true);
-                            return;
+            JSONObject parsedH = (headersJson != null && headersJson.length() > 1)
+                    ? new JSONObject(headersJson) : new JSONObject();
+            boolean allowLan = isUserConfiguredStationUrl(ctx, url);
+            boolean started = RustCoreBridge.startHttpStream(
+                    ctx, streamId, url.trim(),
+                    (method == null || method.trim().length() == 0) ? "POST" : method.trim().toUpperCase(Locale.US),
+                    parsedH, body, timeoutMs, allowLan, webUa,
+                    new RustCoreBridge.StreamCallback() {
+                        @Override
+                        public void onEvent(String sid, String payloadJson) {
+                            try {
+                                JSONObject ev = new JSONObject(payloadJson);
+                                String t = ev.optString("type", "");
+                                boolean term = "done".equals(t) || "error".equals(t) || "cancelled".equals(t);
+                                emitStreamIfCurrent(sid, handle, ev, term);
+                                if (term) ACTIVE_STREAMS.remove(sid, handle);
+                            } catch (Exception ignoredEv) {}
                         }
-                        boolean allowLan = (hop == 0 && isUserConfiguredStationUrl(ctx, curUrl));
-                        conn = openHttpConnectionWithPolicy(ctx, curUrl, 15000, effReadTimeout, allowLan);
-                        handle.conn = conn;
-                        if (handle.cancelled.get()) {
-                            try { conn.disconnect(); } catch (Exception ignored) {}
-                            emitStreamIfCurrent(streamId, handle, simpleEvent("cancelled", 0, "cancelled"), true);
-                            return;
-                        }
-                        conn.setInstanceFollowRedirects(false);
-                        conn.setConnectTimeout(15000);
-                        conn.setReadTimeout(effReadTimeout);
-                        conn.setRequestMethod(curMethod);
-                        conn.setRequestProperty("Connection", "close");
-                        boolean sameOrig = origOrigin.length() > 0 && origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl));
-                        boolean callerSetUa = false;
-                        if (parsedHeaders != null) {
-                            Iterator<String> keys = parsedHeaders.keys();
-                            while (keys.hasNext()) {
-                                String k = keys.next();
-                                String kl = k.toLowerCase(Locale.US);
-                                if (!sameOrig && isSensitiveHeaderName(kl)) continue;
-                                if ("user-agent".equals(kl)) callerSetUa = true;
-                                conn.setRequestProperty(k, parsedHeaders.optString(k, ""));
-                            }
-                        }
-                        if (!callerSetUa && webUa != null && webUa.length() > 0 && conn.getRequestProperty("User-Agent") == null) {
-                            conn.setRequestProperty("User-Agent", webUa);
-                        }
-                        if (curBody != null && curBody.length() > 0 && !"GET".equals(curMethod) && !"HEAD".equals(curMethod)) {
-                            conn.setDoOutput(true);
-                            byte[] bytes = curBody.getBytes("UTF-8");
-                            OutputStream os = conn.getOutputStream();
-                            try { os.write(bytes); os.flush(); } finally { try { os.close(); } catch (Exception ignored) {} }
-                        }
-                        status = conn.getResponseCode();
-                        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                            String loc = conn.getHeaderField("Location");
-                            try { conn.disconnect(); } catch (Exception ignored) {}
-                            conn = null;
-                            if (loc == null || loc.length() == 0) break;
-                            String nextUrl = new URL(new URL(curUrl), loc).toString();
-                            if (!MirrorNativeKit.isHttpOrHttpsUrl(nextUrl)) throw new Exception("非法重定向协议");
-                            boolean nextSameOrig = origOrigin.length() > 0 && origOrigin.equals(MirrorNativeKit.originOfUrl(nextUrl));
-                            if (!nextSameOrig && (status == 307 || status == 308)) {
-                                throw new SecurityException("安全拦截：禁止跨源 307/308 转发请求体");
-                            }
-                            curUrl = nextUrl;
-                            if (status == 303 || ((status == 301 || status == 302) && "POST".equals(curMethod))) {
-                                curMethod = "GET";
-                                curBody = null;
-                            }
-                            continue;
-                        }
-                        break;
-                    }
-                    if (conn == null) throw new Exception("重定向次数过多");
-                    if (handle.cancelled.get()) {
-                        emitStreamIfCurrent(streamId, handle, simpleEvent("cancelled", status, "cancelled"), true);
-                        return;
-                    }
-                    String ct = conn.getHeaderField("Content-Type");
-                    String ra = conn.getHeaderField("Retry-After");
-                    JSONObject openEv = new JSONObject();
-                    openEv.put("type", "open");
-                    openEv.put("status", status);
-                    openEv.put("contentType", ct == null ? "" : ct);
-                    if (ra != null && ra.trim().length() > 0) openEv.put("retryAfter", ra.trim());
-                    emitStreamIfCurrent(streamId, handle, openEv, false);
-
-                    is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-                    if (is != null) {
-                        BufferedInputStream bis = new BufferedInputStream(is, 4096);
-                        byte[] buf = new byte[2048];
-                        ByteArrayOutputStream carry = new ByteArrayOutputStream();
-                        int n;
-                        long streamStartAt = System.currentTimeMillis();
-                        long totalStreamBytes = 0L;
-                        final long MAX_STREAM_TOTAL_BYTES = 16L * 1024L * 1024L;
-                        final long MAX_STREAM_DURATION_MS = 10L * 60L * 1000L;
-                        long lastFlushAt = streamStartAt;
-                        while (!handle.cancelled.get() && (n = bis.read(buf)) != -1) {
-                            totalStreamBytes += n;
-                            if (totalStreamBytes > MAX_STREAM_TOTAL_BYTES) {
-                                throw new Exception("流式响应超过 16MB 安全上限，已中止");
-                            }
-                            if (System.currentTimeMillis() - streamStartAt > MAX_STREAM_DURATION_MS) {
-                                throw new Exception("流式响应超过 10 分钟总时长上限，已中止");
-                            }
-                            carry.write(buf, 0, n);
-                            byte[] raw = carry.toByteArray();
-                            int validLen = utf8SafeBoundary(raw);
-                            long now = System.currentTimeMillis();
-                            if (validLen > 0 && (validLen >= 2048 || now - lastFlushAt >= 80L)) {
-                                String chunkStr = new String(raw, 0, validLen, "UTF-8");
-                                carry.reset();
-                                if (validLen < raw.length) carry.write(raw, validLen, raw.length - validLen);
-                                lastFlushAt = now;
-                                JSONObject chEv = new JSONObject();
-                                chEv.put("type", "chunk");
-                                chEv.put("status", status);
-                                chEv.put("data", chunkStr);
-                                emitStreamIfCurrent(streamId, handle, chEv, false);
-                            }
-                        }
-                        if (!handle.cancelled.get() && carry.size() > 0) {
-                            JSONObject chEv = new JSONObject();
-                            chEv.put("type", "chunk");
-                            chEv.put("status", status);
-                            chEv.put("data", new String(carry.toByteArray(), "UTF-8"));
-                            emitStreamIfCurrent(streamId, handle, chEv, false);
-                        }
-                    }
-                    if (handle.cancelled.get()) {
-                        emitStreamIfCurrent(streamId, handle, simpleEvent("cancelled", status, "cancelled"), true);
-                    } else {
-                        JSONObject doneEv = new JSONObject();
-                        doneEv.put("type", "done");
-                        doneEv.put("status", status);
-                        emitStreamIfCurrent(streamId, handle, doneEv, true);
-                    }
-                } catch (Exception e) {
-                    if (handle.cancelled.get()) {
-                        emitStreamIfCurrent(streamId, handle, simpleEvent("cancelled", 0, "cancelled"), true);
-                    } else {
-                        MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "ai-stream", url, 0,
-                                MirrorNativeKit.formatThrowableBrief(e), false);
-                        boolean isNet = isNetworkThrowable(e);
-                        try {
-                            JSONObject errObj = new JSONObject();
-                            errObj.put("type", "error");
-                            errObj.put("status", 0);
-                            errObj.put("isNetworkErr", isNet);
-                            errObj.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e));
-                            emitStreamIfCurrent(streamId, handle, errObj, true);
-                        } catch (Exception ignored2) {
-                            emitStreamIfCurrent(streamId, handle, simpleEvent("error", 0,
-                                    e.getMessage() != null ? e.getMessage() : String.valueOf(e)), true);
-                        }
-                    }
-                } finally {
-                    ACTIVE_STREAMS.remove(streamId, handle);
-                    if (is != null) try { is.close(); } catch (Exception ignored) {}
-                    if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
-                }
+                    });
+            if (!started) {
+                emitStreamIfCurrent(streamId, handle, simpleEvent("error", 0, "Rust 流式连接启动失败"), true);
+                ACTIVE_STREAMS.remove(streamId, handle);
             }
-        });
-        } catch (RejectedExecutionException rejected) {
+        } catch (Throwable e) {
             emitStreamIfCurrent(streamId, handle,
-                    simpleEvent("error", 0, "流式任务队列已满，请稍后重试"), true);
+                    simpleEvent("error", 0, e.getMessage() != null ? e.getMessage() : String.valueOf(e)), true);
             ACTIVE_STREAMS.remove(streamId, handle);
         }
     }
@@ -415,18 +258,11 @@ public final class WorkspaceKit {
         if (h == null) return;
         h.cancelled.set(true);
         if (!emitTerminal) h.terminalEmitted.set(true);
-        final HttpURLConnection c = h.conn;
-        if (c != null) {
-            try {
-                CANCEL_EXEC.execute(new Runnable() {
-                    @Override public void run() { try { c.disconnect(); } catch (Exception ignored) {} }
-                });
-            } catch (Throwable ignored) {}
-        }
     }
 
     public static void cancelHttpStream(String streamId) {
         if (streamId == null) return;
+        RustCoreBridge.cancelHttpStream(streamId);
         StreamHandle h = ACTIVE_STREAMS.remove(streamId);
         if (h != null) {
             // Explicit cancel: exactly one terminal event for this generation.
@@ -448,11 +284,6 @@ public final class WorkspaceKit {
         for (String id : new ArrayList<String>(ACTIVE_SHELLS.keySet())) cancelShell(id);
         for (String id : new ArrayList<String>(ACTIVE_FULL_HTTP.keySet())) cancelHttpRequestFull(id);
         cancelAllPhoneControl();
-    }
-
-    private static boolean hasNewline(byte[] b, int len) {
-        for (int i = 0; i < len; i++) { if (b[i] == '\n') return true; }
-        return false;
     }
 
     private static int utf8SafeBoundary(byte[] b) {
@@ -841,46 +672,6 @@ public final class WorkspaceKit {
         return false;
     }
 
-    private static final class ValidatingSSLSocketFactory extends SSLSocketFactory {
-        private final SSLSocketFactory delegate;
-        private final InetAddress pinnedIp;
-        private final String expectedHost;
-        private final int connectTimeoutMs;
-        ValidatingSSLSocketFactory(SSLSocketFactory delegate, InetAddress pinnedIp, String expectedHost, int connectTimeoutMs) {
-            this.delegate = delegate; this.pinnedIp = pinnedIp; this.expectedHost = expectedHost; this.connectTimeoutMs = connectTimeoutMs;
-        }
-        private void verifyConnectedSocket(Socket s) throws IOException {
-            if (s == null || (!isFakeIpAddress(s.getInetAddress()) && isDisallowedIpAddress(s.getInetAddress()))) {
-                if (s != null) try { s.close(); } catch (Exception ignored) {}
-                throw new IOException("安全拦截：检测到目标地址解析到本机/私网/保留 IP（防 DNS 重绑定）");
-            }
-        }
-        @Override public String[] getDefaultCipherSuites() { return delegate.getDefaultCipherSuites(); }
-        @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
-        @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
-            verifyConnectedSocket(s);
-            return delegate.createSocket(s, expectedHost != null && expectedHost.length() > 0 ? expectedHost : host, port, autoClose);
-        }
-        @Override public Socket createSocket(String host, int port) throws IOException {
-            Socket raw = new Socket(); raw.connect(new InetSocketAddress(pinnedIp, port), connectTimeoutMs); verifyConnectedSocket(raw);
-            return delegate.createSocket(raw, expectedHost != null && expectedHost.length() > 0 ? expectedHost : host, port, true);
-        }
-        @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
-            Socket raw = new Socket(); raw.bind(new InetSocketAddress(localHost, localPort)); raw.connect(new InetSocketAddress(pinnedIp, port), connectTimeoutMs); verifyConnectedSocket(raw);
-            return delegate.createSocket(raw, expectedHost != null && expectedHost.length() > 0 ? expectedHost : host, port, true);
-        }
-        @Override public Socket createSocket(InetAddress host, int port) throws IOException {
-            if (isDisallowedIpAddress(host)) throw new IOException("安全拦截：禁止连接私网或本机地址");
-            Socket raw = new Socket(); raw.connect(new InetSocketAddress(pinnedIp, port), connectTimeoutMs); verifyConnectedSocket(raw);
-            return delegate.createSocket(raw, expectedHost != null && expectedHost.length() > 0 ? expectedHost : host.getHostAddress(), port, true);
-        }
-        @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
-            if (isDisallowedIpAddress(address)) throw new IOException("安全拦截：禁止连接私网或本机地址");
-            Socket raw = new Socket(); raw.bind(new InetSocketAddress(localAddress, localPort)); raw.connect(new InetSocketAddress(pinnedIp, port), connectTimeoutMs); verifyConnectedSocket(raw);
-            return delegate.createSocket(raw, expectedHost != null && expectedHost.length() > 0 ? expectedHost : address.getHostAddress(), port, true);
-        }
-    }
-
     public static InetAddress validatePublicUrl(Context ctx, String rawUrl) throws Exception {
         if (!MirrorNativeKit.isHttpOrHttpsUrl(rawUrl)) throw new SecurityException("仅允许访问 http:// 或 https:// 公网地址");
         URL u = new URL(rawUrl.trim());
@@ -913,16 +704,6 @@ public final class WorkspaceKit {
         } catch (UnknownHostException uhe) {
             throw uhe;
         }
-    }
-
-    private static boolean isSensitiveHeaderName(String kl) {
-        if (kl == null) return false;
-        return "authorization".equals(kl) || "proxy-authorization".equals(kl)
-                || "cookie".equals(kl) || "x-api-key".equals(kl) || "x-goog-api-key".equals(kl)
-                || "api-key".equals(kl) || "new-api-user".equals(kl) || "veloera-user".equals(kl)
-                || "x-auth-session".equals(kl) || "x-csrf-token".equals(kl) || "private-token".equals(kl)
-                || "x-auth-token".equals(kl) || "x-api-token".equals(kl)
-                || kl.contains("authorization") || kl.contains("token");
     }
 
     public static boolean isUserConfiguredStationUrl(Context ctx, String rawUrl) {
@@ -960,111 +741,21 @@ public final class WorkspaceKit {
         return false;
     }
 
-    public static HttpURLConnection openPublicHttpConnection(Context ctx, String rawUrl, int connectTimeoutMs, int readTimeoutMs) throws Exception {
-        return openHttpConnectionWithPolicy(ctx, rawUrl, connectTimeoutMs, readTimeoutMs, false);
-    }
-
-    public static HttpURLConnection openHttpConnectionWithPolicy(Context ctx, String rawUrl, int connectTimeoutMs, int readTimeoutMs, boolean allowPrivateHost) throws Exception {
-        if (!MirrorNativeKit.isHttpOrHttpsUrl(rawUrl)) throw new SecurityException("仅允许访问 http:// 或 https:// 地址");
-        URL u = new URL(rawUrl.trim());
-        String scheme = u.getProtocol() == null ? "" : u.getProtocol().toLowerCase(Locale.US);
-        if (!"http".equals(scheme) && !"https".equals(scheme)) throw new SecurityException("不支持的协议：" + scheme);
-        if (u.getUserInfo() != null && u.getUserInfo().length() > 0) throw new SecurityException("安全拦截：URL 禁止包含凭据片段");
-        int port = u.getPort();
-        if (port != -1 && (port < 1 || port > 65535)) throw new SecurityException("无效端口：" + port);
-        String rawHost = u.getHost();
-        if (!allowPrivateHost && isDisallowedHostLiteral(rawHost)) {
-            throw new SecurityException("安全拦截：禁止访问本机、私网或保留地址 (" + rawHost + ")");
-        }
-        String cleanHost = rawHost.trim();
-        if (cleanHost.startsWith("[") && cleanHost.endsWith("]")) cleanHost = cleanHost.substring(1, cleanHost.length() - 1);
-        boolean usesProxy = hasEffectiveProxy(ctx, u);
-        InetAddress pinnedIp = null;
-        if (!usesProxy && !allowPrivateHost) {
-            try {
-                InetAddress[] resolved = InetAddress.getAllByName(cleanHost);
-                if (resolved == null || resolved.length == 0) throw new UnknownHostException("域名解析为空: " + cleanHost);
-                boolean sawFakeIp = false;
-                for (InetAddress ip : resolved) {
-                    if (isFakeIpAddress(ip)) { sawFakeIp = true; continue; }
-                    if (isDisallowedIpAddress(ip)) throw new SecurityException("安全拦截：目标域名解析到本机/私网/保留地址 (" + cleanHost + ")");
-                }
-                pinnedIp = sawFakeIp ? null : resolved[0];
-            } catch (SecurityException se) { throw se; }
-            catch (UnknownHostException uhe) { throw uhe; }
-        }
-
-        HttpURLConnection conn;
-        if (!usesProxy && pinnedIp != null && "http".equals(scheme)) {
-            String ipLit = pinnedIp.getHostAddress();
-            int pct = ipLit.indexOf('%'); if (pct > 0) ipLit = ipLit.substring(0, pct);
-            if (ipLit.contains(":")) ipLit = "[" + ipLit + "]";
-            int effPort = (port == -1) ? 80 : port;
-            String filePart = (u.getFile() == null || u.getFile().length() == 0) ? "/" : u.getFile();
-            URL pinnedUrl = new URL("http", ipLit, effPort, filePart);
-            conn = (HttpURLConnection) pinnedUrl.openConnection(Proxy.NO_PROXY);
-            String hostHdr = (port == -1 || port == 80) ? rawHost : (rawHost + ":" + port);
-            conn.setRequestProperty("Host", hostHdr);
-        } else {
-            conn = MirrorNativeKit.openConnection(ctx, rawUrl.trim());
-            if (!usesProxy && pinnedIp != null && conn instanceof HttpsURLConnection) {
-                HttpsURLConnection hc = (HttpsURLConnection) conn;
-                SSLSocketFactory baseSf = hc.getSSLSocketFactory();
-                if (baseSf == null) baseSf = HttpsURLConnection.getDefaultSSLSocketFactory();
-                hc.setSSLSocketFactory(new ValidatingSSLSocketFactory(baseSf, pinnedIp, cleanHost, connectTimeoutMs));
-            }
-        }
-        conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(connectTimeoutMs);
-        conn.setReadTimeout(readTimeoutMs);
-        return conn;
-    }
-
     private static String httpGetText(Context ctx, String startUrl, String ua, String acceptLang, int readTimeoutMs) throws Exception {
-        String curUrl = startUrl;
-        HttpURLConnection conn = null;
-        try {
-            int effRead = readTimeoutMs > 0 ? readTimeoutMs : 16000;
-            for (int hop = 0; hop < 5; hop++) {
-                conn = openPublicHttpConnection(ctx, curUrl, 12000, effRead);
-                conn.setRequestMethod("GET");
-                conn.setRequestProperty("User-Agent", (ua != null && ua.length() > 0) ? ua : DESKTOP_UA);
-                conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8");
-                if (acceptLang != null && acceptLang.length() > 0) conn.setRequestProperty("Accept-Language", acceptLang);
-                int code = conn.getResponseCode();
-                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                    String loc = conn.getHeaderField("Location");
-                    try { conn.disconnect(); } catch (Exception ignored) {}
-                    conn = null;
-                    if (loc == null || loc.length() == 0) break;
-                    String next = new URL(new URL(curUrl), loc).toString();
-                    if (!MirrorNativeKit.isHttpOrHttpsUrl(next)) throw new SecurityException("非法重定向协议");
-                    curUrl = next;
-                    continue;
-                }
-                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
-                String respCt = conn.getContentType();
-                InputStream is = conn.getInputStream();
-                if (is == null) return "";
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                try {
-                    byte[] buf = new byte[8192]; int n; int total = 0;
-                    while ((n = is.read(buf)) != -1) {
-                        total += n;
-                        if (total > MAX_WEB_PAGE_BYTES) break;
-                        bos.write(buf, 0, n);
-                    }
-                } finally { try { is.close(); } catch (Exception ignored) {} }
-                byte[] rawBytes = bos.toByteArray();
-                String cs = detectHtmlCharset(respCt, rawBytes);
-                try {
-                    return new String(rawBytes, cs);
-                } catch (Exception ignoredCs) {
-                    return new String(rawBytes, "UTF-8");
-                }
-            }
-            throw new Exception("重定向次数过多");
-        } finally { if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {} }
+        if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
+        int effReadR = readTimeoutMs > 0 ? readTimeoutMs : 16000;
+        JSONObject hdrsR = new JSONObject();
+        hdrsR.put("User-Agent", (ua != null && ua.length() > 0) ? ua : DESKTOP_UA);
+        hdrsR.put("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8");
+        if (acceptLang != null && acceptLang.length() > 0) hdrsR.put("Accept-Language", acceptLang);
+        JSONObject rResp = RustCoreBridge.httpFetchEx(
+                ctx, "web-" + System.nanoTime(), startUrl, "GET", hdrsR, null,
+                effReadR, MAX_WEB_PAGE_BYTES, 5, false, false, false, false, "", DESKTOP_UA);
+        String rErr = rResp.optString("error", "");
+        if (rErr.length() > 0) throw new Exception(rErr);
+        int rCode = rResp.optInt("status", 0);
+        if (rCode < 200 || rCode >= 300) throw new Exception("HTTP " + rCode);
+        return rResp.optString("text", "");
     }
 
     private static String decodeHtmlEntities(String s) {
@@ -1124,39 +815,6 @@ public final class WorkspaceKit {
         return sb.toString();
     }
 
-    private static String detectHtmlCharset(String contentType, byte[] rawBytes) {
-        if (contentType != null) {
-            Matcher cm = Pattern.compile("(?i)charset\\s*=\\s*[\"']?([A-Za-z0-9_\\-]+)").matcher(contentType);
-            if (cm.find()) {
-                String cs = normalizeCharsetName(cm.group(1));
-                if (cs.length() > 0) return cs;
-            }
-        }
-        if (rawBytes != null && rawBytes.length > 0) {
-            try {
-                int headLen = Math.min(rawBytes.length, 4096);
-                String head = new String(rawBytes, 0, headLen, "ISO-8859-1");
-                Matcher m1 = Pattern.compile("(?i)<meta[^>]+charset\\s*=\\s*[\"']?([A-Za-z0-9_\\-]+)").matcher(head);
-                if (m1.find()) {
-                    String cs = normalizeCharsetName(m1.group(1));
-                    if (cs.length() > 0) return cs;
-                }
-            } catch (Exception ignored) {}
-        }
-        return "UTF-8";
-    }
-
-    private static String normalizeCharsetName(String raw) {
-        if (raw == null) return "";
-        String c = raw.trim().toUpperCase(Locale.US);
-        if ("GB2312".equals(c) || "GBK".equals(c) || "GB_2312-80".equals(c)) return "GB18030";
-        if ("UTF8".equals(c)) return "UTF-8";
-        try {
-            if (java.nio.charset.Charset.isSupported(c)) return c;
-        } catch (Exception ignored) {}
-        return "";
-    }
-
     private static String stripTagsClean(String html) {
         return stripTagsClean(html, false);
     }
@@ -1180,24 +838,6 @@ public final class WorkspaceKit {
         s = decodeHtmlEntities(s);
         s = s.replaceAll("[ \\t\\x0B\\f\\r]+", " ").replaceAll("\\n\\s*\\n+", "\n").trim();
         return s;
-    }
-
-    private static String extractMainHtmlFragment(String html) {
-        if (html == null || html.length() == 0) return "";
-        String low = html.toLowerCase(Locale.US);
-        for (String tag : new String[]{"article", "main"}) {
-            int start = low.indexOf("<" + tag);
-            if (start >= 0) {
-                int gt = low.indexOf('>', start);
-                int end = low.lastIndexOf("</" + tag + ">");
-                if (gt > start && end > gt) {
-                    String inner = html.substring(gt + 1, end);
-                    String text = stripTagsClean(inner, true);
-                    if (text.length() >= 200) return text;
-                }
-            }
-        }
-        return stripTagsClean(html, true);
     }
 
     public static String unwrapBingRedirect(String rawHref) {
@@ -2144,33 +1784,12 @@ public final class WorkspaceKit {
 
             // 1) Optional Tavily AI Search API if user configured key
             String tavilyKey = MirrorNativeKit.vaultRead(ctx, "sys:tavily_key");
-            if (tavilyKey != null && tavilyKey.length() > 5) {
+            if (tavilyKey != null && tavilyKey.length() > 5 && RustCoreBridge.isAvailable()) {
                 tavilyConfigured = true;
-                HttpURLConnection conn = null;
                 try {
-                    conn = MirrorNativeKit.openConnection(ctx, "https://api.tavily.com/search");
-                    conn.setConnectTimeout(10000); conn.setReadTimeout(15000);
-                    conn.setRequestMethod("POST"); conn.setDoOutput(true);
-                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                    JSONObject req = new JSONObject();
-                    req.put("api_key", tavilyKey); req.put("query", q); req.put("max_results", cap);
-                    req.put("search_depth", "basic");
-                    if (freshness != null) {
-                        String fl = freshness.trim().toLowerCase(Locale.US);
-                        if ("day".equals(fl) || "week".equals(fl) || "month".equals(fl)) req.put("time_range", fl);
-                    }
-                    OutputStream os = conn.getOutputStream();
-                    try { os.write(req.toString().getBytes("UTF-8")); os.flush(); } finally { try { os.close(); } catch (Exception ignored) {} }
-                    if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                        InputStream is = conn.getInputStream();
-                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                        try {
-                            byte[] buf = new byte[4096]; int n;
-                            while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
-                        } finally {
-                            try { is.close(); } catch (Exception ignoredClose) {}
-                        }
-                        JSONObject j = new JSONObject(new String(bos.toByteArray(), "UTF-8"));
+                    JSONObject tResp = RustCoreBridge.tavilySearch(ctx, tavilyKey, q, cap, freshness);
+                    if (tResp.optBoolean("ok", false)) {
+                        JSONObject j = new JSONObject(tResp.optString("text", "{}"));
                         JSONArray arr = j.optJSONArray("results");
                         if (arr != null) {
                             List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
@@ -2187,8 +1806,7 @@ public final class WorkspaceKit {
                             if (results.length() > 0) engine = "tavily";
                         }
                     }
-                } catch (Exception ignored) {
-                } finally { if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {} }
+                } catch (Exception ignored) {}
             }
 
             if (tavilyConfigured && results.length() == 0) attempted.append("tavily无高相关结果 ");
@@ -2393,20 +2011,13 @@ public final class WorkspaceKit {
         int cap = (maxChars <= 0 || maxChars > 24000) ? 10000 : maxChars;
         try {
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) throw new Exception("无效的网页地址");
-            String html = httpGetText(ctx, url.trim(), (webUa != null && webUa.length() > 0) ? webUa : DESKTOP_UA, "zh-CN,zh;q=0.9,en;q=0.8", 16000);
-            String title = "";
-            Matcher tm = Pattern.compile("(?is)<title[^>]*>(.*?)</title>").matcher(html);
-            if (tm.find()) title = stripTagsClean(tm.group(1));
-            String clean = extractMainHtmlFragment(html);
-            if (clean.length() < 120) clean = stripTagsClean(html, false);
-            boolean truncated = clean.length() > cap;
-            if (truncated) clean = clean.substring(0, cap);
-            out.put("ok", true); out.put("url", url.trim()); out.put("title", title);
-            out.put("text", clean); out.put("truncated", truncated);
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
+            return RustCoreBridge.fetchWebPage(ctx, url.trim(), cap,
+                    (webUa != null && webUa.length() > 0) ? webUa : DESKTOP_UA);
         } catch (Exception e) {
             try { out.put("ok", false); out.put("url", url == null ? "" : url); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+            return out;
         }
-        return out;
     }
 
     public static JSONObject searchImages(Context ctx, String query, int count, String webUa) {
@@ -2414,86 +2025,13 @@ public final class WorkspaceKit {
         int cap = (count <= 0 || count > 12) ? 6 : count;
         try {
             if (query == null || query.trim().length() == 0) throw new Exception("搜图关键词不能为空");
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
             String q = query.trim();
-            boolean intlImg = isInternationalOrTechQuery(q, "auto");
-            JSONArray images = new JSONArray();
-            String engine = "";
-
-            // 1) Bing Images Async HTML (英文/国际词优先 www.bing.com，中文词走 cn.bing.com)
-            try {
-                String imgHost = intlImg ? "https://www.bing.com/images/async?q=" : "https://cn.bing.com/images/async?q=";
-                String html = httpGetText(ctx,
-                        imgHost + URLEncoder.encode(q, "UTF-8") + "&first=1&count=" + Math.max(12, cap * 2) + "&mmasync=1",
-                        DESKTOP_UA, intlImg ? "en-US,en;q=0.9,zh-CN;q=0.6" : "zh-CN,zh;q=0.9,en;q=0.8", 14000);
-                Pattern mPat = Pattern.compile("(?is)\\bm=\"(\\{&quot;.*?\\})\"");
-                Matcher mm = mPat.matcher(html);
-                Set<String> seen = new HashSet<String>();
-                while (mm.find() && images.length() < cap) {
-                    try {
-                        String rawJson = decodeHtmlEntities(mm.group(1));
-                        JSONObject j = new JSONObject(rawJson);
-                        String murl = j.optString("murl", "").trim();
-                        String turl = j.optString("turl", "").trim();
-                        String purl = j.optString("purl", "").trim();
-                        String t = j.optString("t", q).trim();
-                        if (!MirrorNativeKit.isHttpOrHttpsUrl(murl) && !MirrorNativeKit.isHttpOrHttpsUrl(turl)) continue;
-                        String key = murl.length() > 0 ? murl : turl;
-                        if (seen.contains(key)) continue;
-                        seen.add(key);
-                        JSONObject it = new JSONObject();
-                        it.put("title", t.length() > 0 ? t : q);
-                        it.put("imageUrl", murl.length() > 0 ? murl : turl);
-                        it.put("thumbUrl", turl.length() > 0 ? turl : murl);
-                        it.put("sourceUrl", MirrorNativeKit.isHttpOrHttpsUrl(purl) ? purl : (murl.length() > 0 ? murl : turl));
-                        images.put(it);
-                    } catch (Exception ignoredItem) {}
-                }
-                if (images.length() > 0) engine = "bing";
-            } catch (Exception ignored) {}
-
-            // 2) Wikimedia Commons API fallback
-            if (images.length() == 0) {
-                try {
-                    String api = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch="
-                            + URLEncoder.encode(q, "UTF-8")
-                            + "&gsrnamespace=6&gsrlimit=" + cap
-                            + "&prop=imageinfo&iiprop=url&iiurlwidth=640&format=json";
-                    String jsonTxt = httpGetText(ctx, api, DESKTOP_UA, "zh-CN,zh;q=0.9,en;q=0.8", 14000);
-                    JSONObject j = new JSONObject(jsonTxt);
-                    JSONObject pages = j.optJSONObject("query") != null ? j.optJSONObject("query").optJSONObject("pages") : null;
-                    if (pages != null) {
-                        Iterator<String> ks = pages.keys();
-                        while (ks.hasNext() && images.length() < cap) {
-                            JSONObject p = pages.optJSONObject(ks.next()); if (p == null) continue;
-                            JSONArray ii = p.optJSONArray("imageinfo");
-                            if (ii == null || ii.length() == 0) continue;
-                            JSONObject info = ii.optJSONObject(0); if (info == null) continue;
-                            String fullU = info.optString("url", "");
-                            String thumbU = info.optString("thumburl", fullU);
-                            String descU = info.optString("descriptionurl", fullU);
-                            if (!MirrorNativeKit.isHttpOrHttpsUrl(thumbU)) continue;
-                            JSONObject it = new JSONObject();
-                            it.put("title", p.optString("title", q).replace("File:", ""));
-                            it.put("imageUrl", fullU.length() > 0 ? fullU : thumbU);
-                            it.put("thumbUrl", thumbU);
-                            it.put("sourceUrl", descU);
-                            images.put(it);
-                        }
-                        if (images.length() > 0) engine = "wikimedia";
-                    }
-                } catch (Exception ignored) {}
-            }
-
-            out.put("ok", images.length() > 0);
-            out.put("engine", engine);
-            out.put("query", q);
-            out.put("count", images.length());
-            out.put("images", images);
-            if (images.length() == 0) out.put("error", "未搜到相关图片，请换个关键词或检查网络");
+            return RustCoreBridge.searchImages(ctx, q, cap, isInternationalOrTechQuery(q, "auto"));
         } catch (Exception e) {
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+            return out;
         }
-        return out;
     }
 
     // =========================================================================
@@ -3360,66 +2898,46 @@ public final class WorkspaceKit {
         String id = "zip_" + Long.toString(System.currentTimeMillis(), 36);
         File targetDir = getPrivateWsDir(ctx, id);
         try {
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载，无法解压工程包");
             if (!targetDir.exists()) targetDir.mkdirs();
-            String canonicalRoot = targetDir.getCanonicalPath() + File.separator;
             InputStream rawIn = ctx.getContentResolver().openInputStream(zipUri);
             if (rawIn == null) throw new Exception("无法读取所选 ZIP 文件");
-            int fileCount = 0; long totalBytes = 0L;
-            ZipInputStream zis = new ZipInputStream(new BufferedInputStream(rawIn, 16384));
+            int fileCount;
+            File tmpZip = File.createTempFile("jz_imp_", ".zip", ctx.getCacheDir());
             try {
-                ZipEntry ze; byte[] buf = new byte[8192];
-                while ((ze = zis.getNextEntry()) != null) {
-                    String name = ze.getName();
-                    if (name == null || name.length() == 0) { zis.closeEntry(); continue; }
-                    if (name.contains("__MACOSX/") || name.endsWith("/.DS_Store")) { zis.closeEntry(); continue; }
-                    String normZipEntry = name.replace('\\', '/');
-                    String[] zSegs = normZipEntry.split("/");
-                    if (zSegs.length > 32) throw new Exception("安全拦截：ZIP 目录嵌套深度超限 (>32)");
-                    boolean forbiddenZipSeg = false;
-                    for (String zs : zSegs) {
-                        if ("..".equals(zs)) throw new Exception("安全拦截：ZIP 含上级路径片段 " + name);
-                        if (SNAPSHOT_DIR_NAME.equalsIgnoreCase(zs) || ".git".equalsIgnoreCase(zs)
-                                || ".hg".equalsIgnoreCase(zs) || ".svn".equalsIgnoreCase(zs)) {
-                            forbiddenZipSeg = true;
-                            break;
-                        }
-                    }
-                    if (forbiddenZipSeg) { zis.closeEntry(); continue; }
-                    File dst = new File(targetDir, normZipEntry);
-                    String canonDst = dst.getCanonicalPath();
-                    if (!canonDst.startsWith(canonicalRoot) && !canonDst.equals(targetDir.getCanonicalPath())) {
-                        throw new Exception("安全拦截：ZIP 含越权路径 " + name);
-                    }
-                    if (++fileCount > MAX_ZIP_IMPORT_FILES) throw new Exception("ZIP 内条目数量超过上限 (" + MAX_ZIP_IMPORT_FILES + ")");
-                    if (ze.isDirectory()) { if (!dst.exists()) dst.mkdirs(); }
-                    else {
-                        File parent = dst.getParentFile();
-                        if (parent != null && !parent.exists()) parent.mkdirs();
-                        FileOutputStream fos = new FileOutputStream(dst);
-                        try {
-                            int n;
-                            while ((n = zis.read(buf)) != -1) {
-                                totalBytes += n;
-                                if (totalBytes > MAX_ZIP_IMPORT_BYTES) throw new Exception("ZIP 解压体积超过安全上限 (256MB)");
-                                fos.write(buf, 0, n);
-                            }
-                            fos.flush();
-                        } finally { try { fos.close(); } catch (Exception ignored) {} }
-                    }
-                    zis.closeEntry();
+                FileOutputStream tfos = new FileOutputStream(tmpZip);
+                try {
+                    byte[] tbuf = new byte[16384];
+                    int tn;
+                    while ((tn = rawIn.read(tbuf)) != -1) { tfos.write(tbuf, 0, tn); }
+                    tfos.flush();
+                } finally {
+                    try { tfos.close(); } catch (Exception ignored) {}
+                    try { rawIn.close(); } catch (Exception ignored) {}
                 }
-            } finally { try { zis.close(); } catch (Exception ignored) {} }
-            String wsName = (displayName != null && displayName.trim().length() > 0) ? displayName.trim().replaceAll("(?i)\\.zip$", "") : "导入工程";
-            JSONObject meta = new JSONObject();
-            meta.put("id", id); meta.put("kind", "local"); meta.put("name", wsName);
-            meta.put("path", targetDir.getAbsolutePath()); meta.put("fileCount", fileCount); meta.put("createdAt", System.currentTimeMillis());
-            synchronized (WS_LOCK) {
-                JSONArray arr = readIndexArr(ctx); arr.put(meta); saveIndexArr(ctx, arr);
-                String safeZip = sanitizeId(id);
-                DELETED_WS_IDS.remove(safeZip);
-                WS_ARCHIVE_GEN.put(safeZip, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
+                JSONObject rz = RustCoreBridge.wsZipExtract(
+                        tmpZip.getAbsolutePath(), targetDir.getAbsolutePath(),
+                        MAX_ZIP_IMPORT_FILES, MAX_ZIP_IMPORT_BYTES);
+                if (!rz.optBoolean("ok", false)) {
+                    throw new Exception(rz.optString("error", "Rust ZIP 解压失败"));
+                }
+                fileCount = rz.optInt("fileCount", 0);
+            } finally {
+                try { tmpZip.delete(); } catch (Exception ignored) {}
             }
-            out.put("ok", true); out.put("workspace", meta); out.put("fileCount", fileCount);
+            String wsNameR = (displayName != null && displayName.trim().length() > 0)
+                    ? displayName.trim().replaceAll("(?i)\\.zip$", "") : "导入工程";
+            JSONObject metaR = new JSONObject();
+            metaR.put("id", id); metaR.put("kind", "local"); metaR.put("name", wsNameR);
+            metaR.put("path", targetDir.getAbsolutePath()); metaR.put("fileCount", fileCount);
+            metaR.put("createdAt", System.currentTimeMillis());
+            synchronized (WS_LOCK) {
+                JSONArray arrR = readIndexArr(ctx); arrR.put(metaR); saveIndexArr(ctx, arrR);
+                String safeZipR = sanitizeId(id);
+                DELETED_WS_IDS.remove(safeZipR);
+                WS_ARCHIVE_GEN.put(safeZipR, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
+            }
+            out.put("ok", true); out.put("workspace", metaR); out.put("fileCount", fileCount);
         } catch (Exception e) {
             deleteRecursive(targetDir);
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
@@ -3430,41 +2948,36 @@ public final class WorkspaceKit {
     public static void exportWorkspaceToZipStream(Context ctx, String wsId, OutputStream os) throws Exception {
         JSONObject meta = findWorkspaceMeta(ctx, wsId);
         if (meta == null) throw new Exception("工作区不存在");
+        if ("local".equals(meta.optString("kind", ""))) {
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载，无法打包工程");
+            File rootR = getPrivateWsDir(ctx, wsId);
+            if (!rootR.exists()) throw new Exception("工作区目录不存在");
+            File tmpOut = File.createTempFile("jz_exp_", ".zip", ctx.getCacheDir());
+            try {
+                JSONObject rPack = RustCoreBridge.wsZipPack(rootR.getAbsolutePath(), tmpOut.getAbsolutePath());
+                if (!rPack.optBoolean("ok", false)) {
+                    throw new Exception(rPack.optString("error", "Rust ZIP 打包失败"));
+                }
+                FileInputStream fisR = new FileInputStream(tmpOut);
+                try {
+                    byte[] zbuf = new byte[16384];
+                    int zn;
+                    while ((zn = fisR.read(zbuf)) != -1) { os.write(zbuf, 0, zn); }
+                    os.flush();
+                } finally { try { fisR.close(); } catch (Exception ignored) {} }
+                return;
+            } finally {
+                try { tmpOut.delete(); } catch (Exception ignored) {}
+            }
+        }
         ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(os, 16384));
         try {
-            if ("local".equals(meta.optString("kind", ""))) {
-                File root = getPrivateWsDir(ctx, wsId);
-                if (!root.exists()) throw new Exception("工作区目录不存在");
-                zipLocalDir(root, root, zos, new HashSet<String>());
-            } else if ("saf".equals(meta.optString("kind", ""))) {
+            if ("saf".equals(meta.optString("kind", ""))) {
                 Uri treeUri = Uri.parse(meta.getString("treeUri"));
                 zipSafDir(ctx.getContentResolver(), treeUri, DocumentsContract.getTreeDocumentId(treeUri), "", zos, 0, new int[]{0});
             }
             zos.finish(); zos.flush();
         } finally { try { zos.close(); } catch (Exception ignored) {} }
-    }
-
-    private static void zipLocalDir(File root, File cur, ZipOutputStream zos, Set<String> visitedDirs) throws Exception {
-        String curCanon = cur.getCanonicalPath();
-        if (!visitedDirs.add(curCanon)) return;
-        File[] children = cur.listFiles(); if (children == null) return;
-        Arrays.sort(children, new Comparator<File>() { @Override public int compare(File a, File b) { return a.getName().compareTo(b.getName()); } });
-        String rootPrefix = root.getCanonicalPath() + File.separator;
-        byte[] buf = new byte[8192];
-        for (File f : children) {
-            if (f.isDirectory()) {
-                if (SNAPSHOT_DIR_NAME.equals(f.getName()) || ".git".equals(f.getName())) continue;
-                zipLocalDir(root, f, zos, visitedDirs);
-            } else {
-                String canon = f.getCanonicalPath();
-                if (!canon.startsWith(rootPrefix)) continue;
-                zos.putNextEntry(new ZipEntry(canon.substring(rootPrefix.length()).replace('\\', '/')));
-                FileInputStream fis = new FileInputStream(f);
-                try { int n; while ((n = fis.read(buf)) != -1) zos.write(buf, 0, n); }
-                finally { try { fis.close(); } catch (Exception ignored) {} }
-                zos.closeEntry();
-            }
-        }
     }
 
     private static void zipSafDir(ContentResolver cr, Uri treeUri, String parentDocId, String prefix, ZipOutputStream zos, int depth, int[] fileCounter) throws Exception {
@@ -3547,6 +3060,9 @@ public final class WorkspaceKit {
             boolean[] truncated = new boolean[]{false};
             if ("local".equals(meta.optString("kind", ""))) {
                 File root = getPrivateWsDir(ctx, wsId);
+                if (RustCoreBridge.isAvailable()) {
+                    return RustCoreBridge.wsListFiles(root.getAbsolutePath(), normSub, cap);
+                }
                 File startDir = resolveLocalFile(ctx, wsId, normSub);
                 if (!startDir.exists() || !startDir.isDirectory()) throw new Exception("目录不存在: " + normSub);
                 String rootPrefix = root.getCanonicalPath() + File.separator;
@@ -3625,6 +3141,12 @@ public final class WorkspaceKit {
         JSONObject out = new JSONObject();
         int cap = (maxEntries <= 0 || maxEntries > 500) ? 150 : maxEntries;
         try {
+            if (RustCoreBridge.isAvailable()) {
+                JSONObject metaG = findWorkspaceMeta(ctx, wsId);
+                if (metaG != null && "local".equals(metaG.optString("kind", ""))) {
+                    return RustCoreBridge.wsGlobFiles(getPrivateWsDir(ctx, wsId).getAbsolutePath(), globPattern, cap);
+                }
+            }
             JSONObject listing = listFiles(ctx, wsId, "", 2000);
             if (!listing.optBoolean("ok", false)) return listing;
             String patStr = (globPattern == null || globPattern.trim().length() == 0) ? "*" : globPattern.trim();
@@ -3666,6 +3188,12 @@ public final class WorkspaceKit {
         JSONObject out = new JSONObject();
         int cap = (maxHits <= 0 || maxHits > 200) ? 80 : maxHits;
         try {
+            if (RustCoreBridge.isAvailable()) {
+                JSONObject metaS = findWorkspaceMeta(ctx, wsId);
+                if (metaS != null && "local".equals(metaS.optString("kind", ""))) {
+                    return RustCoreBridge.wsSearchText(getPrivateWsDir(ctx, wsId).getAbsolutePath(), query, isRegex, cap);
+                }
+            }
             if (query == null || query.length() == 0) throw new Exception("搜索关键词不能为空");
             if (isRegex) {
                 if (query.length() > 512) throw new Exception("正则表达式过长（上限 512 字符）");
@@ -3720,6 +3248,12 @@ public final class WorkspaceKit {
     public static JSONObject readFileLines(Context ctx, String wsId, String relPath, int startLine, int endLine) {
         JSONObject out = new JSONObject();
         try {
+            if (RustCoreBridge.isAvailable()) {
+                JSONObject metaR = findWorkspaceMeta(ctx, wsId);
+                if (metaR != null && "local".equals(metaR.optString("kind", ""))) {
+                    return RustCoreBridge.wsReadFileLines(getPrivateWsDir(ctx, wsId).getAbsolutePath(), relPath, startLine, endLine);
+                }
+            }
             String norm = normalizeRelPath(relPath);
             if (norm.length() == 0) throw new Exception("文件路径不能为空");
             String text = readWholeTextInternal(ctx, wsId, norm);
@@ -3746,6 +3280,12 @@ public final class WorkspaceKit {
     public static JSONObject readRawFile(Context ctx, String wsId, String relPath) {
         JSONObject out = new JSONObject();
         try {
+            if (RustCoreBridge.isAvailable()) {
+                JSONObject metaRr = findWorkspaceMeta(ctx, wsId);
+                if (metaRr != null && "local".equals(metaRr.optString("kind", ""))) {
+                    return RustCoreBridge.wsReadRawFile(getPrivateWsDir(ctx, wsId).getAbsolutePath(), relPath);
+                }
+            }
             String norm = normalizeRelPath(relPath);
             if (norm.length() == 0) throw new Exception("文件路径不能为空");
             String text = readWholeTextInternal(ctx, wsId, norm);
@@ -3763,6 +3303,12 @@ public final class WorkspaceKit {
         int fCap = (maxFiles <= 0 || maxFiles > 80) ? 40 : maxFiles;
         int cCap = (maxTotalChars <= 0 || maxTotalChars > 1200000) ? 600000 : maxTotalChars;
         try {
+            if (RustCoreBridge.isAvailable()) {
+                JSONObject metaB = findWorkspaceMeta(ctx, wsId);
+                if (metaB != null && "local".equals(metaB.optString("kind", ""))) {
+                    return RustCoreBridge.wsReadBundle(getPrivateWsDir(ctx, wsId).getAbsolutePath(), fCap, cCap);
+                }
+            }
             JSONObject listing = listFiles(ctx, wsId, "", fCap * 2);
             if (!listing.optBoolean("ok", false)) return listing;
             JSONArray files = listing.optJSONArray("files");
@@ -3796,6 +3342,14 @@ public final class WorkspaceKit {
             String oldText = readWholeTextInternal(ctx, wsId, norm);
             boolean existed = oldText != null;
             if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChange(ctx, wsId, snapshotId, norm, existed, oldText);
+            if (RustCoreBridge.isAvailable()) {
+                JSONObject metaW = findWorkspaceMeta(ctx, wsId);
+                if (metaW != null && "local".equals(metaW.optString("kind", ""))) {
+                    JSONObject rW = RustCoreBridge.wsWriteFile(getPrivateWsDir(ctx, wsId).getAbsolutePath(), norm, content == null ? "" : content);
+                    rW.put("snapshotId", snapshotId == null ? "" : snapshotId);
+                    return rW;
+                }
+            }
             writeWholeTextInternal(ctx, wsId, norm, content == null ? "" : content);
             out.put("ok", true); out.put("path", norm); out.put("created", !existed); out.put("snapshotId", snapshotId == null ? "" : snapshotId);
         } catch (Exception e) {
@@ -3825,6 +3379,14 @@ public final class WorkspaceKit {
             String updatedNorm = replaceAll ? normOld.replace(normNeedle, normRep) : replaceFirstLiteral(normOld, normNeedle, normRep);
             String updated = useCrlf ? updatedNorm.replace("\n", "\r\n") : updatedNorm;
             if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChange(ctx, wsId, snapshotId, norm, true, oldText);
+            if (RustCoreBridge.isAvailable()) {
+                JSONObject metaP = findWorkspaceMeta(ctx, wsId);
+                if (metaP != null && "local".equals(metaP.optString("kind", ""))) {
+                    JSONObject rP = RustCoreBridge.wsPatchFile(getPrivateWsDir(ctx, wsId).getAbsolutePath(), norm, searchStr, rep, replaceAll);
+                    rP.put("snapshotId", snapshotId == null ? "" : snapshotId);
+                    return rP;
+                }
+            }
             writeWholeTextInternal(ctx, wsId, norm, updated);
             out.put("ok", true); out.put("path", norm); out.put("replacedCount", replaceAll ? occurrences : 1); out.put("snapshotId", snapshotId == null ? "" : snapshotId);
         } catch (Exception e) {
@@ -3841,6 +3403,14 @@ public final class WorkspaceKit {
             String oldText = readWholeTextInternal(ctx, wsId, norm);
             if (oldText == null) throw new Exception("文件不存在: " + norm);
             if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChange(ctx, wsId, snapshotId, norm, true, oldText);
+            if (RustCoreBridge.isAvailable()) {
+                JSONObject metaD = findWorkspaceMeta(ctx, wsId);
+                if (metaD != null && "local".equals(metaD.optString("kind", ""))) {
+                    JSONObject rD = RustCoreBridge.wsDeleteFile(getPrivateWsDir(ctx, wsId).getAbsolutePath(), norm);
+                    rD.put("snapshotId", snapshotId == null ? "" : snapshotId);
+                    return rD;
+                }
+            }
             deleteFileInternal(ctx, wsId, norm);
             out.put("ok", true); out.put("path", norm); out.put("snapshotId", snapshotId == null ? "" : snapshotId);
         } catch (Exception e) {
@@ -4152,7 +3722,6 @@ public final class WorkspaceKit {
     public static JSONObject connectorApiFetch(Context ctx, String provider, String baseUrl,
                                                String pathOrUrl, String method, String body, String webUa) {
         JSONObject res = new JSONObject();
-        HttpURLConnection conn = null;
         try {
             String p = provider == null ? "github" : provider.trim().toLowerCase(Locale.US);
             String token = MirrorNativeKit.vaultRead(ctx, connectorVaultKey(p));
@@ -4189,52 +3758,35 @@ public final class WorkspaceKit {
                 }
             }
             String curBody = body;
-            int code = 0;
-            for (int hop = 0; hop < 3; hop++) {
-                conn = openPublicHttpConnection(ctx, reqUrl, 15000, 28000);
-                conn.setInstanceFollowRedirects(false);
-                conn.setRequestMethod(m);
-                conn.setRequestProperty("Accept", "github".equals(p) ? "application/vnd.github+json" : "application/json");
-                conn.setRequestProperty("User-Agent", (webUa != null && webUa.length() > 0) ? webUa : ("MirrorStation/" + MirrorNativeKit.getAppVersionName(ctx)));
-                boolean sameConnOrig = origConnOrigin.length() > 0 && origConnOrigin.equals(MirrorNativeKit.originOfUrl(reqUrl));
-                if (sameConnOrig) {
-                    if ("github".equals(p)) { conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28"); if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "Bearer " + token); }
-                    else if ("gitlab".equals(p)) { if (token != null && token.length() > 0) conn.setRequestProperty("PRIVATE-TOKEN", token); }
-                    else if ("gitea".equals(p)) { if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "token " + token); }
-                    else { if (token != null && token.length() > 0) conn.setRequestProperty("Authorization", "Bearer " + token); }
-                }
-                if (curBody != null && curBody.length() > 0 && !"GET".equals(m) && !"HEAD".equals(m)) {
-                    conn.setDoOutput(true); conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                    OutputStream os = conn.getOutputStream();
-                    try { os.write(curBody.getBytes("UTF-8")); os.flush(); } finally { try { os.close(); } catch (Exception ignored) {} }
-                }
-                code = conn.getResponseCode();
-                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                    String loc = conn.getHeaderField("Location");
-                    try { conn.disconnect(); } catch (Exception ignored) {}
-                    conn = null;
-                    if (loc == null || loc.length() == 0) break;
-                    String nextUrl = new URL(new URL(reqUrl), loc).toString();
-                    if (!MirrorNativeKit.isHttpOrHttpsUrl(nextUrl) || !origConnOrigin.equals(MirrorNativeKit.originOfUrl(nextUrl))) throw new SecurityException("连接器跨源重定向已拦截");
-                    reqUrl = nextUrl;
-                    if (code == 303 || ((code == 301 || code == 302) && "POST".equals(m))) { m = "GET"; curBody = null; }
-                    continue;
-                }
-                break;
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
+            JSONObject cHdrs = new JSONObject();
+            cHdrs.put("Accept", "github".equals(p) ? "application/vnd.github+json" : "application/json");
+            cHdrs.put("User-Agent", (webUa != null && webUa.length() > 0) ? webUa : ("MirrorStation/" + MirrorNativeKit.getAppVersionName(ctx)));
+            if ("github".equals(p)) {
+                cHdrs.put("X-GitHub-Api-Version", "2022-11-28");
+                if (token != null && token.length() > 0) cHdrs.put("Authorization", "Bearer " + token);
+            } else if ("gitlab".equals(p)) {
+                if (token != null && token.length() > 0) cHdrs.put("PRIVATE-TOKEN", token);
+            } else if ("gitea".equals(p)) {
+                if (token != null && token.length() > 0) cHdrs.put("Authorization", "token " + token);
+            } else {
+                if (token != null && token.length() > 0) cHdrs.put("Authorization", "Bearer " + token);
             }
-            if (conn == null) throw new Exception("连接器重定向次数过多");
-            InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String text = "";
-            if (is != null) {
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                try { byte[] buf = new byte[8192]; int n; int total = 0; while ((n = is.read(buf)) != -1) { total += n; if (total > 8 * 1024 * 1024) break; bos.write(buf, 0, n); } }
-                finally { try { is.close(); } catch (Exception ignored) {} }
-                text = new String(bos.toByteArray(), "UTF-8");
+            if (curBody != null && curBody.length() > 0 && !"GET".equals(m) && !"HEAD".equals(m)) {
+                cHdrs.put("Content-Type", "application/json; charset=utf-8");
             }
-            res.put("ok", code >= 200 && code < 300); res.put("status", code); res.put("body", text);
+            JSONObject rConn = RustCoreBridge.httpFetchEx(
+                    ctx, "conn-" + System.nanoTime(), reqUrl, m, cHdrs, curBody,
+                    28000, 8 * 1024 * 1024, 3, false, true, false, false, "", webUa);
+            String rErr = rConn.optString("error", "");
+            if (rErr.length() > 0) throw new Exception(rErr);
+            int rCode = rConn.optInt("status", 0);
+            res.put("ok", rCode >= 200 && rCode < 300);
+            res.put("status", rCode);
+            res.put("body", rConn.optString("text", ""));
         } catch (Exception e) {
             try { res.put("ok", false); res.put("status", 0); res.put("error", MirrorNativeKit.redact(e.getMessage() != null ? e.getMessage() : String.valueOf(e))); } catch (Exception ignored) {}
-        } finally { if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {} }
+        }
         return res;
     }
 
@@ -4289,135 +3841,58 @@ public final class WorkspaceKit {
                                              String headersJson, String body,
                                              int timeoutMs, String webUa, String reqId) {
         JSONObject out = new JSONObject();
-        HttpURLConnection conn = null;
-        InputStream is = null;
         FullHttpHandle fh = (reqId != null && reqId.length() > 0) ? new FullHttpHandle() : null;
         if (fh != null) ACTIVE_FULL_HTTP.put(reqId, fh);
         try {
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) throw new Exception("无效的请求地址");
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
             String curUrl = url.trim();
-            String origOrigin = MirrorNativeKit.originOfUrl(curUrl);
             String curMethod = (method == null || method.trim().length() == 0)
                     ? "POST" : method.trim().toUpperCase(Locale.US);
-            String curBody = body;
             int effReadTimeout = (timeoutMs >= 5000 && timeoutMs <= 300000) ? timeoutMs : 120000;
             JSONObject parsedHeaders = (headersJson != null && headersJson.length() > 1)
-                    ? new JSONObject(headersJson) : null;
-            int status = 0;
-            for (int hop = 0; hop < 4; hop++) {
-                if (fh != null && fh.cancelled.get()) {
-                    out.put("ok", false); out.put("status", 0); out.put("cancelled", true); out.put("error", "已停止");
-                    return out;
-                }
-                boolean allowLan = (hop == 0 && isUserConfiguredStationUrl(ctx, curUrl));
-                conn = openHttpConnectionWithPolicy(ctx, curUrl, 25000, effReadTimeout, allowLan);
-                if (fh != null) {
-                    fh.conn = conn;
-                    if (fh.cancelled.get()) {
-                        try { conn.disconnect(); } catch (Exception ignored) {}
-                        out.put("ok", false); out.put("status", 0); out.put("cancelled", true); out.put("error", "已停止");
-                        return out;
-                    }
-                }
-                conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(25000);
-                conn.setReadTimeout(effReadTimeout);
-                conn.setRequestMethod(curMethod);
-                conn.setRequestProperty("Connection", "close");
-                boolean sameOrig = origOrigin.length() > 0 && origOrigin.equals(MirrorNativeKit.originOfUrl(curUrl));
-                boolean callerSetUa = false;
-                if (parsedHeaders != null) {
-                    Iterator<String> keys = parsedHeaders.keys();
-                    while (keys.hasNext()) {
-                        String k = keys.next();
-                        String kl = k.toLowerCase(Locale.US);
-                        if (!sameOrig && isSensitiveHeaderName(kl)) continue;
-                        if ("user-agent".equals(kl)) callerSetUa = true;
-                        conn.setRequestProperty(k, parsedHeaders.optString(k, ""));
-                    }
-                }
-                if (!callerSetUa && webUa != null && webUa.length() > 0 && conn.getRequestProperty("User-Agent") == null) {
-                    conn.setRequestProperty("User-Agent", webUa);
-                }
-                if (!"GET".equals(curMethod) && !"HEAD".equals(curMethod) && !"DELETE".equals(curMethod)) {
-                    if (curBody != null && curBody.length() > 0) {
-                        conn.setDoOutput(true);
-                        byte[] bytes = curBody.getBytes("UTF-8");
-                        OutputStream os = conn.getOutputStream();
-                        try { os.write(bytes); os.flush(); } finally { try { os.close(); } catch (Exception ignored) {} }
-                    } else if ("POST".equals(curMethod)) {
-                        conn.setDoOutput(true);
-                        conn.setFixedLengthStreamingMode(0);
-                        OutputStream os = conn.getOutputStream();
-                        try { os.flush(); } finally { try { os.close(); } catch (Exception ignored) {} }
-                    }
-                }
-                status = conn.getResponseCode();
-                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                    String loc = conn.getHeaderField("Location");
-                    try { conn.disconnect(); } catch (Exception ignored) {}
-                    conn = null;
-                    if (loc == null || loc.length() == 0) break;
-                    String nextUrl = new URL(new URL(curUrl), loc).toString();
-                    if (!MirrorNativeKit.isHttpOrHttpsUrl(nextUrl)) throw new Exception("非法重定向协议");
-                    boolean nextSameOrig = origOrigin.length() > 0 && origOrigin.equals(MirrorNativeKit.originOfUrl(nextUrl));
-                    if (!nextSameOrig && (status == 307 || status == 308)) {
-                        throw new SecurityException("安全拦截：禁止跨源 307/308 转发请求体");
-                    }
-                    curUrl = nextUrl;
-                    if (status == 303 || ((status == 301 || status == 302) && "POST".equals(curMethod))) {
-                        curMethod = "GET";
-                        curBody = null;
-                    }
-                    continue;
-                }
-                break;
+                    ? new JSONObject(headersJson) : new JSONObject();
+            boolean allowLanF = isUserConfiguredStationUrl(ctx, curUrl);
+            JSONObject rFull = RustCoreBridge.httpFetchEx(
+                    ctx, reqId != null ? reqId : ("full-" + System.nanoTime()),
+                    curUrl, curMethod, parsedHeaders,
+                    body, effReadTimeout, MAX_FULL_HTTP_BYTES, 4,
+                    false, false, true, allowLanF, "", webUa);
+            if (rFull.optBoolean("cancelled", false) || (fh != null && fh.cancelled.get())) {
+                out.put("ok", false); out.put("status", 0); out.put("cancelled", true);
+                out.put("isNetworkErr", false); out.put("error", "已停止");
+                return out;
             }
-            if (conn == null) throw new Exception("重定向次数过多");
-            String ct = conn.getHeaderField("Content-Type");
-            String ra = conn.getHeaderField("Retry-After");
-            is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String respBody = "";
-            if (is != null) {
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n; int total = 0;
-                while ((fh == null || !fh.cancelled.get()) && (n = is.read(buf)) != -1) {
-                    total += n;
-                    if (total > MAX_FULL_HTTP_BYTES) break;
-                    bos.write(buf, 0, n);
-                }
-                if (fh != null && fh.cancelled.get()) {
-                    out.put("ok", false); out.put("status", 0); out.put("cancelled", true); out.put("error", "已停止");
-                    return out;
-                }
-                respBody = new String(bos.toByteArray(), "UTF-8");
+            String rErr = rFull.optString("error", "");
+            if (rErr.length() > 0) {
+                out.put("ok", false); out.put("status", 0);
+                out.put("isNetworkErr", rFull.optBoolean("isNetworkErr", false));
+                out.put("error", MirrorNativeKit.redact(rErr));
+                return out;
             }
-            out.put("ok", status >= 200 && status < 300);
-            out.put("status", status);
-            out.put("contentType", ct == null ? "" : ct);
-            if (ra != null && ra.trim().length() > 0) out.put("retryAfter", ra.trim());
-            out.put("body", respBody);
+            int rSt = rFull.optInt("status", 0);
+            out.put("ok", rSt >= 200 && rSt < 300);
+            out.put("status", rSt);
+            out.put("contentType", rFull.optString("contentType", ""));
+            String rRa = rFull.optString("retryAfter", "");
+            if (rRa.length() > 0) out.put("retryAfter", rRa);
+            out.put("body", rFull.optString("text", ""));
+            return out;
         } catch (Exception e) {
             try {
                 boolean wasCancelled = (fh != null && fh.cancelled.get());
-                out.put("ok", false);
-                out.put("status", 0);
+                out.put("ok", false); out.put("status", 0);
                 if (wasCancelled) {
-                    out.put("cancelled", true);
-                    out.put("isNetworkErr", false);
-                    out.put("error", "已停止");
+                    out.put("cancelled", true); out.put("isNetworkErr", false); out.put("error", "已停止");
                 } else {
                     out.put("isNetworkErr", isNetworkThrowable(e));
                     out.put("error", MirrorNativeKit.redact(e.getMessage() != null ? e.getMessage() : String.valueOf(e)));
                 }
             } catch (Exception ignored) {}
+            return out;
         } finally {
             if (fh != null && reqId != null) ACTIVE_FULL_HTTP.remove(reqId, fh);
-            if (is != null) try { is.close(); } catch (Exception ignored) {}
-            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
         }
-        return out;
     }
 
     private static File getChatDraftsDir(Context ctx) {
@@ -5091,51 +4566,46 @@ public final class WorkspaceKit {
     }
 
     private static JSONObject downloadUrlToDownloadsOnce(Context ctx, String url, String suggestedFilename, String webUa, String referer) {
-        HttpURLConnection conn = null;
         int lastStatus = 0;
         try {
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) throw new Exception("仅支持 http/https 下载链接");
-            String curUrl = url.trim();
-            String initOrig = MirrorNativeKit.originOfUrl(curUrl);
-            for (int hop = 0; hop < 5; hop++) {
-                conn = openPublicHttpConnection(ctx, curUrl, 15000, 30000);
-                if (webUa != null && webUa.length() > 0) conn.setRequestProperty("User-Agent", webUa);
-                if (referer != null && referer.length() > 0 && initOrig.equals(MirrorNativeKit.originOfUrl(curUrl))) conn.setRequestProperty("Referer", referer);
-                int code = conn.getResponseCode();
-                lastStatus = code;
-                if (code >= 300 && code < 400) {
-                    String loc = conn.getHeaderField("Location");
-                    try { conn.disconnect(); } catch (Exception ignored) {}
-                    conn = null;
-                    if (loc == null || loc.length() == 0) throw new Exception("重定向地址为空");
-                    curUrl = new URL(new URL(curUrl), loc).toString();
-                    if (!MirrorNativeKit.isHttpOrHttpsUrl(curUrl)) throw new SecurityException("重定向目标协议不受支持");
-                    continue;
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
+            File tmpDl = File.createTempFile("jz_dl_", ".bin", ctx.getCacheDir());
+            try {
+                JSONObject rDl = RustCoreBridge.downloadToFile(
+                        ctx, url.trim(), tmpDl.getAbsolutePath(),
+                        webUa, referer, 32L * 1024L * 1024L, 30000, "");
+                lastStatus = rDl.optInt("httpStatus", 0);
+                if (!rDl.optBoolean("ok", false)) {
+                    throw new Exception(rDl.optString("error", "Rust 下载失败"));
                 }
-                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
-                String mime = conn.getContentType();
-                if (mime != null && mime.contains(";")) mime = mime.substring(0, mime.indexOf(';')).trim();
-                String fname = suggestedFilename;
-                if (fname == null || fname.trim().length() == 0) {
-                    String path = Uri.parse(curUrl).getLastPathSegment();
-                    fname = (path != null && path.length() > 0) ? path : ("jingzhan-dl-" + System.currentTimeMillis());
+                String rMime = rDl.optString("mime", "");
+                String rFinalU = rDl.optString("finalUrl", url.trim());
+                String fnameR = suggestedFilename;
+                if (fnameR == null || fnameR.trim().length() == 0) {
+                    String pathR = Uri.parse(rFinalU).getLastPathSegment();
+                    fnameR = (pathR != null && pathR.length() > 0) ? pathR : ("jingzhan-dl-" + System.currentTimeMillis());
                 }
-                if (!fname.contains(".") && mime != null) {
-                    String ml = mime.toLowerCase(Locale.US);
-                    if (ml.contains("png")) fname += ".png";
-                    else if (ml.contains("jpeg") || ml.contains("jpg")) fname += ".jpg";
-                    else if (ml.contains("webp")) fname += ".webp";
-                    else if (ml.contains("gif")) fname += ".gif";
-                    else if (ml.contains("svg")) fname += ".svg";
-                    else if (ml.contains("pdf")) fname += ".pdf";
-                    else if (ml.contains("zip")) fname += ".zip";
+                if (!fnameR.contains(".") && rMime.length() > 0) {
+                    String mlR = rMime.toLowerCase(Locale.US);
+                    if (mlR.contains("png")) fnameR += ".png";
+                    else if (mlR.contains("jpeg") || mlR.contains("jpg")) fnameR += ".jpg";
+                    else if (mlR.contains("webp")) fnameR += ".webp";
+                    else if (mlR.contains("gif")) fnameR += ".gif";
+                    else if (mlR.contains("svg")) fnameR += ".svg";
+                    else if (mlR.contains("pdf")) fnameR += ".pdf";
+                    else if (mlR.contains("zip")) fnameR += ".zip";
                 }
-                InputStream is = conn.getInputStream();
+                FileInputStream fisDl = new FileInputStream(tmpDl);
                 try {
-                    return saveStreamToDownloads(ctx, fname, mime, is, 32L * 1024L * 1024L);
-                } finally { try { is.close(); } catch (Exception ignored) {} }
+                    JSONObject savedR = saveStreamToDownloads(ctx, fnameR, rMime.length() > 0 ? rMime : null, fisDl, 32L * 1024L * 1024L);
+                    String sha = rDl.optString("sha256", "");
+                    if (sha.length() > 0) savedR.put("sha256", sha);
+                    return savedR;
+                } finally { try { fisDl.close(); } catch (Exception ignored) {} }
+            } finally {
+                try { tmpDl.delete(); } catch (Exception ignored) {}
             }
-            throw new Exception("重定向次数过多");
         } catch (Exception e) {
             JSONObject err = new JSONObject();
             try {
@@ -5144,8 +4614,6 @@ public final class WorkspaceKit {
                 err.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e));
             } catch (Exception ignored) {}
             return err;
-        } finally {
-            if (conn != null) { try { conn.disconnect(); } catch (Exception ignored) {} }
         }
     }
 
@@ -5253,6 +4721,39 @@ public final class WorkspaceKit {
                 } catch (Exception e) { return ""; }
             }
         }
+    }
+
+    /** Enumerate and decrypt all active native workspace archive files for SQLite migration. */
+    public static JSONArray listAllWorkspaceArchivesForMigration(Context ctx) {
+        JSONArray out = new JSONArray();
+        if (ctx == null) return out;
+        synchronized (WS_LOCK) {
+            synchronized (ARCHIVE_LOCK) {
+                try {
+                    File dir = getWsArchivesDir(ctx);
+                    File[] files = dir.listFiles();
+                    if (files == null) return out;
+                    for (int i = 0; i < files.length; i++) {
+                        File f = files[i];
+                        if (f == null || !f.isFile() || !f.getName().endsWith(".json")) continue;
+                        String safeId = f.getName().substring(0, f.getName().length() - 5);
+                        if (DELETED_WS_IDS.contains(safeId)) continue;
+                        try {
+                            String raw = readFileBytesUtf8(f);
+                            if (raw == null || raw.length() == 0) continue;
+                            String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
+                            if (dec == null || !dec.trim().startsWith("{")) continue;
+                            JSONObject obj = new JSONObject(dec);
+                            if (!obj.has("wsId") || obj.optString("wsId", "").length() == 0) {
+                                obj.put("wsId", safeId);
+                            }
+                            out.put(obj);
+                        } catch (Exception ignoredOne) {}
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        return out;
     }
 
     public static void deleteWorkspaceArchiveData(Context ctx, String wsId) {
