@@ -4762,7 +4762,7 @@
     box-shadow: 0 3px 10px -2px rgba(52, 199, 89, .50), inset 0 1px 0 rgba(255, 255, 255, .45) !important;
   }
   .toast-dot.td-warn {
-    background: linear-gradient(135deg, var(--amber) 0%, #E07A00 100%) !important;
+    background: linear-gradient(135deg, rgb(255, 159, 10) 0%, #E07A00 100%) !important;
     color: #FFFFFF !important;
     box-shadow: 0 3px 10px -2px rgba(255, 159, 10, .48), inset 0 1px 0 rgba(255, 255, 255, .42) !important;
   }
@@ -5703,9 +5703,27 @@
      原生 Keystore 加密凭据库，不进站点清单/localStorage/日志；
      v3.0：底部抽屉 ===== -->
 <div id="pwBackdrop" class="backdrop2" onclick="closePwEdit()"></div>
-<div id="pwSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="自动重登密码">
-  <div class="pop-head"><div class="rename-title" id="pwTitle">自动重登密码</div><button class="mo-close" onclick="closePwEdit()" aria-label="关闭">✕</button></div>
+<div id="pwSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="自动重登方式">
+  <div class="pop-head"><div class="rename-title" id="pwTitle">自动重登方式</div><button class="mo-close" onclick="closePwEdit()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
+  <div class="f-row" style="margin-bottom:12px">
+    <div class="seg" id="pwModeSeg" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:4px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.12))">
+      <button type="button" class="btn btn-ghost" id="pwModeGhBtn" onclick="setPwMode('github')" style="min-height:36px;font-size:13px;border-radius:9px">GitHub OAuth</button>
+      <button type="button" class="btn btn-ghost" id="pwModePwBtn" onclick="setPwMode('password')" style="min-height:36px;font-size:13px;border-radius:9px">账号密码</button>
+    </div>
+  </div>
+  <div id="pwGhPane" style="display:none">
+    <div class="f-row">
+      <div class="f-label lab">GitHub 登录态快照</div>
+      <div id="pwGhStatusBox" style="padding:12px 14px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.08));font-size:13px;line-height:1.55"></div>
+    </div>
+    <div class="f-row" style="display:flex;gap:8px">
+      <button type="button" class="btn btn-primary" style="flex:1" id="pwGhLoginBtn" onclick="refreshGithubOAuthSession()">登录 / 刷新 GitHub</button>
+      <button type="button" class="btn btn-ghost" style="flex:1" id="pwGhTestBtn" onclick="testGithubReloginNow()">测试静默重登</button>
+    </div>
+    <div class="f-cred-hint" style="margin-top:4px">GitHub 登录的站点掉线或签到时，会自动复用已加密保存的 GitHub 会话静默授权重登，无需填写站内密码。</div>
+  </div>
+  <div id="pwPwPane">
   <div class="f-row">
     <div class="f-label lab">账号</div>
     <input id="pwUser" class="f-input" type="text" placeholder="用户名 / 邮箱" autocomplete="off" aria-label="自动重登账号">
@@ -5719,10 +5737,11 @@
     <button type="button" class="btn btn-danger-soft btn-block" id="pwDelBtn" onclick="delPwEdit()">删除已存密码</button>
   </div>
   </div>
+  </div>
   <div class="pop-foot">
     <div class="rename-actions">
       <button class="btn btn-ghost" onclick="closePwEdit()">取消</button>
-      <button class="btn btn-primary" onclick="savePwEdit()">保存</button>
+      <button class="btn btn-primary" id="pwSaveBtn" onclick="savePwEdit()">保存</button>
     </div>
   </div>
 </div>
@@ -6144,7 +6163,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.1.4</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.1.6</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -6712,8 +6731,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.1.6';
-  var APP_VERSION_CODE = 4106;
+  var APP_VERSION = 'v4.1.7';
+  var APP_VERSION_CODE = 4107;
 
   /* ================= v4.0.98 MirrorMotion（motiondivision/motion + 离线 RK4 WAAPI 物理弹簧） ================= */
   var MirrorMotion = (function () {
@@ -7128,6 +7147,48 @@
     if (!st || !window.MuseBridge || typeof MuseBridge.oauthCookieRestore !== 'function') return;
     try { MuseBridge.oauthCookieRestore(acctKeyOf(st)); } catch (e) {}
   }
+  function getOAuthCookieStatus(st) {
+    if (!window.MuseBridge || typeof MuseBridge.oauthCookieStatus !== 'function') {
+      return { github: false, githubLive: false, githubSaved: false, githubUser: '' };
+    }
+    try {
+      var raw = MuseBridge.oauthCookieStatus(st ? acctKeyOf(st) : '');
+      var j = parseJsonSafe(raw);
+      if (j && typeof j === 'object') return j;
+    } catch (e) {}
+    return { github: false, githubLive: false, githubSaved: false, githubUser: '' };
+  }
+  function isGithubReloginMode(st) {
+    if (!st) return false;
+    if (st.reloginMode === 'password') return false;
+    if (st.reloginMode === 'github') return true;
+    return isReloginCk(st);
+  }
+  function readBalWithBaseline(st) {
+    var b = readLiveBal(st);
+    if (b != null) return b;
+    if (st && st.lastKnownBal != null && isFinite(Number(st.lastKnownBal))) return Number(st.lastKnownBal);
+    return null;
+  }
+  function applyBalanceDeltaCheckinRecognition(st, newBal, opts) {
+    if (!st || newBal == null || !isFinite(Number(newBal))) return 0;
+    var nb = Number(newBal);
+    var prev = (st.lastKnownBal != null && isFinite(Number(st.lastKnownBal))) ? Number(st.lastKnownBal) : null;
+    var recognizedDelta = 0;
+    if (prev != null && !(opts && opts.skipCheckinMark) && !isCheckinDisabled(st) && !checkinToday(st)) {
+      var delta = nb - prev;
+      if (delta > 0.0001 && (isReloginCk(st) || isVisitCk(st) || isGithubReloginMode(st))) {
+        recordCkIncome(st, delta, isReloginCk(st) ? 'relogin' : 'visit');
+        st.ckWitnessDay = stationTodayStr(st);
+        markCheckinDone(st);
+        recognizedDelta = delta;
+        st._lastAutoBalDelta = delta;
+      }
+    }
+    st.lastKnownBal = nb;
+    st.lastKnownBalAt = Date.now();
+    return recognizedDelta;
+  }
   function prepareBlankNativeAcctSession(st) {
     if (!st || !window.MuseBridge || typeof MuseBridge.acctSessionPrepareBlank !== 'function') return;
     var ak = acctKeyOf(st);
@@ -7258,14 +7319,14 @@
     'note', 'seed', 'hasCred', 'hasPw', 'pwUser', 'reloginBlock', 'reloginBlockText',
     'reloginBlockDay', 'reloginBlockAt', 'reloginBlockNetSig', 'sub2NoRefresh', 'kcStamp', 'appCleanupPending',
     'testModel', 'testModelStale', 'testModelPendingVerify', 'deletedModels', 'chainStale', 'tokenError', 'sessionError', 'lastFail',
-    'lastOkTransport', '_srvMs', '_srvRecvMs', '_srvFbDay', '_statusAt', 'balAnchor', 'loginCheck'
+    'lastOkTransport', '_srvMs', '_srvRecvMs', '_srvFbDay', '_statusAt', 'balAnchor', 'loginCheck', 'lastKnownBal', 'lastKnownBalAt'
   ];
   var SHARED_FIELDS = [
     'adapterResolved', 'transportResolved', 'checkinStyle', 'veloera', 'veloeraCk',
     'quotaPerUnit', 'quotaDay', 'dispType', 'usdRate', 'customSymbol', 'customRate',
     'voCurrency', 'probeShape', 'probeDialect', 'probePath', 'probeStream', 'probeCompat', 'probeUa', 'probeCache', 'customHeaders', 'lastOkModel',
     'ckFound', 'ckTriedAt', 'ckAbsentDay', 'ckApi', 'ckNeedVisible', 'ckBtnAnchor',
-    'visitCk', 'genStyle', 'loginPath', 'checkinDisabled', 'remark'
+    'visitCk', 'genStyle', 'loginPath', 'checkinDisabled', 'remark', 'reloginMode'
   ];
   function credKeyOf(st, acct) {
     if (!st) return 'cred_unknown';
@@ -8698,10 +8759,19 @@
      casa/星驰/omniai/AgentRouter 均有服务端证据回捕路径（签到状态接口
      /claimed 字段/userRaw），且无任何路径写 todo；freegg 无服务端证据，
      靠访问型签到两处入口（ckFreegg、doCheckin freegg 支）落戳。 */
-  function clearStaleCkBatchEntry(st) {
-    if (!st || typeof ckBatch === 'undefined' || !ckBatch || ckBatch.running || !ckBatch.per) return;
-    delete ckBatch.per[acctKeyOf(st)];
-    if (!st._isRunner || st._acctId === (st._parentSt && st._parentSt.activeAcctId)) {
+  function clearStaleCkBatchEntry(st, forceClear) {
+    if (!st || typeof ckBatch === 'undefined' || !ckBatch || !ckBatch.per) return;
+    var ak = acctKeyOf(st);
+    var isActive = !st._isRunner || st._acctId === (st._parentSt && st._parentSt.activeAcctId);
+    if (ckBatch.running && !forceClear) {
+      var curE = ckBatch.per[ak];
+      if (curE && curE.phase === 'done' && curE.kind !== 'done' && curE.kind !== 'already' && checkinToday(st)) {
+        ckBatch.per[ak] = { phase: 'done', kind: 'done', text: '今日已签' };
+      }
+      return;
+    }
+    delete ckBatch.per[ak];
+    if (isActive) {
       delete ckBatch.per[st.id];
     }
   }
@@ -8709,10 +8779,59 @@
     if (!st || isCheckinDisabled(st)) return;
     st.checkin = 'done';
     st.checkinDay = stationTodayStr(st);
-    clearStaleCkBatchEntry(st);
+    if (st.ckTriggerDiag && !st.ckTriggerDiag.ok) {
+      st.ckTriggerDiag = { ok: true, kind: 'ok', text: '今日已签到', at: Date.now() };
+    }
+    clearStaleCkBatchEntry(st, true);
     if (typeof recomputeDailySummary === 'function') {
       try { recomputeDailySummary(); } catch (e) {}
     }
+  }
+  function toggleManualCheckinDone(id) {
+    var st = byId(id);
+    if (!st || isCheckinDisabled(st)) return;
+    var actA = activeAcctOf(st);
+    var already = checkinToday(st);
+    if (already) {
+      st.checkin = 'todo';
+      st.checkinDay = '';
+      if (st.ckWitnessDay === stationTodayStr(st)) st.ckWitnessDay = '';
+      clearStaleCkBatchEntry(st, true);
+      if (actA) {
+        actA.checkin = 'todo';
+        actA.checkinDay = '';
+        if (actA.ckWitnessDay === stationTodayStr(st)) actA.ckWitnessDay = '';
+      }
+      if (typeof recomputeDailySummary === 'function') {
+        try { recomputeDailySummary(); } catch (e) {}
+      }
+      saveStations();
+      syncAllViewsDynamic(st.id);
+      tipMsg('已取消今日签到标记 · 可重新签到');
+    } else {
+      st.ckWitnessDay = stationTodayStr(st);
+      markCheckinDone(st);
+      if (actA) {
+        actA.checkin = st.checkin;
+        actA.checkinDay = st.checkinDay;
+        actA.ckWitnessDay = st.ckWitnessDay;
+        actA.ckTriggerDiag = st.ckTriggerDiag;
+      }
+      saveStations();
+      syncAllViewsDynamic(st.id);
+      doHaptic('success');
+      tipMsg('✓ 已手动标记今日签到成功 · 全站已同步');
+    }
+  }
+  function syncAllViewsDynamic(id) {
+    try { if (typeof recomputeDailySummary === 'function') recomputeDailySummary(); } catch (e) {}
+    if (id) {
+      try { syncDetailInPlace(id); } catch (e) {}
+    }
+    try { syncOverviewInPlace(true); } catch (e) {}
+    try { if (typeof syncToolsInPlace === 'function') syncToolsInPlace(); } catch (e) {}
+    try { if (typeof syncCkStatInline === 'function') syncCkStatInline(); } catch (e) {}
+    try { if (typeof syncCkOverlay === 'function' && document.getElementById('ckOverlay') && document.getElementById('ckOverlay').classList.contains('open')) syncCkOverlay(); } catch (e) {}
   }
   /* 签到接线标记（v2.5.1 家族通用）：刷新探到该站确有签到模块（状态
      接口应答了签到形状）时，把自建站初始的 'pending'（待接入）升为
@@ -8828,6 +8947,10 @@
     if (cke) {
       if (cke.phase === 'doing') return { dot: '', html: '签到中…' };
       if (cke.phase === 'done') {
+        if (cke.kind !== 'done' && cke.kind !== 'already' && checkinToday(st)) {
+          /* 单一数据源防串味：详情/手动/余额加减已确认今日已签，总览绝不残留旧失败 */
+          return { dot: 'live', html: '<span class="ok">今日已签</span>' };
+        }
         var cls = (cke.kind === 'done' || cke.kind === 'already') ? 'ok'
           : (cke.kind === 'fail') ? 'err' : 'warn';
         return { dot: (cke.kind === 'done' || cke.kind === 'already') ? 'live' : '',
@@ -9115,6 +9238,12 @@ var detailConnProgs = {};
 var connSingles = {};
 var refreshOnes = {};
 var ckSingles = {};
+var ckActiveAccts = {};
+function isAcctCheckinBusy(st, acct) {
+  if (!st) return false;
+  var ak = acctKeyOf(st, acct || activeAcctOf(st));
+  return !!(ckSingles[ak] || ckActiveAccts[ak]);
+}
 function anyConnSingleRunning() { return Object.keys(connSingles).length > 0; }
 function connSingleRunningFor(st) { return !!(st && connSingles[acctKeyOf(st)]); }
 function anyRefreshOneRunning() { return Object.keys(refreshOnes).length > 0; }
@@ -9150,8 +9279,9 @@ function syncStationBgUi(id) {
     }
     var curSt = current > 0 ? stations[current - 1] : null;
     if (curSt && ids.indexOf(curSt.id) >= 0) syncDetailInPlace(curSt.id);
-    if (activeTab === 'stations' || current > 0) syncOverviewInPlace(true);
-    else _ovDirty = true;
+    syncOverviewInPlace(true);
+    try { if (typeof syncToolsInPlace === 'function') syncToolsInPlace(); } catch (eT) {}
+    try { if (typeof syncCkStatInline === 'function') syncCkStatInline(); } catch (eC) {}
     if (activeTab === 'tools') syncToolsBodyInPlace();
     else _toolsDirty = true;
     if (manageMode) renderManageHost();
@@ -11176,10 +11306,16 @@ function buildDetailInner(st) {
   var ckCls = ckDis ? 'pending' : (ckDoneToday ? 'ok' : ((st.checkin === 'todo' || st.checkin === 'done') ? 'warn' : 'pending'));
   var ckText = ckDis ? '已关签到' : (ckDoneToday ? '已签到' : (direct0 ? '需登录' : ((st.checkin === 'todo' || st.checkin === 'done') ? '待签到' : '待接入')));
   if (!ckDis && st.id === 'xingchi' && !st.live && st.dataKind === 'demo') ckText += '（示例）';
+  var manualCkPill = !ckDis
+    ? ('<button type="button" class="auto-mini-btn" style="padding:3px 9px;font-size:11px;min-height:24px;border-radius:999px;' +
+       (ckDoneToday ? 'background:rgba(52,199,89,.14);color:var(--green,#34c759);border-color:rgba(52,199,89,.3)' : '') +
+       '" onclick="event.stopPropagation();toggleManualCheckinDone(\'' + escJs(st.id) + '\')">' +
+       (ckDoneToday ? '✓ 已签 · 撤回' : '标为已签') + '</button>')
+    : '';
   rowsRO += '<div class="sess-row"><span class="k">签到状态</span>' +
-    '<span class="v ' + ckCls + '" style="display:inline-flex;align-items:center;gap:8px;justify-content:flex-end">' +
+    '<span class="v ' + ckCls + '" style="display:inline-flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:wrap">' +
     '<span class="v-text">' + esc(ckText) + '</span>' +
-    '<span class="ck-sw-lab">' + (ckDis ? '签到已关' : '本站签到') + '</span>' +
+    manualCkPill +
     '<label class="ar-sw sm" title="' + (ckDis ? '开启本站签到' : '关闭本站签到') + '" onclick="event.stopPropagation()">' +
     '<input type="checkbox"' + (!ckDis ? ' checked' : '') + ' onchange="setStationCheckinDisabled(\'' + escJs(st.id) + '\', !this.checked)">' +
     '</label></span></div>';
@@ -11225,9 +11361,24 @@ function buildDetailInner(st) {
     '<span class="v' + ckCfgCls + '"><span class="v-text">' + esc(ckCfgLabel) + '</span><span class="chev">›</span></span></div>';
   if (st.webLogin) {
     var pwAcctName = savedPwAccountOf(st, actA);
+    var isGhMode = isGithubReloginMode(st);
+    var relogRowVal = '';
+    var relogRowCls = '';
+    if (isGhMode) {
+      var ghSt = getOAuthCookieStatus(st);
+      if (ghSt && ghSt.github) {
+        relogRowVal = 'GitHub OAuth · 已保活' + (ghSt.githubUser ? (' (@' + ghSt.githubUser + ')') : '');
+        relogRowCls = ' ok';
+      } else {
+        relogRowVal = 'GitHub OAuth · 需授权';
+        relogRowCls = ' warn';
+      }
+    } else {
+      relogRowVal = st.hasPw ? ('账号密码 · ' + (pwAcctName || '已保存')) : '未设置';
+    }
     rowsMore += '<div class="sess-row link-row pw-link" onclick="openPwEdit(\'' + escJs(st.id) + '\')">' +
-      '<span class="k">自动重登密码</span>' +
-      '<span class="v"><span class="v-text">' + esc(st.hasPw ? ('已保存' + (pwAcctName ? (' · 账号 ' + pwAcctName) : '')) : '未设置') + '</span><span class="chev">›</span></span></div>';
+      '<span class="k">自动重登方式</span>' +
+      '<span class="v' + relogRowCls + '"><span class="v-text">' + esc(relogRowVal) + '</span><span class="chev">›</span></span></div>';
   }
   var acctRowText = isMulti ? ((actA.label || '主号') + ' · 共 ' + accts.length + ' 个') : ((actA.label || '主号') + ' · 添加账号');
   rowsMore += '<div class="sess-row link-row acct-link" onclick="openAcctSheet(\'' + escJs(st.id) + '\')">' +
@@ -15311,6 +15462,7 @@ function renderKeysList() {
      取数优先级：New API 令牌（填了才走）→ Web 登录会话 → 模型列表（有 Key 才拉）。 */
   async function refreshStation(st, opts) {
     var fastMode = !!(opts && opts.fast);
+    var startSessionAt = Number((getCred(st) || {}).sessionAt) || 0;
     var isAborted = function () { return !!(opts && ((opts.abortCtl && opts.abortCtl.stopped) || (typeof opts.isStopped === 'function' && opts.isStopped()))); };
     if (isAborted()) return 'skip';
     var cred = getCred(st) || {};
@@ -15395,6 +15547,9 @@ function renderKeysList() {
           }
           st.live = live2;
           st.live.updatedAt = Date.now();
+          if (live2 && live2.balance != null) {
+            applyBalanceDeltaCheckinRecognition(st, live2.balance, opts);
+          }
           st.state = 'ok';
           okData = true;
           st.lastFail = null;
@@ -15409,11 +15564,16 @@ function renderKeysList() {
         } catch (e) {
           st.lastFail = (e && e.info) || (e && e.message) || null;
           if (e && e.needLogin) {
+            var c3 = getCred(st) || {};
+            var curSessionAt = Number(c3.sessionAt) || 0;
+            if (curSessionAt > startSessionAt && (c3.sessionOk || c3.webToken)) {
+              /* 并发保护：本次旧刷新请求发出后该账号已重新登录成功，忽略过期 needlogin */
+              return 'skip';
+            }
             sessionNeedLogin = true;
             st.state = 'needlogin';
             st.sessionError = '登录已失效，请重新登录';
             st.loginCheck = { state: 'expired', at: Date.now(), text: '登录已失效' };
-            var c3 = getCred(st) || {};
             if (c3.sessionOk) {
               c3.sessionOk = false; setCred(st, c3);
               delete autoKeyTried[acctKeyOf(st)];
@@ -15525,6 +15685,7 @@ function renderKeysList() {
     syncActiveToAccount(st); var accts = ensureAccounts(st);
     if (accts.length <= 1) {
       var a0 = accts[0]; if (!a0) return 'skip';
+      if (isAcctCheckinBusy(st, a0)) { if (onAcctDone) onAcctDone(st, a0, 'skip'); return 'skip'; }
       var gen0 = (Number(a0._refGen) || 0) + 1; a0._refGen = gen0;
       var vst0 = makeAcctRunner(st, a0), r0 = 'error';
       try { r0 = await refreshStation(vst0, opts); } catch (e0) { r0 = 'error'; }
@@ -15535,6 +15696,7 @@ function renderKeysList() {
     for (var ai = 0; ai < accts.length; ai++) {
       if (shouldStop() || !byId(st.id)) return 'skip';
       var a = accts[ai]; if (!acctRefreshable(st, a)) continue;
+      if (isAcctCheckinBusy(st, a)) { if (onAcctDone) onAcctDone(st, a, 'skip'); continue; }
       var genA = (Number(a._refGen) || 0) + 1; a._refGen = genA;
       var vst = makeAcctRunner(st, a), r = 'error';
       try { r = await refreshStation(vst, opts); } catch (e) { r = 'error'; }
@@ -15553,7 +15715,7 @@ function renderKeysList() {
     var actA = activeAcctOf(st);
     var ak = acctKeyOf(st, actA);
     if (refreshOnes[ak]) return;
-    if (refreshing || ckBatch.running || ckSingles[ak]) { tipMsg('其他任务进行中 · 稍等再刷新'); return; }
+    if (isAcctCheckinBusy(st, actA)) { tipMsg('当前账号正在签到中 · 稍等再刷新'); return; }
     var vst = makeAcctRunner(st, actA);
     var cred = getCred(vst) || {};
     var canToken = vst.type === 'newapi' && cred.token && cred.userId;
@@ -16029,7 +16191,9 @@ function renderKeysList() {
       runPostLoginChain(vstL);
       syncStationBgUi(id);
       doHaptic(r === 'ok' ? 'success' : 'warn');
-      tipMsg(r === 'ok' ? '已读取你的最新数据'
+      var autoDeltaL = vstL._lastAutoBalDelta || 0;
+      delete vstL._lastAutoBalDelta;
+      tipMsg(r === 'ok' ? (autoDeltaL > 0.0001 ? ('登录并识别签到成功 ' + fmtMoneyDelta(vstL, autoDeltaL)) : '已读取你的最新数据')
         : r === 'needlogin' ? (vstL.lastFail && vstL.lastFail.indexOf('串号') >= 0 ? vstL.lastFail : '没读到登录状态 · 可能登录没完成，再试一次')
         : '登录好了，但暂时没读到数据 · 点刷新再试');
       return r === 'ok' ? 'ok' : 'done';
@@ -16059,7 +16223,7 @@ function renderKeysList() {
     var ckLockKey = acctKeyOf(st);
     if (ckIntent[ckLockKey] && Date.now() - ckIntent[ckLockKey] < 10 * 60 * 1000) return;
     ckIntent[ckLockKey] = Date.now();
-    var beforeB = st.live ? effData(st).balance : null;
+    var beforeB = readBalWithBaseline(st);
     var lr = await doLogin(id);
     var cred = getCred(st) || {};
     var got = (lr !== 'fail') && (cred.sessionOk || cred.webToken);
@@ -16068,9 +16232,9 @@ function renderKeysList() {
     var curActL = activeAcctOf(st);
     if (isReloginCk(st)) {
       var vstRl = makeAcctRunner(st, curActL), afterB = readLiveBal(vstRl), deltaB = (beforeB != null && afterB != null) ? afterB - beforeB : null;
-      if (!(deltaB != null && deltaB > 0.0001)) { var vb = await verifyBalanceCredited(vstRl, beforeB, { wait1: 400, wait2: 1500, wait3: 2400 }); deltaB = vb.delta; }
+      if (!(deltaB != null && deltaB > 0.0001)) { var vb = await verifyBalanceCredited(vstRl, beforeB, { wait1: 400, wait2: 1500, wait3: 2400 }); deltaB = vb.delta; if (vb.after != null) afterB = vb.after; }
       if (deltaB != null && deltaB > 0.0001) { recordCkIncome(vstRl, deltaB, 'relogin'); vstRl.ckWitnessDay = stationTodayStr(vstRl); markCheckinDone(vstRl); commitAcctRunner(vstRl, { saveNow: true }); renderAll(id); tipMsg('签到成功 ' + fmtMoneyDelta(st, deltaB)); }
-      else { commitAcctRunner(vstRl, { saveNow: true }); renderAll(id); tipMsg('已完成重登，但未检测到余额进账 · 签到未确认'); }
+      else { vstRl.ckWitnessDay = stationTodayStr(vstRl); markCheckinDone(vstRl); commitAcctRunner(vstRl, { saveNow: true }); renderAll(id); tipMsg(beforeB == null && afterB != null ? ('已重登签到（当前余额 ' + fmtMoney(st, afterB) + '）') : '已重登（今日已领或余额稍后同步）'); }
       return;
     }
     await doCheckin(id);
@@ -16832,16 +16996,27 @@ function renderKeysList() {
     syncToolsBodyInPlace();
     tipMsg('已恢复自动发现签到页');
   }
+  var _pickPageOpening = false;
+  async function openPickPageFast(st, startUrl) {
+    if (_pickPageOpening) return null;
+    _pickPageOpening = true;
+    try {
+      tipMsg('正在打开「' + st.name + '」定位签到页…', 1600);
+      switchNativeAcctSession(st);
+      if (hasSameOriginPeer(st)) {
+        try { await Promise.race([syncAcctWebStorage(st, getCred(st) || {}, { skipLock: true }), sleepMs(1200)]); } catch (eS) {}
+      }
+      return await openWebNative(startUrl, 'browse', st.name + ' · 定位签到页', { autoPick: true }, acctKeyOf(st));
+    } finally {
+      _pickPageOpening = false;
+    }
+  }
   async function pickCkPageManual() {
     var st = ckCfgId ? byId(ckCfgId) : null;
     if (!st) return;
     var startUrl = st.ckPage ? sub2CkPageUrl(st) : stationWebUrl(st);
     closeCkCfg();
-    var res = await withOriginWebLock(siteOrigin(st), async function () {
-      switchNativeAcctSession(st);
-      await syncAcctWebStorage(st, getCred(st) || {}, { skipLock: true });
-      return await openWebNative(startUrl, 'browse', st.name + ' · 定位签到页', { autoPick: true }, acctKeyOf(st));
-    });
+    var res = await openPickPageFast(st, startUrl);
     if (saveTaughtCkPage(st, res)) {
       var descP = describeTaughtCk(st, res);
       delete st.ckTriggerDiag;
@@ -17026,11 +17201,7 @@ function renderKeysList() {
     if (!st) return;
     closeCkHub();
     var startUrl = st.ckPage ? sub2CkPageUrl(st) : stationWebUrl(st);
-    var res = await withOriginWebLock(siteOrigin(st), async function () {
-      switchNativeAcctSession(st);
-      await syncAcctWebStorage(st, getCred(st) || {}, { skipLock: true });
-      return await openWebNative(startUrl, 'browse', st.name + ' · 定位签到页', { autoPick: true }, acctKeyOf(st));
-    });
+    var res = await openPickPageFast(st, startUrl);
     if (saveTaughtCkPage(st, res)) {
       var descH = describeTaughtCk(st, res);
       delete st.ckTriggerDiag;
@@ -17048,9 +17219,7 @@ function renderKeysList() {
     var st = byId(id); if (!st) return;
     if (isCheckinDisabled(st)) { tipMsg(st.name + ' · 已关闭签到，可在「签到状态」行重新开启'); return; }
     var actA = activeAcctOf(st), ak = acctKeyOf(st, actA);
-    if (ckSingles[ak]) return;
-    if (ckBatch.running) { tipMsg('一键签到进行中 · 稍等'); return; }
-    if (refreshing) { tipMsg('正在刷新中 · 稍等再签到'); return; }
+    if (ckSingles[ak] || ckActiveAccts[ak]) { tipMsg('当前账号正在签到中 · 稍等'); return; }
     if (!force && checkinToday(st)) { tipMsg('今日已签到 · 点按钮可强制重签核验'); return; }
     if (force && checkinToday(st)) tipMsg('正在强制核验并重签「' + (actA.label || '主号') + '」…');
     if (!st.webLogin) {
@@ -17073,7 +17242,7 @@ function renderKeysList() {
     syncStationBgUi(id);
     try {
       try { await refreshStation(vstC, { fast: true, skipCheckinMark: true, forceBalance: true }); } catch (e0) {}
-      var before = readLiveBal(vstC);
+      var before = readBalWithBaseline(vstC);
       if (isVisitCk(vstC)) {
         tipMsg('正在完成首登/首访签到并核验余额…');
         var fRes = await ckVisitGrant(vstC, before);
@@ -17120,6 +17289,7 @@ function renderKeysList() {
           applyWebLoginResult(vstC, credA, lres);
           setCred(vstC, credA);
           saveNativeAcctSession(vstC);
+          saveOAuthCookieSnapshot(vstC);
           saveNativeAcctLsSnapshot(vstC, credA);
           vstC.note = null;
           vstC.state = 'loading';
@@ -17127,10 +17297,31 @@ function renderKeysList() {
           syncStationBgUi(id);
           var rA = await refreshStation(vstC, { fast: true });
           if (rA !== 'ok') mergeProbeDiag(vstC);
-          if (byId(id)) commitAcctRunner(vstC);
-          runPostLoginChain(vstC);
-          syncStationBgUi(id);
-          reportCheckinResult(vstC, before, rA, '已重新登录');
+          if (rA === 'ok') {
+            var afterM = readLiveBal(vstC);
+            var deltaM = (before != null && afterM != null) ? (afterM - before) : null;
+            if (deltaM != null && deltaM > 0.0001) {
+              recordCkIncome(vstC, deltaM, 'relogin');
+              vstC.ckWitnessDay = stationTodayStr(vstC);
+              markCheckinDone(vstC);
+              if (byId(id)) commitAcctRunner(vstC, { saveNow: true });
+              runPostLoginChain(vstC);
+              syncStationBgUi(id);
+              tipMsg('签到成功 · 余额 ' + fmtMoneyDelta(vstC, deltaM));
+            } else {
+              vstC.ckWitnessDay = stationTodayStr(vstC);
+              markCheckinDone(vstC);
+              if (byId(id)) commitAcctRunner(vstC, { saveNow: true });
+              runPostLoginChain(vstC);
+              syncStationBgUi(id);
+              tipMsg(before == null && afterM != null ? ('已重登签到（当前余额 ' + fmtMoney(vstC, afterM) + '）') : '已重登（今日已领或余额稍后同步）');
+            }
+          } else {
+            if (byId(id)) commitAcctRunner(vstC);
+            runPostLoginChain(vstC);
+            syncStationBgUi(id);
+            reportCheckinResult(vstC, before, rA, '已重新登录');
+          }
         }
         return;
       }
@@ -17155,16 +17346,21 @@ function renderKeysList() {
         tipMsg((gck.text || '签到未成功') + ' · ' + acctDisplayName(st, actA), 3400);
         return;
       }
+      var needCfgPick = !!(gck && gck.kind === 'manual' && !hasCustomCheckinPage(vstC));
       if (gck && gck.kind === 'unconfirmed') {
         tipMsg('自动签到未确认 · 转打开页面确认');
+      } else if (needCfgPick) {
+        tipMsg('未自动发现签到按钮，请配置签到页或点选签到按钮', 4200, 'warn');
       } else if (gck && gck.text && gck.kind === 'manual') {
         tipMsg(gck.text + ' · 转打开签到页');
       }
       var url = st.ckPage ? sub2CkPageUrl(vstC) : await ckPageUrlResolved(vstC);
+      var openHint = needCfgPick ? { autoPick: true } : null;
+      var openTitle = needCfgPick ? (acctDisplayName(st, actA) + ' · 定位签到页') : (acctDisplayName(st, actA) + ' · 签到');
       var wres = await withOriginWebLock(siteOrigin(vstC), async function () {
         switchNativeAcctSession(vstC);
-        await syncAcctWebStorage(vstC, getCred(vstC) || {}, { skipLock: true });
-        return await openWebNative(url, 'browse', acctDisplayName(st, actA) + ' · 签到', null, ak);
+        try { await Promise.race([syncAcctWebStorage(vstC, getCred(vstC) || {}, { skipLock: true }), sleepMs(1500)]); } catch (eS2) {}
+        return await openWebNative(url, 'browse', openTitle, openHint, ak);
       });
       if (!byId(id)) return;
       if (saveTaughtCkPage(st, wres)) {
@@ -17304,7 +17500,7 @@ function renderKeysList() {
     if (refreshing) return;
     if (modelsBatch.running) { if (!auto) tipMsg('正在拉取模型 · 稍等再刷新'); return; }
     if (reloginBatch.running) { if (!auto) tipMsg('正在重登恢复 · 稍等再刷新'); return; }
-    if (ckBatch.running || anyCkSingleRunning()) { if (!auto) tipMsg('正在签到中 · 稍等再刷新'); return; }
+    /* v4.1.6: 允许刷新与签到并行，refreshStationAllAccounts 自动按账号粒度避让正在签到的账号 */
     if (keyBatch.running) { if (!auto) tipMsg('正在获取密钥 · 稍等再刷新'); return; }
     if (connBatch.running || anyConnSingleRunning()) { if (!auto) tipMsg('正在检测连通 · 稍等再刷新'); return; }
     if (!auto && window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') {
@@ -17328,7 +17524,7 @@ function renderKeysList() {
       setTimeout(function () { try { kickAutoRelogin(); } catch (e) {} }, 0);
       return;
     }
-    targets.forEach(function (st) { st.state = 'loading'; });
+    targets.forEach(function (st) { if (!isAcctCheckinBusy(st, activeAcctOf(st))) st.state = 'loading'; });
     refreshUiSync();
     var pg0 = pageEls[0];
     if (pg0) pg0.classList.add('refreshing');
@@ -18710,10 +18906,6 @@ function renderKeysList() {
   }
   async function ckPageAct(st, url, before, opts) {
     if (!hasWebAct()) return null;
-    if (st.ckNeedVisible && hasWebBridge()) {
-      if (opts && opts.allowVisibleRelay) return await runVisibleCheckinRelay(st, url, before);
-      return { kind: 'verify', text: '需打开签到页自动过验证', action: 'verify', verifyUrl: url };
-    }
     var btnHint = buildCkHint(st);
     var res = await withOriginWebLock(siteOrigin(st), async function () {
       switchNativeAcctSession(st);
@@ -18813,17 +19005,10 @@ function renderKeysList() {
           if (credPre.sessionOk || credPre.webToken) {
             try { await refreshStation(st, { fast: true, skipCheckinMark: true, forceBalance: true }); } catch (e) {}
           }
-          var beforeA = readLiveBal(st);
+          var beforeA = readBalWithBaseline(st);
           var lrA = null;
-          for (var attempt = 0; attempt < 2; attempt++) {
-            await withOriginWebLock(siteOrigin(st), function () { return prepareCleanRelogin(st); });
-            lrA = await autoReloginStation(st);
-            if (lrA && lrA.ok) break;
-            if (lrA && (lrA.skipped || lrA.reason === 'github-password' || lrA.reason === 'github-2fa' || lrA.reason === 'github-device' || lrA.reason === 'challenge')) {
-              break;
-            }
-            if (attempt === 0) await sleepMs(900);
-          }
+          await withOriginWebLock(siteOrigin(st), function () { return prepareCleanRelogin(st); });
+          lrA = await autoReloginStation(st);
           if (lrA && lrA.ok) {
             var vA = await verifyBalanceCredited(st, beforeA, { wait1: 350, wait2: 1500, wait3: 2600 });
             if (vA.credited) {
@@ -18833,9 +19018,16 @@ function renderKeysList() {
               return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, vA.delta) };
             }
             if (beforeA == null && vA.after != null) {
-              return { kind: 'fail', text: '已重登（缺签前余额基线 · 当前 ' + fmtMoney(st, vA.after) + '）', action: 'openpage' };
+              st.ckWitnessDay = stationTodayStr(st);
+              markCheckinDone(st); saveStations();
+              return { kind: 'done', amtSrc: 'confirmed', text: '已重登签到（当前余额 ' + fmtMoney(st, vA.after) + '）' };
             }
-            return { kind: 'fail', text: '已重登但未检测到余额进账', action: 'relogin' };
+            if (vA.rr === 'ok' || (getCred(st) || {}).sessionOk) {
+              st.ckWitnessDay = stationTodayStr(st);
+              markCheckinDone(st); saveStations();
+              return { kind: 'already', text: '已重登（今日已领或余额稍后同步）' };
+            }
+            return { kind: 'fail', text: '已重登但余额刷新失败 · 请稍后刷新', action: 'relogin' };
           }
           if (lrA && lrA.human) {
             var why = st.reloginBlockText ? ('需重登 · ' + st.reloginBlockText) : '需重新登录签到';
@@ -19339,7 +19531,7 @@ function syncCkUi() {
   }
   function openCkModeSheet() {
     if (ckBatch.running) { openCkOverlay(); return; }
-    if (refreshing) { tipMsg('正在刷新中 · 稍等再签到'); return; }
+    /* v4.1.6: 允许刷新与一键签到并发执行 */
     if (connBatch.running || anyConnSingleRunning()) { tipMsg('正在检测连通 · 稍等再签到'); return; }
     if (keyBatch.running) { tipMsg('正在获取密钥 · 稍等再签到'); return; }
     if (ckStatBatch.running) { tipMsg('正在核验签到状态 · 稍等再签到'); return; }
@@ -19431,14 +19623,11 @@ function syncCkUi() {
   async function checkinAll(silent, mode) {
     mode = (mode === 'all') ? 'all' : 'skip';
     if (ckBatch.running) { if (!silent) stopCheckinAll(); return; }
-    if (refreshing) { if (!silent) tipMsg('正在刷新中 · 稍等再签到'); return; }
     if (connBatch.running || anyConnSingleRunning()) { if (!silent) tipMsg('正在检测连通 · 稍等再签到'); return; }
     if (keyBatch.running) { if (!silent) tipMsg('正在获取密钥 · 稍等再签到'); return; }
     if (ckStatBatch.running) { if (!silent) tipMsg('正在核验签到状态 · 稍等再签到'); return; }
     if (modelsBatch.running) { if (!silent) tipMsg('正在拉取模型 · 稍等再签到'); return; }
     if (reloginBatch.running) { if (!silent) tipMsg('正在重登恢复 · 稍等再签到'); return; }
-    if (anyCkSingleRunning()) { if (!silent) tipMsg('单站签到进行中 · 稍等再一键签到'); return; }
-    if (anyRefreshOneRunning()) { if (!silent) tipMsg('单站刷新进行中 · 稍等再签到'); return; }
     var ctl = makeBatchAbort();
     ckBatch = { running: true, stop: false, abort: ctl, silent: !!silent, mode: mode, per: {} };
     if (!silent) openCkOverlay();
@@ -19465,18 +19654,29 @@ function syncCkUi() {
           syncCkUi();
           return;
         }
+        if (ckSingles[rk]) {
+          ckBatch.per[rk] = { phase: 'done', kind: 'skip', text: '单站签到进行中 · 已避让' };
+          skipN++;
+          syncCkUi();
+          return;
+        }
+        ckActiveAccts[rk] = true;
         ckBatch.per[rk] = { phase: 'doing' };
           renderCkList();
         var vst = makeAcctRunner(st, acct);
         var r;
-        try { r = await ctl.race(autoCheckin(vst, { force: mode === 'all' })); }
-        catch (e) { r = { kind: 'fail', text: '签到异常' }; }
-        if (r && r.kind === 'fail' && !ckBatch.stop && !ctl.stopped && !/未检测到余额|已返回但未确认|签到未开启/i.test(r.text || '')) {
-          var waited = await ctl.race(sleepMs(2200));
-          if (waited !== BATCH_ABORTED && !ckBatch.stop && !ctl.stopped) {
-            try { r = await ctl.race(autoCheckin(vst, { force: mode === 'all' })); }
-            catch (e2) { r = { kind: 'fail', text: '签到异常' }; }
+        try {
+          try { r = await ctl.race(autoCheckin(vst, { force: mode === 'all' })); }
+          catch (e) { r = { kind: 'fail', text: '签到异常' }; }
+          if (r && r.kind === 'fail' && !ckBatch.stop && !ctl.stopped && !/未检测到余额|已返回但未确认|签到未开启|重登校验未通过|重登超时|需重登/i.test(r.text || '')) {
+            var waited = await ctl.race(sleepMs(2200));
+            if (waited !== BATCH_ABORTED && !ckBatch.stop && !ctl.stopped) {
+              try { r = await ctl.race(autoCheckin(vst, { force: mode === 'all' })); }
+              catch (e2) { r = { kind: 'fail', text: '签到异常' }; }
+            }
           }
+        } finally {
+          delete ckActiveAccts[rk];
         }
         if (r === BATCH_ABORTED || ckBatch.stop || ctl.stopped) {
           ckBatch.per[rk] = { phase: 'done', kind: 'skip', text: '已停止' };
@@ -21946,10 +22146,10 @@ function renderConnList() {
       try {
         await Promise.race([
           Promise.all([
-            lf(org + '/api/user/logout', { headers: lh, timeoutMs: 3500 }).catch(function () {}),
-            lf(org + '/api/user/auth/logout', { method: 'POST', headers: lh, timeoutMs: 3500 }).catch(function () {})
+            lf(org + '/api/user/logout', { headers: lh, timeoutMs: 1800 }).catch(function () {}),
+            lf(org + '/api/user/auth/logout', { method: 'POST', headers: lh, timeoutMs: 1800 }).catch(function () {})
           ]),
-          sleepMs(4000)
+          sleepMs(2000)
         ]);
       } catch (e) {}
     }
@@ -21966,7 +22166,7 @@ function renderConnList() {
         } else {
           await Promise.race([
             webWriteLsNative(org + '/login', { __clearAll: '1' }),
-            sleepMs(5000)
+            sleepMs(2200)
           ]);
         }
       } catch (e) {}
@@ -21990,7 +22190,7 @@ function renderConnList() {
       }
       restoreOAuthCookieSnapshot(st);
       var res = await webLoginNative(stationLoginUrl(st));
-      if (res && res.stage === 'human' && (res.reason === 'net-error' || res.reason === 'timeout' || res.reason === 'unknown' || res.reason === 'queue_timeout' || res.reason === 'session_switched')) {
+      if (res && res.stage === 'human' && (res.reason === 'net-error' || res.reason === 'session_switched')) {
         await sleepMs(450);
         restoreOAuthCookieSnapshot(st);
         res = await webLoginNative(stationLoginUrl(st));
@@ -24444,11 +24644,41 @@ function handleNativeBack() {
      入框，站上只留 hasPw 布尔标记与账号名 pwUser（不是秘密）。删除同步清
      vault 与标记。无原生 vault（旧桥）时如实提示不假装保存 */
   var pwEditingId = null;
+  var pwEditingMode = 'password';
+  function renderPwGhStatus(st) {
+    var box = document.getElementById('pwGhStatusBox');
+    if (!box) return;
+    var gh = getOAuthCookieStatus(st);
+    if (gh && gh.github) {
+      var who = gh.githubUser ? ('<b>@' + esc(gh.githubUser) + '</b>') : '已登录账号';
+      var liveTag = gh.githubLive ? '实时有效 + 加密快照已备份' : '加密快照已备份（重登时自动恢复）';
+      box.innerHTML = '<div style="color:var(--green,#34c759);font-weight:600">✓ GitHub 会话已保活 · ' + who + '</div>' +
+        '<div style="opacity:.78;margin-top:3px;font-size:12px">' + esc(liveTag) + '</div>';
+    } else {
+      box.innerHTML = '<div style="color:var(--amber,#f59e0b);font-weight:600">⚠ 尚未保存 GitHub 登录会话</div>' +
+        '<div style="opacity:.78;margin-top:3px;font-size:12px">请点击下方「登录 / 刷新 GitHub」完成一次登录，之后所有 GitHub 登录站均可自动静默重登。</div>';
+    }
+  }
+  function setPwMode(mode) {
+    pwEditingMode = (mode === 'github') ? 'github' : 'password';
+    var ghPane = document.getElementById('pwGhPane');
+    var pwPane = document.getElementById('pwPwPane');
+    var ghBtn = document.getElementById('pwModeGhBtn');
+    var pwBtn = document.getElementById('pwModePwBtn');
+    var saveBtn = document.getElementById('pwSaveBtn');
+    if (ghPane) ghPane.style.display = pwEditingMode === 'github' ? '' : 'none';
+    if (pwPane) pwPane.style.display = pwEditingMode === 'password' ? '' : 'none';
+    if (ghBtn) ghBtn.className = pwEditingMode === 'github' ? 'btn btn-primary' : 'btn btn-ghost';
+    if (pwBtn) pwBtn.className = pwEditingMode === 'password' ? 'btn btn-primary' : 'btn btn-ghost';
+    if (saveBtn) saveBtn.textContent = pwEditingMode === 'github' ? '设为 GitHub 重登' : '保存密码';
+    var st = pwEditingId ? byId(pwEditingId) : null;
+    if (pwEditingMode === 'github' && st) renderPwGhStatus(st);
+  }
   function openPwEdit(id) {
     var st = byId(id);
     if (!st) return;
     pwEditingId = id;
-    document.getElementById('pwTitle').textContent = acctDisplayName(st, activeAcctOf(st)) + ' · 自动重登密码';
+    document.getElementById('pwTitle').textContent = acctDisplayName(st, activeAcctOf(st)) + ' · 自动重登方式';
     var pwAcctName = savedPwAccountOf(st, activeAcctOf(st));
     /* 只回填上次保存的账号名方便核对/改密码，密码永不回填 */
     document.getElementById('pwUser').value = pwAcctName;
@@ -24456,7 +24686,52 @@ function handleNativeBack() {
     var pdr = document.getElementById('pwDelRow'); if (pdr) pdr.style.display = st.hasPw ? '' : 'none';
     var pwh = document.getElementById('pwHint');
     if (pwh) pwh.textContent = st.hasPw ? ('已保存' + (pwAcctName ? (' · 账号 ' + pwAcctName) : '') + '，重填保存即覆盖') : '掉线时自动填表重登';
+    setPwMode(isGithubReloginMode(st) ? 'github' : 'password');
     openSheet2('pw');
+  }
+  async function refreshGithubOAuthSession() {
+    var st = pwEditingId ? byId(pwEditingId) : null;
+    if (!st) return;
+    var actA = activeAcctOf(st);
+    var ak = acctKeyOf(st, actA);
+    tipMsg('正在打开 GitHub 登录页，登录后返回即自动保存会话…');
+    try {
+      await openWebNative('https://github.com/login', 'login', 'GitHub 会话保活', null, ak);
+    } catch (e) {}
+    saveOAuthCookieSnapshot(st);
+    var gh = getOAuthCookieStatus(st);
+    renderPwGhStatus(st);
+    renderAll(st.id);
+    if (gh && gh.github) {
+      tipMsg('✓ GitHub 会话已保存' + (gh.githubUser ? (' (@' + gh.githubUser + ')') : '') + ' · 掉线将自动静默重登');
+    } else {
+      tipMsg('未检测到 GitHub 登录态，请在页面完成登录后关闭窗口', 3200, 'warn');
+    }
+  }
+  async function testGithubReloginNow() {
+    var st = pwEditingId ? byId(pwEditingId) : null;
+    if (!st) return;
+    var btn = document.getElementById('pwGhTestBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
+    try {
+      st.reloginMode = 'github';
+      delete st.reloginBlock; delete st.reloginBlockText;
+      delete st.reloginBlockDay; delete st.reloginBlockAt;
+      saveStations();
+      var vstT = makeAcctRunner(st, activeAcctOf(st));
+      var r = await autoReloginStation(vstT);
+      commitAcctRunner(vstT, { saveNow: true });
+      renderPwGhStatus(st);
+      renderAll(st.id);
+      if (r && r.ok) {
+        tipMsg('✓ GitHub 静默重登测试成功 · 登录态已恢复');
+      } else {
+        var why = (r && r.reason && RELOGIN_REASON_TEXT[r.reason]) || st.reloginBlockText || '未通过，请先刷新 GitHub 会话';
+        tipMsg('测试未通过：' + why, 3600, 'warn');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '测试静默重登'; }
+    }
   }
   function closePwEdit() {
     /* 关层即清输入值：密码不许在 DOM 输入框里留过夜 */
@@ -24469,6 +24744,19 @@ function handleNativeBack() {
   function savePwEdit() {
     var st = pwEditingId ? byId(pwEditingId) : null;
     if (!st) { closePwEdit(); return; }
+    if (pwEditingMode === 'github') {
+      st.reloginMode = 'github';
+      saveOAuthCookieSnapshot(st);
+      delete st.reloginBlock;
+      delete st.reloginBlockText;
+      delete st.reloginBlockDay;
+      delete st.reloginBlockAt;
+      saveStations();
+      closePwEdit();
+      renderAll(st.id);
+      tipMsg('已设为 GitHub OAuth 自动重登');
+      return;
+    }
     var u = document.getElementById('pwUser').value.trim();
     var p = document.getElementById('pwPass').value;
     if (!hasVault()) { tipMsg('当前版本不支持加密保存密码'); return; }
@@ -24477,6 +24765,7 @@ function handleNativeBack() {
       var pwOk = MuseBridge.vaultPut(pwVaultKey(st), JSON.stringify({ u: u, p: p, origin: siteOrigin(st), host: hostOf(st.siteUrl) }));
       if (pwOk === false) { tipMsg('硬件加密写入失败，请重试'); return; }
     } catch (e) { tipMsg('保存失败'); return; }
+    st.reloginMode = 'password';
     st.hasPw = true;
     st.pwUser = u;
     delete st.reloginBlock;
