@@ -1,0 +1,143 @@
+/** Complete domain models for MirrorStation (镜站) v4.1.6 Rust+Web+SQLite. */
+
+export type StationFamily = 'newapi' | 'sub2' | 'voapi' | 'generic';
+export type StationState = 'idle' | 'loading' | 'ok' | 'error' | 'needlogin';
+export type ReloginMode = 'github' | 'password';
+export type CheckinState = 'pending' | 'todo' | 'done' | 'none';
+export type DisplayCurrencyType = 'USD' | 'CNY' | 'CUSTOM' | 'POINTS' | 'TOKENS';
+
+export interface LiveMetrics {
+  balance: number | null;
+  balanceStale?: boolean;
+  totalCost: number | null;
+  requests: number | null;
+  todayCost: number | null;
+  todayCostDay?: string | null;
+  sess: {
+    i: { v: number; dec: number; suffix: string } | null;
+    o: { v: number; dec: number; suffix: string } | null;
+    a: { v: number; dec: number; suffix: string } | null;
+    caliber?: string;
+    partial?: boolean;
+  } | null;
+  keyQuota?: { remaining: number | null; total?: number | null } | null;
+  concurrency?: number | null;
+  todayMissing?: boolean;
+  cumMissing?: boolean;
+  partial?: boolean;
+  updatedAt?: number;
+}
+
+export interface LoginCheckStatus {
+  state: 'valid' | 'expired' | 'waf' | 'net';
+  at: number;
+  via?: string;
+  text: string;
+}
+
+export interface ProxyConfig {
+  mode: 'system' | 'direct' | 'http' | 'socks';
+  host?: string;
+  port?: number;
+}
+
+export interface CheckinStep {
+  action: 'click' | 'wait' | 'goto';
+  selector?: string;
+  text?: string;
+  url?: string;
+  waitMs?: number;
+}
+
+export interface StationAccount {
+  id: string;
+  label: string;
+  addedAt?: number;
+  live?: LiveMetrics | null;
+  state?: StationState;
+  models?: string[] | null;
+  checkin?: CheckinState;
+  checkinDay?: string | null;
+  ckWitnessDay?: string | null;
+  ckTriggerDiag?: string | null;
+  note?: string | null;
+  seed?: boolean;
+  hasCred?: boolean;
+  hasPw?: boolean;
+  pwUser?: string;
+  reloginBlock?: boolean;
+  reloginBlockText?: string | null;
+  reloginBlockDay?: string | null;
+  reloginBlockAt?: number | null;
+  reloginBlockNetSig?: string | null;
+  sub2NoRefresh?: boolean;
+  testModel?: string | null;
+  testModelStale?: boolean;
+  testModelPendingVerify?: boolean;
+  deletedModels?: string[];
+  chainStale?: boolean;
+  tokenError?: string | null;
+  sessionError?: string | null;
+  lastFail?: string | null;
+  lastOkTransport?: string | null;
+  balAnchor?: number | null;
+  loginCheck?: LoginCheckStatus | null;
+  lastKnownBal?: number | null;
+  lastKnownBalAt?: number | null;
+}
+
+export interface StationConfig extends StationAccount {
+  name: string;
+  defName?: string;
+  siteUrl: string;
+  webUrl?: string | null;
+  apiBase?: string | null;
+  apiHost?: string | null;
+  type: 'newapi' | 'webview' | 'apikey';
+  webLogin: boolean;
+  pinned?: boolean;
+  adapterResolved?: StationFamily | null;
+  transportResolved?: string | null;
+  checkinStyle?: 'a' | 'b' | null;
+  veloera?: boolean;
+  veloeraCk?: boolean | null;
+  quotaPerUnit?: number | null;
+  quotaDay?: string | null;
+  dispType?: DisplayCurrencyType;
+  usdRate?: number | null;
+  customSymbol?: string | null;
+  customRate?: number | null;
+  voCurrency?: string | null;
+  probeShape?: string | null;
+  probeDialect?: string | null;
+  probePath?: string | null;
+  probeStream?: boolean | null;
+  probeCompat?: Record<string, unknown> | null;
+  probeUa?: string | null;
+  probeCache?: Record<string, unknown> | null;
+  customHeaders?: Record<string, string> | null;
+  hasSensitiveHeaders?: boolean;
+  lastOkModel?: string | null;
+  proxy?: ProxyConfig | null;
+  checkinPath?: string | null;
+  ckPage?: string | null;
+  keyPage?: string | null;
+  ckBtnSelector?: string | null;
+  ckBtnText?: string | null;
+  ckSteps?: CheckinStep[] | null;
+  ckBtnAnchor?: Record<string, unknown> | null;
+  ckApi?: { url: string; method?: string; body?: string } | null;
+  ckFound?: Record<string, unknown> | null;
+  ckTriedAt?: number | null;
+  ckAbsentDay?: string | null;
+  ckNeedVisible?: boolean;
+  reloginCk?: boolean;
+  reloginMode?: ReloginMode | null;
+  visitCk?: boolean;
+  genStyle?: string | null;
+  loginPath?: string | null;
+  checkinDisabled?: boolean;
+  remark?: string | null;
+  activeAcctId?: string;
+  accounts?: StationAccount[];
+}

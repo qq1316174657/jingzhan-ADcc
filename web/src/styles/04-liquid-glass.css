@@ -1,0 +1,1373 @@
+  /* ================= v4.2.0 镜站全维度深度重设计（OKLCH 色彩 × CSS linear() 120Hz 弹簧动效 × 空间景深） ================= */
+  :root {
+    text-autospace: normal;
+    text-spacing-trim: trim-start;
+
+    /* 真实阻尼弹簧曲线（Android WebView 113+ 原生合成层加速） */
+    --spring-snappy: linear(
+      0, 0.0727, 0.2386, 0.4363, 0.6262, 0.7861, 0.9075, 0.9902, 1.0395, 1.0628,
+      1.068, 1.0619, 1.0501, 1.0366, 1.0239, 1.0133, 1.0054, 1.0001, 0.997,
+      0.9956, 0.9954, 0.9959, 0.9967, 0.9976, 0.9985, 0.9992, 0.9997, 1,
+      1.0002, 1.0003, 1.0003
+    );
+    --spring-bouncy: linear(
+      0, 0.0492, 0.1748, 0.3455, 0.5335, 0.7169, 0.8796, 1.0117, 1.1087, 1.1706,
+      1.2005, 1.2039, 1.1874, 1.1575, 1.1206, 1.0818, 1.0454, 1.0141, 0.9895,
+      0.9723, 0.962, 0.958, 0.959, 0.9635, 0.9703, 0.9781, 0.986, 0.9931,
+      0.9991, 1.0036, 1.0066, 1.0082, 1.0087, 1.0082, 1.007, 1.0055, 1.0039,
+      1.0023, 1.0009
+    );
+    --spring-smooth: linear(
+      0, 0.0974, 0.2816, 0.4656, 0.6189, 0.7361, 0.821, 0.8806, 0.9213, 0.9487,
+      0.9668, 0.9787, 0.9864, 0.9914, 0.9945, 0.9966, 0.9978, 0.9987, 0.9992,
+      0.9995, 0.9997, 0.9998, 0.9999, 0.9999, 1
+    );
+    --spring: var(--spring-snappy);
+    --page-ease: var(--spring-smooth);
+    --page-tab: var(--spring-snappy);
+    --spring-tab-track: var(--spring-smooth);
+
+    /* 日间模式：瓷白微色度中性表面 + 钴蓝星曜（默认） */
+    --bg: oklch(0.976 0.004 250);
+    --bg-sub: oklch(0.948 0.006 250);
+    --card: oklch(0.996 0.002 250);
+    --card2: oklch(0.956 0.005 250);
+    --ink: oklch(0.180 0.012 255);
+    --sub: oklch(0.460 0.014 255);
+    --dim: oklch(0.420 0.013 255);
+    --hair: oklch(0.880 0.008 250);
+    --hair2: oklch(0.915 0.006 250);
+
+    --blue: oklch(0.53 0.17 255);
+    --blue-soft: oklch(0.945 0.025 252);
+    --accent: var(--blue);
+    --accent-soft: var(--blue-soft);
+    --on-accent: oklch(1.00 0.00 0);
+    --accent2: oklch(0.49 0.16 255);
+    --accent2-soft: oklch(0.940 0.028 252);
+    --prog-grad: linear-gradient(90deg, oklch(0.53 0.17 255), oklch(0.62 0.15 245));
+
+    --green: oklch(0.48 0.11 158);
+    --green-dot: oklch(0.56 0.14 158);
+    --livebg: oklch(0.950 0.025 158);
+    --amber: oklch(0.51 0.10 65);
+    --amber-bg: oklch(0.955 0.030 78);
+    --red: oklch(0.50 0.19 25);
+    --red-bg: oklch(0.955 0.026 24);
+
+    --glass-bg: oklch(0.996 0.002 250);
+    --glass-pill-bg: oklch(0.945 0.025 252);
+    --glass-bar-bg: oklch(0.996 0.002 250);
+    --glass-modal-bg: oklch(1.000 0.000 0);
+    --glass-border: oklch(0.880 0.008 250);
+    --glass-shadow: 0 4px 16px rgba(14, 18, 23, .06), 0 1px 2px rgba(14, 18, 23, .04);
+    --modal-shadow: 0 18px 44px rgba(14, 18, 23, .14), 0 2px 10px rgba(14, 18, 23, .06);
+  }
+
+  /* 色彩世界 2：松石宣白 (Viridian Studio) */
+  html[data-palette="viridian"] {
+    --blue: oklch(0.48 0.12 168);
+    --blue-soft: oklch(0.945 0.024 168);
+    --accent: var(--blue);
+    --accent-soft: var(--blue-soft);
+    --accent2: oklch(0.45 0.11 168);
+    --accent2-soft: oklch(0.940 0.026 168);
+    --prog-grad: linear-gradient(90deg, oklch(0.48 0.12 168), oklch(0.60 0.13 162));
+    --glass-pill-bg: oklch(0.945 0.024 168);
+  }
+
+  /* 色彩世界 3：赤曜墨石 (Crimson Ledger) */
+  html[data-palette="crimson"] {
+    --bg: oklch(0.976 0.004 75);
+    --bg-sub: oklch(0.948 0.005 75);
+    --hair: oklch(0.880 0.008 75);
+    --hair2: oklch(0.915 0.006 75);
+    --blue: oklch(0.53 0.18 24);
+    --blue-soft: oklch(0.950 0.024 24);
+    --accent: var(--blue);
+    --accent-soft: var(--blue-soft);
+    --accent2: oklch(0.48 0.17 24);
+    --accent2-soft: oklch(0.945 0.026 24);
+    --prog-grad: linear-gradient(90deg, oklch(0.53 0.18 24), oklch(0.62 0.16 34));
+    --glass-pill-bg: oklch(0.950 0.024 24);
+  }
+
+  /* 夜间模式：防拖影校准 OLED 深黑 (#090B10) + 暗色色度衰减防炫光 */
+  html.dark {
+    --bg: oklch(0.150 0.011 268);
+    --bg-sub: oklch(0.125 0.010 268);
+    --card: oklch(0.190 0.013 265);
+    --card2: oklch(0.235 0.016 264);
+    --ink: oklch(0.925 0.007 265);
+    --sub: oklch(0.715 0.016 264);
+    --dim: oklch(0.665 0.015 264);
+    --hair: oklch(0.295 0.016 264);
+    --hair2: oklch(0.245 0.014 264);
+
+    --blue: oklch(0.64 0.17 252);
+    --blue-soft: oklch(0.25 0.045 252);
+    --accent: var(--blue);
+    --accent-soft: var(--blue-soft);
+    --on-accent: oklch(0.150 0.011 268);
+    --accent2: oklch(0.74 0.13 252);
+    --accent2-soft: oklch(0.25 0.045 252);
+    --prog-grad: linear-gradient(90deg, oklch(0.64 0.17 252), oklch(0.74 0.13 245));
+
+    --green: oklch(0.76 0.14 158);
+    --green-dot: oklch(0.70 0.15 158);
+    --livebg: oklch(0.24 0.040 158);
+    --amber: oklch(0.80 0.15 80);
+    --amber-bg: oklch(0.25 0.042 78);
+    --red: oklch(0.73 0.15 24);
+    --red-bg: oklch(0.24 0.048 24);
+
+    --glass-bg: oklch(0.190 0.013 265);
+    --glass-pill-bg: oklch(0.25 0.045 252);
+    --glass-bar-bg: oklch(0.190 0.013 265);
+    --glass-modal-bg: oklch(0.235 0.016 264);
+    --glass-border: oklch(0.295 0.016 264);
+    --glass-shadow: none;
+    --modal-shadow: 0 20px 56px rgba(0, 0, 0, .62);
+  }
+
+  html.dark[data-palette="viridian"] {
+    --blue: oklch(0.71 0.14 168);
+    --blue-soft: oklch(0.24 0.040 168);
+    --accent: var(--blue);
+    --accent-soft: var(--blue-soft);
+    --on-accent: oklch(0.14 0.010 175);
+    --accent2: oklch(0.78 0.13 168);
+    --prog-grad: linear-gradient(90deg, oklch(0.71 0.14 168), oklch(0.78 0.12 162));
+    --glass-pill-bg: oklch(0.24 0.040 168);
+  }
+
+  html.dark[data-palette="crimson"] {
+    --bg: oklch(0.152 0.007 55);
+    --bg-sub: oklch(0.128 0.006 55);
+    --card: oklch(0.192 0.009 55);
+    --card2: oklch(0.236 0.010 55);
+    --hair: oklch(0.300 0.010 55);
+    --hair2: oklch(0.248 0.009 55);
+    --blue: oklch(0.65 0.18 25);
+    --blue-soft: oklch(0.25 0.048 25);
+    --accent: var(--blue);
+    --accent-soft: var(--blue-soft);
+    --on-accent: oklch(0.14 0.007 55);
+    --accent2: oklch(0.75 0.14 25);
+    --prog-grad: linear-gradient(90deg, oklch(0.65 0.18 25), oklch(0.75 0.14 35));
+    --glass-pill-bg: oklch(0.25 0.048 25);
+  }
+
+  /* ================= v4.2.3 澄澈液态玻璃（零灰蒙 · 高透光饱和折射 + 滑动瞬时降载保满帧） ================= */
+  :root {
+    --bg: #F6F8FC;
+    --bg-sub: #EEF2F7;
+    --card: #FFFFFF;
+    --card2: #F4F7FB;
+    --hair: rgba(15, 23, 42, .075);
+    --hair2: rgba(15, 23, 42, .05);
+    --sheen-card: linear-gradient(180deg, #FFFFFF 0%, #FDFEFF 100%);
+    --glass-liquid-bg: rgba(255, 255, 255, .64);
+    --glass-liquid-border: rgba(255, 255, 255, .86);
+    --glass-pill-liquid: rgba(255, 255, 255, .88);
+  }
+  html.dark {
+    --bg: #080A0F;
+    --bg-sub: #11151D;
+    --card: #151A23;
+    --card2: #1D2330;
+    --sheen-card: linear-gradient(180deg, rgba(255, 255, 255, .06) 0%, rgba(255, 255, 255, .01) 100%);
+    --glass-liquid-bg: rgba(22, 27, 38, .66);
+    --glass-liquid-border: rgba(255, 255, 255, .15);
+    --glass-pill-liquid: rgba(255, 255, 255, .13);
+  }
+
+  /* 液态玻璃浮岛：高透光 + 高饱和折射 + 晶莹顶高光边（告别灰蒙蒙） */
+  html:not(.fx-simple) .liquid-tabbar,
+  html:not(.fx-simple) .detail-dock,
+  html:not(.fx-simple) #detailHost.settled .detail-dock,
+  html:not(.fx-simple) .chat-topbar,
+  html:not(.fx-simple) .chat-composer-card,
+  html:not(.fx-simple) .chat-up-pop,
+  html:not(.fx-simple) .pop-card,
+  html:not(.fx-simple) .sheet2,
+  html:not(.fx-simple) #renameSheet {
+    background: var(--glass-liquid-bg) !important;
+    border: 1px solid var(--glass-liquid-border) !important;
+    -webkit-backdrop-filter: blur(20px) saturate(200%) brightness(1.04) !important;
+    backdrop-filter: blur(20px) saturate(200%) brightness(1.04) !important;
+  }
+  html.dark:not(.fx-simple) .liquid-tabbar,
+  html.dark:not(.fx-simple) .detail-dock,
+  html.dark:not(.fx-simple) #detailHost.settled .detail-dock,
+  html.dark:not(.fx-simple) .chat-topbar,
+  html.dark:not(.fx-simple) .chat-composer-card,
+  html.dark:not(.fx-simple) .chat-up-pop,
+  html.dark:not(.fx-simple) .pop-card,
+  html.dark:not(.fx-simple) .sheet2,
+  html.dark:not(.fx-simple) #renameSheet {
+    -webkit-backdrop-filter: blur(22px) saturate(185%) brightness(1.08) !important;
+    backdrop-filter: blur(22px) saturate(185%) brightness(1.08) !important;
+  }
+  /* 液态玻璃内嵌高亮胶囊 */
+  html:not(.fx-simple) .tab-liquid-pill {
+    background: var(--glass-pill-liquid) !important;
+    border: 1px solid rgba(255, 255, 255, .88) !important;
+    box-shadow:
+      0 4px 14px -2px rgba(9, 106, 203, .16),
+      inset 0 1.5px 0 rgba(255, 255, 255, .98) !important;
+  }
+  html.dark:not(.fx-simple) .tab-liquid-pill {
+    background: var(--glass-pill-liquid) !important;
+    border: 1px solid rgba(255, 255, 255, .18) !important;
+    box-shadow:
+      0 4px 16px rgba(0, 0, 0, .42),
+      inset 0 1px 0 rgba(255, 255, 255, .20) !important;
+  }
+  /* 推页/拖动瞬间临时关闭大面积 blur 保 120Hz 满帧，停稳自动恢复液态玻璃 */
+  body.detail-sliding .liquid-tabbar,
+  body.detail-sliding .detail-dock {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  .tab-liquid-pill {
+    transition: transform 310ms var(--spring-snappy) !important;
+  }
+  .tab-item.active, html.dark .tab-item.active {
+    color: var(--accent2) !important;
+    font-weight: 700;
+  }
+
+  /* 余额与延迟统一等宽数字 + 轻盈层级 */
+  .hero-num, .big-num, .m-bal, .lat-val, .kpi-val, .ov-lh-num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1, "lnum" 1;
+  }
+  /* ================= v4.2.2 全局 3D 立体质感与物理层级体系（全站/详情/助手/工具/弹窗 100% 覆盖） ================= */
+  :root {
+    --elev-card:
+      0 10px 24px -10px rgba(15, 23, 42, .12),
+      0 3px 8px -2px rgba(15, 23, 42, .06),
+      inset 0 1.5px 0 rgba(255, 255, 255, .96),
+      inset 0 -1.5px 0 rgba(15, 23, 42, .045);
+    --elev-hero:
+      0 14px 32px -10px rgba(15, 23, 42, .15),
+      0 4px 10px -2px rgba(15, 23, 42, .07),
+      inset 0 2px 0 rgba(255, 255, 255, .98),
+      inset 0 -2px 0 rgba(15, 23, 42, .05);
+    --elev-float:
+      0 16px 38px -8px rgba(15, 23, 42, .18),
+      0 4px 12px -2px rgba(15, 23, 42, .09),
+      inset 0 1.5px 0 rgba(255, 255, 255, .96),
+      inset 0 -1px 0 rgba(15, 23, 42, .05);
+    --elev-inset:
+      inset 0 2px 4px rgba(15, 23, 42, .085),
+      inset 0 1px 1.5px rgba(15, 23, 42, .05),
+      0 1px 0 rgba(255, 255, 255, .75);
+    --elev-btn:
+      0 3px 8px -2px rgba(15, 23, 42, .09),
+      0 1px 2px rgba(15, 23, 42, .05),
+      inset 0 1.5px 0 rgba(255, 255, 255, .94),
+      inset 0 -1px 0 rgba(15, 23, 42, .06);
+    --elev-btn-primary:
+      0 7px 18px -4px rgba(9, 106, 203, .38),
+      0 2px 5px rgba(15, 23, 42, .12),
+      inset 0 1.5px 0 rgba(255, 255, 255, .36),
+      inset 0 -2px 0 rgba(0, 0, 0, .20);
+    --sheen-card: linear-gradient(180deg, rgba(255, 255, 255, .94) 0%, rgba(244, 247, 252, .45) 100%);
+    --sheen-btn: linear-gradient(180deg, rgba(255, 255, 255, .20) 0%, rgba(0, 0, 0, .06) 100%);
+  }
+
+  html.dark {
+    --elev-card:
+      0 14px 30px -8px rgba(0, 0, 0, .62),
+      0 4px 10px -2px rgba(0, 0, 0, .42),
+      inset 0 1px 0 rgba(255, 255, 255, .11),
+      inset 0 -1px 0 rgba(0, 0, 0, .45);
+    --elev-hero:
+      0 18px 38px -8px rgba(0, 0, 0, .70),
+      0 5px 14px -2px rgba(0, 0, 0, .46),
+      inset 0 1.5px 0 rgba(255, 255, 255, .13),
+      inset 0 -1.5px 0 rgba(0, 0, 0, .50);
+    --elev-float:
+      0 20px 46px -6px rgba(0, 0, 0, .76),
+      0 6px 16px rgba(0, 0, 0, .52),
+      inset 0 1px 0 rgba(255, 255, 255, .13);
+    --elev-inset:
+      inset 0 2px 5px rgba(0, 0, 0, .54),
+      0 1px 0 rgba(255, 255, 255, .06);
+    --elev-btn:
+      0 4px 10px rgba(0, 0, 0, .44),
+      inset 0 1px 0 rgba(255, 255, 255, .11),
+      inset 0 -1px 0 rgba(0, 0, 0, .35);
+    --elev-btn-primary:
+      0 8px 20px -4px rgba(0, 0, 0, .58),
+      inset 0 1.5px 0 rgba(255, 255, 255, .28),
+      inset 0 -2px 0 rgba(0, 0, 0, .28);
+    --sheen-card: linear-gradient(180deg, rgba(255, 255, 255, .055) 0%, rgba(255, 255, 255, .00) 100%);
+    --sheen-btn: linear-gradient(180deg, rgba(255, 255, 255, .14) 0%, rgba(0, 0, 0, .10) 100%);
+  }
+
+  /* 1. 全局一级立体卡片（总览 / 详情 / 工具 / 账本 / 助手工具卡 / 管理项） */
+  .hero-top, .ov-live-hero {
+    border: 1px solid var(--hair) !important;
+    background-image: var(--sheen-card) !important;
+    box-shadow: var(--elev-hero) !important;
+  }
+  .doc-list-group, .tool-group, .card, .d-card, .det-remark-card,
+  .alert-banner, .tool-tile, .tool-pair-card, .mg-row-wrap, .mg-edit-box,
+  .ledger-box, .ledger-chart-box, .ledger-summary, .adv-details, .bk-opt-box,
+  .chat-tool-card, .chat-auto-card, .chat-cred-item, .chat-sources-box, .chat-backup-box,
+  .chat-agent-strip, .chat-git-bar, .chat-draw-bar, .chat-pk-bar, .chat-resume-bar,
+  .md-code-box, .chat-up-opt, .chat-tool-tile {
+    border: 1px solid var(--hair) !important;
+    background-image: var(--sheen-card) !important;
+    box-shadow: var(--elev-card) !important;
+  }
+
+  /* 2. 全局 3D 凹槽容器与输入框（分段滑轨 / 详情数据槽 / 思考流 / 备注与表单输入框 / 进度槽） */
+  .seg-wrap, .theme-seg, .auto-mode-bar,
+  .cross-grid, .grid2, .tok-box, .modal-prog-box, .ov-fold-row,
+  .chat-think, .det-remark-inp, .mg-edit-inp, .auto-time-input,
+  .prog-track, .hero-prog, .modal-prog-box .prog-track {
+    box-shadow: var(--elev-inset) !important;
+  }
+
+  /* 3. 全局 3D 凸起滑块与胶囊按钮（分段滑块 / 快捷标签 / 顶部胶囊 / 助手模式胶囊 / 图标按钮） */
+  .seg-thumb, .pill-seg-thumb, .tab-liquid-pill,
+  .acct-item, .det-remark-chip, .meta-chev-btn, .tool-chev-btn, .tool-ico,
+  .sort-pill, .mini-pill, .key-copy-btn:not(.primary),
+  .chat-pill-btn, .chat-more-btn, .chat-img-quick-btn, .chat-mode-pill,
+  .chat-ctx-chip, .chat-op-btn, .chat-bg-run-pill, .auto-mini-btn,
+  .ck-act, .ck-off-btn, .dock-btn:not(.primary), .tb-pill:not(.accent), .mo-btn:not(.primary) {
+    box-shadow: var(--elev-btn) !important;
+  }
+
+  /* 4. 全局 3D 实体主按钮与用户聊天气泡（顶高光 + 底厚度边 + 彩色环境光） */
+  .dock-btn.primary, .chat-send-btn, .md-code-copy.run, .mo-btn.primary,
+  .btn-primary, .tb-pill.accent, .key-copy-btn.primary, .ck-on-btn,
+  .chat-msg.user .chat-bubble {
+    background-image: var(--sheen-btn) !important;
+    box-shadow: var(--elev-btn-primary) !important;
+  }
+
+  /* 5. 全局悬浮 3D 浮岛（底部导航 / 详情停靠栏 / AI 输入岛 / 弹窗 / 底部抽屉 / 上拉菜单 / Toast） */
+  .liquid-tabbar, .detail-dock, #detailHost.settled .detail-dock,
+  .chat-composer-card, .pop-card, .sheet2, #renameSheet, .chat-up-pop, #toast {
+    box-shadow: var(--elev-float) !important;
+  }
+
+  /* 6. 进度条高光填充与平滑真实进度过渡 */
+  .prog-fill, #rlProgFill {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .44) !important;
+    transition: transform 260ms cubic-bezier(0.2, 0, 0, 1) !important;
+  }
+
+  /* 7. 全局物理按压下沉反馈（纯 transform 合成层，120Hz 零抖动） */
+  .dock-btn, .chat-send-btn, .md-code-copy, .mo-btn, .tb-pill,
+  .chat-pill-btn, .chat-mode-pill, .chat-more-btn, .chat-op-btn,
+  .tool-tile, .tool-pair-card, .det-remark-chip, .ck-act, .auto-mini-btn, .sort-pill {
+    transition: transform 280ms var(--spring-snappy), background-color 140ms var(--ease-out), opacity 140ms var(--ease-out) !important;
+  }
+  .dock-btn:active, .chat-send-btn:active, .md-code-copy:active, .mo-btn:active, .tb-pill:active,
+  .chat-pill-btn:active, .chat-mode-pill:active, .chat-more-btn:active, .chat-op-btn:active,
+  .tool-tile:active, .tool-pair-card:active, .det-remark-chip:active, .ck-act:active,
+  .auto-mini-btn:active, .sort-pill:active {
+    transform: translate3d(0, 1.5px, 0) scale(0.965) !important;
+  }
+
+  /* 详情页平滑 120Hz 过渡（严禁 !important 覆盖 dragging 与 visibility 延迟隐藏） */
+  #detailHost {
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 280ms;
+  }
+  #detailHost.active {
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+  }
+  #detailHost.dragging {
+    transition: none !important;
+  }
+  .sheet2, #renameSheet, .pop-card {
+    transition: transform 420ms var(--spring-bouncy), opacity 220ms var(--ease-out) !important;
+  }
+  .dock-btn, .chat-send-btn, .md-code-copy {
+    transition: transform 280ms var(--spring-snappy), background-color 140ms var(--ease-out), opacity 140ms var(--ease-out) !important;
+  }
+  .dock-btn:active, .chat-send-btn:active, .md-code-copy:active {
+    transform: scale(0.95);
+  }
+
+  /* AI 助手阅读面扁平全宽化 + 思考流三点呼吸波 + 底部代码运行按钮强化 */
+  .chat-msg.assistant .chat-bubble {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding-left: 0.125rem !important;
+    padding-right: 0.125rem !important;
+  }
+  .chat-think {
+    border-radius: 0.875rem !important;
+    background: var(--bg-sub) !important;
+    border: 1px solid var(--hair) !important;
+  }
+  .chat-think.thinking-live > summary .think-hd-l::before {
+    content: "";
+    display: inline-block;
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: jzV3Breathe 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    flex: none;
+  }
+  @keyframes jzV3Breathe {
+    0%, 100% { transform: scale(0.75); opacity: 0.38; }
+    50% { transform: scale(1.15); opacity: 1; }
+  }
+  .md-code-box {
+    border-radius: 0.875rem !important;
+    border: 1px solid var(--hair) !important;
+  }
+  .md-code-foot {
+    border-top: 1px solid var(--hair) !important;
+    padding: 0.5rem 0.625rem !important;
+  }
+  .md-code-copy.run {
+    background: var(--accent) !important;
+    color: var(--on-accent) !important;
+    font-weight: 600 !important;
+    border-radius: 999px !important;
+    padding: 0 0.875rem !important;
+  }
+  .chat-composer-card {
+    border-radius: 1.375rem !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --spring-snappy: cubic-bezier(0.2, 0, 0, 1);
+      --spring-bouncy: cubic-bezier(0.2, 0, 0, 1);
+      --spring-smooth: cubic-bezier(0.2, 0, 0, 1);
+    }
+    .chat-think.thinking-live > summary .think-hd-l::before {
+      animation: none !important;
+    }
+  }
+
+  /* ================= v4.3.0 镜站 · 液态镜面玻璃架构 (Mirror Liquid Glass × 120Hz 零掉帧分级渲染) ================= */
+  :root {
+    /* 镜面冰透底色 + 静态零开销光学折射光场（无 blur/无 JS 动画，滚动 0 额外 GPU 重绘） */
+    --bg: #EEF4FD;
+    --bg-sub: #E4EEFB;
+    --card: rgba(255, 255, 255, .82);
+    --card2: rgba(244, 249, 255, .74);
+    --hair: rgba(15, 35, 80, .08);
+    --hair2: rgba(15, 35, 80, .05);
+    --backdrop: rgba(12, 24, 48, .28);
+    --ambient-bg:
+      radial-gradient(84% 50% at 10% 3%, rgba(56, 152, 255, .22) 0%, rgba(56, 152, 255, 0) 68%),
+      radial-gradient(76% 46% at 92% 14%, rgba(34, 211, 238, .20) 0%, rgba(34, 211, 238, 0) 66%),
+      radial-gradient(68% 44% at 14% 56%, rgba(99, 102, 241, .12) 0%, rgba(99, 102, 241, 0) 70%),
+      radial-gradient(86% 42% at 74% 94%, rgba(14, 165, 233, .20) 0%, rgba(14, 165, 233, 0) 70%);
+    --mirror-glass-float: linear-gradient(155deg, rgba(255, 255, 255, .68) 0%, rgba(244, 250, 255, .50) 54%, rgba(255, 255, 255, .64) 100%);
+    --mirror-glass-card: linear-gradient(150deg, rgba(255, 255, 255, .88) 0%, rgba(255, 255, 255, .70) 52%, rgba(242, 248, 255, .82) 100%);
+    --mirror-glass-hero: linear-gradient(128deg, rgba(255, 255, 255, .94) 0%, rgba(255, 255, 255, .74) 38%, rgba(232, 245, 255, .64) 64%, rgba(255, 255, 255, .88) 100%);
+    --mirror-glass-pill: linear-gradient(180deg, rgba(255, 255, 255, .96) 0%, rgba(238, 247, 255, .80) 100%);
+    --mirror-glass-trough: rgba(218, 232, 252, .48);
+    --mirror-rim: rgba(255, 255, 255, .92);
+    --mirror-rim-soft: rgba(255, 255, 255, .78);
+    --mirror-shadow-card:
+      0 12px 28px -12px rgba(15, 38, 86, .15),
+      0 3px 8px -2px rgba(15, 23, 42, .06),
+      inset 0 1.5px 0 rgba(255, 255, 255, .98),
+      inset 0 0 0 1px rgba(255, 255, 255, .42),
+      inset 0 -1px 0 rgba(15, 38, 86, .045);
+    --mirror-shadow-hero:
+      0 16px 36px -12px rgba(14, 68, 156, .18),
+      0 4px 12px -2px rgba(15, 23, 42, .07),
+      inset 0 2px 0 rgba(255, 255, 255, 1),
+      inset 0 0 0 1px rgba(255, 255, 255, .52),
+      inset 0 -1.5px 0 rgba(14, 68, 156, .06);
+    --mirror-shadow-float:
+      0 18px 42px -10px rgba(15, 38, 86, .20),
+      0 5px 14px -2px rgba(15, 23, 42, .08),
+      inset 0 1.5px 0 rgba(255, 255, 255, .98),
+      inset 0 0 0 1px rgba(255, 255, 255, .48),
+      inset 0 -1.5px 0 rgba(15, 38, 86, .06);
+  }
+  :root[data-palette="viridian"] {
+    --bg: #ECF7F5;
+    --bg-sub: #E0F1EE;
+    --ambient-bg:
+      radial-gradient(84% 50% at 10% 3%, rgba(16, 185, 129, .19) 0%, rgba(16, 185, 129, 0) 68%),
+      radial-gradient(76% 46% at 92% 14%, rgba(20, 184, 166, .18) 0%, rgba(20, 184, 166, 0) 66%),
+      radial-gradient(68% 44% at 16% 56%, rgba(56, 189, 248, .12) 0%, rgba(56, 189, 248, 0) 70%),
+      radial-gradient(86% 42% at 74% 94%, rgba(13, 148, 136, .17) 0%, rgba(13, 148, 136, 0) 70%);
+  }
+  :root[data-palette="crimson"] {
+    --bg: #FAF1F3;
+    --bg-sub: #F4E6E9;
+    --ambient-bg:
+      radial-gradient(84% 50% at 10% 3%, rgba(244, 63, 94, .16) 0%, rgba(244, 63, 94, 0) 68%),
+      radial-gradient(76% 46% at 92% 14%, rgba(251, 146, 60, .15) 0%, rgba(251, 146, 60, 0) 66%),
+      radial-gradient(68% 44% at 16% 56%, rgba(168, 85, 247, .09) 0%, rgba(168, 85, 247, 0) 70%),
+      radial-gradient(86% 42% at 74% 94%, rgba(225, 29, 72, .14) 0%, rgba(225, 29, 72, 0) 70%);
+  }
+  html.dark {
+    --bg: #050811;
+    --bg-sub: #0D121F;
+    --card: rgba(22, 28, 42, .74);
+    --card2: rgba(28, 36, 54, .68);
+    --hair: rgba(255, 255, 255, .11);
+    --hair2: rgba(255, 255, 255, .07);
+    --backdrop: rgba(2, 6, 16, .58);
+    --ambient-bg:
+      radial-gradient(84% 50% at 12% 4%, rgba(37, 99, 235, .28) 0%, rgba(37, 99, 235, 0) 68%),
+      radial-gradient(76% 46% at 90% 15%, rgba(6, 182, 212, .20) 0%, rgba(6, 182, 212, 0) 66%),
+      radial-gradient(68% 44% at 16% 56%, rgba(99, 102, 241, .14) 0%, rgba(99, 102, 241, 0) 70%),
+      radial-gradient(86% 42% at 74% 94%, rgba(59, 130, 246, .22) 0%, rgba(59, 130, 246, 0) 70%);
+    --mirror-glass-float: linear-gradient(155deg, rgba(30, 39, 58, .64) 0%, rgba(16, 22, 34, .54) 56%, rgba(24, 33, 50, .64) 100%);
+    --mirror-glass-card: linear-gradient(150deg, rgba(28, 36, 52, .78) 0%, rgba(18, 24, 36, .66) 54%, rgba(24, 32, 48, .74) 100%);
+    --mirror-glass-hero: linear-gradient(128deg, rgba(36, 48, 72, .84) 0%, rgba(20, 28, 44, .70) 42%, rgba(16, 30, 52, .68) 68%, rgba(28, 38, 58, .80) 100%);
+    --mirror-glass-pill: linear-gradient(180deg, rgba(255, 255, 255, .20) 0%, rgba(255, 255, 255, .11) 100%);
+    --mirror-glass-trough: rgba(6, 10, 20, .56);
+    --mirror-rim: rgba(255, 255, 255, .20);
+    --mirror-rim-soft: rgba(255, 255, 255, .14);
+    --mirror-shadow-card:
+      0 14px 32px -8px rgba(0, 0, 0, .62),
+      0 4px 10px -2px rgba(0, 0, 0, .42),
+      inset 0 1px 0 rgba(255, 255, 255, .16),
+      inset 0 0 0 1px rgba(255, 255, 255, .05),
+      inset 0 -1px 0 rgba(0, 0, 0, .48);
+    --mirror-shadow-hero:
+      0 18px 40px -8px rgba(0, 0, 0, .70),
+      0 5px 14px -2px rgba(0, 0, 0, .46),
+      inset 0 1.5px 0 rgba(255, 255, 255, .22),
+      inset 0 0 0 1px rgba(255, 255, 255, .07),
+      inset 0 -1.5px 0 rgba(0, 0, 0, .52);
+    --mirror-shadow-float:
+      0 22px 50px -8px rgba(0, 0, 0, .78),
+      0 6px 18px rgba(0, 0, 0, .54),
+      inset 0 1.5px 0 rgba(255, 255, 255, .24),
+      inset 0 0 0 1px rgba(255, 255, 255, .08);
+  }
+  html.dark[data-palette="viridian"] {
+    --bg: #04100E;
+    --bg-sub: #0B1B18;
+    --ambient-bg:
+      radial-gradient(84% 50% at 12% 4%, rgba(16, 185, 129, .24) 0%, rgba(16, 185, 129, 0) 68%),
+      radial-gradient(76% 46% at 90% 15%, rgba(20, 184, 166, .20) 0%, rgba(20, 184, 166, 0) 66%),
+      radial-gradient(86% 42% at 74% 94%, rgba(14, 165, 233, .18) 0%, rgba(14, 165, 233, 0) 70%);
+  }
+  html.dark[data-palette="crimson"] {
+    --bg: #11060A;
+    --bg-sub: #1E0D13;
+    --ambient-bg:
+      radial-gradient(84% 50% at 12% 4%, rgba(225, 29, 72, .24) 0%, rgba(225, 29, 72, 0) 68%),
+      radial-gradient(76% 46% at 90% 15%, rgba(249, 115, 22, .16) 0%, rgba(249, 115, 22, 0) 66%),
+      radial-gradient(86% 42% at 74% 94%, rgba(190, 24, 93, .20) 0%, rgba(190, 24, 93, 0) 70%);
+  }
+
+  /* 0. 全局镜面环境光场（所有主视图统一承载，单次绘制零滚动开销） */
+  #tabViewport, #pagesRoot, #chatView, #toolsView, #detailHost, #manageHost {
+    background-color: var(--bg) !important;
+    background-image: var(--ambient-bg) !important;
+    background-repeat: no-repeat !important;
+  }
+
+  /* 1. Tier-1 真液态玻璃悬浮岛（严格限定在顶栏/底栏/输入岛/弹窗/抽屉/Toast，全屏同时最多 2~3 层 blur） */
+  html:not(.fx-simple) .liquid-tabbar,
+  html:not(.fx-simple) .detail-dock,
+  html:not(.fx-simple) #detailHost.settled .detail-dock,
+  html:not(.fx-simple) #ovTopbar.scrolled,
+  html:not(.fx-simple) #toolsTopbar.scrolled,
+  html:not(.fx-simple) .detail-topbar,
+  html:not(.fx-simple) .chat-topbar,
+  html:not(.fx-simple) .chat-composer-card,
+  html:not(.fx-simple) .chat-up-pop,
+  html:not(.fx-simple) .pop-card,
+  html:not(.fx-simple) .sheet2,
+  html:not(.fx-simple) #renameSheet,
+  html:not(.fx-simple) #toast {
+    background: var(--mirror-glass-float) !important;
+    border: 1px solid var(--mirror-rim) !important;
+    box-shadow: var(--mirror-shadow-float) !important;
+    -webkit-backdrop-filter: blur(22px) saturate(215%) brightness(1.06) !important;
+    backdrop-filter: blur(22px) saturate(215%) brightness(1.06) !important;
+  }
+  html.dark:not(.fx-simple) .liquid-tabbar,
+  html.dark:not(.fx-simple) .detail-dock,
+  html.dark:not(.fx-simple) #detailHost.settled .detail-dock,
+  html.dark:not(.fx-simple) #ovTopbar.scrolled,
+  html.dark:not(.fx-simple) #toolsTopbar.scrolled,
+  html.dark:not(.fx-simple) .detail-topbar,
+  html.dark:not(.fx-simple) .chat-topbar,
+  html.dark:not(.fx-simple) .chat-composer-card,
+  html.dark:not(.fx-simple) .chat-up-pop,
+  html.dark:not(.fx-simple) .pop-card,
+  html.dark:not(.fx-simple) .sheet2,
+  html.dark:not(.fx-simple) #renameSheet,
+  html.dark:not(.fx-simple) #toast {
+    -webkit-backdrop-filter: blur(24px) saturate(200%) brightness(1.10) !important;
+    backdrop-filter: blur(24px) saturate(200%) brightness(1.10) !important;
+  }
+  /* 顶栏贴边去掉多余左右/顶边框，只留底部镜面折射分界线 */
+  html:not(.fx-simple) #ovTopbar.scrolled,
+  html:not(.fx-simple) #toolsTopbar.scrolled,
+  html:not(.fx-simple) .detail-topbar,
+  html:not(.fx-simple) .chat-topbar {
+    border-left: none !important;
+    border-right: none !important;
+    border-top: none !important;
+    box-shadow: 0 8px 24px -12px rgba(15, 38, 86, .14), inset 0 -1px 0 var(--mirror-rim-soft) !important;
+  }
+  /* 独立 GPU 合成层锁定，避免固定悬浮岛触发整页重绘 */
+  .liquid-tabbar, .detail-dock {
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
+  #toast { backface-visibility: hidden; }
+  #toast.show { transform: translate3d(-50%, 0, 0); }
+
+  /* 2. Tier-2 镜面透光玻璃卡片（滚动内容区：零 backdrop-filter 损耗，纯光学半透渐变 + 镜面斜高光边 = 120Hz 丝滑） */
+  html:not(.fx-simple) .hero-top,
+  html:not(.fx-simple) .ov-live-hero {
+    background: var(--mirror-glass-hero) !important;
+    border: 1px solid var(--mirror-rim) !important;
+    box-shadow: var(--mirror-shadow-hero) !important;
+  }
+  html:not(.fx-simple) .doc-list-group,
+  html:not(.fx-simple) .tool-group,
+  html:not(.fx-simple) .card,
+  html:not(.fx-simple) .d-card,
+  html:not(.fx-simple) .det-remark-card,
+  html:not(.fx-simple) .alert-banner,
+  html:not(.fx-simple) .tool-tile,
+  html:not(.fx-simple) .tool-pair-card,
+  html:not(.fx-simple) .mg-row-wrap,
+  html:not(.fx-simple) .mg-edit-box,
+  html:not(.fx-simple) .ledger-box,
+  html:not(.fx-simple) .ledger-chart-box,
+  html:not(.fx-simple) .ledger-summary,
+  html:not(.fx-simple) .adv-details,
+  html:not(.fx-simple) .bk-opt-box,
+  html:not(.fx-simple) .chat-tool-card,
+  html:not(.fx-simple) .chat-auto-card,
+  html:not(.fx-simple) .chat-cred-item,
+  html:not(.fx-simple) .chat-sources-box,
+  html:not(.fx-simple) .chat-backup-box,
+  html:not(.fx-simple) .chat-agent-strip,
+  html:not(.fx-simple) .chat-git-bar,
+  html:not(.fx-simple) .chat-draw-bar,
+  html:not(.fx-simple) .chat-pk-bar,
+  html:not(.fx-simple) .chat-resume-bar,
+  html:not(.fx-simple) .md-code-box,
+  html:not(.fx-simple) .chat-up-opt,
+  html:not(.fx-simple) .chat-tool-tile {
+    background: var(--mirror-glass-card) !important;
+    border: 1px solid var(--mirror-rim-soft) !important;
+    box-shadow: var(--mirror-shadow-card) !important;
+  }
+  /* 卡片内部列表行透出父级镜面玻璃，消除生硬实色块 */
+  html:not(.fx-simple) .doc-list-group .mini,
+  html:not(.fx-simple) .tool-group .tool-row,
+  html:not(.fx-simple) .tool-group .auto-row,
+  html:not(.fx-simple) .tool-group .auto-sub,
+  html:not(.fx-simple) #dailyCkRow,
+  html:not(.fx-simple) .mg-row {
+    background: transparent !important;
+  }
+
+  /* 3. Tier-3 液态凹槽、水滴滑块与晶莹玻璃胶囊 */
+  html:not(.fx-simple) .seg-wrap,
+  html:not(.fx-simple) .theme-seg,
+  html:not(.fx-simple) .auto-mode-bar,
+  html:not(.fx-simple) .modal-prog-box,
+  html:not(.fx-simple) .chat-think,
+  html:not(.fx-simple) .prog-track,
+  html:not(.fx-simple) .hero-prog {
+    background: var(--mirror-glass-trough) !important;
+    border: 1px solid var(--mirror-rim-soft) !important;
+  }
+  html:not(.fx-simple) .tab-liquid-pill,
+  html:not(.fx-simple) .seg-thumb,
+  html:not(.fx-simple) .pill-seg-thumb {
+    background: var(--mirror-glass-pill) !important;
+    border: 1px solid var(--mirror-rim) !important;
+    box-shadow:
+      0 5px 16px -3px rgba(14, 88, 198, .18),
+      0 1px 3px rgba(15, 23, 42, .06),
+      inset 0 1.5px 0 rgba(255, 255, 255, .98) !important;
+  }
+  html.dark:not(.fx-simple) .tab-liquid-pill,
+  html.dark:not(.fx-simple) .seg-thumb,
+  html.dark:not(.fx-simple) .pill-seg-thumb {
+    box-shadow:
+      0 6px 18px rgba(0, 0, 0, .48),
+      inset 0 1px 0 rgba(255, 255, 255, .26) !important;
+  }
+  html:not(.fx-simple) .tb-pill:not(.accent),
+  html:not(.fx-simple) .ck-act,
+  html:not(.fx-simple) .dock-btn:not(.primary),
+  html:not(.fx-simple) .mo-btn:not(.primary),
+  html:not(.fx-simple) .chat-pill-btn:not(.accent),
+  html:not(.fx-simple) .sort-pill,
+  html:not(.fx-simple) .mini-pill,
+  html:not(.fx-simple) .auto-mini-btn {
+    background: var(--mirror-glass-pill) !important;
+    border: 1px solid var(--mirror-rim-soft) !important;
+  }
+
+  /* 4. 120Hz 防掉帧护航：手势横滑/推页瞬间无感降载大面积 blur，停稳即刻恢复真折射 */
+  body.detail-sliding .liquid-tabbar,
+  body.detail-sliding .detail-dock,
+  body.detail-sliding .detail-topbar,
+  body.detail-sliding #ovTopbar.scrolled,
+  body.detail-sliding #toolsTopbar.scrolled,
+  body.detail-sliding .chat-topbar,
+  body.detail-sliding .chat-composer-card,
+  body.tab-sliding .liquid-tabbar,
+  body.tab-sliding #ovTopbar.scrolled,
+  body.tab-sliding #toolsTopbar.scrolled,
+  body.tab-sliding .chat-topbar,
+  body.tab-sliding .chat-composer-card {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background: rgba(255, 255, 255, .92) !important;
+  }
+  html.dark body.detail-sliding .liquid-tabbar,
+  html.dark body.detail-sliding .detail-dock,
+  html.dark body.detail-sliding .detail-topbar,
+  html.dark body.detail-sliding #ovTopbar.scrolled,
+  html.dark body.detail-sliding #toolsTopbar.scrolled,
+  html.dark body.detail-sliding .chat-topbar,
+  html.dark body.detail-sliding .chat-composer-card,
+  html.dark body.tab-sliding .liquid-tabbar,
+  html.dark body.tab-sliding #ovTopbar.scrolled,
+  html.dark body.tab-sliding #toolsTopbar.scrolled,
+  html.dark body.tab-sliding .chat-topbar,
+  html.dark body.tab-sliding .chat-composer-card {
+    background: rgba(18, 25, 39, .92) !important;
+  }
+  /* 长列表布局隔离，避免弹窗/聊天流重排波及全屏 */
+  .mo-list, .ck-list, .chat-list {
+    contain: layout style;
+  }
+
+  /* ================= v4.3.1 苹果文档钴蓝 × 对比度修复 × 极简无白线分割 × 120Hz 生命感微动效 ================= */
+
+  /* 1. 钴蓝全面对齐 Apple Developer / Apple HIG 文档配色 */
+  :root,
+  :root[data-palette="cobalt"] {
+    --accent: #0071E3;
+    --accent2: #0066CC;
+    --blue: #0071E3;
+    --blue-bg: rgba(0, 113, 227, .10);
+    --accent-soft: rgba(0, 113, 227, .10);
+    --ink: #1D1D1F;
+    --sub: #6E6E73;
+    --mut: #86868B;
+    --green: #248A3D;
+    --green-dot: #34C759;
+    --amber: #C93400;
+    --red: #D70015;
+    --bg: #F5F5F7;
+    --bg-sub: #EAEFF6;
+    --hair: rgba(29, 29, 31, .06);
+    --hair2: rgba(29, 29, 31, .042);
+    --ambient-bg:
+      radial-gradient(86% 48% at 10% 2%, rgba(0, 113, 227, .14) 0%, rgba(0, 113, 227, 0) 68%),
+      radial-gradient(76% 44% at 92% 12%, rgba(41, 151, 255, .13) 0%, rgba(41, 151, 255, 0) 66%),
+      radial-gradient(66% 42% at 16% 58%, rgba(88, 86, 214, .07) 0%, rgba(88, 86, 214, 0) 70%),
+      radial-gradient(88% 42% at 72% 95%, rgba(0, 122, 255, .14) 0%, rgba(0, 122, 255, 0) 70%);
+    --elev-btn-primary:
+      0 7px 18px -4px rgba(0, 113, 227, .38),
+      0 2px 5px rgba(29, 29, 31, .10),
+      inset 0 1.5px 0 rgba(255, 255, 255, .38),
+      inset 0 -2px 0 rgba(0, 56, 128, .22);
+  }
+  html.dark,
+  html.dark[data-palette="cobalt"] {
+    --accent: #2997FF;
+    --accent2: #0A84FF;
+    --blue: #2997FF;
+    --blue-bg: rgba(41, 151, 255, .16);
+    --accent-soft: rgba(41, 151, 255, .16);
+    --ink: #F5F5F7;
+    --sub: #A1A1A6;
+    --mut: #86868B;
+    --green: #30D158;
+    --green-dot: #30D158;
+    --amber: #FF9F0A;
+    --red: #FF453A;
+    --bg: #000000;
+    --bg-sub: #12151E;
+    --hair: rgba(255, 255, 255, .09);
+    --hair2: rgba(255, 255, 255, .055);
+    --ambient-bg:
+      radial-gradient(86% 48% at 12% 3%, rgba(41, 151, 255, .24) 0%, rgba(41, 151, 255, 0) 68%),
+      radial-gradient(76% 44% at 90% 14%, rgba(10, 132, 255, .18) 0%, rgba(10, 132, 255, 0) 66%),
+      radial-gradient(66% 42% at 16% 58%, rgba(94, 92, 230, .11) 0%, rgba(94, 92, 230, 0) 70%),
+      radial-gradient(88% 42% at 72% 95%, rgba(41, 151, 255, .19) 0%, rgba(41, 151, 255, 0) 70%);
+  }
+
+  /* 2. 修复图一 #toast 字体不可见 + 升级为高对比液态灵动玻璃提示条 + 丰富动效语义图标 */
+  html:not(.fx-simple) #toast,
+  #toast,
+  #toast.t-ok, #toast.t-err, #toast.t-warn, #toast.t-info {
+    background: linear-gradient(155deg, rgba(255, 255, 255, .90) 0%, rgba(245, 248, 255, .82) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, .96) !important;
+    color: #1D1D1F !important;
+    box-shadow:
+      0 16px 38px -8px rgba(0, 42, 98, .20),
+      0 4px 12px -2px rgba(29, 29, 31, .10),
+      inset 0 1.5px 0 rgba(255, 255, 255, 1),
+      inset 0 0 0 1px rgba(0, 113, 227, .08) !important;
+    gap: 0.5625rem !important;
+    padding: 0.625rem 1.0625rem 0.625rem 0.6875rem !important;
+  }
+  html.dark:not(.fx-simple) #toast,
+  html.dark #toast,
+  html.dark #toast.t-ok, html.dark #toast.t-err, html.dark #toast.t-warn, html.dark #toast.t-info {
+    background: linear-gradient(155deg, rgba(32, 38, 52, .88) 0%, rgba(20, 25, 36, .84) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, .20) !important;
+    color: #F5F5F7 !important;
+    box-shadow:
+      0 18px 42px -6px rgba(0, 0, 0, .72),
+      inset 0 1px 0 rgba(255, 255, 255, .22) !important;
+  }
+  #toastText {
+    color: #1D1D1F !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.01em;
+  }
+  html.dark #toastText {
+    color: #F5F5F7 !important;
+  }
+  .toast-dot {
+    width: 1.5rem !important;
+    height: 1.5rem !important;
+    border-radius: 50% !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    position: relative;
+    flex: none !important;
+  }
+  .toast-dot .toast-svg {
+    width: 0.95rem;
+    height: 0.95rem;
+    display: block;
+  }
+  .toast-dot.td-prog {
+    background: linear-gradient(135deg, rgba(0, 113, 227, .16) 0%, rgba(41, 151, 255, .26) 100%) !important;
+    color: #0071E3 !important;
+    box-shadow: 0 0 0 1px rgba(0, 113, 227, .22), inset 0 1px 0 rgba(255, 255, 255, .7) !important;
+  }
+  html.dark .toast-dot.td-prog {
+    background: rgba(41, 151, 255, .22) !important;
+    color: #64B5FF !important;
+    box-shadow: 0 0 0 1px rgba(41, 151, 255, .32) !important;
+  }
+  .toast-dot.td-ok {
+    background: linear-gradient(135deg, #34C759 0%, #248A3D 100%) !important;
+    color: #FFFFFF !important;
+    box-shadow: 0 3px 10px -2px rgba(52, 199, 89, .50), inset 0 1px 0 rgba(255, 255, 255, .45) !important;
+  }
+  .toast-dot.td-warn {
+    background: linear-gradient(135deg, var(--amber) 0%, #E07A00 100%) !important;
+    color: #FFFFFF !important;
+    box-shadow: 0 3px 10px -2px rgba(255, 159, 10, .48), inset 0 1px 0 rgba(255, 255, 255, .42) !important;
+  }
+  .toast-dot.td-err {
+    background: linear-gradient(135deg, #FF453A 0%, #D70015 100%) !important;
+    color: #FFFFFF !important;
+    box-shadow: 0 3px 10px -2px rgba(255, 69, 58, .48), inset 0 1px 0 rgba(255, 255, 255, .42) !important;
+  }
+  .toast-dot.td-info {
+    background: linear-gradient(135deg, #2997FF 0%, #0071E3 100%) !important;
+    color: #FFFFFF !important;
+    box-shadow: 0 3px 10px -2px rgba(0, 113, 227, .46), inset 0 1px 0 rgba(255, 255, 255, .45) !important;
+  }
+  .toast-svg.is-prog { animation: jzSpin 0.9s linear infinite; }
+  .toast-svg.is-prog .toast-core { transform-origin: 10px 10px; animation: jzDotBreath 1.2s ease-in-out infinite; }
+  .toast-svg.is-ok path { stroke-dasharray: 22; stroke-dashoffset: 0; animation: jzCheckDraw 360ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .toast-svg.is-info { animation: jzDotBreath 1.8s ease-in-out infinite; }
+  @keyframes jzSpin { to { transform: rotate(360deg); } }
+  @keyframes jzCheckDraw { from { stroke-dashoffset: 22; } to { stroke-dashoffset: 0; } }
+
+  /* 3. 修复图三「外观与安全」分段胶囊白底白字不可见问题 */
+  .theme-seg .pill-seg-thumb {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #FFFFFF 12%) 0%, var(--accent) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, .36) !important;
+    box-shadow:
+      0 4px 12px -2px color-mix(in srgb, var(--accent) 44%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, .42) !important;
+  }
+  .theme-btn {
+    color: var(--sub) !important;
+    transition: color 180ms ease !important;
+  }
+  .theme-btn.on {
+    color: #FFFFFF !important;
+    font-weight: 700 !important;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, .14);
+  }
+  .seg-btn.on,
+  .auto-mode-btn.on {
+    color: var(--ink) !important;
+    font-weight: 700 !important;
+  }
+  html.dark .seg-btn.on,
+  html.dark .auto-mode-btn.on {
+    color: #F5F5F7 !important;
+  }
+
+  /* 4. 修复图二页面与弹窗过多白线分割：去重边框、柔化发丝线，保持整块通透玻璃感 */
+  .mo-head, .mo-foot, .pop-head {
+    border-bottom: none !important;
+    border-top: none !important;
+  }
+  .modal-prog-box {
+    border: none !important;
+    border-radius: 0.875rem !important;
+    margin: 0.125rem 0.9375rem 0.5rem !important;
+    background: rgba(0, 113, 227, .055) !important;
+    box-shadow: inset 0 1px 2px rgba(29, 29, 31, .05) !important;
+  }
+  html.dark .modal-prog-box {
+    background: rgba(41, 151, 255, .09) !important;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, .34) !important;
+  }
+  .ck-row, .mo-item {
+    border-bottom: 1px solid rgba(29, 29, 31, .038) !important;
+  }
+  html.dark .ck-row, html.dark .mo-item {
+    border-bottom: 1px solid rgba(255, 255, 255, .048) !important;
+  }
+  .ck-row.head, .ck-row:last-child, .mo-item:last-child {
+    border-bottom: none !important;
+  }
+  .mini + .mini,
+  .tool-row + .tool-row,
+  .auto-row + .auto-row {
+    border-top: 1px solid rgba(29, 29, 31, .042) !important;
+  }
+  html.dark .mini + .mini,
+  html.dark .tool-row + .tool-row,
+  html.dark .auto-row + .auto-row {
+    border-top: 1px solid rgba(255, 255, 255, .055) !important;
+  }
+  /* 内嵌凹槽去掉多余白色描边，靠柔和内凹光影自然区分 */
+  html:not(.fx-simple) .seg-wrap,
+  html:not(.fx-simple) .theme-seg,
+  html:not(.fx-simple) .auto-mode-bar,
+  html:not(.fx-simple) .prog-track,
+  html:not(.fx-simple) .hero-prog {
+    border: none !important;
+  }
+  /* 卡片边框从高亮白线改为柔和镜面微光边，减少割裂感 */
+  html:not(.fx-simple) .doc-list-group,
+  html:not(.fx-simple) .tool-group,
+  html:not(.fx-simple) .card,
+  html:not(.fx-simple) .d-card,
+  html:not(.fx-simple) .alert-banner,
+  html:not(.fx-simple) .tool-tile,
+  html:not(.fx-simple) .tool-pair-card {
+    border: 1px solid rgba(255, 255, 255, .68) !important;
+  }
+  html.dark:not(.fx-simple) .doc-list-group,
+  html.dark:not(.fx-simple) .tool-group,
+  html.dark:not(.fx-simple) .card,
+  html.dark:not(.fx-simple) .d-card,
+  html.dark:not(.fx-simple) .alert-banner,
+  html.dark:not(.fx-simple) .tool-tile,
+  html.dark:not(.fx-simple) .tool-pair-card {
+    border: 1px solid rgba(255, 255, 255, .10) !important;
+  }
+
+  /* 5. 120Hz 满帧生命感微动效系统（纯 GPU transform + opacity，绝不触发重排/重绘） */
+  /* 5a. 总览页站点状态小圆点 & 顶部状态点：呼吸闪烁 + 外圈涟漪光晕 */
+  html:not(.fx-simple) .dot.live,
+  html:not(.fx-simple) .dot.warn,
+  html:not(.fx-simple) .dot.err,
+  html:not(.fx-simple) .dot.info,
+  html:not(.fx-simple) .ov-lh-dot {
+    position: relative;
+  }
+  html:not(.fx-simple) .dot.live::after,
+  html:not(.fx-simple) .dot.warn::after,
+  html:not(.fx-simple) .dot.err::after,
+  html:not(.fx-simple) .ov-lh-dot::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0;
+    pointer-events: none;
+  }
+  html:not(.fx-simple) .dot.live {
+    color: var(--green-dot);
+    animation: jzDotBreath 2.6s ease-in-out infinite !important;
+  }
+  html:not(.fx-simple) .dot.live::after {
+    animation: jzDotRipple 2.6s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+  }
+  html:not(.fx-simple) .dot.warn {
+    color: var(--amber);
+    animation: jzDotBreath 2.1s ease-in-out infinite !important;
+  }
+  html:not(.fx-simple) .dot.warn::after {
+    animation: jzDotRipple 2.1s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+  }
+  html:not(.fx-simple) .dot.err {
+    color: var(--red);
+    animation: jzDotAlert 1.6s ease-in-out infinite !important;
+  }
+  html:not(.fx-simple) .dot.err::after {
+    animation: jzDotRipple 1.6s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+  }
+  html:not(.fx-simple) .ov-lh-dot {
+    animation: jzDotBreath 2.4s ease-in-out infinite !important;
+  }
+  html:not(.fx-simple) .ov-lh-dot::after {
+    animation: jzDotRipple 2.4s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+  }
+  /* 站点列表圆点错峰闪烁，如星光呼吸般自然不呆板 */
+  html:not(.fx-simple) .mini:nth-child(2n) .dot,
+  html:not(.fx-simple) .mini:nth-child(2n) .dot::after { animation-delay: 0.45s !important; }
+  html:not(.fx-simple) .mini:nth-child(3n) .dot,
+  html:not(.fx-simple) .mini:nth-child(3n) .dot::after { animation-delay: 0.95s !important; }
+  html:not(.fx-simple) .mini:nth-child(4n) .dot,
+  html:not(.fx-simple) .mini:nth-child(4n) .dot::after { animation-delay: 1.4s !important; }
+  html:not(.fx-simple) .mini:nth-child(5n) .dot,
+  html:not(.fx-simple) .mini:nth-child(5n) .dot::after { animation-delay: 1.85s !important; }
+
+  @keyframes jzDotBreath {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.18); opacity: 0.72; }
+  }
+  @keyframes jzDotAlert {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    35% { transform: scale(1.24); opacity: 0.65; }
+    65% { transform: scale(0.94); opacity: 0.95; }
+  }
+  @keyframes jzDotRipple {
+    0% { transform: scale(0.72); opacity: 0.48; }
+    70% { transform: scale(1.95); opacity: 0; }
+    100% { transform: scale(1.95); opacity: 0; }
+  }
+
+  /* 5b. 镜站主余额卡斜向镜面流光扫掠（每 6.8 秒柔滑掠过，纯 GPU translate3d） */
+  html:not(.fx-simple) .hero-top,
+  html:not(.fx-simple) .ov-live-hero {
+    position: relative;
+    overflow: hidden;
+  }
+  html:not(.fx-simple) .hero-top::after,
+  html:not(.fx-simple) .ov-live-hero::after {
+    content: "";
+    position: absolute;
+    top: -40%;
+    left: -60%;
+    width: 48%;
+    height: 180%;
+    background: linear-gradient(105deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .44) 48%, rgba(255, 255, 255, 0) 100%);
+    transform: translate3d(-120%, 0, 0) rotate(12deg);
+    pointer-events: none;
+    animation: jzMirrorSweep 6.8s cubic-bezier(0.25, 0.46, 0.45, 0.94) infinite;
+  }
+  html.dark:not(.fx-simple) .hero-top::after,
+  html.dark:not(.fx-simple) .ov-live-hero::after {
+    background: linear-gradient(105deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .10) 48%, rgba(255, 255, 255, 0) 100%);
+  }
+  @keyframes jzMirrorSweep {
+    0%, 72% { transform: translate3d(-130%, 0, 0) rotate(12deg); opacity: 0; }
+    78% { opacity: 1; }
+    96% { transform: translate3d(380%, 0, 0) rotate(12deg); opacity: 0.85; }
+    100% { transform: translate3d(400%, 0, 0) rotate(12deg); opacity: 0; }
+  }
+
+  /* 5c. 活跃进度条流光波 + 底部导航激活图标弹簧微弹 */
+  html:not(.fx-simple) .prog-fill.active,
+  html:not(.fx-simple) #rlProgFill.active {
+    position: relative;
+    overflow: hidden;
+  }
+  html:not(.fx-simple) .prog-fill.active::after,
+  html:not(.fx-simple) #rlProgFill.active::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.48) 50%, rgba(255,255,255,0) 100%);
+    transform: translate3d(-100%, 0, 0);
+    animation: jzBarFlow 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  @keyframes jzBarFlow {
+    0% { transform: translate3d(-100%, 0, 0); }
+    100% { transform: translate3d(120%, 0, 0); }
+  }
+  html:not(.fx-simple) .tab-item.active svg {
+    animation: jzTabIconPop 360ms var(--spring-bouncy) both;
+  }
+  @keyframes jzTabIconPop {
+    0% { transform: scale(0.84) translateY(1px); }
+    60% { transform: scale(1.12) translateY(-1.5px); }
+    100% { transform: scale(1) translateY(0); }
+  }
+
+  /* 5d. 滑动/推页瞬间暂停所有环境微动效，绝对保证 120Hz 零掉帧 */
+  body.detail-sliding .dot,
+  body.detail-sliding .dot::after,
+  body.detail-sliding .ov-lh-dot,
+  body.detail-sliding .ov-lh-dot::after,
+  body.detail-sliding .hero-top::after,
+  body.detail-sliding .ov-live-hero::after,
+  body.tab-sliding .dot,
+  body.tab-sliding .dot::after,
+  body.tab-sliding .ov-lh-dot,
+  body.tab-sliding .ov-lh-dot::after,
+  body.tab-sliding .hero-top::after,
+  body.tab-sliding .ov-live-hero::after {
+    animation-play-state: paused !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot, .dot::after, .ov-lh-dot, .ov-lh-dot::after,
+    .hero-top::after, .ov-live-hero::after,
+    .prog-fill.active::after, .toast-svg {
+      animation: none !important;
+    }
+  }
+
+  /* ================= v4.3.2 全局掉帧根治 × 二级界面统一纯净白 UI（全面去除深凹陷效果） ================= */
+
+  /* 1. 彻底清除全局深凹陷 (--elev-inset) 效果，二级界面与输入槽统一平坦洁净 */
+  .cross-grid, .grid2, .tok-box, .modal-prog-box, .ov-fold-row,
+  .chat-think, .det-remark-inp, .mg-edit-inp, .auto-time-input,
+  .seg-wrap, .theme-seg, .auto-mode-bar,
+  .prog-track, .hero-prog, .modal-prog-box .prog-track {
+    box-shadow: none !important;
+  }
+
+  /* 2. 所有二级界面（详情页 / 弹窗 / 抽屉 / 账本 / 管理页）统一对齐总览图 1 的纯净高亮白 UI */
+  html:not(.dark) #detailHost .hero-top,
+  html:not(.dark) #detailHost .d-card,
+  html:not(.dark) #detailHost .card,
+  html:not(.dark) #detailHost .det-remark-card,
+  html:not(.dark) .ledger-box,
+  html:not(.dark) .ledger-chart-box,
+  html:not(.dark) .ledger-summary,
+  html:not(.dark) .adv-details,
+  html:not(.dark) .bk-opt-box,
+  html:not(.dark) .mg-row-wrap,
+  html:not(.dark) .mg-edit-box {
+    background: rgba(255, 255, 255, .95) !important;
+    background-image: none !important;
+    border: 1px solid rgba(29, 29, 31, .055) !important;
+    box-shadow:
+      0 8px 24px -12px rgba(15, 38, 86, .12),
+      0 2px 6px -2px rgba(15, 23, 42, .04) !important;
+  }
+  /* 详情页数据宫格 / 密钥统计格 / 备注输入：纯净白色平面，绝不发灰深凹 */
+  html:not(.dark) .cross-grid,
+  html:not(.dark) .grid2 {
+    background: #FFFFFF !important;
+    border-top: 1px solid rgba(29, 29, 31, .05) !important;
+  }
+  html:not(.dark) .cross-grid .kv:nth-child(2n),
+  html:not(.dark) .grid2 .kv:nth-child(2n) {
+    border-left: 1px solid rgba(29, 29, 31, .05) !important;
+  }
+  html:not(.dark) .cross-grid .kv:nth-child(n+3),
+  html:not(.dark) .grid2 .kv:nth-child(n+3) {
+    border-top: 1px solid rgba(29, 29, 31, .05) !important;
+  }
+  html:not(.dark) .tok-box,
+  html:not(.dark) .det-remark-inp,
+  html:not(.dark) .mg-edit-inp,
+  html:not(.dark) .auto-time-input,
+  html:not(.dark) .ov-fold-row,
+  html:not(.dark) .chat-think {
+    background: #F7F9FC !important;
+    border: 1px solid rgba(29, 29, 31, .055) !important;
+  }
+  html:not(.dark) .det-remark-inp:focus,
+  html:not(.dark) .mg-edit-inp:focus {
+    background: #FFFFFF !important;
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 3px rgba(0, 113, 227, .12) !important;
+  }
+  /* 所有二级弹窗与底部抽屉：纯净高透白液态玻璃（零灰蒙、零深凹） */
+  html:not(.dark):not(.fx-simple) .pop-card,
+  html:not(.dark):not(.fx-simple) .sheet2,
+  html:not(.dark):not(.fx-simple) #renameSheet {
+    background: linear-gradient(160deg, rgba(255, 255, 255, .94) 0%, rgba(250, 252, 255, .89) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, .96) !important;
+  }
+  html:not(.dark) .modal-prog-box {
+    background: #F4F7FC !important;
+  }
+  html:not(.dark) .seg-wrap,
+  html:not(.dark) .theme-seg,
+  html:not(.dark) .auto-mode-bar {
+    background: rgba(29, 29, 31, .048) !important;
+  }
+
+  /* 3. 全局 120Hz 掉帧点深度护航：详情页打开期间暂停底层总览所有循环动画，推页瞬间降载阴影 */
+  body.detail-open #pagesRoot .dot,
+  body.detail-open #pagesRoot .dot::after,
+  body.detail-open #pagesRoot .ov-lh-dot,
+  body.detail-open #pagesRoot .ov-lh-dot::after,
+  body.detail-open #pagesRoot .ov-live-hero::after,
+  body.detail-open #pagesRoot .hero-top::after {
+    animation-play-state: paused !important;
+  }
+  body.detail-sliding #detailHost {
+    box-shadow: none !important;
+  }
+  body.detail-sliding #tabTrack,
+  body.detail-sliding #detailHost {
+    will-change: transform;
+  }
+  /* 清理卡片上不必要的重属性过渡，严格只过渡合成层 transform/opacity/background-color */
+  .tool-tile, .tool-pair-card {
+    transition: transform 220ms var(--spring-snappy), background-color 140ms ease, opacity 140ms ease !important;
+  }
+
+  /* ================= v4.3.3 逐页零闪烁 × 从容苹果动效节奏 × 全站字体防遮挡/防折行精修 ================= */
+
+  /* 1. 逐页校准动画时长：告别急促闪切，统一为 360~420ms 从容优雅的苹果减速曲线 */
+  :root {
+    --dur-jelly: 380ms;
+    --dur-pop: 400ms;
+    --dur-bar: 380ms;
+    --dur-soft: 320ms;
+    --dur-pill: 380ms;
+    --dur-toast: 360ms;
+    --dur-track: 400ms;
+    --page-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  /* 站点详情页推入/退出与总览退让 100% 同步 400ms */
+  #detailHost {
+    transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 400ms;
+  }
+  #detailHost.active {
+    transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+  }
+  #detailHost.dragging {
+    transition: none !important;
+  }
+  #tabTrack {
+    transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #tabTrack.receded,
+  #tabTrack.at-chat.receded,
+  #tabTrack.at-tools.receded {
+    transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #pageScrim {
+    transition: opacity 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  /* 底部液态导航水滴滑块、分段胶囊、二级弹窗与抽屉从容浮入 */
+  .tab-liquid-pill {
+    transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+  }
+  .seg-thumb.anim,
+  .pill-seg-thumb.anim {
+    transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+  }
+  .pop-root {
+    transition: opacity 280ms ease, visibility 0s linear 300ms;
+  }
+  .pop-root.open {
+    transition: opacity 280ms ease, visibility 0s linear 0s;
+  }
+  .sheet2, #renameSheet, .pop-card {
+    transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms ease !important;
+  }
+  /* 总览页与工具页状态圆点呼吸放缓至从容舒缓节拍 */
+  html:not(.fx-simple) .dot.live,
+  html:not(.fx-simple) .dot.live::after { animation-duration: 3.0s !important; }
+  html:not(.fx-simple) .dot.warn,
+  html:not(.fx-simple) .dot.warn::after { animation-duration: 2.5s !important; }
+  html:not(.fx-simple) .dot.err,
+  html:not(.fx-simple) .dot.err::after { animation-duration: 2.0s !important; }
+  html:not(.fx-simple) .ov-lh-dot,
+  html:not(.fx-simple) .ov-lh-dot::after { animation-duration: 2.8s !important; }
+
+  /* 2. 逐页消除切换闪屏：禁止切换筛选/切换账号时大幅压低透明度 */
+  @keyframes filterSwapFromR {
+    0%   { opacity: .92; transform: translate3d(8px, 0, 0); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes filterSwapFromL {
+    0%   { opacity: .92; transform: translate3d(-8px, 0, 0); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  html:not(.fx-simple) .filter-swap-r { animation: filterSwapFromR 340ms cubic-bezier(0.22, 1, 0.36, 1); }
+  html:not(.fx-simple) .filter-swap-l { animation: filterSwapFromL 340ms cubic-bezier(0.22, 1, 0.36, 1); }
+  @keyframes acctSwapL {
+    0%   { opacity: .96; transform: translate3d(10px, 0, 0); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes acctSwapR {
+    0%   { opacity: .96; transform: translate3d(-10px, 0, 0); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  html:not(.fx-simple) .acct-swap-l { animation: acctSwapL 360ms cubic-bezier(0.22, 1, 0.36, 1); }
+  html:not(.fx-simple) .acct-swap-r { animation: acctSwapR 360ms cubic-bezier(0.22, 1, 0.36, 1); }
+
+  /* 3. 逐页细修字体遮挡、截断与异常折行 */
+  /* 3a. 站点详情页：底部「✓ 今日已签 · 重签」单行完整显示不折行 + 底部滚到底绝不被停靠栏遮挡 */
+  .dock-btn {
+    white-space: nowrap !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 0.5rem !important;
+    font-size: calc(0.8125rem * var(--font-scale, 1)) !important;
+  }
+  .dock-btn.primary, .dock-btn.done, .dock-btn.warn {
+    flex: 1.6 !important;
+  }
+  #detailHost .wrap {
+    padding-top: calc(4rem + var(--safe-t)) !important;
+    padding-bottom: calc(8.75rem + var(--safe-b)) !important;
+  }
+  .det-remark-tags {
+    padding: 3px 0 !important;
+  }
+
+  /* 3b. 总览页 & 运维工具页：底部留白确保最后一张卡片完整露出在液态导航栏之上 */
+  #overviewWrap, #toolsBody {
+    padding-bottom: calc(7.75rem + var(--safe-b)) !important;
+  }
+  /* 运维工具 2×2 快捷磁贴：标题避让右上角数字徽标，描述字号与行高优化防止孤字折行 */
+  .tool-tile {
+    padding: 0.6875rem 1.75rem 0.6875rem 0.6875rem !important;
+  }
+  .tool-tile .tool-name {
+    padding-right: 1.5rem;
+  }
+  .tool-tile .tool-desc {
+    font-size: calc(0.7188rem * var(--font-scale, 1)) !important;
+    line-height: 1.35 !important;
+  }
+
+  /* 3c. AI 助手页：消息流底部留白防悬浮输入岛遮挡最后一行 */
+  .chat-list {
+    padding-bottom: 1.25rem !important;
+  }
+
+  /* 3d. 所有二级弹窗与抽屉：滚动体底部增加留白防底部按钮栏压字，分段胶囊文字防换行 */
+  .pop-body, .sheet-body {
+    padding-bottom: 1.375rem !important;
+  }
+  .theme-btn {
+    white-space: nowrap !important;
+    flex-shrink: 0;
+  }
+  .ck-row .ck-st {
+    line-height: 1.42;
+    word-break: break-word;
+  }
+
