@@ -1,27 +1,25 @@
-# Signing credentials (allow configured project keystore)
-# WARNING: signing/release.keystore is the maintainer's private signing key.
-# A tree containing signing/ must NEVER be pushed to a public repo;
-# public pushes must strip signing/ and the password fallbacks first.
+# Signing secrets (NEVER commit to public repositories)
+signing/
+*.keystore
 *.jks
 *.p12
-*.pfx
-*.pem
-*.key
-*.keystore
-!signing/release.keystore
 
-# Build outputs & archives
+# Build artifacts
 *.apk
+*.apk.sha256
 *.aab
-*.sha256
-*.zip
-build/
-dist/
-out/
+native-patch/jniLibs/
 
-# OS & editor files
+# Rust build cache
+rust-core/target/
+
+# Web build cache
+web/node_modules/
+web/dist/
+
+# OS / Editor files
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
-*.log
+*.swp

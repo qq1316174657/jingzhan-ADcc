@@ -95,6 +95,10 @@ echo "Using BUILD_TOOLS : $BUILD_TOOLS"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 mkdir -p "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/assets"
+if [ -f "scripts/build-web.py" ] && [ -f "web/manifest.json" ] && command -v python3 >/dev/null 2>&1; then
+  echo "[0/5] Assembling modular Web frontend (web/src -> design-final.html)..."
+  python3 scripts/build-web.py
+fi
 cp design-final.html "$WORK_DIR/assets/design-final.html"
 if [ -f "assets/motion-core.min.js" ]; then
   echo "[0/5] Inlining offline motiondivision/motion bundle into staged design-final.html..."
@@ -144,6 +148,12 @@ echo "[4/5] Converting .class -> classes.dex via d8 & packing..."
 mapfile -t CLASS_FILES < <(find "$WORK_DIR/classes" -name "*.class" | sort)
 "$D8_BIN" --min-api 24 --lib "$ANDROID_JAR" --output "$WORK_DIR/dex" "${CLASS_FILES[@]}"
 zip -q -j "$WORK_DIR/unsigned.apk" "$WORK_DIR/dex/classes.dex"
+if [ -d "native-patch/jniLibs" ] && find native-patch/jniLibs -name "*.so" | grep -q .; then
+  echo "[4b/5] Packing Rust native libraries (native-patch/jniLibs -> lib/)..."
+  mkdir -p "$WORK_DIR/so_stage/lib"
+  cp -R native-patch/jniLibs/. "$WORK_DIR/so_stage/lib/"
+  (cd "$WORK_DIR/so_stage" && zip -q -r "$WORK_DIR/unsigned.apk" lib)
+fi
 "$ZIPALIGN_BIN" -f -p 4 "$WORK_DIR/unsigned.apk" "$WORK_DIR/aligned.apk"
 
 echo "[5/5] Signing & verifying APK (v1 + v2)..."
