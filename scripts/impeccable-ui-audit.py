@@ -50,7 +50,8 @@ check(len(cdn_refs) == 0, f"P0 Offline: external CDN tags forbidden in design-fi
 
 # 3. Contrast & anti-slop regressions
 check("#e88900" not in css.lower(), "P1 Contrast: low-contrast hardcoded #e88900 found in CSS")
-check("#ff9f0a" not in css.lower(), "P1 Token: hardcoded #ff9f0a found in CSS (use var(--amber))")
+css_no_amber_tok = re.sub(r"--amber\s*:\s*#ff9f0a\b", "", css, flags=re.I)
+check("#ff9f0a" not in css_no_amber_tok.lower(), "P1 Token: hardcoded #ff9f0a found in CSS (use var(--amber))")
 check("--accent:" in css, "P1 Token: semantic --accent alias missing in CSS")
 
 # 4. Hover rules must be guarded by (hover: hover)
@@ -156,6 +157,23 @@ check(bool(dna_m and "getAllNetworks()" in dna_m.group(1)),
       "P0 Offline Gate: MirrorNativeKit.isDeviceNetworkAvailable MUST include getAllNetworks() handover fallback")
 check("NET_CAPABILITY_VALIDATED" not in mk_java_nocmt,
       "P0 Offline Gate: MirrorNativeKit MUST NOT require NET_CAPABILITY_VALIDATED (breaks under Clash/VPN and China networks)")
+
+# 10. Permanent v4.1.6 regression gates
+if vname_m and vcode_m:
+    vname, vcode = vname_m.group(1), vcode_m.group(1)
+    check(f'o.put("versionName", "{vname}")' in mk_java, f"P1 Version Sync: MirrorNativeKit fallback versionName != {vname}")
+    check(f'o.put("versionCode", {vcode})' in mk_java, f"P1 Version Sync: MirrorNativeKit fallback versionCode != {vcode}")
+    check(f"MirrorStation/{vname}" in mk_java, f"P1 Version Sync: MirrorNativeKit User-Agent != MirrorStation/{vname}")
+check("public void oauthCookieClear(" in ma_java and "MuseBridge.oauthCookieClear" in script,
+      "P0 OAuth Gate: MainActivity MUST expose oauthCookieClear and clearOAuthCookies() MUST call it")
+check("webActPromoted[slot]" in ma_java and "dispatchTouchEvent(" in ma_java,
+      "P0 Turnstile Touch Gate: promoted offscreen webAct WebView MUST pass through touches via dispatchTouchEvent")
+check("syncToolsInPlace" not in script and "syncCkOverlay" not in script,
+      "P0 Sync Gate: dead undefined helpers syncToolsInPlace/syncCkOverlay must not be referenced")
+check("if (tip) tipMsg(tip, 3600, 'warn');" not in script,
+      "P1 Toast Tone Gate: checkStationLoginStatus must not hardcode 'warn' for valid login status")
+check("if (glyphHint === 'ok'" in script,
+      "P1 Toast Tone Gate: tipMsg must prioritize explicit ✓/✔ success glyph over heuristic warn/err keywords")
 
 if warnings:
     print("UI AUDIT WARNINGS:")
