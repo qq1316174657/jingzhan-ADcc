@@ -1,0 +1,116 @@
+name: Build MirrorStation Mobile (Rust + Web)
+
+on:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: 'Android ABIs (space-separated, e.g. "arm64-v8a" or "arm64-v8a armeabi-v7a x86_64")'
+        required: false
+        default: 'arm64-v8a armeabi-v7a'
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android platform-34, build-tools & NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/26.3.11579264" >> "$GITHUB_ENV"
+
+      - name: Setup Rust & Android targets (arm64 + armv7 + x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Cargo & cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            rust-core/target
+          key: ${{ runner.os }}-cargo-ndk-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock') }}
+
+      - name: Run Rust Core Unit Tests (cargo test --locked)
+        run: cargo test --locked --manifest-path rust-core/Cargo.toml
+
+      - name: Install cargo-ndk
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
+
+      - name: Setup Node & Typecheck Web TS core
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: TypeScript Strict Check (web/src/core + types)
+        working-directory: web
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+          npm run typecheck
+          npm run build:core
+
+      - name: Decode Signing Keystore from Secrets (if configured)
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p signing
+          echo "$KEYSTORE_BASE64" | base64 -d > signing/release.keystore
+
+      - name: Build Rust + Web Mobile APK
+        env:
+          RUST_ABIS: ${{ github.event.inputs.abis || 'arm64-v8a armeabi-v7a' }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'androiddebugkey' }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          chmod +x build-rust-web-apk.sh build-native-apk.sh scripts/build-web.py scripts/impeccable-ui-audit.py
+          ./build-rust-web-apk.sh
+
+      - name: Prepare Release Notes with Embedded SHA-256
+        run: |
+          SHA_FILE="$(ls jingzhan-v*-rust-web-mobile.apk.sha256 | head -n1)"
+          SHA_LINE="$(cat "$SHA_FILE")"
+          cat > release-notes.md <<EOF
+          ### APK Integrity Verification (SHA-256)
+          \`\`\`
+          $SHA_LINE
+          \`\`\`
+          EOF
+
+      - name: Upload APK & SHA-256 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jingzhan-rust-web-mobile-apk
+          path: |
+            jingzhan-v*-rust-web-mobile.apk
+            jingzhan-v*-rust-web-mobile.apk.sha256
+
+      - name: Publish GitHub Release (on v* tag for in-app updater)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body_path: release-notes.md
+          files: |
+            jingzhan-v*-rust-web-mobile.apk
+            jingzhan-v*-rust-web-mobile.apk.sha256
