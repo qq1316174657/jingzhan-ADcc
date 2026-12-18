@@ -1,0 +1,1456 @@
+<svg id="liquidGlassSvg" style="position:fixed;width:0;height:0;pointer-events:none;overflow:hidden" aria-hidden="true">
+  <defs>
+    <filter id="liquidGlassLens" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feImage href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAABUElEQVR42u3TMY0AIRRF0ZVCMyXVeKDAAg4oMDAJuSEZAxQ4wAIFHqgoab6UnawKNuHlGjjF+1GKS3ErjMIpguJRsGWvIiuqoiuGYilE8aM0l+bWGI3TBM2jYcteTdZUTdcMzdKI/gCWy3JbjMVZguWxsGWvJVuqpVuGZVnEfgDP5bk9xuM8wfN42LLXkz3V0z3DszziP0DkitwRE3GREHkibNkbyZEa6ZERWRGJHwAuuMGAgwAPm+6FDBU6DFggHMABHMABHMABHMABHMABHMABHMABHMD/BSSuxJ0wCZcIiSfBlr2JnKiJnhiJlZD0AQpX4S6YgiuEwlNgy95CLtRCL4zCKkj5AI2rcTdMwzVC42mwZW8jN2qjN0ZjNaR9gMk1uSdm4iZh8kzYsneSJ3XSJ2OyJjI/gHAJt2AEJwThkb937NcrZKEKXRjCEkT4BU8DALWUD+A6AAAAAElFTkSuQmCC" preserveAspectRatio="none" result="lensMap"/>
+      <feDisplacementMap in="SourceGraphic" in2="lensMap" scale="3" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </defs>
+</svg>
+<div class="bottom-glass-fade" aria-hidden="true"></div>
+
+<!-- ===== v4.0.32 三 Tab 左右横滑轨道（站点 / 助手 / 工具） ===== -->
+<main id="tabViewport" role="main">
+  <div id="tabTrack">
+    <div id="pagesRoot"></div>
+    <section id="chatView" aria-label="镜站全能工作台">
+      <header class="chat-topbar" id="chatTopbar">
+        <div class="chat-tb-row">
+          <button type="button" class="chat-pill-btn icon-only" onclick="openChatSessOverlay()" aria-label="会话历史">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="18" x2="18" y2="18"/></svg>
+          </button>
+          <button type="button" class="chat-pill-btn grow accent" id="chatModelBtn" onclick="openChatModelOverlay()">
+            <span class="chat-pill-tx" id="chatModelLabel">✨ 自动选模（按对话路由）</span>
+            <span class="chat-pill-sub">▾</span>
+          </button>
+          <button type="button" class="chat-bg-run-pill" id="chatBgRunPill" onclick="openChatSessOverlay()" title="后台有会话正在运行">● 后台1</button>
+          <button type="button" class="chat-pill-btn icon-only" onclick="createNewChatSession(true)" aria-label="新建会话">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button type="button" class="chat-pill-btn icon-only" onclick="openChatCfgSheet()" aria-label="工作台设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+        <div class="chat-ws-ctx-row show" id="chatWsRow">
+          <button type="button" class="chat-pill-btn grow" id="chatWsBtn" onclick="openChatWsOverlay('local')">
+            <span class="chat-pill-tx" id="chatWsLabel">🗂 默认工作区</span>
+            <span class="chat-pill-sub" id="chatWsSub">工作区 ›</span>
+          </button>
+          <button type="button" class="chat-pill-btn mem-on" id="chatMemBtn" onclick="openChatMemOverlay()" aria-label="工作区跨会话记忆">
+            <span class="chat-pill-tx" id="chatMemBtnLabel">🧠 记忆</span>
+          </button>
+          <button type="button" class="chat-pill-btn" id="chatFilesBtn" onclick="openChatFilesOverlay()">
+            <span class="chat-pill-tx">文件</span>
+          </button>
+        </div>
+      </header>
+      <div class="chat-resume-bar" id="chatResumeBanner">
+        <span class="chat-agent-meta" id="chatResumeText">检测到上次未完成的会话或后台持续推理任务</span>
+        <div class="chat-agent-ops">
+          <button type="button" class="chat-agent-btn primary" onclick="restoreUnfinishedChatDraft()">恢复会话</button>
+          <button type="button" class="chat-agent-btn" onclick="dismissUnfinishedChatDraft()">忽略</button>
+        </div>
+      </div>
+      <div class="chat-git-bar" id="chatGitPushBar">
+        <span class="chat-agent-meta" id="chatGitPushInfo">待推送 0 个改动</span>
+        <div class="chat-agent-ops">
+          <button type="button" class="chat-agent-btn primary" onclick="quickPushStagedPrompt()">Commit 推送</button>
+          <button type="button" class="chat-agent-btn" onclick="checkGhActionsStatus()">CI/Actions</button>
+        </div>
+      </div>
+      <details class="chat-plan-box" id="chatPlanBox">
+        <summary><span id="chatPlanTitle">工作台验收清单与任务计划</span><span class="chat-pill-sub" id="chatPlanPct">0/0 ▾</span></summary>
+        <div class="chat-plan-list" id="chatPlanList"></div>
+      </details>
+      <div class="chat-agent-strip" id="chatAgentStrip">
+        <div class="chat-agent-left">
+          <i class="mini-spin" id="chatAgentSpin"></i>
+          <span class="chat-agent-meta" id="chatAgentMeta" role="status" aria-live="polite">执行中…</span>
+          <span class="chat-interject-tag" id="chatInterjectBadge" style="display:none">插话 0</span>
+        </div>
+        <div class="chat-agent-ops">
+          <button type="button" class="chat-agent-btn primary" id="chatAgentContBtn" style="display:none" onclick="continueChatAgentSteps()">继续执行</button>
+          <button type="button" class="chat-agent-btn" id="chatAgentPauseBtn" onclick="toggleChatAgentPause()">暂停</button>
+          <button type="button" class="chat-agent-btn danger" id="chatAgentStopBtn" onclick="stopChatRun()">停止</button>
+        </div>
+      </div>
+      <div class="chat-draw-bar" id="chatDrawBar">
+        <span class="chat-pk-meta" id="chatDrawBarMeta">🎨 未选画图模型 · 点选模型</span>
+        <div class="chat-agent-ops">
+          <button type="button" class="chat-agent-btn" id="chatDrawRatioBtn" onclick="cycleChatDrawRatio()">比例:自动</button>
+          <button type="button" class="chat-agent-btn" onclick="openChatModelOverlay('draw')">选模型</button>
+          <button type="button" class="chat-agent-btn" onclick="toggleChatDrawMode(false)">退出</button>
+        </div>
+      </div>
+      <div class="chat-pk-bar" id="chatPkBar">
+        <span class="chat-pk-meta" id="chatPkMeta">⚔️ 双模型 PK：自动对比 2 个模型</span>
+        <div class="chat-agent-ops">
+          <button type="button" class="chat-agent-btn" onclick="openChatModelOverlay('pkB')">选模型B</button>
+          <button type="button" class="chat-agent-btn" onclick="toggleChatPkMode(false)">退出</button>
+        </div>
+      </div>
+      <div class="chat-messages" id="chatMessages"></div>
+      <div class="chat-composer-wrap" id="chatComposerWrap">
+        <button type="button" class="chat-scroll-bottom-btn" id="chatScrollBottomBtn" onclick="snapChatScrollToBottom(true)">↓ 回到底部</button>
+        <div class="chat-up-pop" id="chatUpPopover" role="dialog" aria-modal="true" aria-hidden="true" inert aria-label="快捷选项"></div>
+        <div class="chat-preset-row" id="chatPresetRow"></div>
+        <div class="chat-chips-row" id="chatCtxChips" style="display:none"></div>
+        <div class="chat-composer-card">
+          <textarea id="chatInput" class="chat-input" rows="1" aria-label="发送消息给镜站助手" placeholder="发消息给镜站…" oninput="onChatInputResize(this);if(typeof updateChatDrawRatioLiveHint==='function')updateChatDrawRatioLiveHint();" onfocus="onChatInputFocus(true);if(typeof closeChatUpBar==='function')closeChatUpBar();" onblur="onChatInputFocus(false)"></textarea>
+          <input type="file" id="chatImgFileInput" accept="image/*" multiple style="display:none" onchange="onChatBrowserImagesPicked(this)">
+          <input type="file" id="chatAnyFileInput" multiple style="display:none" onchange="onChatBrowserFilesPicked(this)">
+          <div class="chat-comp-custom-row" id="chatCompCustomRow"><span class="chat-comp-custom" id="chatCompCustom"></span></div>
+          <div class="chat-comp-bar">
+            <div class="chat-comp-left" id="chatCompLeft">
+              <button type="button" class="chat-mode-pill on" id="chatModeBtn" onclick="toggleChatUpBar('mode')">任务<span class="pill-caret">▴</span></button>
+              <button type="button" class="chat-mode-pill" id="chatThinkBtn" onclick="toggleChatUpBar('think')">思考:自动<span class="pill-caret">▴</span></button>
+              <button type="button" class="chat-mode-pill" id="chatWebBtn" onclick="toggleChatWebSearch()">🌐 联网</button>
+            </div>
+            <button type="button" class="chat-img-quick-btn" id="chatAttachQuickBtn" onclick="toggleChatUpBar('attach')" aria-label="添加照片或文件" title="添加照片或文件">📎</button>
+            <button type="button" class="chat-more-btn" id="chatToolMoreBtn" onclick="toggleChatUpBar('more')" aria-label="更多功能与自定义工具栏">＋</button>
+            <button type="button" class="chat-send-btn" id="chatSendBtn" onclick="onChatSendOrStop()">发送</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="toolsView">
+      <header class="topbar" id="toolsTopbar">
+        <div class="topbar-left"><div class="topbar-brand">运维工具</div></div>
+      </header>
+      <div id="toolsBody"></div>
+    </section>
+  </div>
+</main>
+<div id="pageScrim" aria-hidden="true"></div>
+<section id="detailHost" class="page detail-page" aria-hidden="true"></section>
+<div id="detailSwipeHint" aria-hidden="true"></div>
+<section id="manageHost" class="page" aria-hidden="true"></section>
+<div class="glass-dock-wrap">
+  <nav class="liquid-tabbar" id="liquidTabbar" aria-label="主导航">
+    <div class="tab-liquid-pill"></div>
+    <button class="tab-item active" id="navStations" onclick="switchTab('stations')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1" fill="currentColor"/><circle cx="7" cy="17" r="1" fill="currentColor"/></svg>
+      <span>站点</span>
+    </button>
+    <button class="tab-item" id="navChat" onclick="switchTab('chat')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><polyline points="9 9 7 11 9 13"/><polyline points="15 9 17 11 15 13"/></svg>
+      <span>助手</span>
+    </button>
+    <button class="tab-item" id="navTools" onclick="switchTab('tools')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+      <span>工具</span>
+    </button>
+  </nav>
+</div>
+
+<!-- ===== v3.0：详情页「···」更多菜单（底部抽屉；危险操作物理隔离） ===== -->
+<div id="menuBackdrop" class="backdrop2" onclick="closeDetailMenu()"></div>
+<div id="menuSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="更多操作">
+  <div class="pop-head"><div class="rename-title">站点操作</div><button class="mo-close" onclick="closeDetailMenu()" aria-label="关闭">✕</button></div>
+  <div class="sheet-body sheet-body-menu">
+    <button class="action-item" onclick="menuAccounts()">管理站点账号</button>
+    <button class="action-item" onclick="menuRename()">修改站点名称</button>
+    <button class="action-item" onclick="menuEdit()">编辑站点配置</button>
+    <button class="action-item" id="menuLogoutBtn" onclick="menuLogout()">退出登录</button>
+    <button class="action-item danger" onclick="menuDelete()">删除站点</button>
+  </div>
+  <div class="sheet-foot"><button class="btn" onclick="closeDetailMenu()">取消</button></div>
+</div>
+
+<!-- ===== 改名弹层（v3.0：底部抽屉） ===== -->
+<div id="renameBackdrop" class="backdrop2" onclick="closeRename()"></div>
+<div id="renameSheet" role="dialog" aria-modal="true" aria-label="修改站点名称">
+  <div class="pop-head"><div class="rename-title">修改名称</div><button class="mo-close" onclick="closeRename()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <input id="renameInput" type="text" maxlength="20" autocomplete="off" aria-label="站点名称">
+    <button id="restoreBtn" onclick="restoreName()">恢复默认名称</button>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closeRename()">取消</button>
+      <button class="btn btn-primary" onclick="saveRename()">保存</button>
+    </div>
+  </div>
+</div>
+
+
+
+<!-- ===== v2.1：添加 / 编辑站点弹层（v3.0：底部抽屉） ===== -->
+<div id="editBackdrop" class="backdrop2" onclick="closeEdit()"></div>
+<div id="editSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="编辑站点">
+  <div class="pop-head"><div class="rename-title" id="editTitle">添加中转站</div><button class="mo-close" onclick="closeEdit()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+  <div class="f-row">
+    <div class="f-label lab">站名</div>
+    <input id="fName" class="f-input" type="text" maxlength="30" autocomplete="off" aria-label="站名">
+  </div>
+  <div class="f-row">
+    <div class="f-label lab">站点网址</div>
+    <input id="fUrl" class="f-input" type="url" placeholder="https://example.com" autocomplete="off" aria-label="站点网址">
+  </div>
+  <div class="f-row">
+    <div class="f-label lab">站点备注（选填）</div>
+    <input id="fRemark" class="f-input" type="text" maxlength="120" placeholder="记录赠送 / 充值 / 活动 / 限速等信息" autocomplete="off" aria-label="站点备注">
+  </div>
+  <div class="f-row">
+    <div class="f-label lab">添加方式</div>
+    <div class="chip-row" id="fTypeRow">
+      <button type="button" class="chip" data-t="apikey" onclick="pickType('apikey')">密钥+地址</button>
+      <button type="button" class="chip" data-t="newapi" onclick="pickType('newapi')">访问令牌</button>
+      <button type="button" class="chip" data-t="webview" onclick="pickType('webview')">登录</button>
+    </div>
+    <div class="f-cred-hint" id="fTypeHint">填接口地址与 API 密钥即可调用模型，不用登录</div>
+  </div>
+  <div id="fApiKeyBox">
+    <div class="f-row">
+      <div class="f-label lab">API 密钥</div>
+      <input id="fApiKey" class="f-input" type="password" placeholder="sk-…" autocomplete="off" aria-label="API 密钥">
+      <div class="f-cred-hint" data-cred-hint>保存后自动拉模型列表验证</div>
+    </div>
+  </div>
+  <div id="fNewApi">
+    <div class="f-row">
+      <div class="f-label lab">访问令牌</div>
+      <input id="fToken" class="f-input" type="password" autocomplete="off" aria-label="访问令牌">
+      <div class="f-cred-hint" data-cred-hint>在站点个人设置中生成；填地址+令牌即可调用模型，不用登录</div>
+    </div>
+    <div class="f-row">
+      <div class="f-label lab">用户 ID（选填）</div>
+      <input id="fUserId" class="f-input" type="text" inputmode="numeric" autocomplete="off" aria-label="用户 ID">
+    </div>
+  </div>
+  <div id="fWebview" class="f-note">保存后在详情页点「登录」即可</div>
+  <details class="adv-details" id="editAdvDetails">
+    <summary class="adv-summary">
+      <span>高级选项</span>
+      <span class="adv-sum-right"><span id="editAdvBadge">代理 · 基址 · 签到页</span><span class="adv-chev">›</span></span>
+    </summary>
+    <div class="adv-body">
+      <div class="f-row" id="fWebRow">
+        <div class="f-label lab">网页登录取数</div>
+        <label class="switch-row"><input type="checkbox" id="fWebLogin"><span class="sw-tx">启用网页登录</span></label>
+      </div>
+      <div class="f-row">
+        <div class="f-label lab">签到功能开关</div>
+        <label class="switch-row"><input type="checkbox" id="fCkDisabled"><span class="sw-tx">关闭本站签到（不需要签到的站可关闭，杜绝异常提示）</span></label>
+      </div>
+      <div class="f-row">
+        <div class="f-label lab">签到页地址</div>
+        <input id="fCkPage" class="f-input" type="url" placeholder="可空，空＝按站型默认找" autocomplete="off" aria-label="签到页地址">
+        <div class="f-cred-hint">留空则自动识别</div>
+      </div>
+      <div class="f-row">
+        <div class="f-label lab">密钥页地址</div>
+        <input id="fKeyPage" class="f-input" type="url" placeholder="可空，如 /console/token 或 /api-keys" autocomplete="off" aria-label="密钥页地址">
+        <div class="f-cred-hint">自定义站点的密钥管理页，也可在「去站内密钥页」点顶栏「设为密钥页」自动学习</div>
+      </div>
+      <div class="f-row" id="fBaseRow">
+        <div class="f-label lab">接口基址</div>
+        <input id="fBase" class="f-input" type="url" placeholder="留空 = 站点网址 + /v1" autocomplete="off" aria-label="接口基址">
+      </div>
+      <div class="f-row" id="fHeadersRow">
+        <div class="f-label lab">自定义请求头（JSON，选填）</div>
+        <textarea id="fCustomHeaders" class="f-textarea" style="min-height:3.6rem;font-family:var(--mono);font-size:12px" placeholder='{"User-Agent":"claude-cli/1.0","anthropic-beta":"..."}' aria-label="自定义请求头 JSON"></textarea>
+        <div class="f-cred-hint">自动注入到 AI 助手对话、连通检测与模型拉取请求；也可直接让 AI 助手帮你配置并实测</div>
+      </div>
+      <div class="f-row" id="fProxyRow">
+        <div class="f-label lab">网络代理分流</div>
+        <div class="chip-row four" id="fProxyChips">
+          <button type="button" class="chip on" data-pm="system" onclick="pickProxyMode('system')">跟随系统</button>
+          <button type="button" class="chip" data-pm="direct" onclick="pickProxyMode('direct')">直连</button>
+          <button type="button" class="chip" data-pm="http" onclick="pickProxyMode('http')">HTTP</button>
+          <button type="button" class="chip" data-pm="socks" onclick="pickProxyMode('socks')">SOCKS5</button>
+        </div>
+        <input id="fProxyAddr" class="f-input" type="text" style="margin-top:8px;display:none" placeholder="代理地址，如 127.0.0.1:7890" autocomplete="off" aria-label="自定义代理地址">
+        <div class="f-cred-hint">作用于接口刷新、测速、后台同步与 WebDAV；网页登录窗跟随系统分流</div>
+      </div>
+    </div>
+  </details>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closeEdit()">取消</button>
+      <button class="btn btn-primary" onclick="saveStation()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v2.4.0：密钥与地址弹层（详情页入口，只管本站的接口地址与 API 密钥，
+     与编辑站点表单共用同一站点字段与同一凭据存储，不另开一套保存路径；
+     v3.0：底部抽屉） ===== -->
+<div id="keyBackdrop" class="backdrop2" onclick="closeKeyEdit()"></div>
+<div id="keySheet" class="sheet2" role="dialog" aria-modal="true" aria-label="密钥与地址">
+  <div class="pop-head"><div class="rename-title" id="keyTitle">密钥与地址</div><button class="mo-close" onclick="closeKeyEdit()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+  <div class="f-row">
+    <div class="f-label lab">接口地址</div>
+    <div class="kbase-row">
+      <input id="kBase" class="f-input" type="url" autocomplete="off" aria-label="接口地址">
+      <button type="button" class="btn btn-soft" onclick="copyKeySheetBase()">复制</button>
+    </div>
+    <div class="f-cred-hint">留空默认 站点网址 + /v1</div>
+  </div>
+  <div class="f-row">
+    <div class="f-label lab">接口密钥</div>
+    <div id="kKeyList"></div>
+    <div class="f-cred-hint" id="kKeyHint"></div>
+    <div class="kkey-add">
+      <input id="kKey" class="f-input" type="password" autocomplete="off" placeholder="sk-…" aria-label="新增 API 密钥">
+      <button type="button" class="btn btn-ghost" onclick="addKeyEdit()">添加</button>
+    </div>
+    <!-- v2.5.0：凭登录态自动获取——已登录（sessionOk/webToken 在位）才
+         显示；拉站方自己的密钥列表接口，能拿到完整钥就免手填；只有
+         掩码时如实提示手填；列表为空才露出「自动创建一把」（点了才建） -->
+    <div class="kkey-auto" id="kAutoRow" style="display:none">
+      <button type="button" class="btn btn-ghost" id="kAutoBtn" onclick="autoFetchKeysManual()">自动获取</button>
+      <button type="button" class="btn btn-ghost" id="kSiteBtn" onclick="openStationKeyPage(keyEditingId)">去站内密钥页</button>
+      <button type="button" class="btn btn-ghost" id="kCleanupBtn" style="display:none" onclick="cleanupAppKeysManual()">清理自建钥</button>
+      <div class="f-cred-hint" id="kAutoMsg"></div>
+    </div>
+  </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closeKeyEdit()">取消</button>
+      <button class="btn btn-primary" onclick="saveKeyEdit()">保存</button>
+    </div>
+  </div>
+</div>
+
+
+
+<!-- ===== v3.7.0：站点多账号管理弹窗（统一居中悬浮弹窗式 UI） ===== -->
+<div id="acctBackdrop" class="backdrop2" onclick="closeAcctSheet()"></div>
+<div id="acctSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="站点账号管理">
+  <div class="pop-head">
+    <div class="rename-title" id="acctTitle">账号管理</div>
+    <button class="mo-close" onclick="closeAcctSheet()" aria-label="关闭">✕</button>
+  </div>
+  <div class="pop-body">
+    <div id="acctList"></div>
+    <div class="acct-add-box">
+      <div class="f-label lab">新增账号</div>
+      <div class="f-row f-row-sm">
+        <input id="acctNewLabel" class="f-input" type="text" maxlength="20" placeholder="账号备注，如：小号 1 / 工作号" autocomplete="off" aria-label="新账号备注名称">
+      </div>
+      <details class="adv-details" id="acctAdvDetails">
+        <summary class="adv-summary">
+          <span>高级选项</span>
+          <span class="adv-sum-right"><span>令牌 · 换绑第三方登录态</span><span class="adv-chev">›</span></span>
+        </summary>
+        <div class="adv-body">
+          <div id="acctNewTokenWrap" style="display:none">
+            <div class="f-row f-row-sm">
+              <input id="acctNewToken" class="f-input" type="password" placeholder="可选：访问令牌（留空可后续登录）" autocomplete="off" aria-label="新账号访问令牌">
+            </div>
+            <div class="f-row f-row-sm">
+              <input id="acctNewUid" class="f-input" type="text" inputmode="numeric" placeholder="可选：用户 ID（与令牌同填）" autocomplete="off" aria-label="新账号用户 ID">
+            </div>
+          </div>
+          <div class="f-row f-row-sm" id="acctClearOAuthRow">
+            <label class="switch-row compact"><input type="checkbox" id="acctClearOAuth"><span class="sw-tx">同时清除第三方登录态（GitHub / LinuxDo / Google）</span></label>
+            <div class="f-cred-hint">当前站点的登录态与本地缓存会自动清除；若需换不同第三方账号登录请勾选此项</div>
+          </div>
+        </div>
+      </details>
+      <div class="rename-actions">
+        <button type="button" class="btn btn-ghost" onclick="addAccountFromSheet(false)">添加账号</button>
+        <button type="button" class="btn btn-primary" id="acctAddLoginBtn" onclick="addAccountFromSheet(true)">添加并登录</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v3.4.0：签到页与签到按钮设置抽屉（手动定位自定义签到页/按钮） ===== -->
+<div id="ckCfgBackdrop" class="backdrop2" onclick="closeCkCfg()"></div>
+<div id="ckCfgSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="签到页与按钮设置">
+  <div class="pop-head"><div class="rename-title" id="ckCfgTitle">签到页与签到按钮</div><button class="mo-close" onclick="closeCkCfg()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="f-row">
+      <label class="switch-row compact"><input type="checkbox" id="ckCfgEnabled" checked><span class="sw-tx">开启本站签到（不需要签到的站取消勾选即可关闭）</span></label>
+    </div>
+    <div class="f-row">
+      <button type="button" class="btn btn-primary btn-block" onclick="pickCkPageManual()">打开站点 · 可视化定位签到按钮</button>
+      <div class="f-cred-hint">单页直接点签到按钮；多级菜单点底部「+ 标记第 1 步 / 第 2 步…」再点签到按钮</div>
+    </div>
+    <div class="f-row">
+      <div class="f-label lab">签到页地址</div>
+      <input id="ckCfgUrl" class="f-input" type="url" placeholder="可空＝自动发现，如 /welfare" autocomplete="off" aria-label="签到页地址">
+    </div>
+    <div class="f-row">
+      <button type="button" class="btn btn-soft btn-block" id="ckCfgTestBtn" onclick="testCkCfgTrigger()">检测能否正常触发签到</button>
+      <div class="ck-trig-box" id="ckCfgTestMsg"></div>
+    </div>
+    <details class="adv-details" id="ckCfgAdvDetails">
+      <summary class="adv-summary">
+        <span>高级选项</span>
+        <span class="adv-sum-right"><span id="ckCfgAdvBadge">路径 · 按钮 · 接口 · 模式</span><span class="adv-chev">›</span></span>
+      </summary>
+      <div class="adv-body">
+        <div class="f-row">
+          <div class="f-label lab">前置菜单步骤（二级/多级菜单，可选）</div>
+          <input id="ckCfgSteps" class="f-input" type="text" maxlength="600" placeholder="可空，如：福利中心 → 每日签到" autocomplete="off" aria-label="前置菜单步骤">
+          <div class="f-cred-hint" id="ckCfgStepsHint">最多 4 步，多步用 → 或 | 分隔，支持菜单文字或 CSS 选择器；未填时也会自动展开折叠侧边栏与二级菜单</div>
+        </div>
+        <div class="f-row">
+          <div class="f-label lab">签到按钮文字或选择器</div>
+          <input id="ckCfgBtn" class="f-input" type="text" maxlength="220" placeholder="如：立即领取 / #checkin-btn" autocomplete="off" aria-label="签到按钮文字或选择器">
+          <div class="f-cred-hint" id="ckCfgBtnHint">支持按钮文字或网页选择器</div>
+        </div>
+        <div class="f-row">
+          <div class="f-label lab">模糊关键词微调（可选，多词用 / 分隔）</div>
+          <input id="ckCfgKw" class="f-input" type="text" maxlength="48" placeholder="如：签到/打卡/领取（模糊匹配）" autocomplete="off" aria-label="签到按钮模糊关键词">
+          <div class="f-cred-hint" id="ckCfgAnchorHint">可视化定位时自动采集屏幕位置与周围文字锚点</div>
+        </div>
+        <div class="f-row">
+          <div class="f-label lab">直调签到接口（自动记录 / 可手填）</div>
+          <input id="ckCfgApi" class="f-input" type="url" placeholder="可空，成功后自动记录" autocomplete="off" aria-label="直调签到接口地址">
+          <div class="f-cred-hint" id="ckCfgApiHint">后续签到优先 1 秒直调该接口，失败时自动降级回页面穿透点击</div>
+        </div>
+        <div class="f-row">
+          <div class="f-label lab">重登型签到</div>
+          <label class="switch-row"><input type="checkbox" id="ckCfgRelogin"><span class="sw-tx">自动退出并重新登录 GitHub 完成签到</span></label>
+          <div class="f-cred-hint">适用于 AgentRouter 等需要重新登录 GitHub 才发放每日额度的中转站</div>
+        </div>
+        <div class="f-row">
+          <div class="f-label lab">首登 / 访问即领型签到</div>
+          <label class="switch-row"><input type="checkbox" id="ckCfgVisit"><span class="sw-tx">每日首次登录或打开控制台即自动发放额度</span></label>
+          <div class="f-cred-hint">适用于 freegg 等登录/首访即自动到账的站点；检测到当日余额上涨或完成首访后自动记为已签，不再误报未进账</div>
+        </div>
+        <div class="f-row">
+          <div class="f-label lab">安全验证型签到</div>
+          <label class="switch-row"><input type="checkbox" id="ckCfgVisible"><span class="sw-tx">签到时打开页面等待安全验证自动通过</span></label>
+          <div class="f-cred-hint">适用于需要展开安全验证框、等几秒自动通过的站点（自动识别后也会记住）</div>
+        </div>
+        <div class="f-row f-row-tight" id="ckCfgResetRow">
+          <button type="button" class="btn btn-ghost btn-block" onclick="resetCkCfg()">清除自定义 · 恢复自动发现</button>
+        </div>
+      </div>
+    </details>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closeCkCfg()">取消</button>
+      <button class="btn btn-primary" onclick="saveCkCfg()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v2.5.4：自动重登密码弹层（详情页入口）——账号密码只进
+     原生 Keystore 加密凭据库，不进站点清单/localStorage/日志；
+     v3.0：底部抽屉 ===== -->
+<div id="pwBackdrop" class="backdrop2" onclick="closePwEdit()"></div>
+<div id="pwSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="自动重登方式">
+  <div class="pop-head"><div class="rename-title" id="pwTitle">自动重登方式</div><button class="mo-close" onclick="closePwEdit()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+  <div class="f-row" style="margin-bottom:12px">
+    <div class="seg" id="pwModeSeg" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:4px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.12))">
+      <button type="button" class="btn btn-ghost" id="pwModeGhBtn" onclick="setPwMode('github')" style="min-height:36px;font-size:13px;border-radius:9px">GitHub OAuth</button>
+      <button type="button" class="btn btn-ghost" id="pwModePwBtn" onclick="setPwMode('password')" style="min-height:36px;font-size:13px;border-radius:9px">账号密码</button>
+    </div>
+  </div>
+  <div id="pwGhPane" style="display:none">
+    <div class="f-row">
+      <div class="f-label lab">GitHub 登录态快照</div>
+      <div id="pwGhStatusBox" style="padding:12px 14px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.08));font-size:13px;line-height:1.55"></div>
+    </div>
+    <div class="f-row" style="display:flex;gap:8px">
+      <button type="button" class="btn btn-primary" style="flex:1" id="pwGhLoginBtn" onclick="refreshGithubOAuthSession()">登录 / 刷新 GitHub</button>
+      <button type="button" class="btn btn-ghost" style="flex:1" id="pwGhTestBtn" onclick="testGithubReloginNow()">测试静默重登</button>
+    </div>
+    <div class="f-cred-hint" style="margin-top:4px">GitHub 登录的站点掉线或签到时，会自动复用已加密保存的 GitHub 会话静默授权重登，无需填写站内密码。</div>
+  </div>
+  <div id="pwPwPane">
+  <div class="f-row">
+    <div class="f-label lab">账号</div>
+    <input id="pwUser" class="f-input" type="text" placeholder="用户名 / 邮箱" autocomplete="off" aria-label="自动重登账号">
+  </div>
+  <div class="f-row">
+    <div class="f-label lab">密码</div>
+    <input id="pwPass" class="f-input" type="password" placeholder="登录密码" autocomplete="off" aria-label="自动重登密码">
+    <div class="f-cred-hint" id="pwHint">掉线时自动填表重登</div>
+  </div>
+  <div class="f-row f-row-tight" id="pwDelRow" style="display:none">
+    <button type="button" class="btn btn-danger-soft btn-block" id="pwDelBtn" onclick="delPwEdit()">删除已存密码</button>
+  </div>
+  </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closePwEdit()">取消</button>
+      <button class="btn btn-primary" id="pwSaveBtn" onclick="savePwEdit()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v2.1：删除确认弹层（v3.0：居中强确认 Modal，高危操作专用） ===== -->
+<div id="confirmBackdrop" class="backdrop2" onclick="closeConfirm()"></div>
+<div id="confirmSheet" class="sheet2 modal2" role="dialog" aria-modal="true" aria-label="删除站点确认">
+  <div class="pop-head"><div class="rename-title" id="confirmTitle">删除站点？</div></div>
+  <div class="pop-body">
+    <div class="f-note center" id="confirmText"></div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closeConfirm()">取消</button>
+      <button class="btn btn-danger" onclick="doDelete()">删除</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v2.5.2：同地址站软提示（不硬拦，同站双账号合法；v3.0：居中 Modal） ===== -->
+<div id="dupBackdrop" class="backdrop2" onclick="closeDupPop()"></div>
+<div id="dupSheet" class="sheet2 modal2" role="dialog" aria-modal="true" aria-label="已有同地址站提示">
+  <div class="pop-head">
+    <div class="rename-title">已有同地址站</div>
+    <button class="mo-close" onclick="closeDupPop()" aria-label="关闭">✕</button>
+  </div>
+  <div class="pop-body">
+    <div class="f-note center" id="dupText"></div>
+    <label class="switch-row compact-center"><input type="checkbox" id="dupClearOAuth"><span class="sw-tx">登录新账号时清除第三方登录态</span></label>
+  </div>
+  <div class="sheet-actions">
+    <button type="button" class="action-item primary" onclick="addDupAsAccount()">添加为该站新账号</button>
+    <button type="button" class="action-item" onclick="gotoDupStation()">去看看已有站点</button>
+    <button type="button" class="action-item" onclick="addDupAnyway()">另建独立站点</button>
+  </div>
+  <div class="pop-foot">
+    <button type="button" class="btn" onclick="closeDupPop()">取消</button>
+  </div>
+</div>
+
+<!-- ===== v2.1：模型列表浮层（v3.0：底部抽屉 + 顶部搜索过滤） ===== -->
+<div id="modelOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="模型列表" onclick="if(event.target===this)closeModels()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title" id="moTitle">模型列表</div>
+        <div class="mo-sub lab" id="moSub">可用模型</div>
+      </div>
+      <div class="mo-head-ops">
+        <button type="button" class="mini-act" id="moVerifyAllBtn" onclick="verifyStationAllModels()">逐模型验证</button>
+        <button type="button" class="mini-act on" id="moRefreshBtn" onclick="refreshCurrentModels()">重拉</button>
+        <button class="mo-close" onclick="closeModels()" aria-label="关闭">✕</button>
+      </div>
+    </div>
+    <div class="mo-search">
+      <input id="modelSearch" class="f-input" type="search" placeholder="搜索模型名…" autocomplete="off" oninput="renderModelItems()" aria-label="搜索模型名称">
+    </div>
+    <div class="mo-list" id="moList"></div>
+  </div>
+</div>
+
+
+<!-- ===== v3.6.0：工具栏「自定义签到页与按钮」管理中心（居中弹窗） ===== -->
+<div id="ckHubOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="自定义签到页与按钮" onclick="if(event.target===this)closeCkHub()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">自定义签到页与按钮</div>
+        <div class="mo-sub lab" id="ckHubSub">自定义签到</div>
+      </div>
+      <button class="mo-close" onclick="closeCkHub()" aria-label="关闭">✕</button>
+    </div>
+    <div class="ckhub-bar">
+      <button type="button" class="btn btn-ghost" id="ckHubTestAllBtn" onclick="ckHubTestAllTriggers()">一键检测全部触发状态</button>
+    </div>
+    <div class="mo-list" id="ckHubList"></div>
+  </div>
+</div>
+
+
+<!-- ===== v3.9.34：一键签到模式选择弹层（与 #menuSheet 站点操作菜单 100% 统一视觉规范） ===== -->
+<div id="ckModeBackdrop" class="backdrop2" onclick="closeCkModeSheet()"></div>
+<div id="ckModeSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="选择签到方式">
+  <div class="pop-head">
+    <div>
+      <div class="rename-title">一键签到</div>
+      <div class="mo-sub lab" id="ckModeDesc">请选择本次签到范围</div>
+    </div>
+    <button class="mo-close" onclick="closeCkModeSheet()" aria-label="关闭">✕</button>
+  </div>
+  <div class="sheet-body sheet-body-menu">
+    <button type="button" class="action-item primary" id="ckModeSkipBtn" onclick="startCheckinAll('skip')">跳过已签到</button>
+    <button type="button" class="action-item" id="ckModeAllBtn" onclick="startCheckinAll('all')">全部重新签到</button>
+  </div>
+  <div class="sheet-foot"><button type="button" class="btn" onclick="closeCkModeSheet()">取消</button></div>
+</div>
+
+<!-- ===== v3.9.34：检测重新登录进度与跳过控制弹层 ===== -->
+<div id="reloginOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="检测与重新登录" onclick="if(event.target===this)closeReloginOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">检测并重新登录</div>
+        <div class="mo-sub lab" id="rlSub">自动恢复掉线账号</div>
+      </div>
+      <button class="mo-close" onclick="closeReloginOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-prog-box">
+      <div class="prog-meta"><span class="prog-label" id="rlProgLabel">准备就绪</span><b id="rlProgPct">0%</b></div>
+      <div class="prog-track"><div class="prog-fill" id="rlProgFill"></div></div>
+    </div>
+    <div class="mo-list" id="rlList"></div>
+    <div class="ck-foot" id="rlFoot">
+      <button type="button" class="btn btn-primary btn-grow" id="rlSkipBtn" onclick="skipCurrentRelogin()">跳过当前</button>
+      <button type="button" class="btn btn-ghost" id="rlStopBtn" onclick="stopAutoReloginBatch()">停止</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 全部签到：进度与结果清单（v2.3.0；v3.0：底部抽屉） ===== -->
+<div id="ckOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="一键签到" onclick="if(event.target===this)closeCkOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">一键签到</div>
+        <div class="mo-sub lab" id="ckSub">批量签到</div>
+      </div>
+      <button class="mo-close" onclick="closeCkOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-prog-box">
+      <div class="prog-meta"><span class="prog-label" id="ckProgLabel">准备就绪</span><b id="ckProgPct">0%</b></div>
+      <div class="prog-track"><div class="prog-fill" id="ckProgFill"></div></div>
+    </div>
+    <div class="mo-list" id="ckList"></div>
+    <div class="ck-foot show" id="ckFoot">
+      <button type="button" class="btn btn-danger-soft" id="ckFootStopBtn" onclick="stopCheckinAll()">停止签到</button>
+      <button type="button" class="btn btn-primary" id="ckFootReBtn" onclick="reRunCheckinFromOverlay()">重新签到</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 检测连通：结果清单（v2.4.0，只能由工具页按钮手动触发；v3.0：底部抽屉） ===== -->
+<div id="connOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="检测连通" onclick="if(event.target===this)closeConnOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title" id="connTitle">检测连通</div>
+        <div class="mo-sub lab" id="connSub">连通检测</div>
+      </div>
+      <button class="mo-close" onclick="closeConnOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-prog-box">
+      <div class="prog-meta"><span class="prog-label" id="connProgLabel">准备就绪</span><b id="connProgPct">0%</b></div>
+      <div class="prog-track"><div class="prog-fill" id="connProgFill"></div></div>
+    </div>
+    <div class="mo-list" id="connList"></div>
+    <div class="ck-foot show" id="connFoot">
+      <button type="button" class="btn btn-danger-soft" id="connFootStopBtn" onclick="stopConnBatch()">停止检测</button>
+      <button type="button" class="btn btn-soft" id="connFootAllModelsBtn" onclick="reRunAllModelsFromOverlay()">全目录验证</button>
+      <button type="button" class="btn btn-primary" id="connFootReBtn" onclick="reRunConnFromOverlay()">重新检测</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v3.9.36：节点延迟测速明细弹窗（支持秒停 + 重新测速） ===== -->
+<div id="latOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="节点延迟明细" onclick="if(event.target===this)closeLatOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">节点延迟</div>
+        <div class="mo-sub lab" id="latSub">节点测速明细</div>
+      </div>
+      <button class="mo-close" onclick="closeLatOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-prog-box">
+      <div class="prog-meta"><span class="prog-label" id="latProgLabel">准备就绪</span><b id="latProgPct">0%</b></div>
+      <div class="prog-track"><div class="prog-fill" id="latProgFill"></div></div>
+    </div>
+    <div class="mo-list" id="latList"></div>
+    <div class="ck-foot show" id="latFoot">
+      <button type="button" class="btn btn-danger-soft" id="latStopBtn" onclick="stopLatBatch()">停止测速</button>
+      <button type="button" class="btn btn-primary" id="latReBtn" onclick="reRunLatFromOverlay()">重新测速</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 一键获取密钥：进度与结果清单（v2.5.1，只能由工具页按钮手动触发；v3.0：底部抽屉） ===== -->
+<div id="keysOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="一键获取密钥" onclick="if(event.target===this)closeKeysOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">一键获取密钥</div>
+        <div class="mo-sub lab" id="keysSub">密钥获取</div>
+      </div>
+      <button class="mo-close" onclick="closeKeysOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-prog-box">
+      <div class="prog-meta"><span class="prog-label" id="keysProgLabel">准备就绪</span><b id="keysProgPct">0%</b></div>
+      <div class="prog-track"><div class="prog-fill" id="keysProgFill"></div></div>
+    </div>
+    <div class="mo-list" id="keysList"></div>
+    <div class="ck-foot show" id="keysFoot">
+      <button type="button" class="btn btn-danger-soft" id="keysFootStopBtn" onclick="stopKeysBatch()">停止获取</button>
+      <button type="button" class="btn btn-primary" id="keysFootReBtn" onclick="reRunKeysFromOverlay()">重新获取</button>
+    </div>
+  </div>
+</div>
+
+
+
+<!-- ===== v3.9.29：一键拉取全部模型进度与结果弹窗 ===== -->
+<div id="modelsBatchOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="一键拉取模型" onclick="if(event.target===this)closeModelsBatchOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">一键拉取模型</div>
+        <div class="mo-sub lab" id="mbSub">并发拉取各站模型</div>
+      </div>
+      <button class="mo-close" onclick="closeModelsBatchOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-prog-box">
+      <div class="prog-meta"><span class="prog-label" id="mbProgLabel">准备就绪</span><b id="mbProgPct">0%</b></div>
+      <div class="prog-track"><div class="prog-fill" id="mbProgFill"></div></div>
+    </div>
+    <div class="mo-list" id="mbList"></div>
+    <div class="ck-foot show" id="mbFoot">
+      <button type="button" class="btn btn-danger-soft" id="mbFootStopBtn" onclick="stopModelsBatch()">停止拉取</button>
+      <button type="button" class="btn btn-primary" id="mbFootReBtn" onclick="reRunModelsFromOverlay()">重新拉取</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v3.9.29：签到收益账本弹窗 ===== -->
+<div id="ckLedgerOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="签到收益账本" onclick="if(event.target===this)closeCkLedger()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">签到收益账本</div>
+        <div class="mo-sub lab" id="ckLedgerSub">签到领额自动记账</div>
+      </div>
+      <button class="mo-close" onclick="closeCkLedger()" aria-label="关闭">✕</button>
+    </div>
+    <div class="ledger-summary" id="ckLedgerSummary"></div>
+    <div class="ledger-chart-box" id="ckLedgerChartBox" style="display:none">
+      <div class="ledger-chart-head">
+        <span class="ledger-chart-title" id="ckLedgerChartTitle">近 7 天签到收益趋势</span>
+        <div class="ledger-chart-sw">
+          <button type="button" class="ledger-chart-btn on" id="ckChartBtn7" onclick="setCkLedgerChartDays(7)">7天</button>
+          <button type="button" class="ledger-chart-btn" id="ckChartBtn30" onclick="setCkLedgerChartDays(30)">30天</button>
+        </div>
+        <div class="ledger-chart-stats" id="ckLedgerChartStats"></div>
+      </div>
+      <div id="ckLedgerChartSvg"></div>
+    </div>
+    <div class="mo-list" id="ckLedgerList"></div>
+    <div class="ck-foot" id="ckLedgerFoot">
+      <button type="button" class="btn btn-ghost" onclick="clearCkLedger()">清空账本记录</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.0：全量加密备份与恢复弹层 ===== -->
+<div id="backupBackdrop" class="backdrop2" onclick="closeBackupSheet()"></div>
+<div id="backupSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="备份与恢复">
+  <div class="pop-head"><div class="rename-title">备份与恢复</div><button class="mo-close" onclick="closeBackupSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="f-label lab">选择备份内容</div>
+    <div class="bk-opt-box">
+      <label class="bk-opt-row">
+        <input type="checkbox" checked disabled>
+        <span class="bk-opt-txt">
+          <span class="bk-opt-title">站点配置、多账号与代理分流</span>
+          <span class="bk-opt-sub">站名、网址、代理规则、自定义签到页与外观偏好（必选）</span>
+        </span>
+      </label>
+      <label class="bk-opt-row">
+        <input type="checkbox" id="bkOptLedger" checked onchange="refreshBackupPreview()">
+        <span class="bk-opt-txt">
+          <span class="bk-opt-title">签到收益账本记录</span>
+          <span class="bk-opt-sub">保留今日、本月与累计各账号签到领额流水</span>
+        </span>
+      </label>
+      <label class="bk-opt-row">
+        <input type="checkbox" id="bkOptCreds" onchange="refreshBackupPreview()">
+        <span class="bk-opt-txt">
+          <span class="bk-opt-title">API 密钥、访问令牌与登录态<span class="bk-sens-tag">敏感</span></span>
+          <span class="bk-opt-sub">新软件导入后免重填密钥与令牌，建议设置下方加密口令</span>
+        </span>
+      </label>
+      <label class="bk-opt-row">
+        <input type="checkbox" id="bkOptSecrets" onchange="refreshBackupPreview()">
+        <span class="bk-opt-txt">
+          <span class="bk-opt-title">自动重登账号密码与隔离 Cookie<span class="bk-sens-tag">敏感</span></span>
+          <span class="bk-opt-sub">打包 Keystore 密码与多账号会话 Cookie，换机免重登</span>
+        </span>
+      </label>
+    </div>
+    <div class="f-row">
+      <div class="f-label lab">加密 / 解密口令（可选 · AES-256-GCM）</div>
+      <input id="bkEncPass" class="f-input" type="password" placeholder="留空明文，填口令则加密" autocomplete="off" aria-label="备份加密或解密口令">
+    </div>
+    <div class="bk-file-note" id="backupFileNote"></div>
+    <div class="f-row f-row-flex">
+      <button type="button" class="btn btn-primary" id="bkExportFileBtn" onclick="exportBackupToFile()">备份到下载目录</button>
+      <button type="button" class="btn btn-soft" id="bkImportFileBtn" onclick="pickBackupFileToImport()">选择文件导入</button>
+    </div>
+    <input type="file" id="backupFileInput" accept=".json,.txt,application/json" style="display:none" onchange="onBackupFileSelected(this)">
+    <div class="f-row">
+      <div class="f-label lab">文本预览 / 粘贴导入</div>
+      <textarea id="backupJsonInput" class="f-textarea" placeholder="点「备份到下载目录」自动生成文件；也可粘贴 JSON 文本后点下方导入…" aria-label="备份 JSON 文本预览与导入"></textarea>
+      <div class="f-cred-hint" id="backupStatusHint">支持导入加密备份、新版全量备份及旧版纯配置备份</div>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="copyBackupConfig()">复制文本</button>
+      <button class="btn btn-primary" onclick="importBackupConfig()">导入文本</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.0：WebDAV 云同步弹层 ===== -->
+<div id="webdavBackdrop" class="backdrop2" onclick="closeWebDavSheet()"></div>
+<div id="webdavSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="WebDAV 云同步">
+  <div class="pop-head"><div class="rename-title">WebDAV 云同步</div><button class="mo-close" onclick="closeWebDavSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="f-row">
+      <div class="f-label lab">WebDAV 服务器地址</div>
+      <input id="wdUrl" class="f-input" type="url" placeholder="https://dav.example.com/dav/" autocomplete="off" aria-label="WebDAV 服务器地址">
+    </div>
+    <div class="f-row">
+      <div class="f-label lab">账号</div>
+      <input id="wdUser" class="f-input" type="text" placeholder="WebDAV 用户名 / 邮箱" autocomplete="off" aria-label="WebDAV 账号">
+    </div>
+    <div class="f-row">
+      <div class="f-label lab">应用密码</div>
+      <input id="wdPass" class="f-input" type="password" placeholder="留空表示保持已存密码不变" autocomplete="off" aria-label="WebDAV 应用密码">
+    </div>
+    <div class="f-row">
+      <div class="f-label lab">远端文件名</div>
+      <input id="wdFile" class="f-input" type="text" placeholder="jingzhan-backup.json" autocomplete="off" aria-label="WebDAV 远端文件名">
+    </div>
+    <div class="f-row">
+      <div class="f-label lab">云端备份加密口令（强烈建议填写）</div>
+      <input id="wdEncPass" class="f-input" type="password" placeholder="AES-256 加密后再上传，留空保持不变" autocomplete="off" aria-label="云端备份加密口令">
+      <label class="switch-row compact" id="wdClearEncRow" style="display:none;margin-top:4px"><input type="checkbox" id="wdClearEnc"><span class="sw-tx">清除已保存的云端加密口令（改回明文上传）</span></label>
+    </div>
+    <div class="f-row">
+      <label class="switch-row compact"><input type="checkbox" id="wdAutoDaily"><span class="sw-tx">每日首开自动静默同步一次</span></label>
+    </div>
+    <div class="bk-file-note" id="wdStatusNote"></div>
+    <div class="f-row f-row-flex">
+      <button type="button" class="btn btn-ghost" id="wdTestBtn" onclick="runWebDavTest()">测试连接</button>
+      <button type="button" class="btn btn-primary" id="wdUpBtn" onclick="runWebDavUpload()">加密上传</button>
+      <button type="button" class="btn btn-soft" id="wdDownBtn" onclick="runWebDavDownload()">拉取恢复</button>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closeWebDavSheet()">关闭</button>
+      <button class="btn btn-primary" onclick="saveWebDavForm()">保存配置</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.0：后台定时、通知与小组件设置弹层 ===== -->
+<div id="bgSyncBackdrop" class="backdrop2" onclick="closeBgSyncSheet()"></div>
+<div id="bgSyncSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="后台定时、小组件与提醒">
+  <div class="pop-head"><div class="rename-title">后台定时与提醒</div><button class="mo-close" onclick="closeBgSyncSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="f-note">关闭 App 后由系统原生调度器（JobScheduler / AlarmManager）定时在后台执行，同步更新手机桌面「镜站」小组件并推送通知。</div>
+    <div class="bk-opt-box">
+      <label class="bk-opt-row">
+        <input type="checkbox" id="bgOptCheckin">
+        <span class="bk-opt-txt">
+          <span class="bk-opt-title">每日后台定时自动签到</span>
+          <span class="bk-opt-sub">划掉后台也可按时静默签到并汇总进账</span>
+        </span>
+      </label>
+      <label class="bk-opt-row">
+        <input type="checkbox" id="bgOptRefresh">
+        <span class="bk-opt-txt">
+          <span class="bk-opt-title">每 30 分钟静默刷新与小组件更新</span>
+          <span class="bk-opt-sub">实时同步余额到桌面小组件并巡检掉线状态</span>
+        </span>
+      </label>
+      <label class="bk-opt-row">
+        <input type="checkbox" id="bgOptNotify" checked>
+        <span class="bk-opt-txt">
+          <span class="bk-opt-title">通知栏结果汇总与异常提醒</span>
+          <span class="bk-opt-sub">推送签到进账、登录过期与低余额预警通知</span>
+        </span>
+      </label>
+    </div>
+    <div class="f-row">
+      <div class="auto-time-row"><span>每日后台签到时间</span><input type="time" id="bgOptTime" class="auto-time-input" value="08:30" aria-label="每日后台签到时间"></div>
+    </div>
+    <div class="f-row">
+      <div class="f-label lab">低余额预警阈值（美元，填 0 关闭预警）</div>
+      <input id="bgOptLowBal" class="f-input" type="number" step="0.5" min="0" placeholder="例如 5（余额低于 $5 提醒）" aria-label="低余额预警阈值美元">
+    </div>
+    <div class="f-row f-row-flex">
+      <button type="button" class="btn btn-ghost" onclick="requestNativeNotifPerm()">检查/授权通知</button>
+      <button type="button" class="btn btn-soft" onclick="triggerNativeBgTestNow()">立即后台试跑</button>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closeBgSyncSheet()">取消</button>
+      <button class="btn btn-primary" onclick="saveBgSyncForm()">保存并生效</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.16：应用内更新中心与直装弹层（内置默认 GitHub 仓库，零配置直装） ===== -->
+<div id="updateBackdrop" class="backdrop2" onclick="onUpdateBackdropTap()"></div>
+<div id="updateSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="检查更新与应用内安装">
+  <div class="pop-head"><div class="rename-title" id="updSheetTitle">检查更新</div><button class="mo-close" onclick="closeUpdateSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="upd-card">
+      <div class="upd-head-row">
+        <div class="upd-ver" id="updCurVer">当前 v4.1.9</div>
+        <span class="upd-badge" id="updStatusBadge">未检查</span>
+      </div>
+      <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
+      <div class="upd-notes" id="updNotesBox" style="display:none"></div>
+      <div class="upd-prog-wrap" id="updProgWrap">
+        <div class="upd-prog-meta"><span id="updProgText">准备下载…</span><span id="updProgPct">0%</span></div>
+        <div class="upd-prog-track"><div class="upd-prog-fill" id="updProgFill"></div></div>
+      </div>
+    </div>
+    <div class="bk-file-note" id="updStatusNote"></div>
+    <div class="f-row f-row-flex" id="updActionRow">
+      <button type="button" class="btn btn-primary" id="updPrimaryBtn" onclick="onUpdatePrimaryTap()">检查更新</button>
+      <button type="button" class="btn btn-soft" id="updCheckBtn" onclick="checkAppUpdateNow(false)">重新检查</button>
+    </div>
+    <div class="upd-adv-box">
+      <div class="f-row">
+        <label class="switch-row compact"><input type="checkbox" id="updAutoCheck" checked onchange="saveUpdateSettingsAndCheck(true)"><span class="sw-tx">启动时每日静默检查一次新版本</span></label>
+      </div>
+      <details class="adv-details upd-more" id="updMoreBox">
+        <summary class="adv-summary">
+          <span>网络加速选项</span>
+          <span class="adv-sum-right"><span>可选 · 直连慢可填镜像</span><span class="adv-chev">›</span></span>
+        </summary>
+        <div class="adv-body">
+          <div class="f-row">
+            <div class="f-label lab">下载加速镜像前缀（留空直连）</div>
+            <input id="updMirrorInput" class="f-input" type="url" placeholder="例如 https://ghfast.top/" autocomplete="off" aria-label="更新下载加速镜像前缀">
+            <div class="f-cred-hint">下载完成后自动校验 SHA-256、包名与签名证书一致性，安全覆盖升级</div>
+          </div>
+          <div class="f-row">
+            <button type="button" class="btn btn-soft btn-block" onclick="saveUpdateSettingsAndCheck(false)">保存加速镜像</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" id="updSkipVerBtn" style="display:none" onclick="skipCurrentUpdateVersion()">跳过此版本</button>
+      <button class="btn btn-ghost" id="updCloseBtn" onclick="closeUpdateSheet()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.27：外观与安全偏好抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<div id="prefBackdrop" class="backdrop2" onclick="closePrefSheet()"></div>
+<div id="prefSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="外观与安全设置">
+  <div class="pop-head"><div class="rename-title">外观与安全</div><button class="mo-close" onclick="closePrefSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="tool-group">
+      <div id="themeRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">主题配色</div>
+        <div class="ar-state" id="themeRowState">跟随系统</div></div>
+        <div class="theme-seg" id="themeSeg">
+          <div class="pill-seg-thumb"></div>
+          <button type="button" class="theme-btn" data-val="auto" onclick="setThemeMode('auto')">跟随</button>
+          <button type="button" class="theme-btn" data-val="light" onclick="setThemeMode('light')">日间</button>
+          <button type="button" class="theme-btn" data-val="dark" onclick="setThemeMode('dark')">夜间</button>
+        </div></div>
+      <div id="paletteRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">色彩方案</div>
+        <div class="ar-state" id="paletteRowState">钴蓝星曜 · OKLCH</div></div>
+        <div class="theme-seg" id="paletteSeg">
+          <div class="pill-seg-thumb"></div>
+          <button type="button" class="theme-btn" data-val="cobalt" onclick="setPaletteMode('cobalt')">钴蓝</button>
+          <button type="button" class="theme-btn" data-val="viridian" onclick="setPaletteMode('viridian')">松石</button>
+          <button type="button" class="theme-btn" data-val="crimson" onclick="setPaletteMode('crimson')">赤曜</button>
+        </div></div>
+      <div id="fxRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">动效与玻璃</div>
+        <div class="ar-state" id="fxRowState">超Q弹 · 物理弹簧与玻璃</div></div>
+        <div class="theme-seg" id="fxSeg">
+          <div class="pill-seg-thumb"></div>
+          <button type="button" class="theme-btn" data-val="jelly" onclick="setFxMode('jelly')">超Q弹</button>
+          <button type="button" class="theme-btn" data-val="soft" onclick="setFxMode('soft')">Q弹</button>
+          <button type="button" class="theme-btn" data-val="simple" onclick="setFxMode('simple')">关闭</button>
+        </div></div>
+      <div id="hapticRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">触感震动反馈</div>
+        <div class="ar-state" id="hapticRowState">已开启 · 按压/切换/到账细微震动</div></div>
+        <label class="ar-sw"><input type="checkbox" id="hapticToggle" onchange="toggleHaptics(this.checked)"></label></div>
+      <div id="lockRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">应用锁</div>
+        <div class="ar-state" id="lockRowState">指纹/面容 · 未开启</div></div>
+        <div class="theme-seg" id="lockSeg">
+          <div class="pill-seg-thumb"></div>
+          <button type="button" class="theme-btn" data-val="off" onclick="setAppLockMode('off')">关</button>
+          <button type="button" class="theme-btn" data-val="sensitive" onclick="setAppLockMode('sensitive')">敏感</button>
+          <button type="button" class="theme-btn" data-val="launch" onclick="setAppLockMode('launch')">启动</button>
+        </div></div>
+    </div>
+    <div class="disp-sec-head">
+      <span class="disp-sec-title">屏幕 DPI 与字号</span>
+      <button type="button" class="disp-reset-btn" onclick="resetDisplayScale()">恢复默认</button>
+    </div>
+    <div class="disp-preview-card" id="dispPreviewCard" aria-label="实时缩放预览">
+      <span class="disp-preview-dot"></span>
+      <div class="disp-preview-main">
+        <div class="disp-preview-top">
+          <span class="disp-preview-name">星驰公益</span>
+          <span class="mini-pill ok">已签</span>
+        </div>
+        <div class="disp-preview-sub" id="dispPreviewMeta">实时预览 · 拖动滑块即刻生效</div>
+      </div>
+      <div class="disp-preview-right">
+        <div class="disp-preview-bal">$518.40</div>
+        <div class="disp-preview-tag">今签 +$1.20</div>
+      </div>
+    </div>
+    <div class="disp-ctrl-block">
+      <div class="disp-ctrl-top">
+        <span class="disp-ctrl-name">页面 DPI</span>
+        <span class="disp-ctrl-val" id="dpiRowState">自动 100% · 390dp</span>
+      </div>
+      <div class="disp-presets" id="dpiPresets">
+        <button type="button" class="disp-preset-btn" data-dpi="auto" onclick="setDpiPreset('auto')">自动</button>
+        <button type="button" class="disp-preset-btn" data-dpi="88" onclick="setDpiPreset(88)">紧凑</button>
+        <button type="button" class="disp-preset-btn" data-dpi="100" onclick="setDpiPreset(100)">标准</button>
+        <button type="button" class="disp-preset-btn" data-dpi="108" onclick="setDpiPreset(108)">宽松</button>
+        <button type="button" class="disp-preset-btn" data-dpi="116" onclick="setDpiPreset(116)">超大</button>
+      </div>
+      <div class="disp-range-row">
+        <span class="disp-range-edge">80%</span>
+        <input type="range" class="disp-range" id="dpiRange" min="80" max="120" step="2" value="100" aria-label="页面 DPI 缩放百分比" oninput="setDpiSlider(this.value)">
+        <span class="disp-range-edge r">120%</span>
+      </div>
+    </div>
+    <div class="disp-ctrl-block">
+      <div class="disp-ctrl-top">
+        <span class="disp-ctrl-name">字体大小</span>
+        <span class="disp-ctrl-val" id="fontRowState">标准 · 100%</span>
+      </div>
+      <div class="disp-presets" id="fontPresets">
+        <button type="button" class="disp-preset-btn" data-font="system" onclick="setFontPreset('system')">系统</button>
+        <button type="button" class="disp-preset-btn" data-font="90" onclick="setFontPreset(90)">偏小</button>
+        <button type="button" class="disp-preset-btn" data-font="100" onclick="setFontPreset(100)">标准</button>
+        <button type="button" class="disp-preset-btn" data-font="110" onclick="setFontPreset(110)">偏大</button>
+        <button type="button" class="disp-preset-btn" data-font="120" onclick="setFontPreset(120)">大号</button>
+      </div>
+      <div class="disp-range-row">
+        <span class="disp-range-edge">85%</span>
+        <input type="range" class="disp-range" id="fontRange" min="85" max="125" step="5" value="100" aria-label="字体大小百分比" oninput="setFontSlider(this.value)">
+        <span class="disp-range-edge r">125%</span>
+      </div>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-primary" onclick="closePrefSheet()">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.27：数据与高级工具抽屉（从工具页收纳，保持主屏清爽） ===== -->
+<div id="dataAdvBackdrop" class="backdrop2" onclick="closeDataAdvSheet()"></div>
+<div id="dataAdvSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="数据与高级工具">
+  <div class="pop-head"><div class="rename-title">数据与高级</div><button class="mo-close" onclick="closeDataAdvSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="tool-group">
+      <div class="tool-row" role="button" tabindex="0" id="customCkHubBtn" onclick="closeDataAdvSheet();openCkHub()">
+        <span class="tool-txt"><span class="tool-name">自定义签到页与按钮</span>
+        <span class="tool-desc" id="dataAdvCkDesc">手动指定签到位置与微识字关键词</span></span>
+        <span class="tool-badge blue" id="dataAdvCkBadge" style="display:none"></span>
+        <span class="tool-chev-btn">›</span></div>
+      <div class="tool-row" role="button" tabindex="0" id="backupCfgBtn" onclick="closeDataAdvSheet();openBackupSheet()">
+        <span class="tool-txt"><span class="tool-name">备份与恢复</span>
+        <span class="tool-desc">导出至下载目录 · 支持 AES-256 口令加密与密码打包</span></span>
+        <span class="tool-chev-btn">›</span></div>
+      <div class="tool-row" role="button" tabindex="0" id="webdavRowBtn" onclick="closeDataAdvSheet();openWebDavSheet()">
+        <span class="tool-txt"><span class="tool-name">WebDAV 云同步</span>
+        <span class="tool-desc" id="webdavRowDesc">未配置</span></span>
+        <span class="tool-chev-btn">›</span></div>
+      <div class="tool-row" role="button" tabindex="0" id="diagLogBtn" onclick="closeDataAdvSheet();openDiagOverlay()">
+        <span class="tool-txt"><span class="tool-name">脱敏诊断日志</span>
+        <span class="tool-desc">排查 401 掉线、人机盾与签到失败（自动打码凭据）</span></span>
+        <span class="tool-chev-btn">›</span></div>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button class="btn btn-ghost" onclick="closeDataAdvSheet()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.0：脱敏诊断日志弹层 ===== -->
+<div id="diagOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="脱敏诊断日志" onclick="if(event.target===this)closeDiagOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">真实脱敏诊断日志</div>
+        <div class="mo-sub lab" id="diagSub">记录软件故障与站点异常 · 自动打码凭据</div>
+      </div>
+      <button class="mo-close" onclick="closeDiagOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="diag-filter-bar" id="diagFilterBar">
+      <button type="button" class="mini-act on" data-df="all" onclick="setDiagFilter('all')">全部</button>
+      <button type="button" class="mini-act" data-df="app" onclick="setDiagFilter('app')">软件故障</button>
+      <button type="button" class="mini-act" data-df="net" onclick="setDiagFilter('net')">网络与站点</button>
+    </div>
+    <div class="mo-list" id="diagList"></div>
+    <div class="ck-foot show">
+      <button type="button" class="btn btn-ghost" onclick="clearDiagLogsUi()">清空日志</button>
+      <button type="button" class="btn btn-primary" onclick="copyDiagLogsUi()">复制诊断报告</button>
+    </div>
+  </div>
+</div>
+
+<div id="chatModelOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="选择中转站模型" onclick="if(event.target===this)closeChatModelOverlay()">
+  <div class="pop-card">
+    <div class="mo-head"><div><div class="mo-title" id="chatModelTitle">全站模型与备用链</div><div class="mo-sub lab" id="chatModelSub">聚合已配置密钥的中转站</div></div><div class="mo-head-ops"><button type="button" class="mini-act" id="chatModelPriceBtn" onclick="pullAllStationsPricing()">拉倍率</button><button type="button" class="mini-act on" id="chatModelProbeAllBtn" onclick="runChatAllModelsProbe()">测连通</button><button class="mo-close" onclick="closeChatModelOverlay()" aria-label="关闭">✕</button></div></div>
+    <div class="chat-backup-box" id="chatBackupBox">
+      <div class="chat-backup-sw-row">
+        <label><input type="checkbox" id="chatAutoSelectChk" onchange="toggleChatAutoSelectModel(this.checked)"><span>✨ 智能自动选模（按提问类型、费率与实测速度选模）</span></label>
+      </div>
+      <div class="chat-strat-row" id="chatAutoStratRow">
+        <button type="button" class="chat-strat-btn" data-st="cheap" onclick="setChatAutoStrategy('cheap')">💰 省钱优先</button>
+        <button type="button" class="chat-strat-btn on" data-st="balanced" onclick="setChatAutoStrategy('balanced')">⚖️ 均衡推荐</button>
+        <button type="button" class="chat-strat-btn" data-st="flagship" onclick="setChatAutoStrategy('flagship')">👑 旗舰质量</button>
+      </div>
+      <div class="chat-backup-sw-row">
+        <label><input type="checkbox" id="chatAutoSwitchChk" onchange="toggleChatAutoSwitch(this.checked)"><span>自动故障转移（限流/掉线/欠费无感切站）</span></label>
+      </div>
+      <div class="chat-backup-sw-row" style="font-weight:500;color:var(--sub)">
+        <label><input type="checkbox" id="chatAllowPaidFailoverChk" onchange="toggleChatPaidFailover(this.checked)"><span>允许切至备用链中的其他/高价站点</span></label>
+      </div>
+      <div class="chat-backup-chips" id="chatBackupChainWrap"></div>
+    </div>
+    <div class="mo-search" style="display:flex;align-items:center;gap:0.4375rem"><input id="chatModelSearch" class="f-input" style="flex:1;min-width:0" type="search" placeholder="搜索模型名或站点名…" autocomplete="off" oninput="renderChatModelPicker()" aria-label="搜索全站模型名或站点名"><button type="button" class="mini-act" id="chatModelOnlyOkBtn" style="flex:none;height:2.75rem;padding:0 0.6875rem" onclick="toggleChatModelOnlyOk()">仅看畅通</button></div>
+    <div class="mo-list" id="chatModelList"></div>
+  </div>
+</div>
+
+<div id="chatWsOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="手机存档工作区与连接器" onclick="if(event.target===this)closeChatWsOverlay()">
+  <div class="pop-card">
+    <div class="mo-head"><div><div class="mo-title">手机存档工作区</div><div class="mo-sub lab" id="chatWsModalSub">多工作区彻底隔离会话与记忆 · 支持手机存档导入导出</div></div><button class="mo-close" onclick="closeChatWsOverlay()" aria-label="关闭">✕</button></div>
+    <div class="pop-body">
+      <div class="conn-tabs" id="connProviderTabs">
+        <button type="button" class="conn-tab on" data-prov="local" onclick="selectConnectorTab('local')">手机工作区</button>
+        <button type="button" class="conn-tab" data-prov="github" onclick="selectConnectorTab('github')">GitHub</button>
+        <button type="button" class="conn-tab" data-prov="gitee" onclick="selectConnectorTab('gitee')">Gitee</button>
+        <button type="button" class="conn-tab" data-prov="gitlab" onclick="selectConnectorTab('gitlab')">GitLab</button>
+        <button type="button" class="conn-tab" data-prov="gitea" onclick="selectConnectorTab('gitea')">Gitea</button>
+        <button type="button" class="conn-tab" data-prov="custom" onclick="selectConnectorTab('custom')">自定义API</button>
+      </div>
+      <div id="connGitPane">
+        <div class="f-row" id="connBaseWrap" style="display:none"><div class="f-label lab" id="connBaseLabel">平台实例地址</div><input id="connBaseInput" class="f-input" type="url" placeholder="https://gitlab.com" autocomplete="off" aria-label="代码托管平台实例地址"></div>
+        <div class="f-row">
+          <div class="f-label lab" id="connTokLabel">访问令牌（Keystore 硬件加密）</div>
+          <div class="f-row-flex"><input id="connTokInput" class="f-input" type="password" placeholder="粘贴 Token" autocomplete="off" style="flex:1" aria-label="代码托管平台访问令牌"><button type="button" class="btn btn-primary" style="flex:none;padding:0 14px" onclick="connConnectAndListRepos()">连接并列仓库</button></div>
+          <div class="f-cred-hint" id="connTokHint">连接后自动列出你的仓库，点一下即可挂载</div>
+        </div>
+        <div id="connReposWrap" style="display:none;margin-bottom:8px">
+          <div class="f-row-flex" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+            <span class="f-label lab" style="margin:0">我的仓库（点选挂载）</span>
+            <input id="connRepoFilter" class="f-input" type="search" aria-label="筛选仓库" placeholder="筛选仓库…" oninput="renderConnectorRepos()">
+          </div>
+          <div id="connReposList" style="max-height:11.5rem;overflow-y:auto;border:1px solid var(--hair2);border-radius:10px;padding:0 8px"></div>
+        </div>
+        <details class="adv-details" id="connManualDetails">
+          <summary class="adv-summary"><span>手动输入仓库名 / 分支直连</span><span class="adv-sum-right"><span>快速指定</span><span class="adv-chev">›</span></span></summary>
+          <div class="adv-body">
+            <div class="f-row f-row-flex"><input id="ghRepoInput" class="f-input" type="text" placeholder="owner/repo" autocomplete="off" style="flex:1.6" aria-label="仓库名称 owner/repo"><input id="ghBranchInput" class="f-input" type="text" placeholder="main" autocomplete="off" style="flex:1" aria-label="仓库分支名"></div>
+            <div class="f-row f-row-flex"><button type="button" class="btn btn-primary" onclick="connectManualGitRepo()">直接挂载仓库</button><button type="button" class="btn btn-soft" onclick="checkGhActionsStatus()">CI / Actions</button></div>
+          </div>
+        </details>
+        <div id="ghStagedBox" style="display:none;margin-top:8px;padding:8px;border-radius:10px;background:var(--livebg)">
+          <div class="f-cred-hint" id="ghStagedInfo" style="color:var(--green);font-weight:650"></div>
+          <div class="f-row f-row-flex" style="margin-top:6px"><input id="ghCommitMsg" class="f-input" type="text" placeholder="Commit 说明，如：feat: update via MirrorStation" aria-label="Git 提交说明"><button type="button" class="btn btn-primary" style="flex:none;padding:0 14px" onclick="commitAndPushGhStaged()">Commit 推送</button></div>
+        </div>
+      </div>
+      <div id="connCustomPane" style="display:none">
+        <div class="f-row"><div class="f-label lab">连接器名称</div><input id="customConnName" class="f-input" type="text" placeholder="如：构建服务器 / MCP 网关" aria-label="自定义连接器名称"></div>
+        <div class="f-row"><div class="f-label lab">接口基址（Base URL）</div><input id="customConnUrl" class="f-input" type="url" placeholder="https://api.example.com" aria-label="自定义连接器接口基址"></div>
+        <div class="f-row"><div class="f-label lab">Bearer 令牌（可选，存 Keystore）</div><input id="customConnTok" class="f-input" type="password" placeholder="留空表示免鉴权或保持原令牌" aria-label="自定义连接器 Bearer 令牌"></div>
+        <div class="f-row f-row-flex"><button type="button" class="btn btn-primary" onclick="saveCustomConnector()">保存并启用连接器</button></div>
+      </div>
+      <div id="connLocalPane" style="display:none">
+        <div class="ws-iso-banner ok"><span>🔒 每个工作区拥有独立的会话历史、文件与跨会话记忆，互不污染</span></div>
+        <div class="ws-create-row">
+          <input id="chatNewWsNameInput" class="f-input" type="text" maxlength="28" placeholder="新工作区名称，如：写作 / 编程 / 财务…" autocomplete="off" aria-label="新建工作区名称">
+          <button type="button" class="btn btn-primary" onclick="chatCreateEmptyWorkspace()">＋ 新建</button>
+        </div>
+        <div class="f-row f-row-flex" style="margin-bottom:0.5rem">
+          <button type="button" class="btn btn-soft" onclick="chatImportWorkspaceArchive()">📥 导入手机存档</button>
+          <button type="button" class="btn btn-ghost" onclick="chatPickSafFolder()">📁 挂载手机目录</button>
+        </div>
+        <div class="f-row f-row-flex" style="margin-bottom:0.625rem">
+          <button type="button" class="btn btn-ghost" onclick="chatImportZipWorkspace()">📦 导入 ZIP 工程</button>
+          <button type="button" class="btn btn-ghost" onclick="ensureDefaultWorkstationActive(true)">🏠 切回默认工作区</button>
+        </div>
+        <div class="f-label lab" style="margin-top:4px">我的存档工作区（点击即切换）</div>
+        <div id="chatWsLocalList"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="chatSessOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="会话历史" onclick="if(event.target===this)closeChatSessOverlay()">
+  <div class="pop-card">
+    <div class="mo-head"><div><div class="mo-title" id="chatSessTitle">当前工作区会话</div><div class="mo-sub lab" id="chatSessSub">仅显示本工作区会话 · 隔离防污染</div></div><div class="mo-head-ops"><button type="button" class="mini-act" onclick="closeChatSessOverlay();openChatWsOverlay('local')">切工作区</button><button type="button" class="mini-act on" onclick="createNewChatSession(true);closeChatSessOverlay()">新建</button><button class="mo-close" onclick="closeChatSessOverlay()" aria-label="关闭">✕</button></div></div>
+    <div class="mo-search"><input id="chatSessSearch" class="f-input" type="search" placeholder="搜索本工作区会话标题或内容…" autocomplete="off" oninput="renderChatSessList()" aria-label="搜索当前工作区会话"></div>
+    <div class="mo-list" id="chatSessList"></div>
+  </div>
+</div>
+
+<!-- ===== v4.0.43：当前工作区跨会话记忆管理弹窗（严格不跨工作区） ===== -->
+<div id="chatMemOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="工作区跨会话记忆" onclick="if(event.target===this)closeChatMemOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title" id="chatMemTitle">工作区跨会话记忆</div>
+        <div class="mo-sub lab" id="chatMemSub">同工作区跨会话共享 · 严禁跨工作区</div>
+      </div>
+      <button class="mo-close" onclick="closeChatMemOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="pop-body">
+      <div class="ws-iso-banner" id="chatMemScopeBanner">🔒 隔离范围：默认工作区</div>
+      <div class="bk-opt-box" style="margin-bottom:0.625rem">
+        <label class="bk-opt-row">
+          <input type="checkbox" id="chatMemEnabledChk" checked onchange="toggleCurrentWorkspaceMemory(this.checked)">
+          <span class="bk-opt-txt">
+            <span class="bk-opt-title">开启本工作区跨会话记忆</span>
+            <span class="bk-opt-sub">自动记忆本工作区偏好、背景与近期会话要点；切换到其他工作区时完全不可见</span>
+          </span>
+        </label>
+      </div>
+      <div class="ws-create-row">
+        <input id="chatMemAddInput" class="f-input" type="text" maxlength="180" placeholder="手动添加一条本工作区长期记忆…" autocomplete="off" aria-label="添加本工作区长期记忆">
+        <button type="button" class="btn btn-primary" onclick="addManualWorkspaceMemory()">添加</button>
+      </div>
+      <div class="f-label lab">已记住的要点（仅本工作区生效）</div>
+      <div id="chatMemList"></div>
+    </div>
+    <div class="pop-foot">
+      <div class="rename-actions">
+        <button type="button" class="btn btn-danger-soft" onclick="clearCurrentWorkspaceMemory()">清空本工作区记忆</button>
+        <button type="button" class="btn btn-primary" onclick="closeChatMemOverlay()">完成</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="chatFilesOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="工作区文件与任务附件" onclick="if(event.target===this)closeChatFilesOverlay()">
+  <div class="pop-card">
+    <div class="mo-head"><div><div class="mo-title" id="chatFilesTitle">工作站文件</div><div class="mo-sub lab" id="chatFilesSub">支持任意格式文件直传 · 照片/文档/压缩包/二进制均可直接添加</div></div><div class="mo-head-ops"><button type="button" class="mini-act" onclick="refreshChatFilesList()">刷新</button><button class="mo-close" onclick="closeChatFilesOverlay()" aria-label="关闭">✕</button></div></div>
+    <div style="padding:8px 14px 4px;display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-primary" style="flex:1;min-height:38px" onclick="chatPickPhoneFiles()">📱 从手机添加文件</button>
+      <button type="button" class="btn btn-soft" style="flex:1;min-height:38px" onclick="togglePasteSnippetBox()">📋 粘贴代码片段</button>
+    </div>
+    <div id="chatPasteBox" style="display:none;padding:6px 14px 8px;border-bottom:1px solid var(--hair2)">
+      <input id="chatPasteName" class="f-input" type="text" placeholder="文件名，如 main.py / app.js / index.html" style="margin-bottom:6px" aria-label="粘贴代码片段的文件名">
+      <textarea id="chatPasteBody" class="f-textarea" style="min-height:4.5rem;font-family:var(--mono);font-size:12px" placeholder="粘贴代码、报错日志或文档内容…" aria-label="粘贴代码、日志或文档内容"></textarea>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <button type="button" class="btn btn-primary" style="flex:1;min-height:34px" onclick="confirmPasteSnippetFile(false)">附加到当前任务</button>
+        <button type="button" class="btn btn-soft" style="flex:1;min-height:34px" onclick="confirmPasteSnippetFile(true)">写入工作区并附加</button>
+      </div>
+    </div>
+    <div class="mo-search" id="chatFilesSearchWrap"><input id="chatFilesSearch" class="f-input" type="search" placeholder="搜索当前工作区文件…" autocomplete="off" oninput="renderChatFilesList()" aria-label="搜索当前工作区文件"></div>
+    <div class="mo-list" id="chatFilesList"></div>
+  </div>
+</div>
+
+<div id="chatCfgBackdrop" class="backdrop2" onclick="closeChatCfgSheet()"></div>
+<div id="chatCfgSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="工作台设置">
+  <div class="pop-head"><div class="rename-title">工作台设置</div><button class="mo-close" onclick="closeChatCfgSheet()" aria-label="关闭">✕</button></div>
+  <div class="pop-body">
+    <div class="f-row"><div class="f-label lab">系统提示词（System Prompt）</div><textarea id="chatSysPromptInput" class="f-textarea" style="min-height:3.8rem" placeholder="留空使用内置工作台工程师提示词…" aria-label="工作台系统提示词"></textarea></div>
+    <div class="f-row f-row-flex">
+      <div><div class="f-label lab">温度(0~1.5)</div><input id="chatTempInput" class="f-input" type="number" step="0.1" min="0" max="1.5" value="0.2" aria-label="模型采样温度"></div>
+      <div><div class="f-label lab">步数上限(0=200)</div><input id="chatMaxStepsInput" class="f-input" type="number" step="1" min="0" max="999" value="0" aria-label="最大自主执行步数上限"></div>
+      <div><div class="f-label lab">持续阀(步)</div><input id="chatContValveInput" class="f-input" type="number" step="1" min="1" max="200" value="15" aria-label="持续模式确认阈值步数"></div>
+    </div>
+    <div class="f-row">
+      <div class="f-label lab">联网搜索增强 Key（Tavily，选填）</div>
+      <input id="chatSearchKeyInput" class="f-input" type="password" placeholder="留空用内置搜索（Bing/DDG）" autocomplete="off" aria-label="Tavily 联网搜索增强密钥">
+      <div class="f-cred-hint" id="chatSearchKeyHint">内置零密钥联网与搜图开箱即用；填 Tavily Key 可进一步提速</div>
+    </div>
+    <div class="bk-opt-box">
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoSelectModel" checked><span class="bk-opt-txt"><span class="bk-opt-title">✨ 智能自动选模（按提问类型自动路由）</span><span class="bk-opt-sub">发问时自动识别代码、识图、深度推理、长文本或日常快问，综合连通延迟挑选最佳模型；手动指定模型后自动暂停</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptNativePersistent" checked><span class="bk-opt-txt"><span class="bk-opt-title">优先 OpenAI 官方原生持续推理（gpt-6.3-astra）</span><span class="bk-opt-sub">持续模式下自动注入 persistent deadline(24h)、clock 托管工具与 background 异步轮询；不兼容中转站自动回退本地持续模式</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoCompact" checked><span class="bk-opt-txt"><span class="bk-opt-title">工作站滚动上下文压缩</span><span class="bk-opt-sub">保活任务目标、计划与近期操作，自动压缩早期工具日志，支持无限步长任务</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoApply"><span class="bk-opt-txt"><span class="bk-opt-title">自动应用文件修改（仍保留一键撤回快照）</span><span class="bk-opt-sub">关闭时每次改文件弹出红绿 Diff 卡确认后再写盘</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptShellEnable"><span class="bk-opt-txt"><span class="bk-opt-title">允许原生 Shell 终端工具<span class="bk-sens-tag">进阶</span></span><span class="bk-opt-sub">Python/JS 已默认内置免外部软件运行；此项仅在需执行系统/Termux 命令时开启</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptShellRoot"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 使用 Root（su）权限<span class="bk-sens-tag">高危</span></span><span class="bk-opt-sub">仅在已 Root 设备需要高权限调试时开启</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptShellAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 免确认自动执行</span><span class="bk-opt-sub">建议保持关闭</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptCrossSessMemory"><span class="bk-opt-txt"><span class="bk-opt-title">跨会话记忆（总开关）<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭。开启后，同工作区长期记忆与近期其他会话问答要点会随请求发往所选站点（含故障转移站）；关闭时不注入任何跨会话原文。各工作区仍可在记忆弹窗单独开关</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptShareStationsCtx"><span class="bk-opt-txt"><span class="bk-opt-title">向模型发送全站实时余额/网址/账本明细<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭（仅发最小站点摘要）；开启后每轮对话附带完整站点清单与余额</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneEnable" onchange="onPhoneControlToggleImmediate(this.checked)"><span class="bk-opt-txt"><span class="bk-opt-title">允许 Root 视觉控屏<span class="bk-sens-tag">Root</span></span><span class="bk-opt-sub">开启后可实时看图操控 aicode 等应用；关闭后立即强制中止所有正在进行的控屏任务</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Root 控屏免首次确认</span><span class="bk-opt-sub">关闭时每次新会话首次控屏会弹确认卡片；执行期间通知栏随时可一键暂停或急停</span></span></label>
+    </div>
+  </div>
+  <div class="pop-foot"><div class="rename-actions"><button class="btn btn-ghost" onclick="closeChatCfgSheet()">取消</button><button class="btn btn-primary" onclick="saveChatCfgForm()">保存</button></div></div>
+</div>
+
+<!-- ===== v4.0.32：内置 Python / Node.js 程序运行输出弹窗（零外部软件） ===== -->
+<div id="chatRunModal" class="pop-root" role="dialog" aria-modal="true" aria-label="内置程序运行器" onclick="if(event.target===this)closeChatRunModal()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div><div class="mo-title" id="chatRunTitle">运行程序</div><div class="mo-sub lab" id="chatRunSub">内置沙盒引擎 · 免外部软件</div></div>
+      <button class="mo-close" onclick="closeChatRunModal()" aria-label="关闭">✕</button>
+    </div>
+    <div class="pop-body">
+      <div class="chat-shell-out" id="chatRunOut" style="min-height:11rem;max-height:22rem;border-radius:10px">准备运行…</div>
+    </div>
+    <div class="pop-foot">
+      <div class="rename-actions">
+        <button type="button" class="btn btn-ghost" onclick="rerunLastBuiltInCode()">重新运行</button>
+        <button type="button" class="btn btn-primary" id="chatRunFixBtn" style="display:none" onclick="sendRunErrorsToCodex()">让助手修复报错</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.31/32：内置 HTML/CSS/JS 实时程序预览沙盒 ===== -->
+<div id="chatPreviewOverlay" role="dialog" aria-modal="true" aria-label="程序运行预览">
+  <header class="prev-bar">
+    <span class="prev-title" id="chatPreviewTitle">index.html</span>
+    <div class="prev-ops">
+      <button type="button" class="mini-act" id="chatPrevOrientBtn" onclick="togglePreviewLandscape()">横屏</button>
+      <button type="button" class="mini-act" onclick="reloadChatPreview()">重跑</button>
+      <button type="button" class="mini-act on" id="chatPrevFixBtn" style="display:none" onclick="sendPreviewErrorsToCodex()">让助手修复报错</button>
+      <button type="button" class="mo-close" onclick="closeChatPreview()" aria-label="关闭预览">✕</button>
+    </div>
+  </header>
+  <div id="chatPreviewFrame" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--sub);font-size:13px;padding:24px;text-align:center">程序预览已在独立隔离原生沙盒中运行</div>
+  <div class="prev-console" id="chatPreviewConsole" style="display:none">
+    <div class="prev-console-head">
+      <span id="chatPreviewConTitle">运行控制台</span>
+      <button type="button" style="border:none;background:transparent;color:#94a3b8;font-size:11px;cursor:pointer" onclick="clearPreviewConsole()">清空</button>
+    </div>
+    <div class="prev-console-log" id="chatPreviewConLog"></div>
+  </div>
+</div>
+
+<!-- ===== v4.0.32：内置高清看图弹窗（支持一键跳转手机浏览器打开原网页） ===== -->
+<div id="chatImgViewer" role="dialog" aria-modal="true" aria-label="查看图片" onclick="if(event.target===this)closeChatImageViewer()">
+  <div class="imgv-bar">
+    <span class="imgv-title" id="chatImgVTitle">图片预览</span>
+    <button type="button" class="mo-close" onclick="closeChatImageViewer()" aria-label="关闭" style="color:#fff">✕</button>
+  </div>
+  <div class="imgv-stage"><img id="chatImgVEl" alt="预览图"></div>
+  <div class="imgv-foot">
+    <button type="button" class="btn btn-primary" onclick="downloadActiveChatImage()">⬇ 保存原图</button>
+    <button type="button" class="btn btn-soft" id="chatImgVOpenBtn" onclick="openChatImageSource()">原网页 ↗</button>
+    <button type="button" class="btn btn-soft" onclick="copyChatImageUrl()">复制链接</button>
+  </div>
+</div>
+
+<!-- ===== v4.0.39：内置手绘与截图标注画板（HTML5 Canvas · 支持粗细切换与草图生图） ===== -->
+<div id="chatSketchOverlay" role="dialog" aria-modal="true" aria-label="手绘与截图标注画板">
+  <header class="sketch-bar">
+    <span class="sketch-title">✏️ 手绘 / 截图标注画板</span>
+    <div class="prev-ops">
+      <button type="button" class="mini-act" onclick="sketchUndo()">撤销</button>
+      <button type="button" class="mini-act" onclick="sketchClear()">清空</button>
+      <button type="button" class="mo-close" onclick="closeChatSketchBoard()" aria-label="关闭画板">✕</button>
+    </div>
+  </header>
+  <div class="sketch-stage" id="chatSketchStage">
+    <canvas id="chatSketchCanvas" width="960" height="960" role="img" aria-label="手绘与截图标注画板，请使用工具栏选择画笔或底图进行标注">您的浏览器不支持画板 Canvas</canvas>
+    <input type="file" id="chatSketchBgInput" accept="image/*" style="display:none" onchange="onSketchBgFilePicked(this)">
+  </div>
+  <div class="sketch-tools">
+    <div class="sketch-row">
+      <button type="button" class="sketch-tool-btn on" data-tool="pen" onclick="setSketchTool('pen')">✏️ 画笔</button>
+      <button type="button" class="sketch-tool-btn" data-tool="rect" onclick="setSketchTool('rect')">⬜ 红框</button>
+      <button type="button" class="sketch-tool-btn" data-tool="arrow" onclick="setSketchTool('arrow')">↗ 箭头</button>
+      <button type="button" class="sketch-tool-btn" data-tool="eraser" onclick="setSketchTool('eraser')">🧽 橡皮</button>
+      <button type="button" class="sketch-tool-btn" id="sketchSizeBtn" onclick="cycleSketchSize()">笔触:中</button>
+      <button type="button" class="sketch-tool-btn" onclick="triggerSketchBgPick()">🖼 导入底图</button>
+    </div>
+    <div class="sketch-row" style="justify-content:space-between">
+      <div style="display:inline-flex;align-items:center;gap:0.4375rem" id="sketchColorRow">
+        <button type="button" class="sketch-dot on" data-c="#ef4444" style="background:#ef4444" onclick="setSketchColor('#ef4444')" aria-label="红"></button>
+        <button type="button" class="sketch-dot" data-c="#f59e0b" style="background:#f59e0b" onclick="setSketchColor('#f59e0b')" aria-label="橙"></button>
+        <button type="button" class="sketch-dot" data-c="#10b981" style="background:#10b981" onclick="setSketchColor('#10b981')" aria-label="绿"></button>
+        <button type="button" class="sketch-dot" data-c="#3b82f6" style="background:#3b82f6" onclick="setSketchColor('#3b82f6')" aria-label="蓝"></button>
+        <button type="button" class="sketch-dot" data-c="#111827" style="background:#111827" onclick="setSketchColor('#111827')" aria-label="黑"></button>
+        <button type="button" class="sketch-dot" data-c="#ffffff" style="background:#ffffff;box-shadow:inset 0 0 0 1px rgba(0,0,0,.22)" onclick="setSketchColor('#ffffff')" aria-label="白"></button>
+      </div>
+      <div style="display:inline-flex;gap:0.3125rem;flex:none">
+        <button type="button" class="mini-act" onclick="saveSketchToPhoneDownloads()">⬇存图</button>
+        <button type="button" class="mini-act" onclick="attachSketchToChat(true)">🎨草图生图</button>
+        <button type="button" class="mini-act on" onclick="attachSketchToChat(false)">✓ 附加</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.38：自定义角色与常用提示词库弹窗 ===== -->
+<div id="chatPromptsOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="自定义角色与提示词库" onclick="if(event.target===this)closeChatPromptsOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div><div class="mo-title">自定义角色与提示词库</div><div class="mo-sub lab">持久化保存 · 点击即填入或套用角色</div></div>
+      <div class="mo-head-ops"><button type="button" class="mini-act" onclick="resetDefaultChatPrompts()">恢复默认</button><button class="mo-close" onclick="closeChatPromptsOverlay()" aria-label="关闭">✕</button></div>
+    </div>
+    <div class="pop-body">
+      <div class="f-row">
+        <div class="f-label lab" id="promptFormTitle">新增提示词 / 角色</div>
+        <input id="promptTitleInput" class="f-input" type="text" maxlength="24" placeholder="名称，如：🔧 排错专家 / 📑 周报助手" style="margin-bottom:6px" aria-label="提示词或角色名称">
+        <textarea id="promptContentInput" class="f-textarea" style="min-height:4.2rem" placeholder="输入提示词模板或角色设定内容…" aria-label="提示词模板或角色设定内容"></textarea>
+        <label class="switch-row compact" style="margin-top:4px"><input type="checkbox" id="promptIsRoleChk"><span class="sw-tx">作为系统角色（点击直接设为 System Prompt）</span></label>
+        <div class="f-row-flex" style="margin-top:6px">
+          <button type="button" class="btn btn-primary" id="promptSaveBtn" onclick="saveChatPromptItem()">保存提示词</button>
+          <button type="button" class="btn btn-ghost" id="promptCancelEditBtn" style="display:none" onclick="cancelEditChatPrompt()">取消编辑</button>
+        </div>
+      </div>
+      <div class="f-label lab">已保存列表</div>
+      <div id="chatPromptsList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== v4.0.38：站点客户端配置一键导出弹窗（受敏感鉴权保护） ===== -->
+<div id="exportCfgOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="导出客户端配置" onclick="if(event.target===this)closeExportCfgOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div><div class="mo-title" id="exportCfgTitle">导出客户端配置</div><div class="mo-sub lab" id="exportCfgSub">Claude Code · Codex CLI · curl · 通用 JSON</div></div>
+      <button class="mo-close" onclick="closeExportCfgOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="pop-body">
+      <div class="exp-tabs" id="exportCfgTabs">
+        <button type="button" class="exp-tab on" data-et="cli" onclick="setExportCfgTab('cli')">CLI 环境变量</button>
+        <button type="button" class="exp-tab" data-et="curl" onclick="setExportCfgTab('curl')">curl 测试</button>
+        <button type="button" class="exp-tab" data-et="json" onclick="setExportCfgTab('json')">通用 JSON</button>
+      </div>
+      <pre class="exp-pre" id="exportCfgCode"></pre>
+      <div class="f-cred-hint" style="margin-top:6px">已包含当前站点的接口基址、主密钥与优选模型，请妥善保管切勿公开分享</div>
+    </div>
+    <div class="pop-foot">
+      <div class="rename-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeExportCfgOverlay()">关闭</button>
+        <button type="button" class="btn btn-primary" onclick="copyExportCfgCode()">一键复制配置</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 隐藏内置运行沙盒容器（Python WASM / JS V8） -->
+<div id="jzRunnerHost" aria-hidden="true"></div>
+
+<!-- ===== v4.0.0：指纹 / 面容启动锁遮罩 ===== -->
+<div id="appLockMask" role="dialog" aria-modal="true" aria-label="身份验证锁定">
+  <div class="lock-badge">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+  </div>
+  <div class="doc-h2">镜站已锁定</div>
+  <div class="doc-lead">验证指纹、面容或锁屏密码后继续访问</div>
+  <button type="button" class="btn btn-primary" style="flex:none;width:190px;margin-top:8px" onclick="unlockAppLaunchMask()">立即解锁</button>
+</div>
+
+<div id="toast" role="status" aria-live="polite" onclick="hideToast()"><span class="toast-dot" id="toastDot"></span><span id="toastText">界面预览 · 数据待接入</span></div>
+
