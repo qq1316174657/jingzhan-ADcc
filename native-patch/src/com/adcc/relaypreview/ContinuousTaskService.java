@@ -101,7 +101,8 @@ public class ContinuousTaskService extends Service {
     };
     private String curTitle = "镜站 · 持续任务运行中";
     private String curDetail = "正在执行自主工作流…";
-    private int curStep = 0;
+    private volatile int curStep = 0;
+    private volatile int lastStartId = -1;
     private boolean curPaused = false;
 
     public static void setActionListener(ActionListener listener) {
@@ -202,13 +203,8 @@ public class ContinuousTaskService extends Service {
                 Intent i = new Intent(ctx.getApplicationContext(), ContinuousTaskService.class);
                 i.setAction(ACTION_STOP);
                 ctx.getApplicationContext().startService(i);
-            } else {
-                ctx.getApplicationContext().stopService(new Intent(ctx.getApplicationContext(), ContinuousTaskService.class));
             }
-        } catch (Throwable ignored) {
-            try { ctx.getApplicationContext().stopService(new Intent(ctx.getApplicationContext(), ContinuousTaskService.class)); }
-            catch (Throwable ignored2) {}
-        }
+        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -225,6 +221,7 @@ public class ContinuousTaskService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        this.lastStartId = startId;
         String act = intent != null ? intent.getAction() : ACTION_START;
         if (ACTION_STOP.equals(act)) {
             stopSelfSafely();
@@ -431,7 +428,9 @@ public class ContinuousTaskService extends Service {
                 stopForeground(b);
             }
         } catch (Throwable ignored) {}
-        stopSelf();
+        int sid = this.lastStartId;
+        if (sid > 0) stopSelf(sid);
+        else stopSelf();
     }
 
     @Override

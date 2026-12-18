@@ -54,7 +54,7 @@ public class BgTaskJobService extends JobService {
         ThreadPoolExecutor exec = new ThreadPoolExecutor(
                 1, 2, 60L, TimeUnit.SECONDS,
                 new LinkedBlockingQueue<Runnable>(8),
-                new ThreadPoolExecutor.DiscardOldestPolicy());
+                new ThreadPoolExecutor.AbortPolicy());
         exec.allowCoreThreadTimeOut(true);
         return exec;
     }
@@ -73,7 +73,7 @@ public class BgTaskJobService extends JobService {
         PersistableBundle pb = params.getExtras();
         boolean wantCheckin = pb != null && pb.getInt("doCheckin", 0) == 1;
         final boolean doRefresh = pb == null || pb.getInt("doRefresh", 1) == 1;
-        final boolean notify = pb != null && pb.getInt("notify", 1) == 1;
+        final boolean notify = pb == null || pb.getInt("notify", 1) == 1;
         // R-02: periodic refresh doubles as check-in catch-up when due.
         if (!wantCheckin && isCheckinDueToday(this)) {
             wantCheckin = true;
@@ -98,6 +98,7 @@ public class BgTaskJobService extends JobService {
         final AtomicBoolean myStopped = new AtomicBoolean(false);
         stoppedFlags.put(jobId, myStopped);
         final FutureTask<?>[] taskRef = new FutureTask<?>[1];
+        final ScheduledFuture<?>[] wdHolder = new ScheduledFuture<?>[1];
         FutureTask<Void> task = new FutureTask<Void>(new Runnable() {
             @Override
             public void run() {
@@ -114,6 +115,11 @@ public class BgTaskJobService extends JobService {
                     MirrorNativeKit.appendDiagLogEx(BgTaskJobService.this, "ERR", "bg-job", "onStartJob:" + jobId, 0,
                             MirrorNativeKit.formatThrowableBrief(ex), false);
                 } finally {
+                    ScheduledFuture<?> w = wdHolder[0];
+                    if (w != null) {
+                        try { w.cancel(false); } catch (Exception ignored) {}
+                        wdHolder[0] = null;
+                    }
                     if (taskRef[0] != null) runningTasks.remove(jobId, taskRef[0]);
                     stoppedFlags.remove(jobId, myStopped);
                     boolean wantRetry = false;
@@ -130,19 +136,27 @@ public class BgTaskJobService extends JobService {
                         }
                         updateWidgetAfterRun(doCheckin, notify, summary, retryScheduled, retryExhausted);
                         jobFinished(params, false);
+                    } else {
+                        MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, null);
+                        MirrorNativeKit.requestWidgetRefreshUI(BgTaskJobService.this);
                     }
                 }
             }
         }, null);
         taskRef[0] = task;
         runningTasks.put(jobId, task);
-        bgPool.execute(task);
-        // R-20: hard budget. Blocking socket reads ignore interrupts until
-        // they time out, but the sync loop checks the interrupt flag at
-        // station/account boundaries, so this bounds the zombie lifetime.
+        try {
+            bgPool.execute(task);
+        } catch (Throwable rejected) {
+            runningTasks.remove(jobId, task);
+            stoppedFlags.remove(jobId, myStopped);
+            MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, null);
+            jobFinished(params, true);
+            return false;
+        }
         try {
             final FutureTask<Void> t = task;
-            ScheduledFuture<?> wd = watchdog.schedule(new Runnable() {
+            wdHolder[0] = watchdog.schedule(new Runnable() {
                 @Override
                 public void run() {
                     if (!t.isDone()) {
@@ -153,14 +167,6 @@ public class BgTaskJobService extends JobService {
                     }
                 }
             }, RUN_BUDGET_MS, TimeUnit.MILLISECONDS);
-            // Best-effort cleanup of the watchdog entry when the task ends.
-            final ScheduledFuture<?> wdRef = wd;
-            watchdog.schedule(new Runnable() {
-                @Override
-                public void run() {
-                    try { wdRef.cancel(false); } catch (Exception ignored) {}
-                }
-            }, RUN_BUDGET_MS + 60000L, TimeUnit.MILLISECONDS);
         } catch (Exception ignored) {}
         return true;
     }
@@ -317,6 +323,7 @@ public class BgTaskJobService extends JobService {
                 stillRunning = !f.isDone();
                 try { f.cancel(true); } catch (Exception ignored) {}
             }
+            MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, null);
             MirrorNativeKit.requestWidgetRefreshUI(BgTaskJobService.this);
         }
         // true = ask the system to reschedule (it applies its own backoff).

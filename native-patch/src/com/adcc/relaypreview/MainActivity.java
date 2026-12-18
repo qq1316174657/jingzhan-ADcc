@@ -17,7 +17,6 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
-import android.content.pm.SigningInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -77,7 +76,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
@@ -90,7 +88,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -151,7 +148,6 @@ public class MainActivity extends Activity {
     private static final long MAX_APK_BYTES = 64L * 1024L * 1024L;
     private final AtomicBoolean apkDlCancelled = new AtomicBoolean(false);
     private final AtomicInteger apkDlSeq = new AtomicInteger(0);
-    private final AtomicReference<HttpURLConnection> activeApkDlConn = new AtomicReference<HttpURLConnection>(null);
     private volatile String pendingInstallCb = null;
     private volatile boolean installGrantPendingRevoke = false;
     private volatile int pendingInstallSeq = -1;
@@ -242,8 +238,6 @@ public class MainActivity extends Activity {
         if (act != null) act.invalidateAllOffscreenOrigin(norm);
         return next;
     }
-    private final ConcurrentHashMap<HttpURLConnection, CancellableHttpTask> activeHttpConns =
-            new ConcurrentHashMap<HttpURLConnection, CancellableHttpTask>();
 
     private static String acctCookieKey(String origin, String acctKey) {
         String norm = MirrorNativeKit.originOfUrl(origin);
@@ -993,19 +987,12 @@ public class MainActivity extends Activity {
             }
             for (CancellableHttpTask ct : toCancel) ct.cancelIfPending();
         }
-        final java.util.ArrayList<HttpURLConnection> toDisconnect = new java.util.ArrayList<HttpURLConnection>();
-        for (Map.Entry<HttpURLConnection, CancellableHttpTask> ent : activeHttpConns.entrySet()) {
-            CancellableHttpTask ct = ent.getValue();
-            if (ct != null && ct.matchesCancel(effType, targetBatch)) {
-                HttpURLConnection c = ent.getKey();
-                if (c != null && activeHttpConns.remove(c, ct)) toDisconnect.add(c);
-            }
-        }
-        if (!toDisconnect.isEmpty()) {
-            new Thread(new Runnable() { @Override public void run() { for (HttpURLConnection c : toDisconnect) { if (c != null) try { c.disconnect(); } catch (Exception ignored) {} } } }).start();
-        }
+        // All native HTTP requests run inside RustCoreBridge tokio pool and are cancelled below.
         if (targetBatch == null || targetBatch.length() == 0) {
+            RustCoreBridge.httpCancelAll();
             runOnUiThread(new Runnable() { @Override public void run() { cancelAllWebFetchInternal(); } });
+        } else {
+            RustCoreBridge.httpCancelBatch(targetBatch);
         }
     }
     private void cancelAllHttpInternal() { cancelHttpTasksInternal("http", null); }
@@ -3253,7 +3240,7 @@ public class MainActivity extends Activity {
 
     /**
      * v2.1 data bridge (exposed to the page as "MuseBridge"):
-     *  - httpFetch: async HTTP via HttpURLConnection on a worker pool, so the
+     *  - httpFetch: async HTTP via RustCoreBridge (reqwest + rustls) on a worker pool, so the
      *    page can call station APIs without CORS limits. The result is pushed
      *    back as window.__museHttpResult(callbackId, {status, body|error}).
      *  - storePut/storeGet/storeDel: the app's private SharedPreferences —
@@ -3276,6 +3263,9 @@ public class MainActivity extends Activity {
                 });
         private final ExecutorService wsArchivePool = new ThreadPoolExecutor(
                 1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(64),
+                new ThreadPoolExecutor.CallerRunsPolicy());
+        private final ExecutorService dbExecPool = new ThreadPoolExecutor(
+                1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(128),
                 new ThreadPoolExecutor.CallerRunsPolicy());
         private final SharedPreferences prefs =
                 getSharedPreferences("relay_store", MODE_PRIVATE);
@@ -3397,6 +3387,65 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getEngineInfo() {
+            return RustCoreBridge.engineInfoJson();
+        }
+
+        @JavascriptInterface
+        public String rustBuildClientHeaders(final String ua, final String shape, final String sessionId, final boolean stripBeta) {
+            return RustCoreBridge.buildClientHeaders(ua, shape, sessionId, stripBeta);
+        }
+
+        @JavascriptInterface
+        public String rustBuildClientHeadersEx(final String ua, final String shape, final String sessionId,
+                                               final boolean stripBeta, final String uid, final boolean veloera) {
+            return RustCoreBridge.buildClientHeadersEx(ua, shape, sessionId, stripBeta, uid, veloera);
+        }
+
+        @JavascriptInterface
+        public String rustParseModelsCatalog(final String rawBody) {
+            return RustCoreBridge.parseModelsCatalog(rawBody);
+        }
+
+        @JavascriptInterface
+        public String invokeRust(final String cmd, final String payloadJson) {
+            return RustCoreBridge.invoke(cmd, payloadJson);
+        }
+
+        @JavascriptInterface
+        public String dbInvokeSync(final String cmd, final String payloadJson) {
+            if ("db.status".equals(cmd) || "db.bootstrap".equals(cmd) || "db.getKv".equals(cmd)
+                    || "db.migrateFromLocalStorage".equals(cmd)) {
+                return MirrorDbHelper.getInstance(MainActivity.this).dispatch(cmd, payloadJson);
+            }
+            return "{\"ok\":false,\"error\":\"sync_cmd_not_allowed\"}";
+        }
+
+        @JavascriptInterface
+        public void dbInvokeAsync(final String cmd, final String payloadJson, final String callbackId) {
+            final String cb = callbackId == null ? "" : callbackId;
+            dbExecPool.execute(new Runnable() {
+                @Override
+                public void run() {
+                    String res = MirrorDbHelper.getInstance(MainActivity.this).dispatch(cmd, payloadJson);
+                    if (cb.length() > 0) {
+                        deliverBackupResult("__museDbResult", cb, res);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String rustParseStationSnapshot(final String family, final String rawBody, final double quotaPerUnit) {
+            return RustCoreBridge.parseStationSnapshot(family, rawBody, quotaPerUnit);
+        }
+
+        @JavascriptInterface
+        public String rustParseCheckinResponse(final String family, final int httpStatus, final String rawBody) {
+            return RustCoreBridge.parseCheckinResponse(family, httpStatus, rawBody);
+        }
+
+        @JavascriptInterface
         public String netEnvSig() {
             try {
                 android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
@@ -3449,7 +3498,7 @@ public class MainActivity extends Activity {
          * v2.2.3: webview transport. The request is executed inside an
          * off-screen WebView parked on the target origin, sharing the login
          * window's CookieManager and DOM storage — for stations whose
-         * session the native HttpURLConnection path cannot reproduce
+         * session the native Rust HTTP path cannot reproduce
          * (real-device: AgentRouter stayed 401 after a fresh login).
          * Result returns through the same __museHttpResult channel.
          */
@@ -3841,7 +3890,6 @@ public class MainActivity extends Activity {
                 @Override void onCancelled() { deliverHttpResult(callbackId, "{\"status\":0,\"error\":\"cancelled\"}"); }
                 @Override void runHttp() {
                     JSONObject result = new JSONObject();
-                    HttpURLConnection conn = null;
                     boolean hadError = false;
                     boolean truncated = false;
                     String reqHost = MirrorNativeKit.hostOfUrl(url);
@@ -3882,33 +3930,16 @@ public class MainActivity extends Activity {
                                 if ("cookie".equalsIgnoreCase(hk.next())) callerSetCookie = true;
                             }
                         }
-                        for (int hop = 0; hop < 4; hop++) {
-                            final int effTimeout = (reqTimeoutMs >= 2000 && reqTimeoutMs <= 60000) ? reqTimeoutMs : 15000;
-                            boolean allowLanHop = (hop == 0 && WorkspaceKit.isUserConfiguredStationUrl(MainActivity.this, curUrl));
-                            conn = WorkspaceKit.openHttpConnectionWithPolicy(MainActivity.this, curUrl, Math.min(5500, effTimeout), effTimeout, allowLanHop);
-                            conn.setInstanceFollowRedirects(false);
-                            activeHttpConns.put(conn, this);
-                            conn.setRequestMethod(curMethod);
-                            boolean sameOriginHop = origOrigin.length() > 0 && origOrigin.equals(originOfUrl(curUrl));
-                            boolean callerSetUa = false;
+                        if (RustCoreBridge.isAvailable()) {
+                            JSONObject rustHeaders = new JSONObject();
                             if (parsedHeaders != null) {
-                                Iterator<String> keys = parsedHeaders.keys();
-                                while (keys.hasNext()) {
-                                    String k = keys.next();
-                                    String kl = k.toLowerCase(Locale.US);
-                                    if (!sameOriginHop && ("cookie".equals(kl) || "x-auth-session".equals(kl)
-                                            || "authorization".equals(kl) || "x-api-key".equals(kl)
-                                            || "x-goog-api-key".equals(kl) || "api-key".equals(kl)
-                                            || "new-api-user".equals(kl) || "veloera-user".equals(kl)
-                                            || "x-csrf-token".equals(kl) || "private-token".equals(kl))) {
-                                        continue;
-                                    }
-                                    if ("x-muse-batch-id".equals(kl)) continue;
-                                    if ("user-agent".equals(kl)) callerSetUa = true;
-                                    conn.setRequestProperty(k, parsedHeaders.getString(k));
+                                Iterator<String> rKeys = parsedHeaders.keys();
+                                while (rKeys.hasNext()) {
+                                    String rk = rKeys.next();
+                                    rustHeaders.put(rk, parsedHeaders.getString(rk));
                                 }
                             }
-                            if (withSession && !callerSetCookie && sameOriginHop) {
+                            if (withSession && !callerSetCookie) {
                                 String cookie;
                                 if (acctKey != null && acctKey.length() > 0) {
                                     cookie = getAcctCookieHeader(curUrl, acctKey);
@@ -3919,12 +3950,10 @@ public class MainActivity extends Activity {
                                             SharedPreferences sp1 = getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
                                             curActive = sp1.getString(activeOriginAcctKey(liveOrigin), null);
                                         } catch (Exception ignored) {}
-                                        boolean activeSame = liveActive == null
-                                                || liveActive.equals(curActive);
+                                        boolean activeSame = liveActive == null || liveActive.equals(curActive);
                                         if (!activeSame || liveGen != originSessionGeneration(liveOrigin)) {
                                             if (markDelivered()) {
-                                                deliverHttpResult(callbackId,
-                                                        "{\"status\":0,\"error\":\"session switched\"}");
+                                                deliverHttpResult(callbackId, "{\"status\":0,\"error\":\"session switched\"}");
                                             }
                                             return;
                                         }
@@ -3932,15 +3961,15 @@ public class MainActivity extends Activity {
                                     }
                                 }
                                 if (cookie != null && cookie.length() > 0) {
-                                    conn.setRequestProperty("Cookie", cookie);
-                                    if (!"GET".equals(curMethod) && !"HEAD".equals(curMethod) && conn.getRequestProperty("X-CSRF-Token") == null) {
+                                    rustHeaders.put("Cookie", cookie);
+                                    if (!"GET".equals(curMethod) && !"HEAD".equals(curMethod) && !rustHeaders.has("X-CSRF-Token")) {
                                         String[] cParts = cookie.split(";");
                                         for (String cp : cParts) {
                                             String tr = cp.trim();
                                             if (tr.startsWith("chatgpt2api_csrf=")) {
                                                 try {
                                                     String csrfV = java.net.URLDecoder.decode(tr.substring(17), "UTF-8");
-                                                    if (csrfV.length() > 0) conn.setRequestProperty("X-CSRF-Token", csrfV);
+                                                    if (csrfV.length() > 0) rustHeaders.put("X-CSRF-Token", csrfV);
                                                 } catch (Exception ignored) {}
                                                 break;
                                             }
@@ -3948,161 +3977,84 @@ public class MainActivity extends Activity {
                                     }
                                 }
                             }
-                            if (withSession && sameOriginHop && !"GET".equals(curMethod) && !"HEAD".equals(curMethod)) {
-                                if (conn.getRequestProperty("Origin") == null) {
-                                    conn.setRequestProperty("Origin", origOrigin);
+                            final int effTimeoutR = (reqTimeoutMs >= 2000 && reqTimeoutMs <= 60000) ? reqTimeoutMs : 15000;
+                            boolean allowLanR = WorkspaceKit.isUserConfiguredStationUrl(MainActivity.this, curUrl);
+                            JSONObject rResp = RustCoreBridge.httpFetch(
+                                    MainActivity.this, callbackId, curUrl, curMethod, rustHeaders, curBody,
+                                    effTimeoutR, withSession, allowLanR, batchId, webUa);
+                            String rErr = rResp.optString("error", "");
+                            if (rErr.length() > 0) {
+                                boolean rDns = rResp.optBoolean("dnsFail", false);
+                                if (rDns && reqHost.length() > 0) {
+                                    dnsFailHosts.put(reqHost, System.currentTimeMillis() + DNS_FAIL_TTL_MS);
                                 }
-                                if (conn.getRequestProperty("Referer") == null) {
-                                    conn.setRequestProperty("Referer", origOrigin + "/");
-                                }
+                                result.put("status", 0);
+                                if (rDns) result.put("dnsFail", true);
+                                result.put("error", rErr);
+                                if (markDelivered()) deliverHttpResult(callbackId, result.toString());
+                                return;
                             }
-                            if (!callerSetUa && webUa != null && conn.getRequestProperty("User-Agent") == null) {
-                                conn.setRequestProperty("User-Agent", webUa);
-                            }
-                            if (curBody != null && curBody.length() > 0 && !"GET".equals(curMethod) && !"HEAD".equals(curMethod)) {
-                                conn.setDoOutput(true);
-                                byte[] bytes = curBody.getBytes("UTF-8");
-                                OutputStream os = conn.getOutputStream();
-                                try {
-                                    os.write(bytes);
-                                    os.flush();
-                                } finally {
-                                    try { os.close(); } catch (Exception ignored) {}
-                                }
-                            }
-                            status = conn.getResponseCode();
-                            if (withSession && sameOriginHop) {
-                                Map<String, List<String>> fields = conn.getHeaderFields();
-                                if (fields != null) {
-                                    if (acctKey != null && acctKey.length() > 0) {
-                                        for (Map.Entry<String, List<String>> ent : fields.entrySet()) {
-                                            if (ent.getKey() != null && "set-cookie".equalsIgnoreCase(ent.getKey()) && ent.getValue() != null) {
-                                                mergeAcctSetCookies(curUrl, acctKey, ent.getValue());
-                                            }
-                                        }
-                                    } else {
-                                        boolean sessionSwitched = false;
-                                        synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
-                                            String curActive = null;
-                                            try {
-                                                SharedPreferences sp2 = getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
-                                                curActive = sp2.getString(activeOriginAcctKey(liveOrigin), null);
-                                            } catch (Exception ignored) {}
-                                            boolean activeSame = liveActive == null
-                                                    || liveActive.equals(curActive);
-                                            if (!activeSame || liveGen != originSessionGeneration(liveOrigin)) {
-                                                sessionSwitched = true;
-                                            } else {
-                                                CookieManager cm = CookieManager.getInstance();
-                                                boolean wroteCookie = false;
-                                                for (Map.Entry<String, List<String>> ent : fields.entrySet()) {
-                                                    if (ent.getKey() != null && "set-cookie".equalsIgnoreCase(ent.getKey()) && ent.getValue() != null) {
-                                                        for (String sc : ent.getValue()) {
-                                                            if (sc != null) { cm.setCookie(curUrl, sc); wroteCookie = true; }
-                                                        }
-                                                    }
-                                                }
-                                                if (wroteCookie) {
+                            if (reqHost.length() > 0) dnsFailHosts.remove(reqHost);
+                            int rStatus = rResp.optInt("status", 0);
+                            String rBody = rResp.optString("text", "");
+                            String rFinalUrl = rResp.optString("url", curUrl);
+                            if (withSession && rResp.has("setCookies")) {
+                                org.json.JSONArray scArr = rResp.optJSONArray("setCookies");
+                                if (scArr != null && scArr.length() > 0) {
+                                    java.util.ArrayList<String> scList = new java.util.ArrayList<String>(scArr.length());
+                                    for (int sci = 0; sci < scArr.length(); sci++) {
+                                        String scVal = scArr.optString(sci, null);
+                                        if (scVal != null && scVal.length() > 0) scList.add(scVal);
+                                    }
+                                    if (!scList.isEmpty()) {
+                                        if (acctKey != null && acctKey.length() > 0) {
+                                            mergeAcctSetCookies(rFinalUrl, acctKey, scList);
+                                        } else {
+                                            boolean switched = false;
+                                            synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
+                                                String curActive = null;
+                                                try {
+                                                    SharedPreferences sp2 = getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                                                    curActive = sp2.getString(activeOriginAcctKey(liveOrigin), null);
+                                                } catch (Exception ignored) {}
+                                                boolean activeSame = liveActive == null || liveActive.equals(curActive);
+                                                if (!activeSame || liveGen != originSessionGeneration(liveOrigin)) {
+                                                    switched = true;
+                                                } else {
+                                                    CookieManager cm = CookieManager.getInstance();
+                                                    for (String sc : scList) cm.setCookie(rFinalUrl, sc);
                                                     cm.flush();
                                                     if (curActive != null && curActive.length() > 0 && liveOrigin.length() > 0) {
                                                         saveOriginCookieSnapshotChecked(MainActivity.this, liveOrigin, curActive, liveGen);
                                                     }
                                                 }
                                             }
-                                        }
-                                        if (sessionSwitched) {
-                                            if (markDelivered()) {
-                                                deliverHttpResult(callbackId,
-                                                        "{\"status\":0,\"error\":\"session switched\"}");
+                                            if (switched) {
+                                                if (markDelivered()) {
+                                                    deliverHttpResult(callbackId, "{\"status\":0,\"error\":\"session switched\"}");
+                                                }
+                                                return;
                                             }
-                                            return;
                                         }
                                     }
                                 }
                             }
-                            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                                String loc = conn.getHeaderField("Location");
-                                activeHttpConns.remove(conn, this);
-                                try { conn.disconnect(); } catch (Exception ignored) {}
-                                conn = null;
-                                if (loc == null || loc.length() == 0) break;
-                                String nextUrl = new URL(new URL(curUrl), loc).toString();
-                                if (!MirrorNativeKit.isHttpOrHttpsUrl(nextUrl)) {
-                                    throw new Exception("已拦截非法重定向协议");
-                                }
-                                boolean nextSame = origOrigin.length() > 0 && origOrigin.equals(originOfUrl(nextUrl));
-                                if (withSession && !nextSame) {
-                                    throw new Exception("已拦截带会话跨源重定向 (" + originOfUrl(nextUrl) + ")");
-                                }
-                                curUrl = nextUrl;
-                                if (status == 303 || ((status == 301 || status == 302) && "POST".equals(curMethod))) {
-                                    curMethod = "GET";
-                                    curBody = null;
-                                }
-                                continue;
+                            if (rStatus == 400 || rStatus == 401 || rStatus == 403 || rStatus == 408 || rStatus == 429 || rStatus >= 500) {
+                                MirrorNativeKit.appendDiagLogEx(MainActivity.this, rStatus >= 500 ? "ERR" : "WARN", "http-rust", url, rStatus,
+                                        "HTTP " + rStatus + "（Rust引擎 len=" + rBody.length() + "）", false);
                             }
-                            break;
+                            result.put("status", rStatus);
+                            result.put("body", rBody);
+                            if (rFinalUrl != null && rFinalUrl.length() > 0) result.put("url", rFinalUrl);
+                            if (rResp.optBoolean("truncated", false)) result.put("truncated", true);
+                            String rSseInc = rResp.optString("sseIncomplete", "");
+                            if (rSseInc.length() > 0) result.put("sseIncomplete", rSseInc);
+                            String rDate = rResp.optString("date", "");
+                            if (rDate.length() > 0) result.put("date", rDate);
+                            if (markDelivered()) deliverHttpResult(callbackId, result.toString());
+                            return;
                         }
-                        if (conn == null) {
-                            throw new Exception("重定向次数过多 (HTTP " + status + ")");
-                        }
-                        if (reqHost.length() > 0) dnsFailHosts.remove(reqHost);
-                        InputStream is = status >= 400
-                                ? conn.getErrorStream() : conn.getInputStream();
-                        String respCt = conn.getHeaderField("Content-Type");
-                        boolean isSseResp = status >= 200 && status < 300
-                                && respCt != null && respCt.toLowerCase(Locale.US).contains("text/event-stream");
-                        String text = ""; String sseIncomplete = "";
-                        if (is != null) {
-                            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                            int sseFlags = 0; boolean sseByteCapHit = false;
-                            try {
-                                byte[] buf = new byte[isSseResp ? 1024 : 8192]; int n; int totalBytes = 0;
-                                try {
-                                    while ((n = is.read(buf)) != -1) {
-                                        totalBytes += n;
-                                        if (totalBytes > MAX_HTTP_BODY_BYTES) { truncated = true; break; }
-                                        bos.write(buf, 0, n);
-                                        if (isSseResp) {
-                                            boolean hasNl = false;
-                                            for (int bi = 0; bi < n; bi++) { if (buf[bi] == '\n') { hasNl = true; break; } }
-                                            if (hasNl && (totalBytes < 8192 || (totalBytes & 4095) < n)) {
-                                                sseFlags = classifySseCompleteBlocks(new String(bos.toByteArray(), "UTF-8").replace("\r\n", "\n").replace("\r", "\n"));
-                                                if ((sseFlags & (2 | 4 | 8)) != 0) break;
-                                            }
-                                            if (totalBytes >= 262144) { sseByteCapHit = true; break; }
-                                        }
-                                    }
-                                } catch (Exception readEx) {
-                                    if (isSseResp && bos.size() > 0) sseIncomplete = ((readEx instanceof SocketTimeoutException) || (readEx.getCause() instanceof SocketTimeoutException)) ? "timeout" : "eof_error";
-                                    else throw readEx;
-                                }
-                                if (truncated) MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "http-trunc", url, status, "响应体超过 4MB 上限已安全截断", false);
-                            } finally { try { is.close(); } catch (Exception ignored) {} if (isSseResp) try { conn.disconnect(); } catch (Exception ignored) {} }
-                            text = new String(bos.toByteArray(), "UTF-8");
-                            if (isSseResp) {
-                                String finalNorm = text.replace("\r\n", "\n").replace("\r", "\n");
-                                if (!finalNorm.endsWith("\n\n")) finalNorm = finalNorm + "\n\n";
-                                sseFlags = classifySseCompleteBlocks(finalNorm);
-                                if ((sseFlags & (2 | 4 | 8)) == 0 && sseIncomplete.length() == 0) {
-                                    if (sseByteCapHit) sseIncomplete = "byte_limit";
-                                    else if ((sseFlags & 1) != 0) sseIncomplete = "created_only";
-                                    else sseIncomplete = "empty_stream";
-                                }
-                            }
-                        }
-                        if (status == 400 || status == 401 || status == 403 || status == 408 || status == 429 || status >= 500) {
-                            MirrorNativeKit.appendDiagLogEx(MainActivity.this, status >= 500 ? "ERR" : "WARN", "http", url, status,
-                                    "HTTP " + status + "（响应体已省略 len=" + text.length() + "）", false);
-                        }
-                        result.put("status", status); result.put("body", text);
-                        if (truncated) result.put("truncated", true);
-                        if (sseIncomplete.length() > 0) result.put("sseIncomplete", sseIncomplete);
-                        /* v2.5.4: surface the response Date header so the
-                         * page can keep a per-station server-clock signal
-                         * (check-in "today" determination). */
-                        String dateHdr = conn.getHeaderField("Date");
-                        if (dateHdr != null) result.put("date", dateHdr);
+                        throw new Exception("Rust 核心网络库未加载，无法发起安全请求");
                     } catch (Exception e) {
                         hadError = true;
                         boolean isDns = (e instanceof UnknownHostException)
@@ -4126,11 +4078,6 @@ public class MainActivity extends Activity {
                             boolean isTo = (e instanceof SocketTimeoutException) || (e.getCause() instanceof SocketTimeoutException);
                             result.put("error", isTo ? "timeout" : String.valueOf(e));
                         } catch (Exception ignored) {
-                        }
-                    } finally {
-                        if (conn != null) {
-                            activeHttpConns.remove(conn, this);
-                            if (hadError || truncated) try { conn.disconnect(); } catch (Exception ignored) {}
                         }
                     }
                     if (!markDelivered()) return;
@@ -4162,6 +4109,21 @@ public class MainActivity extends Activity {
             try { pool.shutdownNow(); } catch (Exception ignored) {}
             try { wsIoPool.shutdownNow(); } catch (Exception ignored) {}
             try { wsArchivePool.shutdownNow(); } catch (Exception ignored) {}
+            try {
+                if (!dbExecPool.isShutdown()) {
+                    dbExecPool.execute(new Runnable() {
+                        @Override public void run() {
+                            try {
+                                MirrorDbHelper.getInstance(MainActivity.this).dispatch("db.checkpoint", "{}");
+                            } catch (Throwable ignoredCkpt) {}
+                        }
+                    });
+                    dbExecPool.shutdown();
+                    dbExecPool.awaitTermination(350L, TimeUnit.MILLISECONDS);
+                }
+            } catch (Throwable ignoredDb) {
+                try { dbExecPool.shutdownNow(); } catch (Exception ignoredDb2) {}
+            }
         }
 
         @JavascriptInterface
@@ -4307,7 +4269,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.63 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4104;
+            return 4106;
         }
 
         @JavascriptInterface
@@ -5749,7 +5711,7 @@ public class MainActivity extends Activity {
 
     // =========================================================================
     // v4.1.4: Real Chromium WebView Search & Dynamic JS Page Reader Fallback
-    // 解决 Java HttpURLConnection TLS 指纹被 Bing 静默返回无关缓存页（如亚马逊）
+    // 解决 Java TLS 指纹被 Bing 静默返回无关缓存页（如亚马逊）
     // 以及天气/SPA 网页需 JS 渲染才能读到实时数据的顽疾
     // =========================================================================
     private final Set<WebView> activeAuxWebViews = Collections.newSetFromMap(new ConcurrentHashMap<WebView, Boolean>());
@@ -6640,14 +6602,10 @@ public class MainActivity extends Activity {
             Uri u = Uri.parse(s);
             String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.US);
             if ("https".equals(scheme)) {
+                if (u.getUserInfo() != null && u.getUserInfo().length() > 0) return false;
                 String h = u.getHost();
                 if (h == null || h.length() == 0 || WorkspaceKit.isDisallowedHostLiteral(h)) return false;
-                String hl = h.toLowerCase(Locale.US);
-                return "github.com".equals(hl)
-                        || "objects.githubusercontent.com".equals(hl)
-                        || "release-assets.githubusercontent.com".equals(hl)
-                        || "github-releases.githubusercontent.com".equals(hl)
-                        || "codeload.github.com".equals(hl);
+                return true;
             }
         } catch (Exception ignored) {}
         return false;
@@ -6804,14 +6762,10 @@ public class MainActivity extends Activity {
         apkDlSeq.incrementAndGet();
         pendingInstallCb = null;
         pendingInstallSeq = -1;
-        HttpURLConnection c = activeApkDlConn.getAndSet(null);
-        if (c != null) {
-            try { c.disconnect(); } catch (Exception ignored) {}
-        }
+        RustCoreBridge.cancelApkDownload("");
     }
 
     private void runApkDownloadAndInstall(final String startUrl, final String expectedSha256, final String cbId, final int mySeq) {
-        HttpURLConnection conn = null;
         File partFile = new File(ApkUpdateProvider.getUpdateDir(this), "update-" + mySeq + ".tmp.apk");
         File apkFile = ApkUpdateProvider.getApkFile(this);
         boolean promoted = false;
@@ -6824,103 +6778,31 @@ public class MainActivity extends Activity {
             startMsg.put("pct", 0);
             deliverUpdateProgress(cbId, startMsg);
 
-            String curUrl = startUrl;
-            int status = 0;
-            for (int hop = 0; hop < 6; hop++) {
-                if (apkDlCancelled.get() || apkDlSeq.get() != mySeq) {
-                    JSONObject cMsg = new JSONObject();
-                    cMsg.put("phase", "cancelled");
-                    deliverUpdateProgress(cbId, cMsg);
-                    return;
-                }
-                if (!isSafeApkDownloadUrl(curUrl)) {
-                    throw new Exception("重定向地址不安全（仅支持 HTTPS）");
-                }
-                conn = WorkspaceKit.openPublicHttpConnection(this, curUrl, 12000, 25000);
-                if (apkDlCancelled.get() || apkDlSeq.get() != mySeq) {
-                    try { conn.disconnect(); } catch (Exception ignored) {}
-                    conn = null;
-                    JSONObject cMsg = new JSONObject();
-                    cMsg.put("phase", "cancelled");
-                    deliverUpdateProgress(cbId, cMsg);
-                    return;
-                }
-                activeApkDlConn.set(conn);
-                conn.setRequestMethod("GET");
-                conn.setRequestProperty("Accept", "application/octet-stream, application/vnd.android.package-archive, */*");
-                if (webUa != null && webUa.length() > 0) {
-                    conn.setRequestProperty("User-Agent", webUa);
-                }
-                status = conn.getResponseCode();
-                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                    String loc = conn.getHeaderField("Location");
-                    activeApkDlConn.compareAndSet(conn, null);
-                    try { conn.disconnect(); } catch (Exception ignored) {}
-                    conn = null;
-                    if (loc == null || loc.length() == 0) {
-                        throw new Exception("下载重定向缺少目标地址");
-                    }
-                    curUrl = new URL(new URL(curUrl), loc).toString();
-                    continue;
-                }
-                break;
+            if (!RustCoreBridge.isAvailable()) {
+                throw new Exception("Rust 核心库未加载，无法执行安全更新下载");
             }
-            if (conn == null || status < 200 || status >= 300) {
-                throw new Exception("下载失败 (HTTP " + status + ")");
-            }
-            long totalLen = conn.getContentLengthLong();
-            if (totalLen > MAX_APK_BYTES) {
-                throw new Exception("安装包体积超过安全上限 (64MB)");
-            }
-            InputStream is = conn.getInputStream();
-            FileOutputStream fos = new FileOutputStream(partFile);
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            long loaded = 0L;
-            long startedAt = System.currentTimeMillis();
-            long lastEmitAt = 0L;
-            try {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = is.read(buf)) != -1) {
-                    if (apkDlCancelled.get() || apkDlSeq.get() != mySeq) {
-                        JSONObject cMsg = new JSONObject();
-                        cMsg.put("phase", "cancelled");
-                        deliverUpdateProgress(cbId, cMsg);
-                        return;
-                    }
-                    loaded += n;
-                    if (loaded > MAX_APK_BYTES) {
-                        throw new Exception("安装包体积超过安全上限 (64MB)");
-                    }
-                    fos.write(buf, 0, n);
-                    md.update(buf, 0, n);
-                    long now = System.currentTimeMillis();
-                    if (now - lastEmitAt >= 180L) {
-                        lastEmitAt = now;
-                        long elapsedMs = Math.max(1L, now - startedAt);
-                        long speedBps = (loaded * 1000L) / elapsedMs;
-                        int pct = totalLen > 0 ? (int) Math.min(99L, (loaded * 100L) / totalLen) : 0;
-                        JSONObject prog = new JSONObject();
-                        prog.put("phase", "downloading");
-                        prog.put("loaded", loaded);
-                        prog.put("total", totalLen > 0 ? totalLen : 0);
-                        prog.put("pct", pct);
-                        prog.put("speedBps", speedBps);
-                        deliverUpdateProgress(cbId, prog);
-                    }
-                }
-                fos.flush();
-            } finally {
-                try { fos.close(); } catch (Exception ignored) {}
-                try { is.close(); } catch (Exception ignored) {}
-            }
-            if (apkDlCancelled.get() || apkDlSeq.get() != mySeq) {
+            JSONObject rDl = RustCoreBridge.downloadApkWithProgress(
+                    this, "apk-" + mySeq, startUrl, partFile.getAbsolutePath(),
+                    webUa, MAX_APK_BYTES, new RustCoreBridge.ProgressCallback() {
+                        @Override
+                        public void onProgress(String progressJson) {
+                            if (apkDlCancelled.get() || apkDlSeq.get() != mySeq) return;
+                            try {
+                                deliverUpdateProgress(cbId, new JSONObject(progressJson));
+                            } catch (Exception ignoredProg) {}
+                        }
+                    });
+            if (rDl.optBoolean("cancelled", false) || apkDlCancelled.get() || apkDlSeq.get() != mySeq) {
                 JSONObject cMsg = new JSONObject();
                 cMsg.put("phase", "cancelled");
                 deliverUpdateProgress(cbId, cMsg);
                 return;
             }
-            String actualSha = bytesToHex(md.digest());
+            if (!rDl.optBoolean("ok", false)) {
+                throw new Exception(rDl.optString("error", "更新下载失败"));
+            }
+            long loaded = rDl.optLong("bytes", partFile.length());
+            String actualSha = rDl.optString("sha256", "");
             if (expectedSha256.length() > 0 && (expectedSha256.length() != 64 || !expectedSha256.equalsIgnoreCase(actualSha))) {
                 throw new Exception("SHA-256 校验未通过，安装包可能被篡改或下载受损");
             }
@@ -6977,10 +6859,6 @@ public class MainActivity extends Activity {
                 deliverUpdateProgress(cbId, err);
             }
         } finally {
-            activeApkDlConn.compareAndSet(conn, null);
-            if (conn != null) {
-                try { conn.disconnect(); } catch (Exception ignored) {}
-            }
             if (!promoted && partFile.exists()) {
                 try { partFile.delete(); } catch (Exception ignored) {}
             }
