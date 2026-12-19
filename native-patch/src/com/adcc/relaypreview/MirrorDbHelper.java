@@ -767,7 +767,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             putMetaValue(db, "migrated_from_ls_at", nowStr);
             putMetaValue(db, "storage_mode", "sqlite_only");
-            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.6"));
+            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.10"));
             putMetaValue(db, "verify_counts", verifyObj.toString());
             putMetaValue(db, "verify_checksums", sumObj.toString());
 

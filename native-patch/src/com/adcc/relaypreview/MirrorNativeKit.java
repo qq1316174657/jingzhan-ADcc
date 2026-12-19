@@ -946,15 +946,15 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.1.9";
+        return "4.1.10";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.1.9");
-            o.put("versionCode", 4109);
-            o.put("apiLevel", 4109);
+            o.put("versionName", "4.1.10");
+            o.put("versionCode", 4110);
+            o.put("apiLevel", 4110);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -2170,7 +2170,7 @@ public final class MirrorNativeKit {
             req.put("isTokens", isTokensStation(st));
             req.put("isVoCny", st.optBoolean("voCny", false));
             req.put("doRefresh", doRefresh);
-            req.put("doProbeKey", doProbeKey);
+            req.put("doProbeKey", doProbeKey && !st.optBoolean("usageDisabled", false));
             req.put("doCheckin", doCheckin);
             req.put("proxySpec", RustCoreBridge.resolveProxySpec(ctx, siteUrl));
             req.put("defaultUa", getWebUa(ctx));
@@ -2857,7 +2857,8 @@ public final class MirrorNativeKit {
                             String metaConnState = a.optString("connState", "");
 
                             String apiProbe = "skip";
-                            if (doRefresh && hasKey && (!hasCs || csOk || csBgOnly)) {
+                            boolean aUsageDisabled = a.optBoolean("usageDisabled", false);
+                            if (doRefresh && hasKey && !aUsageDisabled && (!hasCs || csOk || csBgOnly)) {
                                 apiProbe = probeApiKeyBg(ctx, st, cred);
                                 if ("ok".equals(apiProbe) && csBgOnly && !csOk) {
                                     a.put("connState", "ok");
