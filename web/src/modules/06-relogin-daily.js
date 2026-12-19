@@ -62,8 +62,7 @@
       } catch (e) {}
     }
     st.live = null;
-    st.state = 'needlogin';
-    st.sessionError = null;
+    syncAcctLoginState(st, 'clear', { skipCred: true });
     st.hasCred = computeHasCred(st);
     saveStations();
   }
@@ -234,6 +233,9 @@
     st.reloginBlockAt = Date.now();
     st.reloginBlockNetSig = reloginNetSig(st);
     st.lastFail = '自动重登：' + st.reloginBlockText;
+    syncAcctLoginState(st, (reason === 'net-error' || reason === 'timeout') ? 'net' : (reason === 'challenge' ? 'waf' : 'expired'), {
+      skipCred: true, lastFail: st.lastFail, text: st.reloginBlockText
+    });
     pushLocalDiag('relogin', st.name, 0, '自动重登受阻 (' + reason + '): ' + st.reloginBlockText, 'WARN');
     saveStations();
     return { ok: false, human: true, reason: reason };
@@ -502,6 +504,9 @@
         st.reloginBlockDay = todayStr();
         st.reloginBlockAt = Date.now();
         st.lastFail = '自动重登：' + st.reloginBlockText;
+        syncAcctLoginState(st, (prReason === 'net-error' || prReason === 'timeout') ? 'net' : (prReason === 'challenge' ? 'waf' : 'expired'), {
+          skipCred: true, lastFail: st.lastFail, text: st.reloginBlockText
+        });
         pushLocalDiag('relogin', st.name, 0, '密码自动重登受阻 (' + prReason + '): ' + st.reloginBlockText, 'WARN');
         saveStations();
         return { ok: false, human: true, reason: prReason };

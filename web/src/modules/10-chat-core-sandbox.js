@@ -1521,13 +1521,16 @@
     for (var i = 0; i < stations.length; i++) {
       var st = stations[i], accts = ensureAccounts(st);
       for (var j = 0; j < accts.length; j++) {
-        var a = accts[j], cred = getCredFor(st, a) || {}; if (!keysOf(cred).length) continue;
+        var a = accts[j];
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) continue;
+        var cred = getCredFor(st, a) || {}; if (!keysOf(cred).length) continue;
         var m = a.testModel || st.lastOkModel || (Array.isArray(a.models) && a.models[0]) || (Array.isArray(st.models) && st.models[0]) || '';
         if (m) return { stId: st.id, acctId: a.id, model: m };
       }
     }
     for (var k = 0; k < stations.length; k++) {
       var st2 = stations[k], a2 = activeAcctOf(st2);
+      if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st2, a2)) continue;
       if (keysOf(getCredFor(st2, a2) || {}).length) return { stId: st2.id, acctId: a2.id, model: st2.testModel || st2.lastOkModel || 'gpt-4o-mini' };
     }
     return { stId: '', acctId: 'default', model: '' };
@@ -2141,7 +2144,9 @@
         var st = stations[si]; if (!byId(st.id)) continue; syncActiveToAccount(st);
         var accts = ensureAccounts(st);
         for (var ai = 0; ai < accts.length && !ctl.stopped; ai++) {
-          var a = accts[ai], cred = getCredFor(st, a) || {}, ks = keysOf(cred);
+          var a = accts[ai];
+          if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) continue;
+          var cred = getCredFor(st, a) || {}, ks = keysOf(cred);
           if (!ks.length) continue;
           var models = (Array.isArray(a.models) && a.models.length) ? a.models.slice() : ((Array.isArray(st.models) && st.models.length) ? st.models.slice() : []);
           if (!models.length) {
@@ -2462,6 +2467,7 @@
       if (!st) return;
       syncActiveToAccount(st);
       ensureAccounts(st).forEach(function (a) {
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
         var cred = getCredFor(st, a) || {};
         if (!callKeysOf(cred).length) return;
         var cs = connSummaryFor(st, a);
@@ -2610,6 +2616,7 @@
     stations.forEach(function (st) {
       syncActiveToAccount(st);
       ensureAccounts(st).forEach(function (a) {
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
         var cred = getCredFor(st, a) || {}; if (!callKeysOf(cred).length) return;
         stCount++;
         var dispSt = acctDisplayName(st, a), ak = acctKeyOf(st, a), vMap = (st._modelVerifyMap && st._modelVerifyMap[ak]) || null;

@@ -302,7 +302,7 @@
               var cState = (acs && !acs.staleModel) ? (acs.ok ? 'ok' : (acs.skipped ? 'selftest' : (acs.noKey ? 'nokey' : (acs.existent ? 'existent' : 'fail')))) : '';
               var aTag = '', aLvl = 'err';
               if (a.state === 'needlogin') { aTag = '掉线'; aLvl = 'warn'; }
-              else if (acs && !acs.ok && !acs.staleModel && !acs.skipped) {
+              else if (!a.usageDisabled && acs && !acs.ok && !acs.staleModel && !acs.skipped) {
                 if (acs.noKey) { aTag = '无钥'; aLvl = 'warn'; }
                 else if (acs.existent) { aTag = '探针'; aLvl = 'warn'; }
                 else { aTag = '不通'; aLvl = 'err'; }
@@ -315,7 +315,7 @@
                 }
               }
               return {
-                id: a.id, label: a.label || '主号',
+                id: a.id, label: a.label || '主号', usageDisabled: !!a.usageDisabled,
                 dispName: acctDisplayName(st, a),
                 credKey: credKeyOf(st, a),
                 acctKey: acctKeyOf(st, a),
@@ -427,7 +427,8 @@
           if (up.balance != null && isFinite(up.balance) && up.balFresh === true && (!upBalAt || upBalAt >= curLiveAt)) {
             if (!vst.live) vst.live = { balance: up.balance, totalCost: null, requests: null, todayCost: null, sess: null };
             else { var prevLiveDay = vst.live.updatedAt ? fmtLocalDate(new Date(Number(vst.live.updatedAt))) : '', newLiveDay = fmtLocalDate(new Date(upBalAt || Date.now())); if (prevLiveDay && prevLiveDay !== newLiveDay) { vst.live.todayCost = null; vst.live.todayCostDay = null; } vst.live.balance = up.balance; }
-            vst.live.updatedAt = upBalAt || Date.now(); if (!up.expired && !up.netError) vst.state = 'ok'; recNeedsStation = true;
+            applyBalanceDeltaCheckinRecognition(vst, up.balance, { skipCheckinMark: true });
+            vst.live.updatedAt = upBalAt || Date.now(); if (!up.expired && !up.netError) syncAcctLoginState(vst, 'valid', { at: upBalAt || Date.now(), via: '后台同步', text: '后台同步有效' }); recNeedsStation = true;
           }
           var resolvedCkDay = null;
           if (up.checkinDone && !isCheckinDisabled(st, acct)) {
@@ -453,7 +454,11 @@
               if (!recordCkIncome(vst, bgAmt, 'bg', dDay)) recLedgerOk = false; else anyUiChanged = true;
             }
           }
-          if (isFreshBg) { if (up.expired && !up.wafBlocked) { vst.state = 'needlogin'; recNeedsStation = true; } else if (up.netError && !up.wafBlocked) { vst.state = 'error'; recNeedsStation = true; } }
+          if (isFreshBg) {
+            if (up.expired && !up.wafBlocked) { syncAcctLoginState(vst, 'expired', { at: upAt || Date.now(), text: '后台同步发现登录失效' }); recNeedsStation = true; }
+            else if (up.wafBlocked) { syncAcctLoginState(vst, 'waf', { at: upAt || Date.now(), skipCred: true }); recNeedsStation = true; }
+            else if (up.netError) { vst.state = 'error'; syncAcctLoginState(vst, 'net', { at: upAt || Date.now(), skipCred: true }); recNeedsStation = true; }
+          }
           var curCs = connSummaryOf(vst), curCsAt = (curCs && Number(curCs.at)) || 0;
           if (up.apiProbe === 'fail' || up.apiProbe === 'net_err') { if ((!curCs || curCs.ok) && (!upAt || upAt >= curCsAt)) { var bgRsn = up.apiProbe === 'fail' ? '密钥被拒' : '接口不可达', cWr = getCred(vst) || {}; cWr.connSummary = { ok: false, cat: bgRsn, reason: bgRsn, text: '不通 · ' + bgRsn, at: upAt || Date.now(), bg: true }; if (!setCred(vst, cWr)) recCredOk = false; else anyUiChanged = true; } }
           else if ((up.apiProbe === 'ok' || (up.balance != null && up.balFresh === true && !up.expired && !up.netError)) && curCs && curCs.bg && !curCs.ok && (!upAt || upAt >= curCsAt)) { var cClr = getCred(vst) || {}; delete cClr.connSummary; if (!setCred(vst, cClr)) recCredOk = false; else anyUiChanged = true; }
@@ -848,46 +853,75 @@
     appUpdateState.checking = true;
     renderUpdateSheetState();
     try {
+      var mirrorPool = [];
+      if (appUpdateCfg.mirror && /^https:\/\//i.test(appUpdateCfg.mirror)) mirrorPool.push(appUpdateCfg.mirror);
+      for (var mpi = 0; mpi < FALLBACK_UPDATE_MIRRORS.length; mpi++) {
+        if (mirrorPool.indexOf(FALLBACK_UPDATE_MIRRORS[mpi]) < 0) mirrorPool.push(FALLBACK_UPDATE_MIRRORS[mpi]);
+      }
+      mirrorPool.push('');
+      var updUa = 'MirrorStation/' + String(APP_VERSION || '4.1.10').replace(/^v/i, '');
       var apiUrl = 'https://api.github.com/repos/' + repo + '/releases/latest';
       var res = await bridgeFetch(apiUrl, {
         method: 'GET',
-        headers: { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-        timeoutMs: 8000
+        headers: {
+          'User-Agent': updUa,
+          'Accept': 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28'
+        },
+        timeoutMs: 7000
       });
       var j = (res && res.ok) ? parseJsonSafe(res.text) : null;
       if (!j || !j.tag_name) {
-        /* 直连 GitHub API 失败或限流时：自动走加速镜像池拉取 releases.atom / releases/latest */
-        var mirrorPool = [];
-        if (appUpdateCfg.mirror && /^https:\/\//i.test(appUpdateCfg.mirror)) mirrorPool.push(appUpdateCfg.mirror);
-        for (var mpi = 0; mpi < FALLBACK_UPDATE_MIRRORS.length; mpi++) {
-          if (mirrorPool.indexOf(FALLBACK_UPDATE_MIRRORS[mpi]) < 0) mirrorPool.push(FALLBACK_UPDATE_MIRRORS[mpi]);
-        }
-        mirrorPool.push('');
         var fbTag = '';
-        var usedMirror = appUpdateCfg.mirror || DEFAULT_UPDATE_MIRROR;
-        var atomRawUrl = 'https://github.com/' + repo + '/releases.atom';
-        var latestPageUrl = 'https://github.com/' + repo + '/releases/latest';
-        for (var mi = 0; mi < mirrorPool.length && !fbTag; mi++) {
-          var mPrefix = mirrorPool[mi];
-          try {
-            var atomRes = await bridgeFetch(applyUpdateMirror(atomRawUrl, mPrefix), {
-              method: 'GET',
-              headers: { 'Accept': 'application/atom+xml, application/xml, text/xml, */*' },
-              timeoutMs: 8000
-            });
-            if (atomRes && atomRes.ok && atomRes.text) {
-              var am = String(atomRes.text).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+[^"'<\s]*)/i);
-              if (am && am[1]) {
-                fbTag = decodeURIComponent(am[1]).trim();
-                if (mPrefix) usedMirror = mPrefix;
-                break;
-              }
+        /* 通道 2（国内免代理高可用）：jsDelivr 官方 GitHub Tags API（无 60 次/小时限流） */
+        try {
+          var jsdRes = await bridgeFetch('https://data.jsdelivr.com/v1/packages/gh/' + repo, {
+            method: 'GET',
+            headers: { 'Accept': 'application/json', 'User-Agent': updUa },
+            timeoutMs: 7000
+          });
+          var jsdJ = (jsdRes && jsdRes.ok) ? parseJsonSafe(jsdRes.text) : null;
+          if (jsdJ && Array.isArray(jsdJ.versions) && jsdJ.versions.length) {
+            var bestV = '';
+            for (var ji = 0; ji < jsdJ.versions.length; ji++) {
+              var candV = String(jsdJ.versions[ji] || '').trim();
+              if (!parseSemverParts(candV)) continue;
+              if (!bestV || compareSemver(candV, bestV) > 0) bestV = candV;
             }
-          } catch (eAtom) {}
+            if (bestV) fbTag = (/^v/i.test(bestV) ? bestV : ('v' + bestV));
+          }
+        } catch (eJsd) {}
+
+        /* 通道 3（gh-proxy 白名单 100% 放行的 raw.githubusercontent.com）：拉取仓库 web/package.json */
+        if (!fbTag) {
+          var rawPkgUrls = [
+            'https://raw.githubusercontent.com/' + repo + '/main/web/package.json',
+            'https://raw.githubusercontent.com/' + repo + '/master/web/package.json'
+          ];
+          for (var rpi = 0; rpi < rawPkgUrls.length && !fbTag; rpi++) {
+            for (var rmi = 0; rmi < mirrorPool.length && !fbTag; rmi++) {
+              try {
+                var rpRes = await bridgeFetch(applyUpdateMirror(rawPkgUrls[rpi], mirrorPool[rmi]), {
+                  method: 'GET',
+                  headers: { 'Accept': 'application/json', 'User-Agent': updUa },
+                  timeoutMs: 6500
+                });
+                var rpJ = (rpRes && rpRes.ok) ? parseJsonSafe(rpRes.text) : null;
+                if (rpJ && typeof rpJ.version === 'string' && parseSemverParts(rpJ.version)) {
+                  fbTag = /^v/i.test(rpJ.version.trim()) ? rpJ.version.trim() : ('v' + rpJ.version.trim());
+                  break;
+                }
+              } catch (eRp) {}
+            }
+          }
+        }
+
+        /* 通道 4：直连 github.com/releases/latest（依赖 bridgeCall 透传的最终重定向 res.url） */
+        if (!fbTag) {
           try {
-            var webRes = await bridgeFetch(applyUpdateMirror(latestPageUrl, mPrefix), {
+            var webRes = await bridgeFetch('https://github.com/' + repo + '/releases/latest', {
               method: 'GET',
-              headers: { 'Accept': 'text/html' },
+              headers: { 'Accept': 'text/html', 'User-Agent': updUa },
               timeoutMs: 8000
             });
             var finalU = (webRes && webRes.url) ? String(webRes.url) : '';
@@ -895,33 +929,37 @@
             if (!tm && webRes && webRes.text) {
               tm = String(webRes.text).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+[^"'<\s]*)/i);
             }
-            if (tm && tm[1]) {
-              fbTag = decodeURIComponent(tm[1]).trim();
-              if (mPrefix) usedMirror = mPrefix;
-              break;
-            }
+            if (tm && tm[1]) fbTag = decodeURIComponent(tm[1]).trim();
           } catch (eWebRel) {}
         }
+
         if (fbTag) {
           var fbCands = ['jingzhan-' + fbTag + '-rust-web-mobile.apk', 'jingzhan-' + fbTag + '-full-native.apk'];
           var fbApkName = fbCands[0];
           var fbApkUrl = 'https://github.com/' + repo + '/releases/download/' + encodeURIComponent(fbTag) + '/' + fbApkName;
           var fbSha = '';
-          for (var fbi = 0; fbi < fbCands.length; fbi++) {
+          /* /releases/download/*.sha256 100% 在 ghfast.top / gh-proxy.com 白名单内，全镜像池轮询 */
+          for (var fbi = 0; fbi < fbCands.length && !fbSha; fbi++) {
             var candName = fbCands[fbi];
             var candUrl = 'https://github.com/' + repo + '/releases/download/' + encodeURIComponent(fbTag) + '/' + candName;
-            try {
-              var shaRes = await bridgeFetch(applyUpdateMirror(candUrl + '.sha256', usedMirror), { method: 'GET', timeoutMs: 8000 });
-              if (shaRes && shaRes.ok && shaRes.text) {
-                var sm = String(shaRes.text).match(/\b([a-f0-9]{64})\b/i);
-                if (sm) {
-                  fbSha = sm[1].toLowerCase();
-                  fbApkName = candName;
-                  fbApkUrl = candUrl;
-                  break;
+            for (var smi = 0; smi < mirrorPool.length && !fbSha; smi++) {
+              try {
+                var shaRes = await bridgeFetch(applyUpdateMirror(candUrl + '.sha256', mirrorPool[smi]), {
+                  method: 'GET',
+                  headers: { 'User-Agent': updUa },
+                  timeoutMs: 6500
+                });
+                if (shaRes && shaRes.ok && shaRes.text) {
+                  var sm = String(shaRes.text).match(/\b([a-f0-9]{64})\b/i);
+                  if (sm) {
+                    fbSha = sm[1].toLowerCase();
+                    fbApkName = candName;
+                    fbApkUrl = candUrl;
+                    break;
+                  }
                 }
-              }
-            } catch (eSha) {}
+              } catch (eSha) {}
+            }
           }
           j = {
             tag_name: fbTag,
@@ -1016,7 +1054,7 @@
       }
     }, 3500);
   }
-  function startApkDownloadFlow(rawUrl, expectedSha256) {
+  function startApkDownloadFlow(rawUrl, expectedSha256, mirrorTryIdx) {
     if (!window.MuseBridge || typeof MuseBridge.downloadAndInstallApk !== 'function') {
       setUpdStatusNote('当前为预览环境，需在安卓原生 APK 内执行直装', 'warn');
       return;
@@ -1027,7 +1065,19 @@
       tipMsg('缺少 SHA-256 校验值 · 已拒绝自动安装');
       return;
     }
-    var finalUrl = applyUpdateMirror(rawUrl);
+    var dlMirrors = [];
+    if (appUpdateCfg.mirror && /^https:\/\//i.test(appUpdateCfg.mirror)) dlMirrors.push(appUpdateCfg.mirror);
+    for (var dmi = 0; dmi < FALLBACK_UPDATE_MIRRORS.length; dmi++) {
+      if (dlMirrors.indexOf(FALLBACK_UPDATE_MIRRORS[dmi]) < 0) dlMirrors.push(FALLBACK_UPDATE_MIRRORS[dmi]);
+    }
+    dlMirrors.push('');
+    var tryIdx = Number(mirrorTryIdx) || 0;
+    if (tryIdx >= dlMirrors.length) tryIdx = dlMirrors.length - 1;
+    appUpdateState._dlRawUrl = rawUrl;
+    appUpdateState._dlSha = expectedSha256;
+    appUpdateState._dlMirrors = dlMirrors;
+    appUpdateState._dlMirrorIdx = tryIdx;
+    var finalUrl = applyUpdateMirror(rawUrl, dlMirrors[tryIdx]);
     if (!/^https:\/\//i.test(finalUrl) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])([:/]|$)/i.test(finalUrl)) {
       setUpdStatusNote('出于安全限制，仅允许通过 HTTPS 链接下载安装包', 'warn');
       return;
@@ -1168,8 +1218,20 @@
       return;
     }
     if (ph === 'error') {
+      var errTxt = String(info.error || '');
+      var isIntegrityErr = /SHA-256|签名|降级|覆盖|篡改|版本/i.test(errTxt);
+      var mList = appUpdateState._dlMirrors;
+      var nextIdx = (Number(appUpdateState._dlMirrorIdx) || 0) + 1;
+      if (!isIntegrityErr && Array.isArray(mList) && nextIdx < mList.length && appUpdateState._dlRawUrl && appUpdateState._dlSha) {
+        var nextLabel = mList[nextIdx] ? ('备用镜像 ' + mList[nextIdx].replace(/^https?:\/\/|\/+$/g, '')) : 'GitHub 直连';
+        setUpdStatusNote('当前线路下载失败，正在自动切换至 ' + nextLabel + '…', 'warn');
+        startApkDownloadFlow(appUpdateState._dlRawUrl, appUpdateState._dlSha, nextIdx);
+        return;
+      }
       appUpdateState.downloading = false;
-      setUpdStatusNote('✕ ' + (info.error || '下载或安装失败'), 'err');
+      appUpdateState.dlCbId = '';
+      if (_apkDlWatchdog) { clearTimeout(_apkDlWatchdog); _apkDlWatchdog = null; }
+      setUpdStatusNote('✕ ' + (errTxt || '下载或安装失败'), 'err');
       doHaptic('warn');
       renderUpdateSheetState();
       syncToolsBodyInPlace();

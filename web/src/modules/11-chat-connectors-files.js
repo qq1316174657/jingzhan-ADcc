@@ -2022,7 +2022,8 @@
     }, { passive: true });
   }
   function buildAssistantInnerHtml(m, idx, isRunning) {
-    var autoHtml = m.autoRouteNotice ? '<div class="chat-auto-badge">✨ ' + esc(m.autoRouteNotice) + '</div>' : '';
+    var mvpHtml = m.pkMvp ? '<div class="ym-mvp-badge">🏆 PK 胜出 · MVP</div>' : '';
+    var autoHtml = mvpHtml + (m.autoRouteNotice ? '<div class="chat-auto-badge">✨ ' + esc(m.autoRouteNotice) + '</div>' : '');
     var npHtml = m.nativePersistNotice ? '<div class="chat-native-pers-badge">⚡ ' + esc(m.nativePersistNotice) + '</div>' : '';
     var swHtml = m.switchedNotice ? '<div class="chat-switch-badge">🔁 ' + esc(m.switchedNotice) + '</div>' : '';
     var healHtml = m.healNotice ? '<div class="chat-heal-badge">🛡 ' + esc(m.healNotice) + '</div>' : '';
@@ -2215,8 +2216,12 @@
     if (!msgs.length) {
       _chatCodeCopyBuf = []; _chatCredCopyBuf = []; _chatLinkBuf = []; _chatImgBuf = []; _chatCardIdBuf = [];
       resetChatAutoFollow(true);
+      var _mascotHtml = (window.YouthMotion && typeof window.YouthMotion.mascotSvg === 'function')
+        ? window.YouthMotion.mascotSvg()
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>';
       box.innerHTML = '<div class="chat-empty-hero">' +
-        '<div class="chat-empty-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></div>' +
+        ((window.YouthMotion && typeof window.YouthMotion.heroAuraHtml === 'function') ? window.YouthMotion.heroAuraHtml(false) : '') +
+        '<div class="chat-empty-badge ym-mascot-live">' + _mascotHtml + '</div>' +
         '<div class="chat-empty-title">镜站助手</div>' +
         '<div class="chat-empty-sub">智能选模 · 联网识图 · 画图 · 内置运行与自主工作流</div>' +
         '<div class="chat-quick-grid">' +

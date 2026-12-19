@@ -381,7 +381,9 @@ function handleNativeBack() {
       var balTxt = balV == null ? '—' : fmtMoney(st, balV);
       var acs = connSummaryFor(st, a);
       var stPill = '';
-      if (acs && acs.ok) stPill = '<span class="mini-pill ok">正常</span>';
+      var aUsageOff = isAcctUsageDisabled(st, a);
+      if (aUsageOff) stPill = '<span class="mini-pill warn">已停用</span>';
+      else if (acs && acs.ok) stPill = '<span class="mini-pill ok">正常</span>';
       else if (acs && acs.skipped) stPill = '<span class="mini-pill info">自测</span>';
       else if (acs && !acs.ok && !acs.noKey && !acs.staleModel) stPill = '<span class="mini-pill err">不通</span>';
       else if (a.state === 'needlogin') stPill = '<span class="mini-pill warn">待登录</span>';
@@ -403,6 +405,7 @@ function handleNativeBack() {
           '<div class="acct-meta">' + esc(metaLine) + '</div>' + renForm +
         '</div>' +
         '<div class="acct-ops" onclick="event.stopPropagation()">' +
+          '<button type="button" class="mini-act' + (aUsageOff ? ' on' : '') + '" onclick="toggleAcctUsageDisabled(\'' + escJs(st.id) + '\',\'' + escJs(a.id) + '\')">' + (aUsageOff ? '启用' : '停用') + '</button>' +
           '<button type="button" class="mini-act" onclick="startAcctRename(\'' + escJs(a.id) + '\')">改名</button>' +
           (accts.length > 1 ? '<button type="button" class="kkey-del" onclick="deleteAccount(\'' + escJs(a.id) + '\')">删</button>' : '') +
         '</div>' +

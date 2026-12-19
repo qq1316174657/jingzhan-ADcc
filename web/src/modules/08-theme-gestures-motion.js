@@ -919,6 +919,9 @@ function goHome() { if (current !== 0) goPage(0); }
       if (els.pill) {
         els.pill.classList.toggle('vis', dist > 20);
         els.pill.classList.toggle('ready', nowReady);
+        if (window.YouthMotion && typeof window.YouthMotion.updatePtrBubble === 'function') {
+          window.YouthMotion.updatePtrBubble(els.pill, dist, nowReady);
+        }
         if (nowReady && !crossed) {
           crossed = true;
           if (!reduceMotion.matches && fxMode !== 'simple') {
@@ -1014,6 +1017,9 @@ function goHome() { if (current !== 0) goPage(0); }
         els.ind.style.transform = 'translate3d(0, 0px, 0)';
         els.pill.classList.add('vis', 'spinning');
         els.pill.classList.remove('ready', 'ptr-pop');
+        if (window.YouthMotion && typeof window.YouthMotion.popPtrBubble === 'function') {
+          window.YouthMotion.popPtrBubble(els.pill, true);
+        }
         var sv = els.pill.querySelector('svg');
         if (sv) sv.style.transform = '';
         if (els.txt) els.txt.textContent = '正在刷新…';

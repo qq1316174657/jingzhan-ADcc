@@ -1869,6 +1869,10 @@ function renderConnList() {
     var st = byId(id);
     if (!st) return;
     var actA = activeAcctOf(st);
+    if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, actA)) {
+      tipMsg('当前账号已停用（仅保留签到），不执行连通性检测');
+      return;
+    }
     var ak = acctKeyOf(st, actA);
     if (connSingles[ak]) return;
     if (connBatch.running) { tipMsg('正在批量检测中 · 稍等'); return; }
@@ -2015,6 +2019,7 @@ function renderConnList() {
         connBatch.entries.push({ label: s2.name + ' · ' + accts.length + ' 账号', phase: 'head', st: s2 });
       }
       accts.forEach(function (a) {
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(s2, a)) return;
         var ks = callKeysOf(getCredFor(s2, a) || {});
         var aLbl = isMultiA ? (a.label || '主号') : s2.name;
         if (!ks.length) {
@@ -2245,6 +2250,7 @@ function renderConnList() {
       for (var ti = 0; ti < targetSts.length && !cCtl.stopped; ti++) {
         var st0 = targetSts[ti]; if (!byId(st0.id)) continue; syncActiveToAccount(st0);
         var actA = activeAcctOf(st0), cred0 = getCredFor(st0, actA) || {}, ks0 = callKeysOf(cred0);
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st0, actA)) continue;
         if (!ks0.length) { connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, noKey: true, text: '未检测到密钥', st: st0, acct: actA }); continue; }
         var catalog = (actA.models && actA.models.length) ? actA.models.slice() : ((st0.models && st0.models.length) ? st0.models.slice() : []);
         if (!catalog.length) {

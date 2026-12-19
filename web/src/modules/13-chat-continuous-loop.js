@@ -149,6 +149,7 @@
     bk.forEach(function (b, bi) {
       var st = byId(b.stId); if (!st) return;
       var a = acctByIdExact(st, b.acctId || 'default') || activeAcctOf(st);
+      if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
       pushCand(st, a, b.model, 'backup', Math.max(10, 35 - bi * 3));
     });
 
@@ -156,6 +157,7 @@
       if (!st) return;
       ensureAccounts(st).forEach(function (a) {
         if (st.id === curSt.id && a.id === curAcctId) return;
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
         var ms = (Array.isArray(a.models) && a.models.length) ? a.models : (Array.isArray(st.models) ? st.models : []);
         for (var i = 0; i < ms.length; i++) {
           if (isSameTierModelMatch(curModel, ms[i])) { pushCand(st, a, ms[i], 'same', 30); break; }
@@ -1542,6 +1544,27 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
         openChatModelOverlay(); tipMsg('请先在站点页配置密钥或手动选择一个模型'); return;
       }
       var acct = acctByIdExact(st, acctId) || activeAcctOf(st), cred = getCredFor(st, acct) || {};
+      if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, acct)) {
+        var altTgt = (!hasExplicitTarget && typeof pickDefaultChatTarget === 'function') ? pickDefaultChatTarget() : null;
+        if (altTgt && altTgt.stId && altTgt.model && byId(altTgt.stId)) {
+          st = byId(altTgt.stId);
+          acct = acctByIdExact(st, altTgt.acctId || 'default') || activeAcctOf(st);
+          cred = getCredFor(st, acct) || {};
+          stId = st.id; acctId = acct.id; model = altTgt.model;
+          sess.stId = stId; sess.acctId = acctId; sess.model = model;
+          if (sess.id === activeChatId) syncChatTopbar();
+          tipMsg('原账号已停用，已自动切换至 ' + acctDisplayName(st, acct) + ' · ' + model);
+        } else {
+          if (overrideTarget && overrideTarget.restoreInputText) {
+            var inpBackDis = document.getElementById('chatInput');
+            if (inpBackDis && !inpBackDis.value) { inpBackDis.value = overrideTarget.restoreInputText; onChatInputResize(inpBackDis); }
+          }
+          if (overrideTarget && typeof overrideTarget.editIdx === 'number') runCtx.editingMsgIdx = overrideTarget.editIdx;
+          tipMsg(acctDisplayName(st, acct) + ' 已停用模型调用 · 请重新选择其他可用模型');
+          openChatModelOverlay();
+          return;
+        }
+      }
       if (!callKeysOf(cred).length) {
         if (overrideTarget && overrideTarget.restoreInputText) {
           var inpBack2 = document.getElementById('chatInput');
