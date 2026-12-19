@@ -1,0 +1,372 @@
+/* ================= v4.1.10 · YouthMotion 青春灵动全套动效引擎（120Hz 零掉帧重构版） ================= */
+
+/* 1. 汽水感极光流体底（Soft Mesh Drift）—— 仅 transform: translate3d，无 blur 滤镜 */
+#ovLiveHero,
+#detailHero,
+.chat-empty-hero {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.ym-mesh-layer {
+  position: absolute;
+  inset: -18%;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+  opacity: 0.72;
+  contain: strict;
+}
+.ym-mesh-blob {
+  position: absolute;
+  border-radius: 50%;
+  transform: translate3d(0, 0, 0);
+}
+.ym-mesh-blob.b1 {
+  width: 66%;
+  height: 76%;
+  top: -24%;
+  left: -16%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.24) 0%, rgba(45, 212, 191, 0.12) 45%, transparent 72%);
+  animation: ymMeshDrift1 16s cubic-bezier(.45, .05, .55, .95) infinite alternate;
+}
+.ym-mesh-blob.b2 {
+  width: 60%;
+  height: 70%;
+  bottom: -28%;
+  right: -14%;
+  background: radial-gradient(circle, rgba(251, 146, 120, 0.18) 0%, rgba(129, 140, 248, 0.12) 48%, transparent 72%);
+  animation: ymMeshDrift2 19s cubic-bezier(.45, .05, .55, .95) infinite alternate;
+}
+html.dark .ym-mesh-layer { opacity: 0.68; }
+html.dark .ym-mesh-blob.b1 {
+  background: radial-gradient(circle, rgba(14, 165, 233, 0.28) 0%, rgba(45, 212, 191, 0.14) 45%, transparent 72%);
+}
+html.dark .ym-mesh-blob.b2 {
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.24) 0%, rgba(56, 189, 248, 0.12) 48%, transparent 72%);
+}
+.ov-lh-content,
+#detailHero > *:not(.ym-mesh-layer):not(.ym-gyro-sheen),
+.chat-empty-hero > *:not(.ym-mesh-layer) {
+  position: relative;
+  z-index: 1;
+}
+@keyframes ymMeshDrift1 {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(9%, 7%, 0) scale(1.06); }
+}
+@keyframes ymMeshDrift2 {
+  0% { transform: translate3d(0, 0, 0) scale(1.03); }
+  100% { transform: translate3d(-8%, -6%, 0) scale(0.96); }
+}
+
+/* 2. 陀螺仪全息镭射卡（Gyro Foil）—— 直接在叶节点写 transform/opacity，零子树样式重算 */
+.ym-gyro-sheen {
+  position: absolute;
+  inset: -42%;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transform: translate3d(0, 0, 0) rotate(-18deg);
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(125, 211, 252, 0.16) 44%,
+    rgba(94, 234, 212, 0.22) 50%,
+    rgba(196, 181, 253, 0.14) 56%,
+    transparent 65%
+  );
+  contain: strict;
+}
+html.dark .ym-gyro-sheen {
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(56, 189, 248, 0.18) 44%,
+    rgba(45, 212, 191, 0.22) 50%,
+    rgba(167, 139, 250, 0.18) 56%,
+    transparent 65%
+  );
+}
+
+/* 3. 果冻液态滑块（Liquid Pill）—— 纯 GPU ::after scale3d 拉伸，零 border-radius 重绘 */
+#segThumb {
+  overflow: visible;
+}
+#segThumb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.16), rgba(45, 212, 191, 0.18));
+}
+#segThumb.ym-liq-r::after { animation: ymLiqStretchR .32s cubic-bezier(.22, 1.28, .36, 1) both; }
+#segThumb.ym-liq-l::after { animation: ymLiqStretchL .32s cubic-bezier(.22, 1.28, .36, 1) both; }
+@keyframes ymLiqStretchR {
+  0% { transform: scale3d(1, 1, 1); opacity: 0; }
+  36% { transform: scale3d(1.16, 0.90, 1); opacity: 1; }
+  100% { transform: scale3d(1, 1, 1); opacity: 0; }
+}
+@keyframes ymLiqStretchL {
+  0% { transform: scale3d(1, 1, 1); opacity: 0; }
+  36% { transform: scale3d(1.16, 0.90, 1); opacity: 1; }
+  100% { transform: scale3d(1, 1, 1); opacity: 0; }
+}
+#liquidTabbar.ym-tab-bounce .tab-liquid-pill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.14), rgba(45, 212, 191, 0.16));
+  animation: ymLiqStretchR .34s cubic-bezier(.22, 1.3, .36, 1) both;
+}
+
+/* 4. 下拉蓄力气泡（Pull-to-Refresh Bubble） */
+#ptrPill.ym-ptr-charged {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(45, 212, 191, 0.22));
+  border-color: rgba(14, 165, 233, 0.45);
+}
+#ptrPill.ym-ptr-burst {
+  animation: ymPtrBubblePop .34s cubic-bezier(.22, 1.35, .36, 1) both;
+}
+@keyframes ymPtrBubblePop {
+  0% { transform: scale3d(1.12, 0.88, 1); }
+  45% { transform: scale3d(0.95, 1.07, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+
+/* 5. 机械滚轮余额翻牌 + 差值飞字（Slot Odometer & Delta Float） */
+.ym-odo-up {
+  animation: ymOdoUp .36s cubic-bezier(.22, 1.24, .36, 1) both;
+}
+.ym-odo-down {
+  animation: ymOdoDown .36s cubic-bezier(.22, 1.24, .36, 1) both;
+}
+@keyframes ymOdoUp {
+  0% { transform: translate3d(0, 5px, 0) scale(0.97); opacity: 0.76; }
+  55% { transform: translate3d(0, -1.5px, 0) scale(1.02); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+@keyframes ymOdoDown {
+  0% { transform: translate3d(0, -5px, 0) scale(0.97); opacity: 0.76; }
+  55% { transform: translate3d(0, 1.5px, 0) scale(1.01); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+.ym-delta-float {
+  position: fixed;
+  z-index: 9990;
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  animation: ymDeltaRise .88s cubic-bezier(.16, 1, .3, 1) forwards;
+}
+.ym-delta-float.pos {
+  background: rgba(21, 128, 61, 0.16);
+  color: var(--green);
+  border: 1px solid rgba(48, 209, 88, 0.35);
+}
+.ym-delta-float.neg {
+  background: rgba(244, 63, 94, 0.14);
+  color: var(--red);
+  border: 1px solid rgba(255, 69, 58, 0.32);
+}
+@keyframes ymDeltaRise {
+  0% { transform: translate3d(-50%, 6px, 0) scale(0.84); opacity: 0; }
+  18% { transform: translate3d(-50%, -4px, 0) scale(1.04); opacity: 1; }
+  75% { transform: translate3d(-50%, -18px, 0) scale(1); opacity: 0.96; }
+  100% { transform: translate3d(-50%, -28px, 0) scale(0.94); opacity: 0; }
+}
+
+/* 6. 签到「盖章」微动效（Stamp Drop） */
+.ym-stamp-drop {
+  animation: ymStampDrop .42s cubic-bezier(.22, 1.35, .36, 1) both;
+}
+@keyframes ymStampDrop {
+  0% { transform: scale3d(1.38, 1.38, 1) rotate(-8deg); opacity: 0.28; }
+  58% { transform: scale3d(0.93, 0.93, 1) rotate(2deg); opacity: 1; }
+  100% { transform: scale3d(1, 1, 1) rotate(0deg); opacity: 1; }
+}
+
+/* 7. 卡片洗牌重排（FLIP 飞跃动画） */
+.mini.ym-flip-run {
+  transition: transform .32s cubic-bezier(.22, 1, .36, 1);
+  will-change: transform;
+}
+
+/* 8. 镜站助手「灵动几何双眸」（Living Mascot） */
+.ym-mascot-svg {
+  width: 34px;
+  height: 34px;
+  display: block;
+  overflow: visible;
+}
+.ym-mascot-eyes {
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1);
+  transform: translate3d(0, 0, 0);
+}
+.ym-mascot-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ymMascotBlink 4.8s ease-out infinite;
+}
+@keyframes ymMascotBlink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.12); }
+  98% { transform: scaleY(1); }
+}
+.chat-empty-badge.ym-mascot-live {
+  background: linear-gradient(135deg, var(--accent), #2dd4bf);
+  color: #ffffff;
+}
+
+/* 9. 柔现吐字（Soft Ink-In） */
+.chat-msg.assistant.msg-enter .md-body {
+  animation: ymInkIn .22s cubic-bezier(.22, 1, .36, 1) both;
+}
+@keyframes ymInkIn {
+  0% { opacity: 0.15; transform: translate3d(0, 5px, 0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* 10. 双模型 PK「街头竞速」（VS 碰撞 + 实时 TPS 霓虹条 + MVP 徽标） */
+.ym-pk-vs-toast {
+  position: fixed;
+  left: 50%;
+  top: 22%;
+  z-index: 9991;
+  pointer-events: none;
+  padding: 6px 18px;
+  border-radius: 999px;
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: 0.12em;
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--accent), #8b5cf6 52%, #14b8a6);
+  animation: ymPkVsPop .56s cubic-bezier(.22, 1.35, .36, 1) forwards;
+}
+@keyframes ymPkVsPop {
+  0% { transform: translate3d(-50%, 0, 0) scale(0.55) rotate(-8deg); opacity: 0; }
+  35% { transform: translate3d(-50%, 0, 0) scale(1.12) rotate(2deg); opacity: 1; }
+  75% { transform: translate3d(-50%, -4px, 0) scale(1) rotate(0deg); opacity: 0.96; }
+  100% { transform: translate3d(-50%, -14px, 0) scale(0.88); opacity: 0; }
+}
+.ym-pk-race-track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(128, 128, 140, 0.16);
+  overflow: hidden;
+  margin: 4px 0 6px;
+}
+.ym-pk-race-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--accent), #2dd4bf);
+  transition: transform .24s cubic-bezier(.22, 1, .36, 1);
+}
+.ym-pk-race-fill.side-b {
+  background: linear-gradient(90deg, #8b5cf6, #ec4899);
+}
+.ym-mvp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  margin-bottom: 6px;
+  color: var(--on-accent);
+  background: linear-gradient(135deg, var(--accent), #14b8a6);
+  animation: ymStampDrop .4s cubic-bezier(.22, 1.3, .36, 1) both;
+}
+
+/* 11. 并发刷新「多米诺光波」与回包光环 */
+.mini.ym-domino {
+  position: relative;
+  overflow: hidden;
+}
+.mini.ym-domino::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 28%, rgba(56, 189, 248, 0.16) 50%, transparent 72%);
+  transform: translate3d(-110%, 0, 0);
+  animation: ymDominoSweep .68s cubic-bezier(.22, 1, .36, 1) var(--ym-dly, 0ms) 1 both;
+}
+@keyframes ymDominoSweep {
+  0% { transform: translate3d(-110%, 0, 0); }
+  100% { transform: translate3d(110%, 0, 0); }
+}
+.mini.ym-ret-pop .dot {
+  animation: ymDotReturnPop .4s cubic-bezier(.22, 1.4, .36, 1) both;
+}
+@keyframes ymDotReturnPop {
+  0% { transform: scale3d(1, 1, 1); }
+  42% { transform: scale3d(1.7, 1.7, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+
+/* 同步期间隐藏冗余的中间动态条，避免顶部进度条与中间条数字打架 */
+.ov-ticker.ym-sync-hidden {
+  display: none !important;
+}
+
+/* 120Hz 零掉帧铁律：滚动 / 横滑 / 推页 / 后台页签期间全部暂停环境动画 */
+body.scrolling .ym-mesh-blob,
+body.tab-sliding .ym-mesh-blob,
+body.detail-sliding .ym-mesh-blob,
+body.detail-open #pagesRoot .ym-mesh-blob,
+body.tab-chat #pagesRoot .ym-mesh-blob,
+body.tab-tools #pagesRoot .ym-mesh-blob,
+body:not(.tab-chat) #chatView .ym-mesh-blob,
+body:not(.tab-chat) #chatView .ym-mascot-eye {
+  animation-play-state: paused !important;
+}
+
+/* 极速省电模式 (fx-simple) & 系统减少动态效果：一键全量归零 */
+html.fx-simple .ym-mesh-layer,
+html.fx-simple .ym-gyro-sheen,
+html.fx-simple .ym-delta-float,
+html.fx-simple .ym-pk-vs-toast {
+  display: none !important;
+}
+html.fx-simple .ym-mascot-eye,
+html.fx-simple .ym-odo-up,
+html.fx-simple .ym-odo-down,
+html.fx-simple .ym-stamp-drop,
+html.fx-simple .mini.ym-domino::after,
+html.fx-simple .mini.ym-ret-pop .dot,
+html.fx-simple .chat-msg.assistant.msg-enter .md-body {
+  animation: none !important;
+}
+html.fx-soft .ym-mesh-layer { opacity: 0.44; }
+html.fx-soft .ym-gyro-sheen { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ym-mesh-layer,
+  .ym-gyro-sheen,
+  .ym-delta-float,
+  .ym-pk-vs-toast {
+    display: none !important;
+  }
+  .ym-mascot-eye,
+  .ym-odo-up,
+  .ym-odo-down,
+  .ym-stamp-drop,
+  .mini.ym-domino::after,
+  .mini.ym-ret-pop .dot,
+  .chat-msg.assistant.msg-enter .md-body {
+    animation: none !important;
+  }
+}

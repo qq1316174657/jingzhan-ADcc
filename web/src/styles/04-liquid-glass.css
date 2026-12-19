@@ -194,8 +194,8 @@
   html:not(.fx-simple) #renameSheet {
     background: var(--glass-liquid-bg) !important;
     border: 1px solid var(--glass-liquid-border) !important;
-    -webkit-backdrop-filter: blur(20px) saturate(200%) brightness(1.04) !important;
-    backdrop-filter: blur(20px) saturate(200%) brightness(1.04) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(160%) !important;
+    backdrop-filter: blur(12px) saturate(160%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
   html.dark:not(.fx-simple) .detail-dock,
@@ -206,8 +206,8 @@
   html.dark:not(.fx-simple) .pop-card,
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet {
-    -webkit-backdrop-filter: blur(22px) saturate(185%) brightness(1.08) !important;
-    backdrop-filter: blur(22px) saturate(185%) brightness(1.08) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(155%) !important;
+    backdrop-filter: blur(14px) saturate(155%) !important;
   }
   /* 液态玻璃内嵌高亮胶囊 */
   html:not(.fx-simple) .tab-liquid-pill {
@@ -591,8 +591,8 @@
     background: var(--mirror-glass-float) !important;
     border: 1px solid var(--mirror-rim) !important;
     box-shadow: var(--mirror-shadow-float) !important;
-    -webkit-backdrop-filter: blur(22px) saturate(215%) brightness(1.06) !important;
-    backdrop-filter: blur(22px) saturate(215%) brightness(1.06) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(160%) !important;
+    backdrop-filter: blur(12px) saturate(160%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
   html.dark:not(.fx-simple) .detail-dock,
@@ -607,8 +607,8 @@
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet,
   html.dark:not(.fx-simple) #toast {
-    -webkit-backdrop-filter: blur(24px) saturate(200%) brightness(1.10) !important;
-    backdrop-filter: blur(24px) saturate(200%) brightness(1.10) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(155%) !important;
+    backdrop-filter: blur(14px) saturate(155%) !important;
   }
   /* 顶栏贴边去掉多余左右/顶边框，只留底部镜面折射分界线 */
   html:not(.fx-simple) #ovTopbar.scrolled,
@@ -994,9 +994,7 @@
   html:not(.fx-simple) .ov-lh-dot {
     position: relative;
   }
-  html:not(.fx-simple) .dot.live::after,
-  html:not(.fx-simple) .dot.warn::after,
-  html:not(.fx-simple) .dot.err::after,
+  /* 120Hz 零掉帧优化：列表行圆点不再跑 32 路并发无限波纹（避免整页重绘与底栏毛玻璃反复采样），仅保留顶卡主脉冲点与异常红点轻呼吸 */
   html:not(.fx-simple) .ov-lh-dot::after {
     content: "";
     position: absolute;
@@ -1008,30 +1006,21 @@
   }
   html:not(.fx-simple) .dot.live {
     color: var(--green-dot);
-    animation: jzDotBreath 2.6s ease-in-out infinite !important;
-  }
-  html:not(.fx-simple) .dot.live::after {
-    animation: jzDotRipple 2.6s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+    animation: none !important;
   }
   html:not(.fx-simple) .dot.warn {
     color: var(--amber);
-    animation: jzDotBreath 2.1s ease-in-out infinite !important;
-  }
-  html:not(.fx-simple) .dot.warn::after {
-    animation: jzDotRipple 2.1s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+    animation: none !important;
   }
   html:not(.fx-simple) .dot.err {
     color: var(--red);
-    animation: jzDotAlert 1.6s ease-in-out infinite !important;
-  }
-  html:not(.fx-simple) .dot.err::after {
-    animation: jzDotRipple 1.6s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+    animation: jzDotAlert 2.0s ease-in-out infinite !important;
   }
   html:not(.fx-simple) .ov-lh-dot {
-    animation: jzDotBreath 2.4s ease-in-out infinite !important;
+    animation: jzDotBreath 2.8s ease-in-out infinite !important;
   }
   html:not(.fx-simple) .ov-lh-dot::after {
-    animation: jzDotRipple 2.4s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+    animation: jzDotRipple 2.8s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
   }
   /* 站点列表圆点错峰闪烁，如星光呼吸般自然不呆板 */
   html:not(.fx-simple) .mini:nth-child(2n) .dot,
@@ -1064,18 +1053,10 @@
     position: relative;
     overflow: hidden;
   }
+  /* 主卡极光与陀螺仪扫光统一由 05-youth-motion.css 接管，停用重复叠层 ::after 扫掠防双层过绘 */
   html:not(.fx-simple) .hero-top::after,
   html:not(.fx-simple) .ov-live-hero::after {
-    content: "";
-    position: absolute;
-    top: -40%;
-    left: -60%;
-    width: 48%;
-    height: 180%;
-    background: linear-gradient(105deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .44) 48%, rgba(255, 255, 255, 0) 100%);
-    transform: translate3d(-120%, 0, 0) rotate(12deg);
-    pointer-events: none;
-    animation: jzMirrorSweep 6.8s cubic-bezier(0.25, 0.46, 0.45, 0.94) infinite;
+    content: none;
   }
   html.dark:not(.fx-simple) .hero-top::after,
   html.dark:not(.fx-simple) .ov-live-hero::after {
@@ -1128,7 +1109,11 @@
   body.tab-sliding .ov-lh-dot,
   body.tab-sliding .ov-lh-dot::after,
   body.tab-sliding .hero-top::after,
-  body.tab-sliding .ov-live-hero::after {
+  body.tab-sliding .ov-live-hero::after,
+  body.scrolling .dot,
+  body.scrolling .ov-lh-dot,
+  body.scrolling .ov-lh-dot::after,
+  body.scrolling .prog-fill.active::after {
     animation-play-state: paused !important;
   }
   @media (prefers-reduced-motion: reduce) {

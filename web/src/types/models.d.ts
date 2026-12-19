@@ -1,4 +1,4 @@
-/** Complete domain models for MirrorStation (镜站) v4.1.6 Rust+Web+SQLite. */
+/** Complete domain models for MirrorStation (镜站) v4.1.10 Rust+Web+SQLite. */
 
 export type StationFamily = 'newapi' | 'sub2' | 'voapi' | 'generic';
 export type StationState = 'idle' | 'loading' | 'ok' | 'error' | 'needlogin';
@@ -75,6 +75,8 @@ export interface StationAccount {
   testModelStale?: boolean;
   testModelPendingVerify?: boolean;
   deletedModels?: string[];
+  usageDisabled?: boolean;
+  localSpend?: { day: string; today: number; total: number; drops: number; updatedAt?: number } | null;
   chainStale?: boolean;
   tokenError?: string | null;
   sessionError?: string | null;

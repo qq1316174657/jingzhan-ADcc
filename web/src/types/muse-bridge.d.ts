@@ -1,4 +1,4 @@
-/** Auto-generated TypeScript contract for Android/Rust MuseBridge (v4.1.6 Rust+Web). */
+/** Auto-generated TypeScript contract for Android/Rust MuseBridge (v4.1.10 Rust+Web). */
 export interface MuseBridgeApi {
   httpFetch(url: string, method: string, headersJson: string, body: string, callbackId: string): void;
   httpFetchEx(url: string, method: string, headersJson: string, body: string, timeoutMs: number, callbackId: string): void;

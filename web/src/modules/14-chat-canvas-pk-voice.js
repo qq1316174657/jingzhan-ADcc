@@ -336,6 +336,7 @@
       var targets = stations.filter(function (st) {
         if (!st || !st.siteUrl) return false;
         var a = activeAcctOf(st), c = getCredFor(st, a) || {};
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return false;
         return keysOf(c).length > 0 || !!(c.sessionOk || c.webToken || c.token);
       });
       await Promise.all(targets.map(async function (st) {
@@ -556,7 +557,7 @@
       if (mst) {
         var mac = acctByIdExact(mst, chatCfg.drawModel.acctId || 'default') || activeAcctOf(mst);
         var mcr = getCredFor(mst, mac) || {};
-        if (callKeysOf(mcr).length) {
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(mst, mac)) && callKeysOf(mcr).length) {
           var k0 = mst.id + '::' + (mac ? mac.id : 'default');
           seen[k0] = true;
           cands.push({ st: mst, acct: mac, cred: mcr, model: targetModel, score: 999, manual: true });
@@ -573,6 +574,7 @@
         }
         if (!matchedM) return;
         ensureAccounts(st).forEach(function (ac) {
+          if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, ac)) return;
           var kk = st.id + '::' + ac.id;
           if (seen[kk]) return;
           var cr = getCredFor(st, ac) || {};
@@ -1369,7 +1371,7 @@
       var stA = byId(sess.stId);
       if (stA) {
         var acA = acctByIdExact(stA, sess.acctId || 'default') || activeAcctOf(stA), crA = getCredFor(stA, acA) || {};
-        if (keysOf(crA).length) tA = { st: stA, acct: acA, cred: crA, model: sess.model };
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stA, acA)) && keysOf(crA).length) tA = { st: stA, acct: acA, cred: crA, model: sess.model };
       }
     }
     if (!tA && pool.length) tA = pool[0];
@@ -1378,7 +1380,7 @@
       var stB = byId(_pkTgtB.stId);
       if (stB) {
         var acB = acctByIdExact(stB, _pkTgtB.acctId || 'default') || activeAcctOf(stB), crB = getCredFor(stB, acB) || {};
-        if (keysOf(crB).length) tB = { st: stB, acct: acB, cred: crB, model: _pkTgtB.model };
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stB, acB)) && keysOf(crB).length) tB = { st: stB, acct: acB, cred: crB, model: _pkTgtB.model };
       }
     }
     if (!tB) {
@@ -1501,6 +1503,9 @@
     var pkMsg = { role: 'assistant', content: '', pk: { left: left, right: right, picked: '' }, streaming: true, at: Date.now(), webSearchNotice: sessWebSearch(sess) ? '联网开关已开启，但 PK 模式不支持联网工具，本次双侧均未联网，回答可能不是最新信息。' : '' };
     if (pkMsg.webSearchNotice) tipMsg('⚠ PK 模式不支持联网，本次未联网', 3200);
     sess.messages.push(pkMsg); saveChatSessions();
+    if (window.YouthMotion && typeof window.YouthMotion.triggerPkVsFlash === 'function') {
+      window.YouthMotion.triggerPkVsFlash();
+    }
 
     var apiMessages = [];
     sess.messages.slice(0, -1).slice(-10).forEach(function (hm) {
@@ -1614,6 +1619,7 @@
       }
       return '<div class="chat-pk-col' + (isPicked ? ' picked' : '') + '">' +
         '<div class="chat-pk-head"><span class="chat-pk-name">' + esc((key === 'left' ? 'A · ' : 'B · ') + (side.model || '')) + (partial && sp.body ? ' · 不完整' : '') + '</span><span class="chat-pk-metrics">' + esc(met.join(' · ') || (side.streaming ? '测速中' : '')) + '</span></div>' +
+        ((window.YouthMotion && typeof window.YouthMotion.pkRaceBarHtml === 'function') ? window.YouthMotion.pkRaceBarHtml(side, key) : '') +
         '<div class="chat-pk-body">' + body + '</div>' +
         '<div class="chat-pk-foot"><span style="font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(side.stName || '') + '</span>' +
           '<span style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">' + ops + '</span>' +
@@ -1634,7 +1640,11 @@
     m.ttftMs = chosen.ttftMs; m.totalMs = chosen.totalMs; m.tokPerSec = chosen.tokPerSec; m.tokPerSecEstimated = !!chosen.tokPerSecEstimated;
     m.usage = chosen.usage || null;
     m.pk.picked = sideKey;
+    m.pkMvp = true;
     delete m.pk;
+    if (window.YouthMotion && typeof window.YouthMotion.burstConfetti === 'function') {
+      window.YouthMotion.burstConfetti(18);
+    }
     m.streaming = false;
     m.interrupted = partial;
     m.error = partial ? ('采用的是未完整回答' + (chosen.error ? ('：' + chosen.error) : '') + '，可点「从断点继续」补完') : '';
