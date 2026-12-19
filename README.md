@@ -69,6 +69,9 @@
 | `native-patch/src/.../MirrorWidgetProvider.java` | Android 原生桌面小组件渲染与快捷事件处理 |
 | `native-patch/src/.../ContinuousTaskService.java` | 持续自主任务前台保活服务与通知栏暂停/停止控制 |
 | `build-native-apk.sh` | 原生命令行编译脚本（`aapt2` + `javac` + `d8` + `zipalign` + `apksigner`） |
+| `rust-core/` | Rust 核心（HTTP/SSE、加密、SQLite 数据层），编成 libmirror_core.so |
+| `web/` | 模块化前端源码，构建生成 design-final.html |
+| `build-rust-web-apk.sh` / `.github/workflows/build-rust-web-apk.yml` | Rust+Web 版打包脚本与自动构建流水线 |
 | `.github/workflows/build-apk.yml` | GitHub Actions 自动构建、签名与 Release 发布工作流 |
 
 ---
@@ -76,7 +79,7 @@
 ## 📦 构建与安装
 
 ### 方式一：下载已编译 APK（推荐）
-前往本仓库的 **[Releases](../../releases)** 页面，下载最新的 `jingzhan-v<版本号>-full-native.apk` 安装即可；后续可直接在 App 内「工具 → 检查更新」自动校验 SHA-256 与签名后覆盖升级。
+前往本仓库的 **[Releases](../../releases)** 页面，下载最新的 `jingzhan-v<版本号>-rust-web-mobile.apk` 安装即可；后续可直接在 App 内「工具 → 检查更新」自动校验 SHA-256 与签名后覆盖升级。
 
 ### 方式二：GitHub Actions 自动构建
 1. Fork 本仓库。
@@ -103,3 +106,7 @@ KEYSTORE_PASS=<store_pass> KEY_PASS=<key_pass> ./build-native-apk.sh <keystore_p
 
 * **纯本地优先**：所有站点地址、API 密钥、账号凭据与对话记录均仅保存在用户本机加密存储（或用户自行配置的 WebDAV 空间），应用不包含任何第三方数据收集或遥测服务器。
 * **使用须知**：本项目仅作为个人 API 站点管理与开发效率工具提供。请遵守各中转站及模型服务商的使用条款，妥善保管个人密钥与加密备份口令；进阶 Shell / Root 能力默认关闭，请仅在充分理解风险的情况下按需开启。
+
+## 📄 开源协议
+
+本项目以 MIT 协议开源，详见 [LICENSE](LICENSE)。可以自由使用、修改和分发，保留版权声明即可；软件按「现状」提供，不作任何担保。
