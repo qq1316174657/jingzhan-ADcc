@@ -4089,8 +4089,8 @@
   html:not(.fx-simple) #renameSheet {
     background: var(--glass-liquid-bg) !important;
     border: 1px solid var(--glass-liquid-border) !important;
-    -webkit-backdrop-filter: blur(20px) saturate(200%) brightness(1.04) !important;
-    backdrop-filter: blur(20px) saturate(200%) brightness(1.04) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(160%) !important;
+    backdrop-filter: blur(12px) saturate(160%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
   html.dark:not(.fx-simple) .detail-dock,
@@ -4101,8 +4101,8 @@
   html.dark:not(.fx-simple) .pop-card,
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet {
-    -webkit-backdrop-filter: blur(22px) saturate(185%) brightness(1.08) !important;
-    backdrop-filter: blur(22px) saturate(185%) brightness(1.08) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(155%) !important;
+    backdrop-filter: blur(14px) saturate(155%) !important;
   }
   /* 液态玻璃内嵌高亮胶囊 */
   html:not(.fx-simple) .tab-liquid-pill {
@@ -4486,8 +4486,8 @@
     background: var(--mirror-glass-float) !important;
     border: 1px solid var(--mirror-rim) !important;
     box-shadow: var(--mirror-shadow-float) !important;
-    -webkit-backdrop-filter: blur(22px) saturate(215%) brightness(1.06) !important;
-    backdrop-filter: blur(22px) saturate(215%) brightness(1.06) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(160%) !important;
+    backdrop-filter: blur(12px) saturate(160%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
   html.dark:not(.fx-simple) .detail-dock,
@@ -4502,8 +4502,8 @@
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet,
   html.dark:not(.fx-simple) #toast {
-    -webkit-backdrop-filter: blur(24px) saturate(200%) brightness(1.10) !important;
-    backdrop-filter: blur(24px) saturate(200%) brightness(1.10) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(155%) !important;
+    backdrop-filter: blur(14px) saturate(155%) !important;
   }
   /* 顶栏贴边去掉多余左右/顶边框，只留底部镜面折射分界线 */
   html:not(.fx-simple) #ovTopbar.scrolled,
@@ -4889,9 +4889,7 @@
   html:not(.fx-simple) .ov-lh-dot {
     position: relative;
   }
-  html:not(.fx-simple) .dot.live::after,
-  html:not(.fx-simple) .dot.warn::after,
-  html:not(.fx-simple) .dot.err::after,
+  /* 120Hz 零掉帧优化：列表行圆点不再跑 32 路并发无限波纹（避免整页重绘与底栏毛玻璃反复采样），仅保留顶卡主脉冲点与异常红点轻呼吸 */
   html:not(.fx-simple) .ov-lh-dot::after {
     content: "";
     position: absolute;
@@ -4903,30 +4901,21 @@
   }
   html:not(.fx-simple) .dot.live {
     color: var(--green-dot);
-    animation: jzDotBreath 2.6s ease-in-out infinite !important;
-  }
-  html:not(.fx-simple) .dot.live::after {
-    animation: jzDotRipple 2.6s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+    animation: none !important;
   }
   html:not(.fx-simple) .dot.warn {
     color: var(--amber);
-    animation: jzDotBreath 2.1s ease-in-out infinite !important;
-  }
-  html:not(.fx-simple) .dot.warn::after {
-    animation: jzDotRipple 2.1s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+    animation: none !important;
   }
   html:not(.fx-simple) .dot.err {
     color: var(--red);
-    animation: jzDotAlert 1.6s ease-in-out infinite !important;
-  }
-  html:not(.fx-simple) .dot.err::after {
-    animation: jzDotRipple 1.6s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+    animation: jzDotAlert 2.0s ease-in-out infinite !important;
   }
   html:not(.fx-simple) .ov-lh-dot {
-    animation: jzDotBreath 2.4s ease-in-out infinite !important;
+    animation: jzDotBreath 2.8s ease-in-out infinite !important;
   }
   html:not(.fx-simple) .ov-lh-dot::after {
-    animation: jzDotRipple 2.4s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+    animation: jzDotRipple 2.8s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
   }
   /* 站点列表圆点错峰闪烁，如星光呼吸般自然不呆板 */
   html:not(.fx-simple) .mini:nth-child(2n) .dot,
@@ -4959,18 +4948,10 @@
     position: relative;
     overflow: hidden;
   }
+  /* 主卡极光与陀螺仪扫光统一由 05-youth-motion.css 接管，停用重复叠层 ::after 扫掠防双层过绘 */
   html:not(.fx-simple) .hero-top::after,
   html:not(.fx-simple) .ov-live-hero::after {
-    content: "";
-    position: absolute;
-    top: -40%;
-    left: -60%;
-    width: 48%;
-    height: 180%;
-    background: linear-gradient(105deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .44) 48%, rgba(255, 255, 255, 0) 100%);
-    transform: translate3d(-120%, 0, 0) rotate(12deg);
-    pointer-events: none;
-    animation: jzMirrorSweep 6.8s cubic-bezier(0.25, 0.46, 0.45, 0.94) infinite;
+    content: none;
   }
   html.dark:not(.fx-simple) .hero-top::after,
   html.dark:not(.fx-simple) .ov-live-hero::after {
@@ -5023,7 +5004,11 @@
   body.tab-sliding .ov-lh-dot,
   body.tab-sliding .ov-lh-dot::after,
   body.tab-sliding .hero-top::after,
-  body.tab-sliding .ov-live-hero::after {
+  body.tab-sliding .ov-live-hero::after,
+  body.scrolling .dot,
+  body.scrolling .ov-lh-dot,
+  body.scrolling .ov-lh-dot::after,
+  body.scrolling .prog-fill.active::after {
     animation-play-state: paused !important;
   }
   @media (prefers-reduced-motion: reduce) {
@@ -5266,6 +5251,378 @@
     word-break: break-word;
   }
 
+/* ================= v4.1.10 · YouthMotion 青春灵动全套动效引擎（120Hz 零掉帧重构版） ================= */
+
+/* 1. 汽水感极光流体底（Soft Mesh Drift）—— 仅 transform: translate3d，无 blur 滤镜 */
+#ovLiveHero,
+#detailHero,
+.chat-empty-hero {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.ym-mesh-layer {
+  position: absolute;
+  inset: -18%;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+  opacity: 0.72;
+  contain: strict;
+}
+.ym-mesh-blob {
+  position: absolute;
+  border-radius: 50%;
+  transform: translate3d(0, 0, 0);
+}
+.ym-mesh-blob.b1 {
+  width: 66%;
+  height: 76%;
+  top: -24%;
+  left: -16%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.24) 0%, rgba(45, 212, 191, 0.12) 45%, transparent 72%);
+  animation: ymMeshDrift1 16s cubic-bezier(.45, .05, .55, .95) infinite alternate;
+}
+.ym-mesh-blob.b2 {
+  width: 60%;
+  height: 70%;
+  bottom: -28%;
+  right: -14%;
+  background: radial-gradient(circle, rgba(251, 146, 120, 0.18) 0%, rgba(129, 140, 248, 0.12) 48%, transparent 72%);
+  animation: ymMeshDrift2 19s cubic-bezier(.45, .05, .55, .95) infinite alternate;
+}
+html.dark .ym-mesh-layer { opacity: 0.68; }
+html.dark .ym-mesh-blob.b1 {
+  background: radial-gradient(circle, rgba(14, 165, 233, 0.28) 0%, rgba(45, 212, 191, 0.14) 45%, transparent 72%);
+}
+html.dark .ym-mesh-blob.b2 {
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.24) 0%, rgba(56, 189, 248, 0.12) 48%, transparent 72%);
+}
+.ov-lh-content,
+#detailHero > *:not(.ym-mesh-layer):not(.ym-gyro-sheen),
+.chat-empty-hero > *:not(.ym-mesh-layer) {
+  position: relative;
+  z-index: 1;
+}
+@keyframes ymMeshDrift1 {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(9%, 7%, 0) scale(1.06); }
+}
+@keyframes ymMeshDrift2 {
+  0% { transform: translate3d(0, 0, 0) scale(1.03); }
+  100% { transform: translate3d(-8%, -6%, 0) scale(0.96); }
+}
+
+/* 2. 陀螺仪全息镭射卡（Gyro Foil）—— 直接在叶节点写 transform/opacity，零子树样式重算 */
+.ym-gyro-sheen {
+  position: absolute;
+  inset: -42%;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transform: translate3d(0, 0, 0) rotate(-18deg);
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(125, 211, 252, 0.16) 44%,
+    rgba(94, 234, 212, 0.22) 50%,
+    rgba(196, 181, 253, 0.14) 56%,
+    transparent 65%
+  );
+  contain: strict;
+}
+html.dark .ym-gyro-sheen {
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(56, 189, 248, 0.18) 44%,
+    rgba(45, 212, 191, 0.22) 50%,
+    rgba(167, 139, 250, 0.18) 56%,
+    transparent 65%
+  );
+}
+
+/* 3. 果冻液态滑块（Liquid Pill）—— 纯 GPU ::after scale3d 拉伸，零 border-radius 重绘 */
+#segThumb {
+  overflow: visible;
+}
+#segThumb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.16), rgba(45, 212, 191, 0.18));
+}
+#segThumb.ym-liq-r::after { animation: ymLiqStretchR .32s cubic-bezier(.22, 1.28, .36, 1) both; }
+#segThumb.ym-liq-l::after { animation: ymLiqStretchL .32s cubic-bezier(.22, 1.28, .36, 1) both; }
+@keyframes ymLiqStretchR {
+  0% { transform: scale3d(1, 1, 1); opacity: 0; }
+  36% { transform: scale3d(1.16, 0.90, 1); opacity: 1; }
+  100% { transform: scale3d(1, 1, 1); opacity: 0; }
+}
+@keyframes ymLiqStretchL {
+  0% { transform: scale3d(1, 1, 1); opacity: 0; }
+  36% { transform: scale3d(1.16, 0.90, 1); opacity: 1; }
+  100% { transform: scale3d(1, 1, 1); opacity: 0; }
+}
+#liquidTabbar.ym-tab-bounce .tab-liquid-pill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.14), rgba(45, 212, 191, 0.16));
+  animation: ymLiqStretchR .34s cubic-bezier(.22, 1.3, .36, 1) both;
+}
+
+/* 4. 下拉蓄力气泡（Pull-to-Refresh Bubble） */
+#ptrPill.ym-ptr-charged {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(45, 212, 191, 0.22));
+  border-color: rgba(14, 165, 233, 0.45);
+}
+#ptrPill.ym-ptr-burst {
+  animation: ymPtrBubblePop .34s cubic-bezier(.22, 1.35, .36, 1) both;
+}
+@keyframes ymPtrBubblePop {
+  0% { transform: scale3d(1.12, 0.88, 1); }
+  45% { transform: scale3d(0.95, 1.07, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+
+/* 5. 机械滚轮余额翻牌 + 差值飞字（Slot Odometer & Delta Float） */
+.ym-odo-up {
+  animation: ymOdoUp .36s cubic-bezier(.22, 1.24, .36, 1) both;
+}
+.ym-odo-down {
+  animation: ymOdoDown .36s cubic-bezier(.22, 1.24, .36, 1) both;
+}
+@keyframes ymOdoUp {
+  0% { transform: translate3d(0, 5px, 0) scale(0.97); opacity: 0.76; }
+  55% { transform: translate3d(0, -1.5px, 0) scale(1.02); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+@keyframes ymOdoDown {
+  0% { transform: translate3d(0, -5px, 0) scale(0.97); opacity: 0.76; }
+  55% { transform: translate3d(0, 1.5px, 0) scale(1.01); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+.ym-delta-float {
+  position: fixed;
+  z-index: 9990;
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  animation: ymDeltaRise .88s cubic-bezier(.16, 1, .3, 1) forwards;
+}
+.ym-delta-float.pos {
+  background: rgba(21, 128, 61, 0.16);
+  color: var(--green);
+  border: 1px solid rgba(48, 209, 88, 0.35);
+}
+.ym-delta-float.neg {
+  background: rgba(244, 63, 94, 0.14);
+  color: var(--red);
+  border: 1px solid rgba(255, 69, 58, 0.32);
+}
+@keyframes ymDeltaRise {
+  0% { transform: translate3d(-50%, 6px, 0) scale(0.84); opacity: 0; }
+  18% { transform: translate3d(-50%, -4px, 0) scale(1.04); opacity: 1; }
+  75% { transform: translate3d(-50%, -18px, 0) scale(1); opacity: 0.96; }
+  100% { transform: translate3d(-50%, -28px, 0) scale(0.94); opacity: 0; }
+}
+
+/* 6. 签到「盖章」微动效（Stamp Drop） */
+.ym-stamp-drop {
+  animation: ymStampDrop .42s cubic-bezier(.22, 1.35, .36, 1) both;
+}
+@keyframes ymStampDrop {
+  0% { transform: scale3d(1.38, 1.38, 1) rotate(-8deg); opacity: 0.28; }
+  58% { transform: scale3d(0.93, 0.93, 1) rotate(2deg); opacity: 1; }
+  100% { transform: scale3d(1, 1, 1) rotate(0deg); opacity: 1; }
+}
+
+/* 7. 卡片洗牌重排（FLIP 飞跃动画） */
+.mini.ym-flip-run {
+  transition: transform .32s cubic-bezier(.22, 1, .36, 1);
+  will-change: transform;
+}
+
+/* 8. 镜站助手「灵动几何双眸」（Living Mascot） */
+.ym-mascot-svg {
+  width: 34px;
+  height: 34px;
+  display: block;
+  overflow: visible;
+}
+.ym-mascot-eyes {
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1);
+  transform: translate3d(0, 0, 0);
+}
+.ym-mascot-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ymMascotBlink 4.8s ease-out infinite;
+}
+@keyframes ymMascotBlink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.12); }
+  98% { transform: scaleY(1); }
+}
+.chat-empty-badge.ym-mascot-live {
+  background: linear-gradient(135deg, var(--accent), #2dd4bf);
+  color: #ffffff;
+}
+
+/* 9. 柔现吐字（Soft Ink-In） */
+.chat-msg.assistant.msg-enter .md-body {
+  animation: ymInkIn .22s cubic-bezier(.22, 1, .36, 1) both;
+}
+@keyframes ymInkIn {
+  0% { opacity: 0.15; transform: translate3d(0, 5px, 0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* 10. 双模型 PK「街头竞速」（VS 碰撞 + 实时 TPS 霓虹条 + MVP 徽标） */
+.ym-pk-vs-toast {
+  position: fixed;
+  left: 50%;
+  top: 22%;
+  z-index: 9991;
+  pointer-events: none;
+  padding: 6px 18px;
+  border-radius: 999px;
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: 0.12em;
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--accent), #8b5cf6 52%, #14b8a6);
+  animation: ymPkVsPop .56s cubic-bezier(.22, 1.35, .36, 1) forwards;
+}
+@keyframes ymPkVsPop {
+  0% { transform: translate3d(-50%, 0, 0) scale(0.55) rotate(-8deg); opacity: 0; }
+  35% { transform: translate3d(-50%, 0, 0) scale(1.12) rotate(2deg); opacity: 1; }
+  75% { transform: translate3d(-50%, -4px, 0) scale(1) rotate(0deg); opacity: 0.96; }
+  100% { transform: translate3d(-50%, -14px, 0) scale(0.88); opacity: 0; }
+}
+.ym-pk-race-track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(128, 128, 140, 0.16);
+  overflow: hidden;
+  margin: 4px 0 6px;
+}
+.ym-pk-race-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--accent), #2dd4bf);
+  transition: transform .24s cubic-bezier(.22, 1, .36, 1);
+}
+.ym-pk-race-fill.side-b {
+  background: linear-gradient(90deg, #8b5cf6, #ec4899);
+}
+.ym-mvp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  margin-bottom: 6px;
+  color: var(--on-accent);
+  background: linear-gradient(135deg, var(--accent), #14b8a6);
+  animation: ymStampDrop .4s cubic-bezier(.22, 1.3, .36, 1) both;
+}
+
+/* 11. 并发刷新「多米诺光波」与回包光环 */
+.mini.ym-domino {
+  position: relative;
+  overflow: hidden;
+}
+.mini.ym-domino::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 28%, rgba(56, 189, 248, 0.16) 50%, transparent 72%);
+  transform: translate3d(-110%, 0, 0);
+  animation: ymDominoSweep .68s cubic-bezier(.22, 1, .36, 1) var(--ym-dly, 0ms) 1 both;
+}
+@keyframes ymDominoSweep {
+  0% { transform: translate3d(-110%, 0, 0); }
+  100% { transform: translate3d(110%, 0, 0); }
+}
+.mini.ym-ret-pop .dot {
+  animation: ymDotReturnPop .4s cubic-bezier(.22, 1.4, .36, 1) both;
+}
+@keyframes ymDotReturnPop {
+  0% { transform: scale3d(1, 1, 1); }
+  42% { transform: scale3d(1.7, 1.7, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+
+/* 同步期间隐藏冗余的中间动态条，避免顶部进度条与中间条数字打架 */
+.ov-ticker.ym-sync-hidden {
+  display: none !important;
+}
+
+/* 120Hz 零掉帧铁律：滚动 / 横滑 / 推页 / 后台页签期间全部暂停环境动画 */
+body.scrolling .ym-mesh-blob,
+body.tab-sliding .ym-mesh-blob,
+body.detail-sliding .ym-mesh-blob,
+body.detail-open #pagesRoot .ym-mesh-blob,
+body.tab-chat #pagesRoot .ym-mesh-blob,
+body.tab-tools #pagesRoot .ym-mesh-blob,
+body:not(.tab-chat) #chatView .ym-mesh-blob,
+body:not(.tab-chat) #chatView .ym-mascot-eye {
+  animation-play-state: paused !important;
+}
+
+/* 极速省电模式 (fx-simple) & 系统减少动态效果：一键全量归零 */
+html.fx-simple .ym-mesh-layer,
+html.fx-simple .ym-gyro-sheen,
+html.fx-simple .ym-delta-float,
+html.fx-simple .ym-pk-vs-toast {
+  display: none !important;
+}
+html.fx-simple .ym-mascot-eye,
+html.fx-simple .ym-odo-up,
+html.fx-simple .ym-odo-down,
+html.fx-simple .ym-stamp-drop,
+html.fx-simple .mini.ym-domino::after,
+html.fx-simple .mini.ym-ret-pop .dot,
+html.fx-simple .chat-msg.assistant.msg-enter .md-body {
+  animation: none !important;
+}
+html.fx-soft .ym-mesh-layer { opacity: 0.44; }
+html.fx-soft .ym-gyro-sheen { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ym-mesh-layer,
+  .ym-gyro-sheen,
+  .ym-delta-float,
+  .ym-pk-vs-toast {
+    display: none !important;
+  }
+  .ym-mascot-eye,
+  .ym-odo-up,
+  .ym-odo-down,
+  .ym-stamp-drop,
+  .mini.ym-domino::after,
+  .mini.ym-ret-pop .dot,
+  .chat-msg.assistant.msg-enter .md-body {
+    animation: none !important;
+  }
+}
 </style>
 </head>
 <body>
@@ -6170,7 +6527,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.1.9</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.1.10</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -6726,7 +7083,7 @@
 <div id="toast" role="status" aria-live="polite" onclick="hideToast()"><span class="toast-dot" id="toastDot"></span><span id="toastText">界面预览 · 数据待接入</span></div>
 
 <!-- MIRROR_MOTION_CORE -->
-<script>/* ================= v4.1.6 Phase 8 · MirrorRustCore + MirrorDb SQLite 全生命周期运行时 ================= */
+<script>/* ================= v4.1.10 Phase 8 · MirrorRustCore + MirrorDb SQLite 全生命周期运行时 ================= */
 (function (global) {
   function parseSafe(raw) {
     if (!raw || typeof raw !== 'string') return null;
@@ -6747,7 +7104,7 @@
       var direct = parseSafe(MuseBridge.getEngineInfo());
       if (direct && typeof direct === 'object') return direct;
     }
-    return { engine: 'java-fallback', phase: 8, version: '4.1.6' };
+    return { engine: 'java-fallback', phase: 8, version: '4.1.10' };
   }
   function parseCheckinResponse(family, httpStatus, rawBody) {
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
@@ -6880,7 +7237,7 @@
   }
 
   function collectLocalStorageSnapshot() {
-    var snap = { appVersion: 'v4.1.6', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    var snap = { appVersion: 'v4.1.10', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
     try {
       var stRaw = localStorage.getItem('relayStations');
       if (stRaw) {
@@ -7204,8 +7561,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.1.9';
-  var APP_VERSION_CODE = 4109;
+  var APP_VERSION = 'v4.1.10';
+  var APP_VERSION_CODE = 4110;
   window.getRustEngineInfo = function () {
     try {
       if (window.MirrorRustCore && typeof window.MirrorRustCore.queryRustEngineInfo === 'function') {
@@ -7460,7 +7817,7 @@
             /* v2.5.4：回包 HTTP Date 头一并透传（原生 fetchInternal 与
                webFetch 页内文均已附带），供 noteServerDate 按站留存
                服务器时钟信号；旧桥/无头时为空串、无信号 */
-            resolve({ ok: res.status >= 200 && res.status < 300, status: res.status, text: res.body || '', userRaw: res.userRaw || '', date: res.date || '', truncated: !!res.truncated, sseIncomplete: res.sseIncomplete || '' });
+            resolve({ ok: res.status >= 200 && res.status < 300, status: res.status, url: res.url || '', text: res.body || '', userRaw: res.userRaw || '', date: res.date || '', truncated: !!res.truncated, sseIncomplete: res.sseIncomplete || '' });
           }
         };
         try {
@@ -7495,7 +7852,7 @@
       try { dh = r.headers.get('date') || ''; } catch (e) {}
       return r.text().then(function (t) {
         if (abortTimer) clearTimeout(abortTimer);
-        return { ok: r.ok, status: r.status, text: t, date: dh };
+        return { ok: r.ok, status: r.status, url: r.url || url, text: t, date: dh };
       });
     }).catch(function (e) {
       if (abortTimer) clearTimeout(abortTimer);
@@ -7658,18 +8015,38 @@
   function applyBalanceDeltaCheckinRecognition(st, newBal, opts) {
     if (!st || newBal == null || !isFinite(Number(newBal))) return 0;
     var nb = Number(newBal);
+    if (nb < 0) return 0;
     var prev = (st.lastKnownBal != null && isFinite(Number(st.lastKnownBal))) ? Number(st.lastKnownBal) : null;
+    var todayD = typeof stationTodayStr === 'function' ? stationTodayStr(st) : todayStr();
     var recognizedDelta = 0;
     if (prev != null && !(opts && opts.skipCheckinMark) && !isCheckinDisabled(st) && !checkinToday(st)) {
       var delta = nb - prev;
       if (delta > 0.0001 && (isReloginCk(st) || isVisitCk(st) || isGithubReloginMode(st))) {
         recordCkIncome(st, delta, isReloginCk(st) ? 'relogin' : 'visit');
-        st.ckWitnessDay = stationTodayStr(st);
+        st.ckWitnessDay = todayD;
         markCheckinDone(st);
         recognizedDelta = delta;
         st._lastAutoBalDelta = delta;
       }
     }
+    /* 本地余额差值消耗追踪：当站点无服务端用量接口时，余额净减少自动累计为今日扣费、累计扣费与扣费次数 */
+    var ls = (st.localSpend && typeof st.localSpend === 'object')
+      ? Object.assign({}, st.localSpend)
+      : { day: todayD, today: 0, total: 0, drops: 0, updatedAt: Date.now() };
+    if (ls.day !== todayD) {
+      ls.day = todayD;
+      ls.today = 0;
+    }
+    if (prev != null && nb < prev - 0.0001) {
+      var spent = Number((prev - nb).toFixed(6));
+      if (spent > 0.0001) {
+        ls.today = Number(((Number(ls.today) || 0) + spent).toFixed(6));
+        ls.total = Number(((Number(ls.total) || 0) + spent).toFixed(6));
+        ls.drops = (Number(ls.drops) || 0) + 1;
+        ls.updatedAt = Date.now();
+      }
+    }
+    st.localSpend = ls;
     st.lastKnownBal = nb;
     st.lastKnownBalAt = Date.now();
     return recognizedDelta;
@@ -7804,7 +8181,7 @@
     'note', 'seed', 'hasCred', 'hasPw', 'pwUser', 'reloginBlock', 'reloginBlockText',
     'reloginBlockDay', 'reloginBlockAt', 'reloginBlockNetSig', 'sub2NoRefresh', 'kcStamp', 'appCleanupPending',
     'testModel', 'testModelStale', 'testModelPendingVerify', 'deletedModels', 'chainStale', 'tokenError', 'sessionError', 'lastFail',
-    'lastOkTransport', '_srvMs', '_srvRecvMs', '_srvFbDay', '_statusAt', 'balAnchor', 'loginCheck', 'lastKnownBal', 'lastKnownBalAt'
+    'lastOkTransport', '_srvMs', '_srvRecvMs', '_srvFbDay', '_statusAt', 'balAnchor', 'loginCheck', 'lastKnownBal', 'lastKnownBalAt', 'usageDisabled', 'localSpend'
   ];
   var SHARED_FIELDS = [
     'adapterResolved', 'transportResolved', 'checkinStyle', 'veloera', 'veloeraCk',
@@ -8010,6 +8387,133 @@
   }
   function connSummaryFor(st, acct) { return resolveConnSummary(st, acct, getCredReadOnly(st, acct) || {}); }
   /* 全站唯一签到状态口径（总览待签栏 / 迷你行 / 详情页 / 工具页今日签到 & 签到状态完全共用） */
+  function isAcctUsageDisabled(st, acct) {
+    if (!st) return false;
+    var a = acct || (typeof activeAcctOf === 'function' ? activeAcctOf(st) : null);
+    if (a && typeof a.usageDisabled === 'boolean') return a.usageDisabled;
+    return !!st.usageDisabled;
+  }
+  function toggleAcctUsageDisabled(stId, acctId) {
+    var st = byId(stId);
+    if (!st) return;
+    syncActiveToAccount(st);
+    var accts = ensureAccounts(st);
+    var target = null;
+    for (var i = 0; i < accts.length; i++) {
+      if (accts[i] && accts[i].id === (acctId || st.activeAcctId)) { target = accts[i]; break; }
+    }
+    if (!target) target = activeAcctOf(st);
+    if (!target) return;
+    target.usageDisabled = !target.usageDisabled;
+    if (target.id === st.activeAcctId) st.usageDisabled = !!target.usageDisabled;
+    saveStations('now');
+    if (typeof syncDetailInPlace === 'function') syncDetailInPlace(st.id);
+    if (typeof renderAcctSheetList === 'function' && document.getElementById('acctSheet') && document.getElementById('acctSheet').classList.contains('open')) {
+      renderAcctSheetList();
+    }
+    if (typeof renderAll === 'function') renderAll(null);
+    doHaptic('tap');
+    tipMsg(target.usageDisabled
+      ? ('已停用「' + (target.label || '主号') + '」的模型调用与测连通（不影响签到）')
+      : ('已恢复启用「' + (target.label || '主号') + '」的模型调用与测连通'));
+  }
+  function syncAcctLoginState(st, kind, opts) {
+    if (!st) return;
+    opts = opts || {};
+    var now = Number(opts.at) || Date.now();
+    var targetAcct = (!st._isRunner && typeof activeAcctOf === 'function') ? activeAcctOf(st) : null;
+    function applyTo(obj) {
+      if (!obj) return;
+      if (kind === 'valid') {
+        if (!opts.keepState) obj.state = 'ok';
+        obj.sessionError = null;
+        if (!opts.keepLastFail) obj.lastFail = null;
+        delete obj.reloginBlock;
+        delete obj.reloginBlockText;
+        delete obj.reloginBlockDay;
+        delete obj.reloginBlockAt;
+        delete obj.reloginBlockNetSig;
+        var via = opts.via || (obj.lastOkTransport === 'webview' ? '网页会话' : (obj.lastOkTransport === 'token' ? '访问令牌' : '会话直连'));
+        obj.loginCheck = { state: 'valid', at: now, via: via, text: opts.text || '登录态有效' };
+      } else if (kind === 'expired') {
+        obj.state = 'needlogin';
+        obj.sessionError = opts.sessionError || '登录已失效 · 请点击「重新登录」恢复';
+        if (opts.lastFail) obj.lastFail = opts.lastFail;
+        obj.loginCheck = { state: 'expired', at: now, text: opts.text || '登录已失效' };
+      } else if (kind === 'waf') {
+        obj.loginCheck = { state: 'waf', at: now, text: opts.text || '人机盾拦截（登录态保留）' };
+      } else if (kind === 'net') {
+        obj.loginCheck = { state: 'net', at: now, text: opts.text || '网络/代理异常（未判失效）' };
+      } else if (kind === 'clear') {
+        obj.loginCheck = null;
+        obj.state = 'needlogin';
+        obj.sessionError = null;
+        obj.lastFail = null;
+        delete obj.reloginBlock;
+        delete obj.reloginBlockText;
+        delete obj.reloginBlockDay;
+        delete obj.reloginBlockAt;
+        delete obj.reloginBlockNetSig;
+      }
+    }
+    applyTo(st);
+    if (targetAcct && targetAcct !== st) applyTo(targetAcct);
+    if (!opts.skipCred && typeof getCred === 'function' && typeof setCred === 'function') {
+      try {
+        var c = getCred(st) || {};
+        if (kind === 'valid' && st.webLogin) {
+          if (!c.sessionOk) { c.sessionOk = true; if (!c.sessionAt) c.sessionAt = now; setCred(st, c); }
+        } else if (kind === 'expired') {
+          if (c.sessionOk) { c.sessionOk = false; setCred(st, c); }
+        }
+      } catch (eSyncC) {}
+    }
+  }
+  function resolveAcctLoginView(st, acct, credOpt) {
+    if (!st) return { state: 'none', cls: 'pending', text: '未登录', expired: false };
+    var a = acct || (typeof activeAcctOf === 'function' ? activeAcctOf(st) : st);
+    var cred = credOpt !== undefined ? credOpt : (typeof getCredReadOnly === 'function' ? (getCredReadOnly(st, a) || {}) : (typeof getCred === 'function' ? (getCred(st) || {}) : {}));
+    var ak = typeof acctKeyOf === 'function' ? acctKeyOf(st, a) : (st.id || '');
+    var busy = !!(typeof loginCheckingMap !== 'undefined' && loginCheckingMap[ak]);
+    var directOnly = !!(cred && callKeysOf(cred).length && !cred.sessionOk && !cred.webToken && !cred.sessionAt);
+    if (directOnly) {
+      return { state: 'direct', cls: 'ok', text: keysOf(cred).length ? '密钥直连 · 可调用模型' : '令牌直连 · 可调用模型', expired: false };
+    }
+    if (!st.webLogin) {
+      var hasTok = !!(cred && cred.token);
+      var hasK = !!(cred && keysOf(cred).length);
+      return { state: (hasTok || hasK) ? 'valid' : 'none', cls: (hasTok || hasK) ? 'ok' : 'pending', text: hasTok ? '访问令牌接入' : (hasK ? '仅密钥接入' : '未配置凭据'), expired: false };
+    }
+    if (busy) return { state: 'checking', cls: 'pending', text: '正在核验登录态…', expired: false };
+    var lchk = (a && a.loginCheck) || (a === st ? st.loginCheck : null);
+    var stState = (a && a.state) || st.state || 'idle';
+    var hasBlk = !!((a && a.reloginBlock) || (a === st && st.reloginBlock));
+    /* 硬规则：若当前账号状态为 needlogin 或存在重登阻断，一律优先呈现已失效，绝不残留旧的「有效」 */
+    if (stState === 'needlogin' || hasBlk) {
+      var expAt = (lchk && lchk.state === 'expired' && lchk.at) ? (' · ' + fmtTime(lchk.at)) : '';
+      return { state: 'expired', cls: 'warn', text: '已失效' + expAt + '（需重登）', expired: true };
+    }
+    if (lchk && lchk.at) {
+      var lt = fmtTime(lchk.at);
+      if (lchk.state === 'waf') return { state: 'waf', cls: 'warn', text: '人机盾拦截 · ' + lt, expired: false };
+      if (lchk.state === 'net') return { state: 'net', cls: 'warn', text: '网络/代理超时 · ' + lt, expired: false };
+      if (lchk.state === 'expired') {
+        if (!(cred && (cred.sessionOk || cred.webToken) && stState === 'ok')) {
+          return { state: 'expired', cls: 'warn', text: '已失效 · ' + lt + '（需重登）', expired: true };
+        }
+      }
+      if (lchk.state === 'valid' && (stState === 'ok' || (cred && (cred.sessionOk || cred.webToken)))) {
+        return { state: 'valid', cls: 'ok', text: '有效 · ' + lt + (lchk.via ? (' · ' + lchk.via) : ''), expired: false };
+      }
+    }
+    if (cred && (cred.sessionOk || cred.webToken)) {
+      return { state: 'valid', cls: 'ok', text: '已保存登录态' + (cred.sessionAt ? (' · ' + fmtTime(cred.sessionAt)) : ''), expired: false };
+    }
+    if (cred && cred.token && cred.userId) {
+      return { state: 'valid', cls: 'ok', text: '访问令牌接入', expired: false };
+    }
+    return { state: 'none', cls: 'pending', text: '未登录', expired: false };
+  }
   function isCheckinDisabled(st, acct) {
     if (st && (st.checkinDisabled === true || st.checkin === 'none')) return true;
     var a = acct || (st ? activeAcctOf(st) : null);
@@ -8114,8 +8618,7 @@
           if (acctCheckinToday(st, a)) done++;
           else { todo++; stTodo = true; }
         }
-        var cs = connSummaryFor(st, a);
-        if (a.state === 'error' || a.state === 'needlogin' || (cs && !cs.ok && !cs.staleModel && !cs.skipped)) {
+        if (acctIsWarn(st, a)) {
           warn++; stWarn = true;
         }
       });
@@ -8864,7 +9367,7 @@
       if (st.id === 'casa') { st.checkinPath = '/redeem'; st.webLogin = true; }
       if (st.id === 'freegg') { st.checkinPath = '/dashboard/overview'; st.webLogin = true; }
       if (st.id === 'agentrouter') { st.checkinPath = '/login'; st.webLogin = true; }
-      if (st.adapterResolved === 'generic' && st.genStyle !== 'chatgpt2api' && st.genStyle !== 'profile') {
+      if (st.adapterResolved === 'generic' && st.genStyle !== 'chatgpt2api' && st.genStyle !== 'profile' && st.genStyle !== 'webdom') {
         st.adapterResolved = null;
         if (st.genStyle === 'webonly') st.genStyle = null;
       }
@@ -9123,8 +9626,23 @@
         d.balance = d.keyQuota.remaining;
         d.balFromKey = true;
       }
-      d.avg = (st.live.requests > 0 && st.live.totalCost != null)
-        ? st.live.totalCost / st.live.requests : null;
+      var _lsObj = (st.localSpend && typeof st.localSpend === 'object') ? st.localSpend : null;
+      var _stDayLs = typeof stationTodayStr === 'function' ? stationTodayStr(st) : todayStr();
+      var _hasBalForDelta = d.balance != null && isFinite(Number(d.balance));
+      if (d.today == null && (_lsObj || _hasBalForDelta)) {
+        d.today = _lsObj ? (_lsObj.day === _stDayLs ? (Number(_lsObj.today) || 0) : 0) : 0;
+        d.costFromDelta = true;
+      }
+      if (d.total == null && (_lsObj || _hasBalForDelta)) {
+        d.total = _lsObj ? (Number(_lsObj.total) || 0) : 0;
+        d.costFromDelta = true;
+      }
+      if (d.requests == null && d.costFromDelta && (_lsObj || _hasBalForDelta)) {
+        d.requests = _lsObj ? (Number(_lsObj.drops) || 0) : 0;
+        d.reqFromDelta = true;
+      }
+      d.avg = (d.requests > 0 && d.total != null)
+        ? d.total / d.requests : null;
       d.avgDec = (d.avg != null && Math.abs(d.avg) < 0.1) ? 3 : 2;
       d.sess = st.live.sess || null;
       var cpLive = calcCostProp(d.today, d.total);
@@ -9585,6 +10103,7 @@ function switchTab(tab) {
   }
   activeTab = tab; var changedTab = prevTab !== tab;
   document.body.classList.toggle('tab-chat', tab === 'chat');
+  document.body.classList.toggle('tab-tools', tab === 'tools');
   if (changedTab && !refreshing) resetPtrIndicator();
   markTabSliding(fxMode === 'simple' ? 240 : 440);
   var track = document.getElementById('tabTrack'); if (track) { track.classList.remove('dragging'); track.style.transform = ''; }
@@ -9600,6 +10119,9 @@ function switchTab(tab) {
   });
   var bar = document.getElementById('liquidTabbar');
   applyTabTrackClasses(track, bar, tab);
+  if (changedTab && window.YouthMotion && typeof window.YouthMotion.pulseTabLiquid === 'function') {
+    window.YouthMotion.pulseTabLiquid(bar);
+  }
   if (tab === 'chat' && typeof ensureChatStudioReady === 'function') ensureChatStudioReady();
   if (changedTab && tab === 'tools' && !reduceMotion.matches && fxMode !== 'simple') {
     var tbEl = document.getElementById('toolsBody');
@@ -9677,8 +10199,9 @@ try {
   if (savedFilter === 'ok' || savedFilter === 'todo' || savedFilter === 'warn') stationFilter = savedFilter;
 } catch (e) {}
 function acctIsWarn(st, a) {
-  var cs = connSummaryFor(st, a);
-  return a.state === 'error' || a.state === 'needlogin' || (cs && !cs.ok && !cs.staleModel && !cs.skipped);
+  var aOff = isAcctUsageDisabled(st, a);
+  var cs = aOff ? null : connSummaryFor(st, a);
+  return a.state === 'error' || a.state === 'needlogin' || resolveAcctLoginView(st, a).expired || (cs && !cs.ok && !cs.staleModel && !cs.skipped);
 }
 function stationIsOk(st) {
   syncActiveToAccount(st);
@@ -9708,8 +10231,17 @@ function setFilter(f) {
     Array.prototype.forEach.call(btns, function (b) {
       b.classList.toggle('on', b.getAttribute('data-f') === f);
     });
+    if (window.YouthMotion && typeof window.YouthMotion.captureStationRects === 'function') {
+      window.YouthMotion.captureStationRects();
+    }
     syncSegThumb(true);
+    if (window.YouthMotion && typeof window.YouthMotion.pulseSegLiquid === 'function') {
+      window.YouthMotion.pulseSegLiquid(document.getElementById('segThumb'), nextOrder - prevOrder);
+    }
     syncOverviewInPlace(true, { fromFilter: true });
+    if (window.YouthMotion && typeof window.YouthMotion.playStationFlip === 'function') {
+      window.YouthMotion.playStationFlip();
+    }
     var box = document.getElementById('stationListBox');
     if (box && !reduceMotion.matches && fxMode !== 'simple') {
       box.classList.remove('filter-swap-r', 'filter-swap-l');
@@ -10113,6 +10645,9 @@ function queueRoll(el, from, to, dur) {
   for (var i = rollTasks.length - 1; i >= 0; i--) {
     if (rollTasks[i].el === el) rollTasks.splice(i, 1);
   }
+  if (window.YouthMotion && typeof window.YouthMotion.onNumberRoll === 'function') {
+    window.YouthMotion.onNumberRoll(el, from, to, p);
+  }
   rollTasks.push({
     el: el, from: from, to: to, dec: p.dec, prefix: p.prefix, suffix: p.suffix,
     t0: performance.now(), dur: dur || 420
@@ -10163,6 +10698,8 @@ function animateProgressBarsIn(container) {
 }
 function syncOvRefreshProg() {
   var box = document.getElementById('ovRefreshProg');
+  var tk = document.getElementById('ovActionTicker');
+  if (tk) tk.classList.toggle('ym-sync-hidden', !!(ovRefreshProg.active || refreshing));
   if (!box) return;
   box.classList.toggle('show', !!ovRefreshProg.active);
   var lbl = document.getElementById('ovProgLabel');
@@ -10190,8 +10727,10 @@ function buildMini(st, pageIdx) {
   var isMulti = accts.length > 1;
   var d = effData(st);
   var ms = miniStatus(st);
-  var cs = connSummaryOf(st);
-  var dotCls = ms.dot ? ms.dot : (st.state === 'needlogin' ? 'warn' : (st.state === 'error' ? 'err' : ''));
+  var actUsageOff = isAcctUsageDisabled(st, actA);
+  var cs = actUsageOff ? null : connSummaryOf(st);
+  var actLView = resolveAcctLoginView(st, actA);
+  var dotCls = ms.dot ? ms.dot : ((st.state === 'needlogin' || actLView.expired) ? 'warn' : (st.state === 'error' ? 'err' : ''));
   var acctPill = isMulti ? ('<span class="mini-pill acct">' + accts.length + '号</span>') : '';
   var connPill = '';
   var statusHtml = ms.html;
@@ -10234,17 +10773,20 @@ function buildMini(st, pageIdx) {
   var ckPill = '';
   var ckInline = '';
   if (isMulti) {
-    var doneCkA = 0, eligA = 0, anyBadA = false;
+    var doneCkA = 0, eligA = 0, anyBadA = false, anyExpA = false;
     accts.forEach(function (a) {
       if (acctCheckinEligible(st, a)) {
         eligA++;
         if (acctCheckinToday(st, a)) doneCkA++;
       }
-      var acs = connSummaryFor(st, a);
-      if (a.state === 'error' || a.state === 'needlogin' || (acs && !acs.ok && !acs.staleModel && !acs.skipped)) anyBadA = true;
+      var aExp = resolveAcctLoginView(st, a).expired;
+      if (aExp) anyExpA = true;
+      var aOff = isAcctUsageDisabled(st, a);
+      var acs = aOff ? null : connSummaryFor(st, a);
+      if (a.state === 'error' || aExp || (acs && !acs.ok && !acs.staleModel && !acs.skipped)) anyBadA = true;
     });
     if (anyBadA && !dotCls) dotCls = 'warn';
-    if (st.state === 'needlogin') ckPill = '<span class="mini-pill warn">需重登</span>';
+    if (st.state === 'needlogin' || anyExpA) ckPill = '<span class="mini-pill warn">需重登</span>';
     else if (eligA && doneCkA === eligA) { ckPill = '<span class="mini-pill ok">全签</span>'; ckInline = '全已签'; }
     else if (eligA && doneCkA > 0) { ckPill = '<span class="mini-pill">' + doneCkA + '/' + eligA + '签</span>'; ckInline = doneCkA + '/' + eligA + '已签'; }
     else if (eligA) { ckPill = '<span class="mini-pill">待签</span>'; ckInline = '待签到'; }
@@ -10256,7 +10798,7 @@ function buildMini(st, pageIdx) {
     ckPill = line1Badge;
     connPill = '';
   } else {
-    if (st.state === 'needlogin') ckPill = '<span class="mini-pill warn">需重登</span>';
+    if (st.state === 'needlogin' || actLView.expired) ckPill = '<span class="mini-pill warn">需重登</span>';
     else if (isCheckinDisabled(st)) ckPill = '';
     else if (checkinToday(st)) ckPill = '<span class="mini-pill ok">已签</span>';
     else if (st.checkin === 'todo' || st.checkin === 'done') ckPill = '<span class="mini-pill">待签</span>';
@@ -10266,9 +10808,7 @@ function buildMini(st, pageIdx) {
     ? '<div class="m-bal">—</div>'
     : '<div class="m-bal' + (st.live ? ' green' : '') +
       '"' + balAttrs(st, d.balance) + '>' + fmtMoneyHtml(st, d.balance) + '</div>';
-  var balTagText = d.balFromKey
-    ? (isMulti ? ((actA.label || '主号') + '·钥额') : '钥额度')
-    : (isMulti ? (actA.label || '主号') : '');
+  var balTagText = d.balFromKey ? '钥额度' : '';
   var balTagCls = '';
   if (!balTagText) {
     var todayLed = null;
@@ -10282,7 +10822,8 @@ function buildMini(st, pageIdx) {
       balTagText = '今签 ' + fmtMoneyDelta(st, Number(todayLed.origAmt));
       balTagCls = ' inc';
     } else if (st.live && d.today != null && d.today > 0.0001) {
-      balTagText = d.today >= 0.005 ? ('今耗 ' + fmtMoney(st, d.today)) : '今耗 <$0.01';
+      var _cMin = dispCur(st);
+      balTagText = (_cMin.points || _cMin.tokens || d.today >= 0.005) ? ('今耗 ' + fmtMoney(st, d.today)) : ('今耗 <' + (_cMin.sym || '$') + '0.01');
       balTagCls = ' cost';
     } else if (cs && cs.ok && cs.ms > 0) {
       balTagText = fmtLatencyMs(cs.ms);
@@ -10329,7 +10870,7 @@ function aggregateOverviewLive() {
     syncActiveToAccount(st);
     var c = dispCur(st);
     ensureAccounts(st).forEach(function (a) {
-      if (a.state === 'needlogin') expiredAccts++;
+      if (resolveAcctLoginView(st, a).expired) expiredAccts++;
       if (a.live && a.live.updatedAt && (!lastUpd || a.live.updatedAt > lastUpd)) lastUpd = a.live.updatedAt;
       if (a.live) {
         var lb = (a.live.balance != null) ? Number(a.live.balance)
@@ -10504,12 +11045,6 @@ function buildOverview() {
     '</header>' +
     '<div id="ptrIndicator"><div class="ptr-pill" id="ptrPill">' + PTR_SVG + '<span id="ptrText">下拉刷新</span></div></div>' +
     '<div class="wrap" id="overviewWrap">' +
-      '<div class="live-prog-bar' + (ovRefreshProg.active ? ' show' : '') + '" id="ovRefreshProg">' +
-        '<div class="live-prog-clip"><div class="live-prog-inner">' +
-          '<div class="prog-meta"><span class="prog-label" id="ovProgLabel">' + esc(ovRefreshProg.label || '正在同步站点数据…') + '</span><span class="prog-right"><b id="ovProgPct">0%</b><button type="button" class="prog-stop-btn" onclick="stopRefreshAll()">停止</button></span></div>' +
-          '<div class="prog-track"><div class="prog-fill active" id="ovProgFill"></div></div>' +
-        '</div></div>' +
-      '</div>' +
       '<div class="ov-head-row">' +
         '<div class="ov-head-left">' +
           '<h1 class="ov-title">镜站</h1>' +
@@ -10522,7 +11057,15 @@ function buildOverview() {
           '<button class="tb-pill accent ov-add" onclick="openAdd()" aria-label="添加中转站">' + PLUS_SVG + '<span>添加</span></button>' +
         '</div>' +
       '</div>' +
+      '<div class="live-prog-bar' + (ovRefreshProg.active ? ' show' : '') + '" id="ovRefreshProg">' +
+        '<div class="live-prog-clip"><div class="live-prog-inner">' +
+          '<div class="prog-meta"><span class="prog-label" id="ovProgLabel">' + esc(ovRefreshProg.label || '正在同步站点数据…') + '</span><span class="prog-right"><b id="ovProgPct">0%</b><button type="button" class="prog-stop-btn" onclick="stopRefreshAll()">停止</button></span></div>' +
+          '<div class="prog-track"><div class="prog-fill active" id="ovProgFill"></div></div>' +
+        '</div></div>' +
+      '</div>' +
       '<div class="ov-live-hero" id="ovLiveHero">' +
+        ((window.YouthMotion && typeof window.YouthMotion.heroAuraHtml === 'function') ? window.YouthMotion.heroAuraHtml(true) : '') +
+        '<div class="ov-lh-content" id="ovLiveHeroBody">' +
         '<div class="ov-lh-top">' +
           '<div class="ov-lh-bal-wrap">' +
             '<div class="ov-lh-label"><span>' + (hasRealBal ? '全站可用余额' : '全站总余额') + '</span>' + (!hasRealBal && ov.demoBalCnt ? '<span class="ov-lh-demo-tag">示例</span>' : '') + '</div>' +
@@ -10551,6 +11094,7 @@ function buildOverview() {
             '<div class="ov-lh-bar' + thirdBarCls + '"><i id="ovThirdFill" style="transform:scaleX(' + (thirdBarRatio > 0 ? Math.max(0.04, thirdBarRatio) : 0).toFixed(3) + ')"></i></div>' +
           '</button>' +
         '</div>' +
+        '</div>' +
       '</div>' +
       (manageMode
         ? '<div class="ov-manage-bar" id="ovManageBar">' +
@@ -10560,7 +11104,7 @@ function buildOverview() {
               SORT_TIME_SVG + '<span>按时间' + (sortState.by === 'time' ? (sortState.dir < 0 ? ' ↓' : ' ↑') : '') + '</span></button>' +
             '<span class="ov-manage-tip">共 ' + stations.length + ' 站</span>' +
           '</div>'
-        : '<button type="button" class="ov-ticker" id="ovActionTicker" onclick="onOvTickerTap(\'' + tkAct + '\')">' +
+        : '<button type="button" class="ov-ticker' + ((refreshing || ovRefreshProg.active) ? ' ym-sync-hidden' : '') + '" id="ovActionTicker" onclick="onOvTickerTap(\'' + tkAct + '\')">' +
             '<span class="ov-ticker-left"><span class="ov-ticker-badge' + tkBadgeCls + '">' + esc(tkBadge) + '</span><span class="ov-ticker-tx">' + esc(tkText) + '</span></span>' +
             '<span class="ov-ticker-act">' + esc(tkActTxt) + '</span>' +
           '</button>' +
@@ -10740,6 +11284,7 @@ function aggregateConnMetrics() {
   stations.forEach(function (st) {
     syncActiveToAccount(st);
     ensureAccounts(st).forEach(function (a) {
+      if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
       total++;
       var cs = connSummaryFor(st, a);
       if (cs) {
@@ -11406,7 +11951,7 @@ function renderCkLedger(opts) {
   var filtered = [];
   for (var i = 0; i < ckLedger.length; i++) {
     var it = ckLedger[i];
-    if (!it || !(it.usd > 0)) continue;
+    if (!it || (!(Number(it.usd) > 0) && !(Number(it.origAmt) > 0))) continue;
     if (ckLedgerBranch === 'today' && it.day !== today) continue;
     if (ckLedgerBranch === 'month' && it.month !== month) continue;
     filtered.push(it);
@@ -11448,6 +11993,7 @@ function renderCkLedger(opts) {
   }
   groups.sort(function (a, b) {
     if (Math.abs(b.usdSum - a.usdSum) > 1e-6) return b.usdSum - a.usdSum;
+    if (Math.abs(b.origSum - a.origSum) > 1e-6) return b.origSum - a.origSum;
     return (b.lastAt || 0) - (a.lastAt || 0);
   });
   var bTitle = ckLedgerBranch === 'today' ? '今日收益' : (ckLedgerBranch === 'month' ? '本月收益' : '累计收益');
@@ -11691,9 +12237,9 @@ function buildTools() {
       '<span class="tool-pair-chev">›</span></div>';
 }
 
-function kvCell(val, dec, prefix, label, en, suffix) {
+function kvCell(val, dec, prefix, label, en, suffix, emptyText) {
   var inner = val == null
-    ? '<div class="v pending">待接入</div>'
+    ? '<div class="v pending">' + esc(emptyText || '待接入') + '</div>'
     : '<div class="v" data-count="' + val + '" data-dec="' + dec + '"' +
       (prefix ? ' data-prefix="' + esc(prefix) + '"' : '') +
       (suffix ? ' data-suffix="' + esc(suffix) + '"' : '') + '>' + esc(fmtNum(val, dec, prefix, suffix || '')) + '</div>';
@@ -11719,8 +12265,11 @@ function buildDetailInner(st) {
       accts.map(function (a) {
         var acs = connSummaryFor(st, a);
         var dCls = '';
-        if (a.state === 'error' || (acs && !acs.ok && !acs.noKey && !acs.existent && !acs.skipped && !acs.staleModel)) dCls = 'err';
-        else if (a.state === 'needlogin' || (acs && !acs.ok && !acs.skipped && !acs.staleModel)) dCls = 'warn';
+        var aOffD = isAcctUsageDisabled(st, a);
+        var acsEff = aOffD ? null : acs;
+        var aExpD = resolveAcctLoginView(st, a).expired;
+        if (a.state === 'error' || (acsEff && !acsEff.ok && !acsEff.noKey && !acsEff.existent && !acsEff.skipped && !acsEff.staleModel)) dCls = 'err';
+        else if (a.state === 'needlogin' || aExpD || (acsEff && !acsEff.ok && !acsEff.skipped && !acsEff.staleModel)) dCls = 'warn';
         else if (a.live || (acs && acs.ok)) dCls = 'live';
         else if (acs && acs.skipped) dCls = 'info';
         var aCkOk = acctCheckinToday(st, a);
@@ -11739,17 +12288,26 @@ function buildDetailInner(st) {
     : '<div class="balance"' + balAttrs(st, d.balance) + '>' + fmtMoneyHtml(st, d.balance) + '</div>';
   var propRatio = d.prop != null ? Math.min(1, Math.max(0, d.prop / 100)) : 0;
   var propScale = propRatio > 0 ? Math.max(0.008, propRatio) : 0;
+  var isLiveConn = !!st.live;
+  var emptyKv = isLiveConn ? '—' : '待接入';
   var propHtml = d.prop != null
     ? '<div class="prop"><div class="prop-top"><span>今日扣费占累计</span><b id="detailPropVal">' + esc(d.propLabel || '') + '</b></div>' +
       '<div class="prop-track"><div class="prop-fill" id="detailPropFill" style="transform:scaleX(' + propScale.toFixed(4) + ')"></div></div></div>'
-    : '<div class="prop"><div class="prop-top"><span>今日扣费占累计</span><b id="detailPropVal">待接入</b></div>' +
+    : '<div class="prop"><div class="prop-top"><span>今日扣费占累计</span><b id="detailPropVal">' + emptyKv + '</b></div>' +
       '<div class="prop-track"><div class="prop-fill" id="detailPropFill" style="transform:scaleX(0)"></div></div></div>';
   var dcHere = dispCur(st);
+  var unitSuf = dcHere.tokens ? ' tokens' : (dcHere.points ? ' 积分' : '');
+  function kvDecFor(dv, defDec) {
+    if (dcHere.tokens) return 0;
+    if (dcHere.points) return (dv != null && Math.abs(dv - Math.round(dv)) < 0.005) ? 0 : 2;
+    return defDec;
+  }
+  var dvToday = dispVal(st, d.today), dvTotal = dispVal(st, d.total), dvAvg = dispVal(st, d.avg);
   var grid = '<div class="grid2 cross-grid">' +
-    kvCell(dispVal(st, d.today), dcHere.tokens ? 0 : 2, dcHere.sym, '今日扣费', 'TODAY', dcHere.tokens ? ' tokens' : '') +
-    kvCell(dispVal(st, d.total), dcHere.tokens ? 0 : 2, dcHere.sym, '累计扣费', 'TOTAL', dcHere.tokens ? ' tokens' : '') +
-    kvCell(d.requests, 0, '', '累计请求', 'REQUESTS') +
-    kvCell(dispVal(st, d.avg), dcHere.tokens ? 0 : d.avgDec, dcHere.sym, '单次均耗', 'AVG', dcHere.tokens ? ' tokens' : '') + '</div>';
+    kvCell(dvToday, kvDecFor(dvToday, 2), dcHere.sym, '今日扣费', 'TODAY', unitSuf, emptyKv) +
+    kvCell(dvTotal, kvDecFor(dvTotal, 2), dcHere.sym, '累计扣费', 'TOTAL', unitSuf, emptyKv) +
+    kvCell(d.requests, 0, '', d.reqFromDelta ? '扣费次数' : '累计请求', 'REQUESTS', '', emptyKv) +
+    kvCell(dvAvg, kvDecFor(dvAvg, d.avgDec), dcHere.sym, '单次均耗', 'AVG', unitSuf, emptyKv) + '</div>';
 
   var rowsRO = '', rowsCfg = '';
   if (st.live && st.live.concurrency != null) {
@@ -11784,7 +12342,7 @@ function buildDetailInner(st) {
       '<span class="lab">' + esc(sessCal) + '</span></div>' +
       '<div class="tok-trio">' + tokBoxes + '</div></div>';
   } else {
-    rowsRO += sessRow('会话量', 'TOKENS', 'pending', '', '待接入');
+    rowsRO += sessRow('会话量', 'TOKENS', 'pending', '', isLiveConn ? '站点未提供' : '待接入');
   }
   if (st.models && st.models.length) {
     rowsCfg += '<div class="sess-row model-row" onclick="openModels(\'' + escJs(st.id) + '\')">' +
@@ -11798,34 +12356,11 @@ function buildDetailInner(st) {
   var cred0 = getCred(st);
   var lcAk = acctKeyOf(st, actA);
   var loginChkBusy = !!(typeof loginCheckingMap !== 'undefined' && loginCheckingMap[lcAk]);
-  var lchk = st.loginCheck || null;
-  var sessCls = 'pending', sessTxt = '未登录';
-  var direct0 = !!(cred0 && callKeysOf(cred0).length && !cred0.sessionOk && !cred0.webToken);
-  if (direct0) {
-    sessCls = 'ok';
-    sessTxt = keysOf(cred0).length ? '密钥直连 · 可调用模型' : '令牌直连 · 可调用模型';
-  } else if (!st.webLogin) {
-    sessCls = (cred0 && (cred0.token || keysOf(cred0).length)) ? 'ok' : 'pending';
-    sessTxt = (cred0 && cred0.token) ? '访问令牌接入' : (keysOf(cred0).length ? '仅密钥接入' : '未配置凭据');
-  } else if (loginChkBusy) {
-    sessCls = 'pending';
-    sessTxt = '正在核验登录态…';
-  } else if (lchk && lchk.at) {
-    var lTime = fmtTime(lchk.at);
-    if (lchk.state === 'valid') { sessCls = 'ok'; sessTxt = '有效 · ' + lTime + (lchk.via ? (' · ' + lchk.via) : ''); }
-    else if (lchk.state === 'expired') { sessCls = 'warn'; sessTxt = '已失效 · ' + lTime + '（需重登）'; }
-    else if (lchk.state === 'waf') { sessCls = 'warn'; sessTxt = '人机盾拦截 · ' + lTime; }
-    else if (lchk.state === 'net') { sessCls = 'warn'; sessTxt = '网络/代理超时 · ' + lTime; }
-    else { sessCls = 'pending'; sessTxt = (lchk.text || '待核验') + ' · ' + lTime; }
-  } else if (st.state === 'needlogin') {
-    sessCls = 'warn'; sessTxt = '疑似已失效 · 点右侧核验';
-  } else if (cred0 && (cred0.sessionOk || cred0.webToken)) {
-    sessCls = 'ok'; sessTxt = '已保存登录态' + (cred0.sessionAt ? (' · ' + fmtTime(cred0.sessionAt)) : '');
-  } else if (cred0 && cred0.token && cred0.userId) {
-    sessCls = 'ok'; sessTxt = '访问令牌接入';
-  }
+  var lview = resolveAcctLoginView(st, actA, cred0);
+  var direct0 = lview.state === 'direct';
+  var sessCls = lview.cls, sessTxt = lview.text;
   var loginChkBtnHtml = (!direct0 && (st.webLogin || (cred0 && cred0.token && cred0.userId)))
-    ? ('<button type="button" class="mini-act' + (lchk && lchk.state === 'expired' ? ' on' : '') + '" style="margin-left:8px" onclick="checkStationLoginStatus(\'' + escJs(st.id) + '\')"' + (loginChkBusy ? ' disabled' : '') + '>' + (loginChkBusy ? '检测中…' : '检测登录态') + '</button>')
+    ? ('<button type="button" class="mini-act' + (lview.expired ? ' on' : '') + '" style="margin-left:8px" onclick="checkStationLoginStatus(\'' + escJs(st.id) + '\')"' + (loginChkBusy ? ' disabled' : '') + '>' + (loginChkBusy ? '检测中…' : '检测登录态') + '</button>')
     : '';
   rowsRO += '<div class="sess-row"><span class="k">登录状态</span>' +
     '<span class="v ' + sessCls + '" style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end">' +
@@ -11910,6 +12445,10 @@ function buildDetailInner(st) {
       '<span class="k">自动重登方式</span>' +
       '<span class="v' + relogRowCls + '"><span class="v-text">' + esc(relogRowVal) + '</span><span class="chev">›</span></span></div>';
   }
+  var isUsageOff = isAcctUsageDisabled(st, actA);
+  rowsMore += '<div class="sess-row link-row" onclick="toggleAcctUsageDisabled(\'' + escJs(st.id) + '\',\'' + escJs(actA.id) + '\')">' +
+    '<span class="k">模型与测活状态</span>' +
+    '<span class="v' + (isUsageOff ? ' warn' : '') + '"><span class="v-text">' + (isUsageOff ? '已停用（仅签到）· 点此启用' : '启用中 · 点此停用') + '</span><span class="chev">›</span></span></div>';
   var acctRowText = isMulti ? ((actA.label || '主号') + ' · 共 ' + accts.length + ' 个') : ((actA.label || '主号') + ' · 添加账号');
   rowsMore += '<div class="sess-row link-row acct-link" onclick="openAcctSheet(\'' + escJs(st.id) + '\')">' +
     '<span class="k">多账号管理</span>' +
@@ -11934,7 +12473,8 @@ function buildDetailInner(st) {
   }
   if (st.live && st.live.todayMissing) extraNotes += '<div class="demo-note">今日数据暂缺</div>';
   if ((st.state === 'error' || st.state === 'needlogin') && st.lastFail) extraNotes += '<div class="demo-note">' + esc(st.lastFail) + '</div>';
-  if (st.live && st.live.cumMissing) extraNotes += '<div class="demo-note">累计用量暂缺</div>';
+  if (d.costFromDelta) extraNotes += '<div class="demo-note">扣费统计按余额变动自动追踪（该站无官方用量明细接口）</div>';
+  else if (st.live && st.live.cumMissing) extraNotes += '<div class="demo-note">累计用量暂缺</div>';
   if (d.balFromKey) extraNotes += '<div class="demo-note">当前显示为钥额度</div>';
 
   var sessOk = !!(cred0 && cred0.sessionOk);
@@ -11970,7 +12510,7 @@ function buildDetailInner(st) {
       '</span></div>';
   } else if (!hasReloginBlock && !direct0 && st.webLogin && !(cred0 && (cred0.sessionOk || cred0.webToken))) {
     guideHtml = '<button type="button" class="alert-banner site-link guide-link" onclick="doLogin(\'' + escJs(st.id) + '\')"><span>先登录才能读数 · 去登录</span><span class="chev">›</span></button>';
-  } else if (!hasReloginBlock && !callKeysOf(cred0).length) {
+  } else if (!hasReloginBlock && !callKeysOf(cred0).length && !isAcctUsageDisabled(st, actA) && st.genStyle !== 'webdom' && st.genStyle !== 'webonly') {
     var canJumpKeyPage = !!(st.webLogin && (cred0 && (cred0.sessionOk || cred0.webToken)) && hasWebBridge());
     var goKeyFn = canJumpKeyPage ? ('openStationKeyPage(\'' + escJs(st.id) + '\')') : ('openKeyEdit(\'' + escJs(st.id) + '\')');
     var goKeyLabel = canJumpKeyPage ? '填密钥看模型与连通 · 去站内密钥页添加' : '填密钥看模型与连通 · 去填';
@@ -12058,7 +12598,7 @@ function buildDetailInner(st) {
   var mainBtn;
   if (ckSingleRunningFor(st)) {
     mainBtn = '<button class="dock-btn btn primary" disabled><i class="mini-spin dock-spin"></i>签到中…</button>';
-  } else if (!direct0 && st.webLogin && !sessOk && !(cred0 && cred0.webToken)) {
+  } else if (!direct0 && st.webLogin && (lview.expired || (!sessOk && !(cred0 && cred0.webToken)))) {
     if (pendingCk) mainBtn = '<button class="dock-btn btn warn" onclick="doLoginThenCheckin(\'' + escJs(st.id) + '\')">' + (everLogged ? '重新登录并签到' : '登录并签到') + '</button>';
     else mainBtn = '<button class="dock-btn btn warn" onclick="doLogin(\'' + escJs(st.id) + '\')">' + (everLogged ? '重新登录' : '登录') + '</button>';
   } else if (ckDis) {
@@ -12095,7 +12635,7 @@ function buildDetailInner(st) {
     '<div class="wrap" id="detailWrap">' +
       '<div id="detailAcctWrap">' + acctStripHtml + '</div>' +
       dProgHtml +
-      '<section class="card hero-card" id="detailHero"><div class="hero-top"><div class="hero-head">' +
+      '<section class="card hero-card" id="detailHero">' + ((window.YouthMotion && typeof window.YouthMotion.heroAuraHtml === 'function') ? window.YouthMotion.heroAuraHtml(true) : '') + '<div class="hero-top"><div class="hero-head">' +
         '<div class="balance-label lab" id="detailBalLabel">' + (d.balFromKey ? '钥额度' : '钱包余额') + (isMulti ? (' · ' + esc(actA.label || '主号')) : '') + '</div>' +
         '<div class="' + tag.cls + '" id="detailSiteTag">' + tag.text + '</div></div>' +
         '<div id="detailBalWrap">' + balHtml + '</div>' + propHtml + '</div><div id="detailGridWrap">' + grid + '</div>' +
@@ -12130,8 +12670,8 @@ function buildDetailInner(st) {
         ((st.state === 'loading' || refreshOneRunningFor(st)) ? ' disabled' : '') + '>' +
         ((st.state === 'loading' || refreshOneRunningFor(st)) ? '<i class="mini-spin dock-spin"></i>刷新中…' : '刷新') + '</button>' +
       '<button class="dock-btn btn btn-ghost" onclick="testOneConn(\'' + escJs(st.id) + '\')"' +
-        ((connBatch.running || connSingleRunningFor(st)) ? ' disabled' : '') + '>' +
-        (connSingleRunningFor(st) ? '<i class="mini-spin dock-spin"></i>检测中…' : '检测连通') + '</button>' +
+        ((connBatch.running || connSingleRunningFor(st) || isUsageOff) ? ' disabled' : '') + '>' +
+        (isUsageOff ? '已停用测活' : (connSingleRunningFor(st) ? '<i class="mini-spin dock-spin"></i>检测中…' : '检测连通')) + '</button>' +
       mainBtn +
     '</div>';
 }
@@ -12830,7 +13370,8 @@ function renderAll(keepId, forceHome) {
 function syncOverviewMetaInPlace(pg, newPg) {
   var subO = pg.querySelector('#ovTopSub'), subN = newPg.querySelector('#ovTopSub');
   if (subO && subN && subO.textContent !== subN.textContent) subO.textContent = subN.textContent;
-  var heroO = pg.querySelector('#ovLiveHero'), heroN = newPg.querySelector('#ovLiveHero');
+  var heroO = pg.querySelector('#ovLiveHeroBody') || pg.querySelector('#ovLiveHero');
+  var heroN = newPg.querySelector('#ovLiveHeroBody') || newPg.querySelector('#ovLiveHero');
   var _heroCleanO = heroO ? heroO.innerHTML.replace(/\s*\bpressing\b/g, '') : '';
   var _heroCleanN = heroN ? heroN.innerHTML.replace(/\s*\bpressing\b/g, '') : '';
   if (heroO && heroN && _heroCleanO !== _heroCleanN) {
@@ -12851,6 +13392,7 @@ function syncOverviewMetaInPlace(pg, newPg) {
   }
   var tkO = pg.querySelector('#ovActionTicker'), tkN = newPg.querySelector('#ovActionTicker');
   if (tkO && tkN) {
+    if (tkO.className !== tkN.className) tkO.className = tkN.className;
     if (tkO.getAttribute('onclick') !== tkN.getAttribute('onclick')) tkO.setAttribute('onclick', tkN.getAttribute('onclick'));
     if (tkO.innerHTML !== tkN.innerHTML) tkO.innerHTML = tkN.innerHTML;
   }
@@ -12941,7 +13483,11 @@ function syncOverviewInPlace(allowInBackground, opts) {
     var nm = newMinis[i];
     if (!nm) return;
     var oldPills = Array.prototype.map.call(m.querySelectorAll('.mini-pill'), function (p) { return p.textContent + '|' + p.className; });
-    m.className = nm.className;
+    var _keepYm = [];
+    if (m.classList.contains('ym-domino')) _keepYm.push('ym-domino');
+    if (m.classList.contains('ym-ret-pop')) _keepYm.push('ym-ret-pop');
+    if (m.classList.contains('ym-flip-run')) _keepYm.push('ym-flip-run');
+    m.className = _keepYm.length ? (nm.className + ' ' + _keepYm.join(' ')) : nm.className;
     if (m.innerHTML !== nm.innerHTML) {
       m.innerHTML = nm.innerHTML;
       var curPills = m.querySelectorAll('.mini-pill');
@@ -13417,11 +13963,19 @@ function refreshUiSync() {
     if (useSession && wafShielded(ures)) throw apiFail('GET /api/user/self (人机盾拦截)', ures);
     if (useSession && (ures.status === 401 || ures.status === 403)) throw loginFail('GET /api/user/self', ures);
     if (batch.deferred && ures && ures.ok) Object.assign(batch, fireExtras(headers));
-    if (!ures.ok) throw apiFail('GET /api/user/self', ures);
+    if (!ures.ok) {
+      var eNa = apiFail('GET /api/user/self', ures);
+      if (ures.status === 404 || ures.status === 405) eNa.familyAbsent = true;
+      throw eNa;
+    }
     var uj = null;
     try { uj = JSON.parse(ures.text); } catch (e) {}
     if (!uj || uj.success === false || !uj.data) {
-      if (useSession) throw loginFail('GET /api/user/self', ures);
+      if (useSession) {
+        var eNa2 = loginFail('GET /api/user/self', ures);
+        if (!uj) eNa2.familyAbsent = true;
+        throw eNa2;
+      }
       throw new Error('接口返回异常');
     }
     var dd = uj.data;
@@ -13688,7 +14242,9 @@ function refreshUiSync() {
       var pf = await fetchProfileBalance(st, headers, fetcher);
       if (pf != null) return { balance: pf, totalCost: null, requests: null, todayCost: null, sess: null, cumMissing: true };
       if (!meRes.ok && meRes.status === 0) throw apiFail('GET /api/v1/auth/me', meRes);
-      throw loginFail('GET /api/v1/auth/me', meRes);
+      var eSub = loginFail('GET /api/v1/auth/me', meRes);
+      if (meRes.status === 404 || meRes.status === 405 || !parseJsonSafe(meRes.text || '')) eSub.familyAbsent = true;
+      throw eSub;
     }
     /* v2.3.7：与 New API 同规矩——读到了余额但累计字段缺失（stats 没回
        或不带 total_actual_cost/total_requests）时记 cumMissing，
@@ -13919,8 +14475,78 @@ function refreshUiSync() {
     if (rAuth && !wafShielded(rAuth) && (rAuth.status === 401 || rAuth.status === 403)) {
       strongNeedLogin = loginFail('/auth/status', rAuth);
     }
-    /* 2) 通用 JSON 鉴权/资料端点（NextAuth / 自定义站） */
-    var genPaths = ['/api/user/profile', '/api/auth/session', '/api/auth/me', '/api/me'];
+    function extractDeepGenericBalance(rootObj) {
+      var ptsKeys = ['balance_points', 'remaining_credits', 'remaining_credit', 'credit_balance', 'available_credit', 'available_credits', 'total_credit', 'total_credits', 'compute_points', 'credit_amount', 'user_credit', 'user_credits', 'free_credit', 'paid_credit', 'gift_credit', 'points', 'credits', 'credit', 'remain_quota', 'left_quota', 'score', 'coins', 'coin'];
+      var usdKeys = ['available_balance', 'remain_balance', 'wallet_balance', 'user_balance', 'balance'];
+      var subKeys = ['wallet', 'account', 'quota_info', 'balance_info', 'credit_info', 'credits_info', 'user', 'data', 'stats', 'summary'];
+      var foundPts = null, foundUsd = null, foundCur = '';
+      function walk(o, depth) {
+        if (!o || typeof o !== 'object' || depth > 4) return;
+        if (!foundCur && typeof o.currency === 'string' && o.currency.trim()) foundCur = o.currency.trim().toUpperCase();
+        for (var i = 0; i < usdKeys.length; i++) {
+          var v = numOrNull(o[usdKeys[i]]);
+          if (v != null && v >= 0 && v < 1e8) {
+            if (foundUsd == null || (foundUsd === 0 && v > 0)) foundUsd = v;
+          }
+        }
+        for (var j = 0; j < ptsKeys.length; j++) {
+          var v2 = numOrNull(o[ptsKeys[j]]);
+          if (v2 != null && v2 >= 0 && v2 < 1e8) {
+            if (foundPts == null || (foundPts === 0 && v2 > 0)) foundPts = v2;
+          }
+        }
+        for (var s = 0; s < subKeys.length; s++) {
+          if (o[subKeys[s]] && typeof o[subKeys[s]] === 'object') walk(o[subKeys[s]], depth + 1);
+        }
+      }
+      walk(rootObj, 0);
+      return { usd: foundUsd, pts: foundPts, cur: foundCur };
+    }
+    async function tryReadRenderedDomBalance(targetUrl) {
+      if (typeof hasWebAct !== 'function' || !hasWebAct() || typeof webActNative !== 'function') return null;
+      try {
+        var runAct = function () {
+          return Promise.race([
+            webActNative(targetUrl, { readBalance: true }),
+            new Promise(function (res) { setTimeout(function () { res({ timeout: true }); }, 15000); })
+          ]);
+        };
+        var rAct = (typeof hasSameOriginPeer === 'function' && hasSameOriginPeer(st) && typeof withOriginWebLock === 'function')
+          ? await withOriginWebLock(base, async function () {
+              if (typeof switchNativeAcctSession === 'function') switchNativeAcctSession(st);
+              if (typeof syncAcctWebStorage === 'function') await syncAcctWebStorage(st, cred, { skipLock: true });
+              return await runAct();
+            })
+          : await runAct();
+        if (rAct && rAct.needLogin) return { needLogin: true };
+        if (rAct && rAct.ok && rAct.value != null && isFinite(Number(rAct.value))) {
+          return {
+            ok: true,
+            value: Number(rAct.value),
+            unit: String(rAct.unit || 'POINTS').toUpperCase(),
+            label: String(rAct.label || ''),
+            checkedIn: !!rAct.checkedIn
+          };
+        }
+      } catch (eDomB) {}
+      return null;
+    }
+    function applyDetectedUnit(unitStr) {
+      if (unitStr === 'POINTS') {
+        if (!st.dispType || st.dispType === 'USD' || st.dispType === 'POINTS') st.dispType = 'POINTS';
+      } else if (unitStr === 'CNY') {
+        st.voCurrency = 'CNY';
+      } else if (unitStr === 'TOKENS') {
+        if (!st.dispType || st.dispType === 'USD' || st.dispType === 'TOKENS') st.dispType = 'TOKENS';
+      }
+    }
+    var probeU = (st.webUrl && /^https?:\/\//i.test(st.webUrl) && originOf(st.webUrl) === base)
+      ? st.webUrl
+      : (base + (st.ckPage && st.ckPage.charAt(0) === '/' ? st.ckPage : '/'));
+    /* 2) 通用 JSON 鉴权/资料端点（NextAuth / YeeMagine / 自定义站） */
+    var genPaths = ['/api/user/profile', '/api/user/info', '/api/credit/balance', '/api/user/credit', '/api/user/credits', '/api/credit', '/api/credits', '/api/admin/user-info', '/api/admin/credit', '/api/user/balance', '/api/wallet', '/api/user/me', '/api/v1/user/info', '/api/account/info', '/api/user/dashboard', '/api/auth/session', '/api/auth/me', '/api/me'];
+    var partialUserObj = null;
+    var zeroFallback = null;
     for (var gi = 0; gi < genPaths.length; gi++) {
       var gp = genPaths[gi];
       var gr = await fetcher(base + gp, { headers: headers, timeoutMs: 6500 });
@@ -13938,32 +14564,76 @@ function refreshUiSync() {
         : ((gj.data && typeof gj.data === 'object') ? gj.data : ((gj.user && typeof gj.user === 'object') ? gj.user : gj));
       if (!uObj || typeof uObj !== 'object') continue;
       var hasId = !!(uObj.id || uObj.uid || uObj.user_id || uObj.username || uObj.email || uObj.name || uObj.display_name || uObj.authenticated === true);
-      var balPts = numOrNull(uObj.balance_points != null ? uObj.balance_points : (uObj.points != null ? uObj.points : uObj.credits));
-      var balUsd = numOrNull(uObj.balance != null ? uObj.balance : uObj.credit);
+      var deepB = extractDeepGenericBalance(uObj);
+      var balPts = deepB.pts;
+      var balUsd = deepB.usd;
       if (!hasId && balPts == null && balUsd == null) continue;
-      st.genStyle = 'profile';
       if (uObj.id || uObj.uid || uObj.user_id) cred.webUserId = String(uObj.id || uObj.uid || uObj.user_id);
       if (uObj.email) cred.webUserEmail = String(uObj.email);
       if (uObj.username || uObj.name || uObj.display_name) cred.webUserName = String(uObj.username || uObj.name || uObj.display_name);
       try { cred.webUserRaw = JSON.stringify(uObj); } catch (eU) {}
-      if (balPts != null && balUsd == null && (!st.dispType || st.dispType === 'USD' || st.dispType === 'POINTS')) {
-        st.dispType = 'POINTS';
-      }
       if (!skipCkMark) noteCheckinFromUser(st, uObj);
+      var pickedVal = (balUsd != null && balUsd > 0) ? balUsd
+        : ((balPts != null && balPts > 0) ? balPts
+          : (balUsd != null ? balUsd : balPts));
+      var pickedIsPts = (balPts != null && balPts > 0 && !(balUsd != null && balUsd > 0)) || (balPts != null && balUsd == null);
+      if (pickedVal != null && pickedVal > 0) {
+        st.genStyle = 'profile';
+        if (deepB.cur === 'CNY') st.voCurrency = 'CNY';
+        else if (pickedIsPts) applyDetectedUnit('POINTS');
+        setCred(st, cred);
+        return {
+          balance: pickedVal,
+          totalCost: null, requests: null, todayCost: null,
+          sess: null, cumMissing: true
+        };
+      }
+      if (pickedVal === 0 && !zeroFallback) {
+        zeroFallback = { cur: deepB.cur, isPts: pickedIsPts };
+      }
+      if (!partialUserObj) partialUserObj = uObj;
+    }
+    /* 若资料接口只拿到身份或余额为 0，继续用离屏渲染页读取真实 SPA 截获接口与 DOM 余额（防 0 短路） */
+    if (partialUserObj || zeroFallback) {
       setCred(st, cred);
+      var domR0 = await tryReadRenderedDomBalance(probeU);
+      if (domR0 && domR0.ok && (domR0.value > 0 || !zeroFallback)) {
+        st.genStyle = 'webdom';
+        applyDetectedUnit(domR0.unit);
+        if (domR0.checkedIn && !skipCkMark) markCheckinDone(st);
+        return {
+          balance: domR0.value, totalCost: null, requests: null, todayCost: null,
+          sess: null, cumMissing: true
+        };
+      }
+      st.genStyle = 'profile';
+      if (zeroFallback) {
+        if (zeroFallback.cur === 'CNY') st.voCurrency = 'CNY';
+        else if (zeroFallback.isPts) applyDetectedUnit('POINTS');
+      }
       return {
-        balance: balUsd != null ? balUsd : balPts,
-        totalCost: null, requests: null, todayCost: null,
+        balance: zeroFallback ? 0 : null, totalCost: null, requests: null, todayCost: null,
         sess: null, cumMissing: true
       };
     }
     if (strongNeedLogin) throw strongNeedLogin;
     var allowWebOnly = !(opts && opts.noWebOnlyFallback)
       && st.adapterResolved !== 'newapi' && st.adapterResolved !== 'sub2' && st.adapterResolved !== 'voapi'
-      && !(st.live && st.live.balance != null);
+      && (st.genStyle === 'webdom' || st.genStyle === 'webonly' || !(st.live && st.live.balance != null));
     var hasProof = allowWebOnly && !!(cred && (cred.webToken || cred.webHasCookie || cred.webUserId || cred.webUserRaw || hasNativeOriginCookies(st)));
     if (hasProof) {
-      var probeU = base + (st.ckPage && st.ckPage.charAt(0) === '/' ? st.ckPage : '/');
+      /* 优先在原生离屏 WebView 渲染 SPA 页面并提取真实余额（无需 API 密钥） */
+      var domR = await tryReadRenderedDomBalance(probeU);
+      if (domR && domR.needLogin) throw loginFail(probeU, { status: 401 });
+      if (domR && domR.ok) {
+        st.genStyle = 'webdom';
+        applyDetectedUnit(domR.unit);
+        if (domR.checkedIn && !skipCkMark) markCheckinDone(st);
+        return {
+          balance: domR.value, totalCost: null, requests: null, todayCost: null,
+          sess: null, cumMissing: true
+        };
+      }
       var pr = await fetcher(probeU, { headers: headers, timeoutMs: 8000 });
       if (pr && !wafShielded(pr) && (pr.status === 401 || pr.status === 403)) {
         throw loginFail('/', pr);
@@ -13972,7 +14642,7 @@ function refreshUiSync() {
         var finU = String(pr.url || '');
         var bouncedLogin = /\/(?:login|sign-in|signin)(?:[/?#]|$)/i.test(finU);
         var htmlTxt = String(pr.text || '');
-        var looksLikeLoginHtml = /type=["']password["']|sign[- ]?in|请登录|账号登录/i.test(htmlTxt) && !/余额|balance|quota|dashboard|console/i.test(htmlTxt);
+        var looksLikeLoginHtml = /type=["']password["']|sign[- ]?in|请登录|账号登录/i.test(htmlTxt) && !/余额|balance|quota|dashboard|console|积分|算力|credits/i.test(htmlTxt);
         if (bouncedLogin || looksLikeLoginHtml) throw loginFail('/', { status: 401 });
         st.genStyle = 'webonly';
         return {
@@ -14381,7 +15051,12 @@ function refreshUiSync() {
     if (!st._isRunner) syncActiveToAccount(st); return out;
   }
   async function pullModelsOne(id, opts) {
-    opts = opts || {}; var st = byId(id); if (!st || modelsPulling[id]) return null; modelsPulling[id] = true;
+    opts = opts || {}; var st = byId(id); if (!st || modelsPulling[id]) return null;
+    if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, activeAcctOf(st))) {
+      if (!opts.silent) tipMsg(st.name + ' 当前账号已停用，不拉取模型');
+      return { ok: false, models: null, echo: '账号已停用' };
+    }
+    modelsPulling[id] = true;
     if (!opts.silent) { syncDetailInPlace(id); tipMsg('正在拉取 ' + st.name + ' 模型列表…'); }
     var res = { ok: false, models: null, source: '', echo: '' }, catRes = { removedTestModel: null, pendingVerify: false };
     try {
@@ -14531,6 +15206,11 @@ function refreshUiSync() {
       while (idx < list.length && !ctl.stopped) {
         var st = list[idx++];
         if (!byId(st.id)) continue;
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, activeAcctOf(st))) {
+          modelsBatch.per[st.id] = { phase: 'done', ok: false, count: 0, text: '已停用 · 跳过' };
+          renderModelsBatchList();
+          continue;
+        }
         modelsBatch.per[st.id] = { phase: 'doing' };
         renderModelsBatchList();
         var r;
@@ -15684,6 +16364,7 @@ function refreshUiSync() {
   var autoKeyTried = {};
   function maybeAutoFetchKeys(st) {
     if (!st || !st.webLogin || autoKeyTried[acctKeyOf(st)]) return;
+    if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, st._acctRef || activeAcctOf(st))) return;
     var cred = getCred(st) || {};
     if (keysOf(cred).length) return;
     /* 先占坑再发起：防刷新风暴/并发调用重复打列表接口；鉴权失败在
@@ -15975,6 +16656,11 @@ function renderKeysList() {
           renderKeysList();
           return;
         }
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, acct)) {
+          keyBatch.per[rk] = { phase: 'done', ok: false, text: '已停用 · 跳过' };
+          renderKeysList();
+          return;
+        }
         var vst = makeAcctRunner(st, acct);
         var cred = getCred(vst) || {};
         if (!cred.sessionOk && !cred.webToken) {
@@ -16104,8 +16790,9 @@ function renderKeysList() {
         } catch (e) {}
       })();
     }
-    /* v3.9.19 并行提速：有 API Key 且非快刷时，/v1/models 走纯 Key 通道，与会话读数互不冲突，提前并行发车省去一整轮 RTT */
-    var earlyModelsP = (!fastMode && callKeysOf(cred).length)
+    var _acctUsageOff = typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, st._acctRef || activeAcctOf(st));
+    /* v3.9.19 并行提速：有 API Key、未停用且非快刷时，/v1/models 走纯 Key 通道，提前并行发车省去一整轮 RTT */
+    var earlyModelsP = (!fastMode && !_acctUsageOff && callKeysOf(cred).length)
       ? fetchModels(st, cred).catch(function () { return null; })
       : null;
     /* v2.2.1：双路错误分开记，详情页分开显示，不许后一路覆盖前一路的原因 */
@@ -16150,8 +16837,7 @@ function renderKeysList() {
         if (cred.sessionAt || st.reloginBlock || !keysOf(cred).length) {
           attempted = true;
           sessionNeedLogin = true;
-          st.state = 'needlogin';
-          st.sessionError = '登录已失效，请重新登录';
+          syncAcctLoginState(st, 'expired', { skipCred: true, text: '登录已失效' });
         }
       } else {
         attempted = true;
@@ -16171,12 +16857,14 @@ function renderKeysList() {
           if (live2 && live2.balance != null && !live2.balanceStale) {
             applyBalanceDeltaCheckinRecognition(st, live2.balance, opts);
           }
-          st.state = 'ok';
           okData = true;
-          st.lastFail = null;
           st.lastOkTransport = (st._sessionVia === 'webview' || st._sessionVia === 'probe')
             ? 'webview' : 'session';
-          st.loginCheck = { state: 'valid', at: Date.now(), via: st.lastOkTransport === 'webview' ? '网页会话' : '会话直连', text: '登录态有效' };
+          syncAcctLoginState(st, 'valid', {
+            skipCred: true,
+            via: st.lastOkTransport === 'webview' ? '网页会话' : '会话直连',
+            text: '登录态有效'
+          });
           var c2 = getCred(st) || {};
           if (!c2.sessionOk) {
             c2.sessionOk = true; setCred(st, c2);
@@ -16195,9 +16883,7 @@ function renderKeysList() {
               ? (_rawNeedFail + ' · 请检查网络/代理后点击「重新登录」恢复')
               : '登录态已过期（401）· 请点击「重新登录」恢复';
             sessionNeedLogin = true;
-            st.state = 'needlogin';
-            st.sessionError = '登录已失效 · 请点击「重新登录」恢复';
-            st.loginCheck = { state: 'expired', at: Date.now(), text: '登录已失效' };
+            syncAcctLoginState(st, 'expired', { skipCred: true, lastFail: st.lastFail, text: '登录已失效' });
             if (c3.sessionOk) {
               c3.sessionOk = false; setCred(st, c3);
               delete autoKeyTried[acctKeyOf(st)];
@@ -16212,6 +16898,8 @@ function renderKeysList() {
             if (isDnsError(e)) dnsAborted = true;
             st.sessionError = (e && e.message) || '读取失败';
             if (st.state !== 'error') st.state = 'error';
+            var _isWafRef = !!(e && e.waf) || /人机盾|cloudflare/i.test(String(_rawNetFail));
+            syncAcctLoginState(st, _isWafRef ? 'waf' : 'net', { skipCred: true });
             if (!dnsAborted) {
               pushLocalDiag('refresh', st.name, 0, '会话读取异常: ' + (st.lastFail || st.sessionError), 'WARN');
             }
@@ -16223,7 +16911,7 @@ function renderKeysList() {
        不能拿开头捕获的旧对象去拉（旧对象写回会复活坏令牌，见 fetchModels 注） */
     var cred3 = getCred(st) || {};
     var forceBal = !!(opts && opts.forceBalance);
-    if (!dnsAborted && callKeysOf(cred3).length && (!(fastMode && okData) || (forceBal && !(st.live && st.live.balance != null)))) {
+    if (!dnsAborted && !_acctUsageOff && callKeysOf(cred3).length && (!(fastMode && okData) || (forceBal && !(st.live && st.live.balance != null)))) {
       if (!forceBal) {
         var models = earlyModelsP ? await earlyModelsP : await fetchModels(st, cred3);
         if (isAborted()) return 'skip';
@@ -16304,7 +16992,7 @@ function renderKeysList() {
     var c = getCredFor(st, a);
     return !!(((st.type === 'newapi' && c && c.token)) ||
                (c && callKeysOf(c).length) ||
-               (st.webLogin && c && (c.sessionOk || c.webToken)));
+               (st.webLogin && c && (c.sessionOk || c.webToken || c.webRefresh || c.webHasCookie || c.sessionAt)));
   }
   function refreshTargets() {
     return stations.filter(function (st) {
@@ -16392,6 +17080,18 @@ function renderKeysList() {
       }
     } finally {
       delete refreshOnes[ak];
+      var stFin = byId(id);
+      if (stFin) {
+        var aFin = acctByIdExact(stFin, actA.id);
+        if (aFin && aFin.state === 'loading') {
+          aFin.state = aFin.live ? 'ok' : 'idle';
+          if (stFin.activeAcctId === aFin.id) stFin.state = aFin.state;
+          saveStations();
+        } else if (stFin.state === 'loading') {
+          stFin.state = stFin.live ? 'ok' : 'idle';
+          saveStations();
+        }
+      }
     }
     if (!byId(id)) return;
     if (r === 'ok' && typeof touchAutoRefOk === 'function') touchAutoRefOk();
@@ -16423,7 +17123,7 @@ function renderKeysList() {
     var tip = '';
     var tipType = 'warn';
     try {
-      if (vst.adapterResolved === 'generic' && vst.genStyle !== 'chatgpt2api' && vst.genStyle !== 'profile') {
+      if (vst.adapterResolved === 'generic' && vst.genStyle !== 'chatgpt2api' && vst.genStyle !== 'profile' && vst.genStyle !== 'webdom') {
         vst.adapterResolved = null;
         if (vst.genStyle === 'webonly') vst.genStyle = null;
       }
@@ -16439,7 +17139,7 @@ function renderKeysList() {
         try {
           var liveNow = hasTokAuth
             ? await fetchNewApi(vst, cred, false, { skipCheckinMark: true })
-            : await fetchSessionAuto(vst, cred, { noWebOnlyFallback: true, skipCheckinMark: true });
+            : await fetchSessionAuto(vst, cred, { noWebOnlyFallback: (vst.adapterResolved !== 'generic' && vst.genStyle !== 'webdom'), skipCheckinMark: true });
           var prevL = vst.live;
           if (liveNow && liveNow.balance == null && prevL && prevL.balance != null) {
             liveNow.balance = prevL.balance;
@@ -16450,6 +17150,9 @@ function renderKeysList() {
           }
           vst.live = liveNow;
           vst.live.updatedAt = Date.now();
+          if (liveNow && liveNow.balance != null && !liveNow.balanceStale) {
+            applyBalanceDeltaCheckinRecognition(vst, liveNow.balance, { skipCheckinMark: true });
+          }
           vst.state = 'ok';
           vst.lastFail = null;
           vst.sessionError = null;
@@ -16742,6 +17445,9 @@ function renderKeysList() {
       }
     }
     cred.sessionAt = Date.now();
+    if (!deferState) {
+      syncAcctLoginState(st, 'valid', { keepState: true, skipCred: true, via: '网页登录', text: '刚刚登录成功' });
+    }
     clearNewApiRefreshCooldown(st);
   }
   /* 刷新失败时把探针粒度诊断并进 lastFail（探针那行在前，原生那行在后） */
@@ -17972,6 +18678,10 @@ function renderKeysList() {
       if (byId(id)) commitAcctRunner(vstC);
       syncStationBgUi(id);
       if (gck && (gck.kind === 'done' || gck.kind === 'already')) {
+        if (window.YouthMotion) {
+          if (typeof window.YouthMotion.triggerCheckinStamp === 'function') window.YouthMotion.triggerCheckinStamp(id);
+          if (gck.kind === 'done' && typeof window.YouthMotion.burstConfetti === 'function') window.YouthMotion.burstConfetti(26);
+        }
         tipMsg(gck.text + ' · ' + acctDisplayName(st, actA), 0, 'ok');
         return;
       }
@@ -18095,13 +18805,17 @@ function renderKeysList() {
             if (ctl) racers.push(ctl.promise);
             var rOne = await Promise.race(racers);
             if (rOne === BATCH_ABORTED || (ctl && ctl.stopped)) {
-              if (targets[i].state === 'loading') targets[i].state = 'idle';
+              var _abA = activeAcctOf(targets[i]);
+              if (targets[i].state === 'loading') targets[i].state = targets[i].live ? 'ok' : 'idle';
+              if (_abA && _abA.state === 'loading') _abA.state = _abA.live ? 'ok' : 'idle';
               results[i] = 'skip';
               break;
             }
             if (rOne === '__timeout__') {
               timedOut = true;
+              var _toA = activeAcctOf(targets[i]);
               if (targets[i].state === 'loading') targets[i].state = 'error';
+              if (_toA && _toA.state === 'loading') _toA.state = 'error';
               results[i] = 'error';
               if (!stepFired) {
                 done++;
@@ -18179,6 +18893,17 @@ function renderKeysList() {
       syncOvRefreshProg();
       resetPtrIndicator();
     }
+    if (!auto && activeTab === 'stations' && window.YouthMotion && typeof window.YouthMotion.startDominoWave === 'function') {
+      window.YouthMotion.startDominoWave();
+    }
+    var _stepUiT = null;
+    function scheduleStepUiSync() {
+      if (_stepUiT) return;
+      _stepUiT = setTimeout(function () {
+        _stepUiT = null;
+        if (refreshing && !rCtl.stopped) refreshUiSync();
+      }, 220);
+    }
     try {
       await refreshPool(targets, 14, function (doneN, totN, stDone, acctDone) {
         if (!auto && ovRefreshProg.active && totN > 1 && !rCtl.stopped) {
@@ -18187,7 +18912,12 @@ function renderKeysList() {
           ovRefreshProg.label = '已完成 ' + acctDisplayName(stDone, acctDone) + '（' + doneN + '/' + totN + '）';
           syncOvRefreshProg();
         }
+        if (!auto && !rCtl.stopped) scheduleStepUiSync();
+        if (!auto && stDone && stDone.id && window.YouthMotion && typeof window.YouthMotion.pulseStationReturn === 'function') {
+          window.YouthMotion.pulseStationReturn(stDone.id);
+        }
       }, { abortCtl: rCtl, skipDroppedSession: true });
+      if (_stepUiT) { clearTimeout(_stepUiT); _stepUiT = null; }
       if (ovRefreshProg.active) {
         ovRefreshProg.done = ovRefreshProg.total;
         ovRefreshProg.label = '同步完成';
@@ -18202,8 +18932,18 @@ function renderKeysList() {
       ovRefreshProg.active = false;
       syncOvRefreshProg();
     } finally {
+      if (_stepUiT) { clearTimeout(_stepUiT); _stepUiT = null; }
       refreshing = false;
       _refreshAbort = null;
+      var clearedStuck = false;
+      targets.forEach(function (tSt) {
+        if (!tSt) return;
+        ensureAccounts(tSt).forEach(function (ta) {
+          if (ta && ta.state === 'loading') { ta.state = ta.live ? 'ok' : 'idle'; clearedStuck = true; }
+        });
+        if (tSt.state === 'loading') { tSt.state = tSt.live ? 'ok' : 'idle'; clearedStuck = true; }
+      });
+      if (clearedStuck) saveStations();
       if (pg0) pg0.classList.remove('refreshing');
       resetPtrIndicator();
       refreshUiSync();
@@ -19910,7 +20650,7 @@ function renderKeysList() {
         pr0 = { ok: true, kind: 'ok', mode: 'visible', text: '可正常触发 · 签到时将打开可见页自动过验证', at: Date.now() };
       }
       st.ckTriggerDiag = pr0;
-      if (pr0.kind === 'expired') { st.state = 'needlogin'; return { kind: 'expired' }; }
+      if (pr0.kind === 'expired') { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
       if (pr0.already) { markCheckinDone(st); return { kind: 'done' }; }
       if (pr0.ok) { markCheckinWired(st); return { kind: 'todo' }; }
       return { kind: 'fail' };
@@ -19929,7 +20669,7 @@ function renderKeysList() {
       if (st.adapterResolved === 'generic') {
         if (st.genStyle === 'chatgpt2api') {
           var gsP = await genericCkStats(st, cred);
-          if (gsP.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
+          if (gsP.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
           if (!gsP.absent && !gsP.error) {
             if (gsP.claimed) { markCheckinDone(st); return { kind: 'done' }; }
             markCheckinWired(st);
@@ -19942,7 +20682,7 @@ function renderKeysList() {
       }
       if (st.adapterResolved === 'voapi') {
         var vs = await voapiCkStats(st, cred);
-        if (vs.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
+        if (vs.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
         if (vs.absent) {
           if (checkinToday(st)) return { kind: 'done' };
           markCheckinWired(st);
@@ -19959,7 +20699,7 @@ function renderKeysList() {
         for (var i = 0; i < styles.length; i++) {
           var sres = styles[i] === 'a' ? await sub2CkStatusA(st, cred) : await sub2CkStatusB(st, cred);
           if (!sres || sres.absent) continue;
-          if (sres.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
+          if (sres.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
           if (sres.error || sres.unknown) continue;
           if (st.checkinStyle !== styles[i]) st.checkinStyle = styles[i];
           if (!sres.enabled) { if (!checkinToday(st)) st.checkin = 'off'; return { kind: 'off' }; }
@@ -19973,10 +20713,10 @@ function renderKeysList() {
       }
       var useSession = !(cred.token && cred.userId);
       var auth = await newApiCkAuth(st, cred, useSession);
-      if (useSession && auth.expired) { st.state = 'needlogin'; return { kind: 'expired' }; }
+      if (useSession && auth.expired) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
       if (st.veloera) {
         var vr = await veloeraCkStatus(st, auth);
-        if (vr.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
+        if (vr.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
         if (vr.absent) {
           if (checkinToday(st)) return { kind: 'done' };
           markCheckinWired(st);
@@ -20008,7 +20748,7 @@ function renderKeysList() {
         return checkinToday(st) ? { kind: 'done' } : { kind: 'fail' };
       }
       if (useSession && (g.status === 401 || g.status === 403)) {
-        st.state = 'needlogin';
+        syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效 (' + g.status + ')' });
         return { kind: 'expired' };
       }
       var gj = parseJsonSafe(g.text);
@@ -20429,6 +21169,9 @@ function syncCkUi() {
     if (skipN) parts.push('跳过已签 ' + skipN + ' 个');
     if (freshAlready) parts.push('无新进账 ' + freshAlready + ' 个');
     if (failN) parts.push('未进账 ' + failN + ' 个');
+    if (okN > 0 && window.YouthMotion && typeof window.YouthMotion.burstConfetti === 'function') {
+      window.YouthMotion.burstConfetti(34);
+    }
     tipMsg(parts.length
       ? ('签到完成 · ' + parts.join(' · '))
       : '签到完成 · 结果看清单', 0, failN ? 'warn' : 'ok');
@@ -22305,6 +23048,10 @@ function renderConnList() {
     var st = byId(id);
     if (!st) return;
     var actA = activeAcctOf(st);
+    if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, actA)) {
+      tipMsg('当前账号已停用（仅保留签到），不执行连通性检测');
+      return;
+    }
     var ak = acctKeyOf(st, actA);
     if (connSingles[ak]) return;
     if (connBatch.running) { tipMsg('正在批量检测中 · 稍等'); return; }
@@ -22451,6 +23198,7 @@ function renderConnList() {
         connBatch.entries.push({ label: s2.name + ' · ' + accts.length + ' 账号', phase: 'head', st: s2 });
       }
       accts.forEach(function (a) {
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(s2, a)) return;
         var ks = callKeysOf(getCredFor(s2, a) || {});
         var aLbl = isMultiA ? (a.label || '主号') : s2.name;
         if (!ks.length) {
@@ -22681,6 +23429,7 @@ function renderConnList() {
       for (var ti = 0; ti < targetSts.length && !cCtl.stopped; ti++) {
         var st0 = targetSts[ti]; if (!byId(st0.id)) continue; syncActiveToAccount(st0);
         var actA = activeAcctOf(st0), cred0 = getCredFor(st0, actA) || {}, ks0 = callKeysOf(cred0);
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st0, actA)) continue;
         if (!ks0.length) { connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, noKey: true, text: '未检测到密钥', st: st0, acct: actA }); continue; }
         var catalog = (actA.models && actA.models.length) ? actA.models.slice() : ((st0.models && st0.models.length) ? st0.models.slice() : []);
         if (!catalog.length) {
@@ -22823,8 +23572,7 @@ function renderConnList() {
       } catch (e) {}
     }
     st.live = null;
-    st.state = 'needlogin';
-    st.sessionError = null;
+    syncAcctLoginState(st, 'clear', { skipCred: true });
     st.hasCred = computeHasCred(st);
     saveStations();
   }
@@ -22995,6 +23743,9 @@ function renderConnList() {
     st.reloginBlockAt = Date.now();
     st.reloginBlockNetSig = reloginNetSig(st);
     st.lastFail = '自动重登：' + st.reloginBlockText;
+    syncAcctLoginState(st, (reason === 'net-error' || reason === 'timeout') ? 'net' : (reason === 'challenge' ? 'waf' : 'expired'), {
+      skipCred: true, lastFail: st.lastFail, text: st.reloginBlockText
+    });
     pushLocalDiag('relogin', st.name, 0, '自动重登受阻 (' + reason + '): ' + st.reloginBlockText, 'WARN');
     saveStations();
     return { ok: false, human: true, reason: reason };
@@ -23263,6 +24014,9 @@ function renderConnList() {
         st.reloginBlockDay = todayStr();
         st.reloginBlockAt = Date.now();
         st.lastFail = '自动重登：' + st.reloginBlockText;
+        syncAcctLoginState(st, (prReason === 'net-error' || prReason === 'timeout') ? 'net' : (prReason === 'challenge' ? 'waf' : 'expired'), {
+          skipCred: true, lastFail: st.lastFail, text: st.reloginBlockText
+        });
         pushLocalDiag('relogin', st.name, 0, '密码自动重登受阻 (' + prReason + '): ' + st.reloginBlockText, 'WARN');
         saveStations();
         return { ok: false, human: true, reason: prReason };
@@ -24387,7 +25141,9 @@ function handleNativeBack() {
       var balTxt = balV == null ? '—' : fmtMoney(st, balV);
       var acs = connSummaryFor(st, a);
       var stPill = '';
-      if (acs && acs.ok) stPill = '<span class="mini-pill ok">正常</span>';
+      var aUsageOff = isAcctUsageDisabled(st, a);
+      if (aUsageOff) stPill = '<span class="mini-pill warn">已停用</span>';
+      else if (acs && acs.ok) stPill = '<span class="mini-pill ok">正常</span>';
       else if (acs && acs.skipped) stPill = '<span class="mini-pill info">自测</span>';
       else if (acs && !acs.ok && !acs.noKey && !acs.staleModel) stPill = '<span class="mini-pill err">不通</span>';
       else if (a.state === 'needlogin') stPill = '<span class="mini-pill warn">待登录</span>';
@@ -24409,6 +25165,7 @@ function handleNativeBack() {
           '<div class="acct-meta">' + esc(metaLine) + '</div>' + renForm +
         '</div>' +
         '<div class="acct-ops" onclick="event.stopPropagation()">' +
+          '<button type="button" class="mini-act' + (aUsageOff ? ' on' : '') + '" onclick="toggleAcctUsageDisabled(\'' + escJs(st.id) + '\',\'' + escJs(a.id) + '\')">' + (aUsageOff ? '启用' : '停用') + '</button>' +
           '<button type="button" class="mini-act" onclick="startAcctRename(\'' + escJs(a.id) + '\')">改名</button>' +
           (accts.length > 1 ? '<button type="button" class="kkey-del" onclick="deleteAccount(\'' + escJs(a.id) + '\')">删</button>' : '') +
         '</div>' +
@@ -26930,6 +27687,9 @@ function goHome() { if (current !== 0) goPage(0); }
       if (els.pill) {
         els.pill.classList.toggle('vis', dist > 20);
         els.pill.classList.toggle('ready', nowReady);
+        if (window.YouthMotion && typeof window.YouthMotion.updatePtrBubble === 'function') {
+          window.YouthMotion.updatePtrBubble(els.pill, dist, nowReady);
+        }
         if (nowReady && !crossed) {
           crossed = true;
           if (!reduceMotion.matches && fxMode !== 'simple') {
@@ -27025,6 +27785,9 @@ function goHome() { if (current !== 0) goPage(0); }
         els.ind.style.transform = 'translate3d(0, 0px, 0)';
         els.pill.classList.add('vis', 'spinning');
         els.pill.classList.remove('ready', 'ptr-pop');
+        if (window.YouthMotion && typeof window.YouthMotion.popPtrBubble === 'function') {
+          window.YouthMotion.popPtrBubble(els.pill, true);
+        }
         var sv = els.pill.querySelector('svg');
         if (sv) sv.style.transform = '';
         if (els.txt) els.txt.textContent = '正在刷新…';
@@ -27371,7 +28134,7 @@ function goHome() { if (current !== 0) goPage(0); }
               var cState = (acs && !acs.staleModel) ? (acs.ok ? 'ok' : (acs.skipped ? 'selftest' : (acs.noKey ? 'nokey' : (acs.existent ? 'existent' : 'fail')))) : '';
               var aTag = '', aLvl = 'err';
               if (a.state === 'needlogin') { aTag = '掉线'; aLvl = 'warn'; }
-              else if (acs && !acs.ok && !acs.staleModel && !acs.skipped) {
+              else if (!a.usageDisabled && acs && !acs.ok && !acs.staleModel && !acs.skipped) {
                 if (acs.noKey) { aTag = '无钥'; aLvl = 'warn'; }
                 else if (acs.existent) { aTag = '探针'; aLvl = 'warn'; }
                 else { aTag = '不通'; aLvl = 'err'; }
@@ -27384,7 +28147,7 @@ function goHome() { if (current !== 0) goPage(0); }
                 }
               }
               return {
-                id: a.id, label: a.label || '主号',
+                id: a.id, label: a.label || '主号', usageDisabled: !!a.usageDisabled,
                 dispName: acctDisplayName(st, a),
                 credKey: credKeyOf(st, a),
                 acctKey: acctKeyOf(st, a),
@@ -27496,7 +28259,8 @@ function goHome() { if (current !== 0) goPage(0); }
           if (up.balance != null && isFinite(up.balance) && up.balFresh === true && (!upBalAt || upBalAt >= curLiveAt)) {
             if (!vst.live) vst.live = { balance: up.balance, totalCost: null, requests: null, todayCost: null, sess: null };
             else { var prevLiveDay = vst.live.updatedAt ? fmtLocalDate(new Date(Number(vst.live.updatedAt))) : '', newLiveDay = fmtLocalDate(new Date(upBalAt || Date.now())); if (prevLiveDay && prevLiveDay !== newLiveDay) { vst.live.todayCost = null; vst.live.todayCostDay = null; } vst.live.balance = up.balance; }
-            vst.live.updatedAt = upBalAt || Date.now(); if (!up.expired && !up.netError) vst.state = 'ok'; recNeedsStation = true;
+            applyBalanceDeltaCheckinRecognition(vst, up.balance, { skipCheckinMark: true });
+            vst.live.updatedAt = upBalAt || Date.now(); if (!up.expired && !up.netError) syncAcctLoginState(vst, 'valid', { at: upBalAt || Date.now(), via: '后台同步', text: '后台同步有效' }); recNeedsStation = true;
           }
           var resolvedCkDay = null;
           if (up.checkinDone && !isCheckinDisabled(st, acct)) {
@@ -27522,7 +28286,11 @@ function goHome() { if (current !== 0) goPage(0); }
               if (!recordCkIncome(vst, bgAmt, 'bg', dDay)) recLedgerOk = false; else anyUiChanged = true;
             }
           }
-          if (isFreshBg) { if (up.expired && !up.wafBlocked) { vst.state = 'needlogin'; recNeedsStation = true; } else if (up.netError && !up.wafBlocked) { vst.state = 'error'; recNeedsStation = true; } }
+          if (isFreshBg) {
+            if (up.expired && !up.wafBlocked) { syncAcctLoginState(vst, 'expired', { at: upAt || Date.now(), text: '后台同步发现登录失效' }); recNeedsStation = true; }
+            else if (up.wafBlocked) { syncAcctLoginState(vst, 'waf', { at: upAt || Date.now(), skipCred: true }); recNeedsStation = true; }
+            else if (up.netError) { vst.state = 'error'; syncAcctLoginState(vst, 'net', { at: upAt || Date.now(), skipCred: true }); recNeedsStation = true; }
+          }
           var curCs = connSummaryOf(vst), curCsAt = (curCs && Number(curCs.at)) || 0;
           if (up.apiProbe === 'fail' || up.apiProbe === 'net_err') { if ((!curCs || curCs.ok) && (!upAt || upAt >= curCsAt)) { var bgRsn = up.apiProbe === 'fail' ? '密钥被拒' : '接口不可达', cWr = getCred(vst) || {}; cWr.connSummary = { ok: false, cat: bgRsn, reason: bgRsn, text: '不通 · ' + bgRsn, at: upAt || Date.now(), bg: true }; if (!setCred(vst, cWr)) recCredOk = false; else anyUiChanged = true; } }
           else if ((up.apiProbe === 'ok' || (up.balance != null && up.balFresh === true && !up.expired && !up.netError)) && curCs && curCs.bg && !curCs.ok && (!upAt || upAt >= curCsAt)) { var cClr = getCred(vst) || {}; delete cClr.connSummary; if (!setCred(vst, cClr)) recCredOk = false; else anyUiChanged = true; }
@@ -27917,46 +28685,75 @@ function goHome() { if (current !== 0) goPage(0); }
     appUpdateState.checking = true;
     renderUpdateSheetState();
     try {
+      var mirrorPool = [];
+      if (appUpdateCfg.mirror && /^https:\/\//i.test(appUpdateCfg.mirror)) mirrorPool.push(appUpdateCfg.mirror);
+      for (var mpi = 0; mpi < FALLBACK_UPDATE_MIRRORS.length; mpi++) {
+        if (mirrorPool.indexOf(FALLBACK_UPDATE_MIRRORS[mpi]) < 0) mirrorPool.push(FALLBACK_UPDATE_MIRRORS[mpi]);
+      }
+      mirrorPool.push('');
+      var updUa = 'MirrorStation/' + String(APP_VERSION || '4.1.10').replace(/^v/i, '');
       var apiUrl = 'https://api.github.com/repos/' + repo + '/releases/latest';
       var res = await bridgeFetch(apiUrl, {
         method: 'GET',
-        headers: { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-        timeoutMs: 8000
+        headers: {
+          'User-Agent': updUa,
+          'Accept': 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28'
+        },
+        timeoutMs: 7000
       });
       var j = (res && res.ok) ? parseJsonSafe(res.text) : null;
       if (!j || !j.tag_name) {
-        /* 直连 GitHub API 失败或限流时：自动走加速镜像池拉取 releases.atom / releases/latest */
-        var mirrorPool = [];
-        if (appUpdateCfg.mirror && /^https:\/\//i.test(appUpdateCfg.mirror)) mirrorPool.push(appUpdateCfg.mirror);
-        for (var mpi = 0; mpi < FALLBACK_UPDATE_MIRRORS.length; mpi++) {
-          if (mirrorPool.indexOf(FALLBACK_UPDATE_MIRRORS[mpi]) < 0) mirrorPool.push(FALLBACK_UPDATE_MIRRORS[mpi]);
-        }
-        mirrorPool.push('');
         var fbTag = '';
-        var usedMirror = appUpdateCfg.mirror || DEFAULT_UPDATE_MIRROR;
-        var atomRawUrl = 'https://github.com/' + repo + '/releases.atom';
-        var latestPageUrl = 'https://github.com/' + repo + '/releases/latest';
-        for (var mi = 0; mi < mirrorPool.length && !fbTag; mi++) {
-          var mPrefix = mirrorPool[mi];
-          try {
-            var atomRes = await bridgeFetch(applyUpdateMirror(atomRawUrl, mPrefix), {
-              method: 'GET',
-              headers: { 'Accept': 'application/atom+xml, application/xml, text/xml, */*' },
-              timeoutMs: 8000
-            });
-            if (atomRes && atomRes.ok && atomRes.text) {
-              var am = String(atomRes.text).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+[^"'<\s]*)/i);
-              if (am && am[1]) {
-                fbTag = decodeURIComponent(am[1]).trim();
-                if (mPrefix) usedMirror = mPrefix;
-                break;
-              }
+        /* 通道 2（国内免代理高可用）：jsDelivr 官方 GitHub Tags API（无 60 次/小时限流） */
+        try {
+          var jsdRes = await bridgeFetch('https://data.jsdelivr.com/v1/packages/gh/' + repo, {
+            method: 'GET',
+            headers: { 'Accept': 'application/json', 'User-Agent': updUa },
+            timeoutMs: 7000
+          });
+          var jsdJ = (jsdRes && jsdRes.ok) ? parseJsonSafe(jsdRes.text) : null;
+          if (jsdJ && Array.isArray(jsdJ.versions) && jsdJ.versions.length) {
+            var bestV = '';
+            for (var ji = 0; ji < jsdJ.versions.length; ji++) {
+              var candV = String(jsdJ.versions[ji] || '').trim();
+              if (!parseSemverParts(candV)) continue;
+              if (!bestV || compareSemver(candV, bestV) > 0) bestV = candV;
             }
-          } catch (eAtom) {}
+            if (bestV) fbTag = (/^v/i.test(bestV) ? bestV : ('v' + bestV));
+          }
+        } catch (eJsd) {}
+
+        /* 通道 3（gh-proxy 白名单 100% 放行的 raw.githubusercontent.com）：拉取仓库 web/package.json */
+        if (!fbTag) {
+          var rawPkgUrls = [
+            'https://raw.githubusercontent.com/' + repo + '/main/web/package.json',
+            'https://raw.githubusercontent.com/' + repo + '/master/web/package.json'
+          ];
+          for (var rpi = 0; rpi < rawPkgUrls.length && !fbTag; rpi++) {
+            for (var rmi = 0; rmi < mirrorPool.length && !fbTag; rmi++) {
+              try {
+                var rpRes = await bridgeFetch(applyUpdateMirror(rawPkgUrls[rpi], mirrorPool[rmi]), {
+                  method: 'GET',
+                  headers: { 'Accept': 'application/json', 'User-Agent': updUa },
+                  timeoutMs: 6500
+                });
+                var rpJ = (rpRes && rpRes.ok) ? parseJsonSafe(rpRes.text) : null;
+                if (rpJ && typeof rpJ.version === 'string' && parseSemverParts(rpJ.version)) {
+                  fbTag = /^v/i.test(rpJ.version.trim()) ? rpJ.version.trim() : ('v' + rpJ.version.trim());
+                  break;
+                }
+              } catch (eRp) {}
+            }
+          }
+        }
+
+        /* 通道 4：直连 github.com/releases/latest（依赖 bridgeCall 透传的最终重定向 res.url） */
+        if (!fbTag) {
           try {
-            var webRes = await bridgeFetch(applyUpdateMirror(latestPageUrl, mPrefix), {
+            var webRes = await bridgeFetch('https://github.com/' + repo + '/releases/latest', {
               method: 'GET',
-              headers: { 'Accept': 'text/html' },
+              headers: { 'Accept': 'text/html', 'User-Agent': updUa },
               timeoutMs: 8000
             });
             var finalU = (webRes && webRes.url) ? String(webRes.url) : '';
@@ -27964,33 +28761,37 @@ function goHome() { if (current !== 0) goPage(0); }
             if (!tm && webRes && webRes.text) {
               tm = String(webRes.text).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+[^"'<\s]*)/i);
             }
-            if (tm && tm[1]) {
-              fbTag = decodeURIComponent(tm[1]).trim();
-              if (mPrefix) usedMirror = mPrefix;
-              break;
-            }
+            if (tm && tm[1]) fbTag = decodeURIComponent(tm[1]).trim();
           } catch (eWebRel) {}
         }
+
         if (fbTag) {
           var fbCands = ['jingzhan-' + fbTag + '-rust-web-mobile.apk', 'jingzhan-' + fbTag + '-full-native.apk'];
           var fbApkName = fbCands[0];
           var fbApkUrl = 'https://github.com/' + repo + '/releases/download/' + encodeURIComponent(fbTag) + '/' + fbApkName;
           var fbSha = '';
-          for (var fbi = 0; fbi < fbCands.length; fbi++) {
+          /* /releases/download/*.sha256 100% 在 ghfast.top / gh-proxy.com 白名单内，全镜像池轮询 */
+          for (var fbi = 0; fbi < fbCands.length && !fbSha; fbi++) {
             var candName = fbCands[fbi];
             var candUrl = 'https://github.com/' + repo + '/releases/download/' + encodeURIComponent(fbTag) + '/' + candName;
-            try {
-              var shaRes = await bridgeFetch(applyUpdateMirror(candUrl + '.sha256', usedMirror), { method: 'GET', timeoutMs: 8000 });
-              if (shaRes && shaRes.ok && shaRes.text) {
-                var sm = String(shaRes.text).match(/\b([a-f0-9]{64})\b/i);
-                if (sm) {
-                  fbSha = sm[1].toLowerCase();
-                  fbApkName = candName;
-                  fbApkUrl = candUrl;
-                  break;
+            for (var smi = 0; smi < mirrorPool.length && !fbSha; smi++) {
+              try {
+                var shaRes = await bridgeFetch(applyUpdateMirror(candUrl + '.sha256', mirrorPool[smi]), {
+                  method: 'GET',
+                  headers: { 'User-Agent': updUa },
+                  timeoutMs: 6500
+                });
+                if (shaRes && shaRes.ok && shaRes.text) {
+                  var sm = String(shaRes.text).match(/\b([a-f0-9]{64})\b/i);
+                  if (sm) {
+                    fbSha = sm[1].toLowerCase();
+                    fbApkName = candName;
+                    fbApkUrl = candUrl;
+                    break;
+                  }
                 }
-              }
-            } catch (eSha) {}
+              } catch (eSha) {}
+            }
           }
           j = {
             tag_name: fbTag,
@@ -28085,7 +28886,7 @@ function goHome() { if (current !== 0) goPage(0); }
       }
     }, 3500);
   }
-  function startApkDownloadFlow(rawUrl, expectedSha256) {
+  function startApkDownloadFlow(rawUrl, expectedSha256, mirrorTryIdx) {
     if (!window.MuseBridge || typeof MuseBridge.downloadAndInstallApk !== 'function') {
       setUpdStatusNote('当前为预览环境，需在安卓原生 APK 内执行直装', 'warn');
       return;
@@ -28096,7 +28897,19 @@ function goHome() { if (current !== 0) goPage(0); }
       tipMsg('缺少 SHA-256 校验值 · 已拒绝自动安装');
       return;
     }
-    var finalUrl = applyUpdateMirror(rawUrl);
+    var dlMirrors = [];
+    if (appUpdateCfg.mirror && /^https:\/\//i.test(appUpdateCfg.mirror)) dlMirrors.push(appUpdateCfg.mirror);
+    for (var dmi = 0; dmi < FALLBACK_UPDATE_MIRRORS.length; dmi++) {
+      if (dlMirrors.indexOf(FALLBACK_UPDATE_MIRRORS[dmi]) < 0) dlMirrors.push(FALLBACK_UPDATE_MIRRORS[dmi]);
+    }
+    dlMirrors.push('');
+    var tryIdx = Number(mirrorTryIdx) || 0;
+    if (tryIdx >= dlMirrors.length) tryIdx = dlMirrors.length - 1;
+    appUpdateState._dlRawUrl = rawUrl;
+    appUpdateState._dlSha = expectedSha256;
+    appUpdateState._dlMirrors = dlMirrors;
+    appUpdateState._dlMirrorIdx = tryIdx;
+    var finalUrl = applyUpdateMirror(rawUrl, dlMirrors[tryIdx]);
     if (!/^https:\/\//i.test(finalUrl) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])([:/]|$)/i.test(finalUrl)) {
       setUpdStatusNote('出于安全限制，仅允许通过 HTTPS 链接下载安装包', 'warn');
       return;
@@ -28237,8 +29050,20 @@ function goHome() { if (current !== 0) goPage(0); }
       return;
     }
     if (ph === 'error') {
+      var errTxt = String(info.error || '');
+      var isIntegrityErr = /SHA-256|签名|降级|覆盖|篡改|版本/i.test(errTxt);
+      var mList = appUpdateState._dlMirrors;
+      var nextIdx = (Number(appUpdateState._dlMirrorIdx) || 0) + 1;
+      if (!isIntegrityErr && Array.isArray(mList) && nextIdx < mList.length && appUpdateState._dlRawUrl && appUpdateState._dlSha) {
+        var nextLabel = mList[nextIdx] ? ('备用镜像 ' + mList[nextIdx].replace(/^https?:\/\/|\/+$/g, '')) : 'GitHub 直连';
+        setUpdStatusNote('当前线路下载失败，正在自动切换至 ' + nextLabel + '…', 'warn');
+        startApkDownloadFlow(appUpdateState._dlRawUrl, appUpdateState._dlSha, nextIdx);
+        return;
+      }
       appUpdateState.downloading = false;
-      setUpdStatusNote('✕ ' + (info.error || '下载或安装失败'), 'err');
+      appUpdateState.dlCbId = '';
+      if (_apkDlWatchdog) { clearTimeout(_apkDlWatchdog); _apkDlWatchdog = null; }
+      setUpdStatusNote('✕ ' + (errTxt || '下载或安装失败'), 'err');
       doHaptic('warn');
       renderUpdateSheetState();
       syncToolsBodyInPlace();
@@ -30977,13 +31802,16 @@ function goHome() { if (current !== 0) goPage(0); }
     for (var i = 0; i < stations.length; i++) {
       var st = stations[i], accts = ensureAccounts(st);
       for (var j = 0; j < accts.length; j++) {
-        var a = accts[j], cred = getCredFor(st, a) || {}; if (!keysOf(cred).length) continue;
+        var a = accts[j];
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) continue;
+        var cred = getCredFor(st, a) || {}; if (!keysOf(cred).length) continue;
         var m = a.testModel || st.lastOkModel || (Array.isArray(a.models) && a.models[0]) || (Array.isArray(st.models) && st.models[0]) || '';
         if (m) return { stId: st.id, acctId: a.id, model: m };
       }
     }
     for (var k = 0; k < stations.length; k++) {
       var st2 = stations[k], a2 = activeAcctOf(st2);
+      if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st2, a2)) continue;
       if (keysOf(getCredFor(st2, a2) || {}).length) return { stId: st2.id, acctId: a2.id, model: st2.testModel || st2.lastOkModel || 'gpt-4o-mini' };
     }
     return { stId: '', acctId: 'default', model: '' };
@@ -31597,7 +32425,9 @@ function goHome() { if (current !== 0) goPage(0); }
         var st = stations[si]; if (!byId(st.id)) continue; syncActiveToAccount(st);
         var accts = ensureAccounts(st);
         for (var ai = 0; ai < accts.length && !ctl.stopped; ai++) {
-          var a = accts[ai], cred = getCredFor(st, a) || {}, ks = keysOf(cred);
+          var a = accts[ai];
+          if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) continue;
+          var cred = getCredFor(st, a) || {}, ks = keysOf(cred);
           if (!ks.length) continue;
           var models = (Array.isArray(a.models) && a.models.length) ? a.models.slice() : ((Array.isArray(st.models) && st.models.length) ? st.models.slice() : []);
           if (!models.length) {
@@ -31918,6 +32748,7 @@ function goHome() { if (current !== 0) goPage(0); }
       if (!st) return;
       syncActiveToAccount(st);
       ensureAccounts(st).forEach(function (a) {
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
         var cred = getCredFor(st, a) || {};
         if (!callKeysOf(cred).length) return;
         var cs = connSummaryFor(st, a);
@@ -32066,6 +32897,7 @@ function goHome() { if (current !== 0) goPage(0); }
     stations.forEach(function (st) {
       syncActiveToAccount(st);
       ensureAccounts(st).forEach(function (a) {
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
         var cred = getCredFor(st, a) || {}; if (!callKeysOf(cred).length) return;
         stCount++;
         var dispSt = acctDisplayName(st, a), ak = acctKeyOf(st, a), vMap = (st._modelVerifyMap && st._modelVerifyMap[ak]) || null;
@@ -34175,7 +35007,8 @@ function goHome() { if (current !== 0) goPage(0); }
     }, { passive: true });
   }
   function buildAssistantInnerHtml(m, idx, isRunning) {
-    var autoHtml = m.autoRouteNotice ? '<div class="chat-auto-badge">✨ ' + esc(m.autoRouteNotice) + '</div>' : '';
+    var mvpHtml = m.pkMvp ? '<div class="ym-mvp-badge">🏆 PK 胜出 · MVP</div>' : '';
+    var autoHtml = mvpHtml + (m.autoRouteNotice ? '<div class="chat-auto-badge">✨ ' + esc(m.autoRouteNotice) + '</div>' : '');
     var npHtml = m.nativePersistNotice ? '<div class="chat-native-pers-badge">⚡ ' + esc(m.nativePersistNotice) + '</div>' : '';
     var swHtml = m.switchedNotice ? '<div class="chat-switch-badge">🔁 ' + esc(m.switchedNotice) + '</div>' : '';
     var healHtml = m.healNotice ? '<div class="chat-heal-badge">🛡 ' + esc(m.healNotice) + '</div>' : '';
@@ -34368,8 +35201,12 @@ function goHome() { if (current !== 0) goPage(0); }
     if (!msgs.length) {
       _chatCodeCopyBuf = []; _chatCredCopyBuf = []; _chatLinkBuf = []; _chatImgBuf = []; _chatCardIdBuf = [];
       resetChatAutoFollow(true);
+      var _mascotHtml = (window.YouthMotion && typeof window.YouthMotion.mascotSvg === 'function')
+        ? window.YouthMotion.mascotSvg()
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>';
       box.innerHTML = '<div class="chat-empty-hero">' +
-        '<div class="chat-empty-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></div>' +
+        ((window.YouthMotion && typeof window.YouthMotion.heroAuraHtml === 'function') ? window.YouthMotion.heroAuraHtml(false) : '') +
+        '<div class="chat-empty-badge ym-mascot-live">' + _mascotHtml + '</div>' +
         '<div class="chat-empty-title">镜站助手</div>' +
         '<div class="chat-empty-sub">智能选模 · 联网识图 · 画图 · 内置运行与自主工作流</div>' +
         '<div class="chat-quick-grid">' +
@@ -37830,6 +38667,7 @@ function goHome() { if (current !== 0) goPage(0); }
     bk.forEach(function (b, bi) {
       var st = byId(b.stId); if (!st) return;
       var a = acctByIdExact(st, b.acctId || 'default') || activeAcctOf(st);
+      if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
       pushCand(st, a, b.model, 'backup', Math.max(10, 35 - bi * 3));
     });
 
@@ -37837,6 +38675,7 @@ function goHome() { if (current !== 0) goPage(0); }
       if (!st) return;
       ensureAccounts(st).forEach(function (a) {
         if (st.id === curSt.id && a.id === curAcctId) return;
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
         var ms = (Array.isArray(a.models) && a.models.length) ? a.models : (Array.isArray(st.models) ? st.models : []);
         for (var i = 0; i < ms.length; i++) {
           if (isSameTierModelMatch(curModel, ms[i])) { pushCand(st, a, ms[i], 'same', 30); break; }
@@ -39223,6 +40062,27 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
         openChatModelOverlay(); tipMsg('请先在站点页配置密钥或手动选择一个模型'); return;
       }
       var acct = acctByIdExact(st, acctId) || activeAcctOf(st), cred = getCredFor(st, acct) || {};
+      if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, acct)) {
+        var altTgt = (!hasExplicitTarget && typeof pickDefaultChatTarget === 'function') ? pickDefaultChatTarget() : null;
+        if (altTgt && altTgt.stId && altTgt.model && byId(altTgt.stId)) {
+          st = byId(altTgt.stId);
+          acct = acctByIdExact(st, altTgt.acctId || 'default') || activeAcctOf(st);
+          cred = getCredFor(st, acct) || {};
+          stId = st.id; acctId = acct.id; model = altTgt.model;
+          sess.stId = stId; sess.acctId = acctId; sess.model = model;
+          if (sess.id === activeChatId) syncChatTopbar();
+          tipMsg('原账号已停用，已自动切换至 ' + acctDisplayName(st, acct) + ' · ' + model);
+        } else {
+          if (overrideTarget && overrideTarget.restoreInputText) {
+            var inpBackDis = document.getElementById('chatInput');
+            if (inpBackDis && !inpBackDis.value) { inpBackDis.value = overrideTarget.restoreInputText; onChatInputResize(inpBackDis); }
+          }
+          if (overrideTarget && typeof overrideTarget.editIdx === 'number') runCtx.editingMsgIdx = overrideTarget.editIdx;
+          tipMsg(acctDisplayName(st, acct) + ' 已停用模型调用 · 请重新选择其他可用模型');
+          openChatModelOverlay();
+          return;
+        }
+      }
       if (!callKeysOf(cred).length) {
         if (overrideTarget && overrideTarget.restoreInputText) {
           var inpBack2 = document.getElementById('chatInput');
@@ -39730,6 +40590,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
       var targets = stations.filter(function (st) {
         if (!st || !st.siteUrl) return false;
         var a = activeAcctOf(st), c = getCredFor(st, a) || {};
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return false;
         return keysOf(c).length > 0 || !!(c.sessionOk || c.webToken || c.token);
       });
       await Promise.all(targets.map(async function (st) {
@@ -39950,7 +40811,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
       if (mst) {
         var mac = acctByIdExact(mst, chatCfg.drawModel.acctId || 'default') || activeAcctOf(mst);
         var mcr = getCredFor(mst, mac) || {};
-        if (callKeysOf(mcr).length) {
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(mst, mac)) && callKeysOf(mcr).length) {
           var k0 = mst.id + '::' + (mac ? mac.id : 'default');
           seen[k0] = true;
           cands.push({ st: mst, acct: mac, cred: mcr, model: targetModel, score: 999, manual: true });
@@ -39967,6 +40828,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
         }
         if (!matchedM) return;
         ensureAccounts(st).forEach(function (ac) {
+          if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, ac)) return;
           var kk = st.id + '::' + ac.id;
           if (seen[kk]) return;
           var cr = getCredFor(st, ac) || {};
@@ -40763,7 +41625,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
       var stA = byId(sess.stId);
       if (stA) {
         var acA = acctByIdExact(stA, sess.acctId || 'default') || activeAcctOf(stA), crA = getCredFor(stA, acA) || {};
-        if (keysOf(crA).length) tA = { st: stA, acct: acA, cred: crA, model: sess.model };
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stA, acA)) && keysOf(crA).length) tA = { st: stA, acct: acA, cred: crA, model: sess.model };
       }
     }
     if (!tA && pool.length) tA = pool[0];
@@ -40772,7 +41634,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
       var stB = byId(_pkTgtB.stId);
       if (stB) {
         var acB = acctByIdExact(stB, _pkTgtB.acctId || 'default') || activeAcctOf(stB), crB = getCredFor(stB, acB) || {};
-        if (keysOf(crB).length) tB = { st: stB, acct: acB, cred: crB, model: _pkTgtB.model };
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stB, acB)) && keysOf(crB).length) tB = { st: stB, acct: acB, cred: crB, model: _pkTgtB.model };
       }
     }
     if (!tB) {
@@ -40895,6 +41757,9 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
     var pkMsg = { role: 'assistant', content: '', pk: { left: left, right: right, picked: '' }, streaming: true, at: Date.now(), webSearchNotice: sessWebSearch(sess) ? '联网开关已开启，但 PK 模式不支持联网工具，本次双侧均未联网，回答可能不是最新信息。' : '' };
     if (pkMsg.webSearchNotice) tipMsg('⚠ PK 模式不支持联网，本次未联网', 3200);
     sess.messages.push(pkMsg); saveChatSessions();
+    if (window.YouthMotion && typeof window.YouthMotion.triggerPkVsFlash === 'function') {
+      window.YouthMotion.triggerPkVsFlash();
+    }
 
     var apiMessages = [];
     sess.messages.slice(0, -1).slice(-10).forEach(function (hm) {
@@ -41008,6 +41873,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
       }
       return '<div class="chat-pk-col' + (isPicked ? ' picked' : '') + '">' +
         '<div class="chat-pk-head"><span class="chat-pk-name">' + esc((key === 'left' ? 'A · ' : 'B · ') + (side.model || '')) + (partial && sp.body ? ' · 不完整' : '') + '</span><span class="chat-pk-metrics">' + esc(met.join(' · ') || (side.streaming ? '测速中' : '')) + '</span></div>' +
+        ((window.YouthMotion && typeof window.YouthMotion.pkRaceBarHtml === 'function') ? window.YouthMotion.pkRaceBarHtml(side, key) : '') +
         '<div class="chat-pk-body">' + body + '</div>' +
         '<div class="chat-pk-foot"><span style="font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(side.stName || '') + '</span>' +
           '<span style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">' + ops + '</span>' +
@@ -41028,7 +41894,11 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
     m.ttftMs = chosen.ttftMs; m.totalMs = chosen.totalMs; m.tokPerSec = chosen.tokPerSec; m.tokPerSecEstimated = !!chosen.tokPerSecEstimated;
     m.usage = chosen.usage || null;
     m.pk.picked = sideKey;
+    m.pkMvp = true;
     delete m.pk;
+    if (window.YouthMotion && typeof window.YouthMotion.burstConfetti === 'function') {
+      window.YouthMotion.burstConfetti(18);
+    }
     m.streaming = false;
     m.interrupted = partial;
     m.error = partial ? ('采用的是未完整回答' + (chosen.error ? ('：' + chosen.error) : '') + '，可点「从断点继续」补完') : '';
@@ -41673,6 +42543,436 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
   window.setPaletteMode = setPaletteMode;
   setPaletteMode(paletteMode, true);
 
+/* ================= v4.1.10 · YouthMotion 青春灵动动效引擎（120Hz 零掉帧重构版） ================= */
+(function (global) {
+  var _gyroBound = false;
+  var _gyroRaf = null;
+  var _gyroBeta = 0;
+  var _gyroGamma = 0;
+  var _gyroLastX = 0;
+  var _gyroLastY = 0;
+  var _gyroLastTs = 0;
+  var _flipRects = null;
+  var _confettiCanvas = null;
+  var _confettiRaf = null;
+  var _mascotBound = false;
+  var _deltaPending = [];
+  var _deltaRaf = null;
+  var _deltaBatchAt = 0;
+
+  function canAnimate(requireJelly) {
+    if (typeof reduceMotion !== 'undefined' && reduceMotion && reduceMotion.matches) return false;
+    if (typeof fxMode !== 'undefined') {
+      if (fxMode === 'simple') return false;
+      if (requireJelly && fxMode !== 'jelly') return false;
+    }
+    return true;
+  }
+
+  function isBusyNow() {
+    if (document.hidden) return true;
+    var bc = document.body && document.body.classList;
+    if (bc && (bc.contains('scrolling') || bc.contains('tab-sliding') || bc.contains('detail-sliding'))) return true;
+    if (typeof isMotionBusy === 'function' && isMotionBusy()) return true;
+    return false;
+  }
+
+  function heroAuraHtml(withGyro) {
+    return '<div class="ym-mesh-layer" aria-hidden="true"><i class="ym-mesh-blob b1"></i><i class="ym-mesh-blob b2"></i></div>' +
+      (withGyro ? '<div class="ym-gyro-sheen" aria-hidden="true"></div>' : '');
+  }
+
+  /* 1. Gyro Foil: <=30fps rAF-throttled leaf transform (ZERO parent CSS var / subtree recalc) */
+  function flushGyroFrame(now) {
+    _gyroRaf = null;
+    if (!canAnimate(true) || isBusyNow()) return;
+    if (now - _gyroLastTs < 32) return;
+    _gyroLastTs = now;
+    var tx = Math.max(-26, Math.min(26, _gyroGamma * 0.70));
+    var ty = Math.max(-18, Math.min(18, (_gyroBeta - 42) * 0.42));
+    if (Math.abs(tx - _gyroLastX) < 0.8 && Math.abs(ty - _gyroLastY) < 0.8) return;
+    _gyroLastX = tx;
+    _gyroLastY = ty;
+    var intensity = Math.min(0.85, Math.max(0.16, (Math.abs(tx) + Math.abs(ty)) / 36));
+    var tf = 'translate3d(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) + 'px,0) rotate(-18deg)';
+    var op = intensity.toFixed(2);
+    var inDetail = document.body && document.body.classList.contains('detail-open');
+    var activeHero = document.getElementById(inDetail ? 'detailHero' : 'ovLiveHero');
+    if (!activeHero || !activeHero.isConnected) return;
+    var sheen = activeHero.querySelector(':scope > .ym-gyro-sheen');
+    if (sheen) {
+      sheen.style.transform = tf;
+      sheen.style.opacity = op;
+    }
+  }
+
+  function initGyroFoil() {
+    if (_gyroBound || typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) return;
+    _gyroBound = true;
+    window.addEventListener('deviceorientation', function (ev) {
+      if (!canAnimate(true) || isBusyNow()) return;
+      if (typeof ev.gamma !== 'number' || typeof ev.beta !== 'number') return;
+      _gyroGamma = ev.gamma;
+      _gyroBeta = ev.beta;
+      if (!_gyroRaf) _gyroRaf = requestAnimationFrame(flushGyroFrame);
+    }, { passive: true });
+  }
+
+  /* 2. Liquid Pill Stretch on Filter Seg & Bottom Tabbar (pure GPU ::after) */
+  function pulseSegLiquid(thumb, dir) {
+    if (!thumb || !canAnimate(false)) return;
+    var cls = dir >= 0 ? 'ym-liq-r' : 'ym-liq-l';
+    thumb.classList.remove('ym-liq-r', 'ym-liq-l');
+    requestAnimationFrame(function () {
+      if (thumb && thumb.isConnected) thumb.classList.add(cls);
+    });
+  }
+
+  function pulseTabLiquid(bar) {
+    if (!bar || !canAnimate(false)) return;
+    bar.classList.remove('ym-tab-bounce');
+    requestAnimationFrame(function () {
+      if (bar && bar.isConnected) bar.classList.add('ym-tab-bounce');
+    });
+  }
+
+  /* 3. Pull-to-Refresh Bubble Charge & Pop */
+  function updatePtrBubble(pill, dist, ready) {
+    if (!pill || !canAnimate(false)) return;
+    var ratio = Math.max(0, Math.min(1, dist / 64));
+    var sx = 0.90 + ratio * 0.15;
+    var sy = 0.94 + ratio * 0.08;
+    pill.style.transform = 'scale3d(' + sx.toFixed(3) + ',' + sy.toFixed(3) + ',1)';
+    pill.classList.toggle('ym-ptr-charged', !!ready);
+  }
+
+  function popPtrBubble(pill, fired) {
+    if (!pill) return;
+    pill.style.transform = '';
+    pill.classList.remove('ym-ptr-charged', 'ym-ptr-burst');
+    if (fired && canAnimate(false)) {
+      requestAnimationFrame(function () {
+        if (pill && pill.isConnected) pill.classList.add('ym-ptr-burst');
+      });
+    }
+  }
+
+  /* 4. Slot Odometer + rAF-Batched Floating Balance Delta (Zero synchronous layout reflow!) */
+  function flushBalanceDeltas() {
+    _deltaRaf = null;
+    var list = _deltaPending.splice(0, 2);
+    _deltaPending.length = 0;
+    if (!list.length || !canAnimate(false) || document.hidden) return;
+    var measured = [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item.el || !item.el.isConnected) continue;
+      var rect = item.el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.top <= window.innerHeight) {
+        measured.push({ item: item, left: Math.round(rect.left + rect.width * 0.5), top: Math.max(12, Math.round(rect.top - 6)) });
+      }
+    }
+    for (var j = 0; j < measured.length; j++) {
+      var m = measured[j];
+      var diff = m.item.diff;
+      var parts = m.item.parts;
+      var absV = Math.abs(diff);
+      var dec = (parts && typeof parts.dec === 'number') ? parts.dec : 2;
+      var pre = (parts && parts.prefix) ? parts.prefix : '';
+      var suf = (parts && parts.suffix) ? parts.suffix : '';
+      var txt = (diff > 0 ? '+' : '−') + pre + (dec === 0 ? Math.round(absV) : absV.toFixed(dec)) + suf;
+      var badge = document.createElement('span');
+      badge.className = 'ym-delta-float ' + (diff > 0 ? 'pos' : 'neg');
+      badge.textContent = txt;
+      badge.style.left = m.left + 'px';
+      badge.style.top = m.top + 'px';
+      document.body.appendChild(badge);
+      (function (b) {
+        setTimeout(function () { if (b && b.parentNode) b.parentNode.removeChild(b); }, 920);
+      })(badge);
+    }
+  }
+
+  function onNumberRoll(el, from, to, parts) {
+    if (!el || !canAnimate(false)) return;
+    var diff = to - from;
+    if (!isFinite(diff) || Math.abs(diff) < 0.0001) return;
+    var isHeroBal = el.id === 'ovHeroBal' || el.classList.contains('balance');
+    var isRowBal = el.classList.contains('m-bal');
+    if (!isHeroBal && !isRowBal) return;
+    var odoCls = diff > 0 ? 'ym-odo-up' : 'ym-odo-down';
+    el.classList.remove('ym-odo-up', 'ym-odo-down');
+    requestAnimationFrame(function () {
+      if (el && el.isConnected) el.classList.add(odoCls);
+    });
+    if (Math.abs(from - to * 0.72) < 0.01 && to > 0) return;
+    if (!isHeroBal && _deltaPending.length >= 1) return;
+    var now = Date.now();
+    if (now - _deltaBatchAt < 650 && !isHeroBal) return;
+    _deltaBatchAt = now;
+    _deltaPending.push({ el: el, diff: diff, parts: parts });
+    if (!_deltaRaf) _deltaRaf = requestAnimationFrame(flushBalanceDeltas);
+  }
+
+  /* 5. Check-in Stamp Drop & Ultra-Lightweight 2D Canvas Micro Confetti */
+  function triggerCheckinStamp(stId) {
+    if (!canAnimate(false)) return;
+    var targets = [];
+    if (stId) {
+      var row = document.querySelector('.mini[data-stid="' + stId + '"] .mini-pill.ok');
+      if (row) targets.push(row);
+    }
+    var dockDone = document.querySelector('#detailDock .dock-btn.done');
+    if (dockDone) targets.push(dockDone);
+    targets.forEach(function (el) {
+      el.classList.remove('ym-stamp-drop');
+      requestAnimationFrame(function () {
+        if (el && el.isConnected) el.classList.add('ym-stamp-drop');
+      });
+    });
+  }
+
+  function burstConfetti(count) {
+    if (!canAnimate(false) || document.hidden) return;
+    var n = Math.max(14, Math.min(30, Number(count) || 24));
+    try {
+      if (_confettiRaf) { cancelAnimationFrame(_confettiRaf); _confettiRaf = null; }
+      if (_confettiCanvas && _confettiCanvas.parentNode) _confettiCanvas.parentNode.removeChild(_confettiCanvas);
+      var cv = document.createElement('canvas');
+      var dpr = Math.min(2, window.devicePixelRatio || 1);
+      var w = window.innerWidth || 390;
+      var h = window.innerHeight || 800;
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+      cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:9992;';
+      document.body.appendChild(cv);
+      _confettiCanvas = cv;
+      var ctx = cv.getContext('2d');
+      if (!ctx) return;
+      ctx.scale(dpr, dpr);
+      var palette = ['#38bdf8', '#2dd4bf', '#34d399', '#fbbf24', '#fb7185', '#a78bfa'];
+      var parts = [];
+      for (var i = 0; i < n; i++) {
+        var ang = (-Math.PI * 0.5) + (Math.random() - 0.5) * 1.3;
+        var spd = 5.5 + Math.random() * 6.0;
+        parts.push({
+          x: w * (0.35 + Math.random() * 0.30),
+          y: h * 0.78,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd - 2.4,
+          sz: 4 + Math.random() * 4.2,
+          rot: Math.random() * 6.28,
+          vrot: (Math.random() - 0.5) * 0.24,
+          col: palette[i % palette.length],
+          round: i % 3 === 0
+        });
+      }
+      var t0 = performance.now();
+      var dur = 780;
+      function step(now) {
+        var p = Math.min(1, (now - t0) / dur);
+        ctx.clearRect(0, 0, w, h);
+        ctx.globalAlpha = p < 0.7 ? 1 : Math.max(0, (1 - p) / 0.3);
+        for (var k = 0; k < parts.length; k++) {
+          var pt = parts[k];
+          pt.x += pt.vx;
+          pt.y += pt.vy;
+          pt.vy += 0.28;
+          pt.vx *= 0.985;
+          pt.rot += pt.vrot;
+          ctx.save();
+          ctx.translate(pt.x, pt.y);
+          ctx.rotate(pt.rot);
+          ctx.fillStyle = pt.col;
+          if (pt.round) {
+            ctx.beginPath();
+            ctx.arc(0, 0, pt.sz * 0.5, 0, 6.283);
+            ctx.fill();
+          } else {
+            ctx.fillRect(-pt.sz * 0.5, -pt.sz * 0.3, pt.sz, pt.sz * 0.6);
+          }
+          ctx.restore();
+        }
+        if (p < 1 && _confettiCanvas === cv) {
+          _confettiRaf = requestAnimationFrame(step);
+        } else {
+          _confettiRaf = null;
+          if (cv.parentNode) cv.parentNode.removeChild(cv);
+          if (_confettiCanvas === cv) _confettiCanvas = null;
+        }
+      }
+      _confettiRaf = requestAnimationFrame(step);
+    } catch (eConf) {}
+  }
+
+  /* 6. FLIP Card Shuffle (Read/Write strictly separated, 0 forced reflow) */
+  function captureStationRects() {
+    _flipRects = null;
+    if (!canAnimate(false)) return;
+    var rows = document.querySelectorAll('#stationListBox .mini[data-stid]');
+    if (!rows || rows.length < 2 || rows.length > 26) return;
+    var map = {};
+    for (var i = 0; i < rows.length; i++) {
+      var id = rows[i].getAttribute('data-stid');
+      if (id) map[id] = rows[i].getBoundingClientRect().top;
+    }
+    _flipRects = map;
+  }
+
+  function playStationFlip() {
+    var oldMap = _flipRects;
+    _flipRects = null;
+    if (!oldMap || !canAnimate(false)) return;
+    var rows = document.querySelectorAll('#stationListBox .mini[data-stid]');
+    if (!rows || !rows.length) return;
+    var deltas = [];
+    for (var i = 0; i < rows.length; i++) {
+      var el = rows[i];
+      var id = el.getAttribute('data-stid');
+      if (!id || oldMap[id] == null) continue;
+      var dy = oldMap[id] - el.getBoundingClientRect().top;
+      if (Math.abs(dy) > 1.5 && Math.abs(dy) < 600) deltas.push({ el: el, dy: dy });
+    }
+    if (!deltas.length) return;
+    for (var w = 0; w < deltas.length; w++) {
+      deltas[w].el.classList.remove('ym-flip-run');
+      deltas[w].el.style.transform = 'translate3d(0,' + deltas[w].dy.toFixed(1) + 'px,0)';
+    }
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        for (var j = 0; j < deltas.length; j++) {
+          var mEl = deltas[j].el;
+          if (!mEl.isConnected) continue;
+          mEl.classList.add('ym-flip-run');
+          mEl.style.transform = '';
+        }
+        setTimeout(function () {
+          for (var k = 0; k < deltas.length; k++) {
+            if (deltas[k].el) deltas[k].el.classList.remove('ym-flip-run');
+          }
+        }, 360);
+      });
+    });
+  }
+
+  /* 7. Living Mascot Geometric Eyes (Direct transform on <g>, zero CSS var recalc) */
+  function mascotSvg() {
+    return '<svg class="ym-mascot-svg" viewBox="0 0 36 36" fill="none" aria-hidden="true">' +
+      '<rect x="3" y="5" width="30" height="26" rx="11" stroke="currentColor" stroke-width="2.2" fill="rgba(255,255,255,0.12)"/>' +
+      '<g class="ym-mascot-eyes">' +
+        '<rect class="ym-mascot-eye" x="11" y="13.5" width="4.4" height="7.5" rx="2.2" fill="currentColor"/>' +
+        '<rect class="ym-mascot-eye" x="20.6" y="13.5" width="4.4" height="7.5" rx="2.2" fill="currentColor"/>' +
+      '</g></svg>';
+  }
+
+  function setMascotGaze(dx, dy) {
+    var eyes = document.querySelector('.ym-mascot-eyes');
+    if (!eyes) return;
+    eyes.style.transform = 'translate3d(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px,0)';
+  }
+
+  function initMascotEyes() {
+    if (_mascotBound) return;
+    _mascotBound = true;
+    document.addEventListener('focusin', function (ev) {
+      if (ev.target && ev.target.id === 'chatInput' && canAnimate(false)) setMascotGaze(0, 2.5);
+    }, true);
+    document.addEventListener('focusout', function (ev) {
+      if (ev.target && ev.target.id === 'chatInput') setMascotGaze(0, 0);
+    }, true);
+    document.addEventListener('input', function (ev) {
+      if (ev.target && ev.target.id === 'chatInput' && canAnimate(false)) {
+        var len = String(ev.target.value || '').length;
+        var gx = Math.max(-2.2, Math.min(2.2, ((len % 16) - 8) * 0.26));
+        setMascotGaze(gx, 2.6);
+      }
+    }, true);
+  }
+
+  /* 8. PK Street Race (VS Flash + Live TPS Bar) */
+  function triggerPkVsFlash() {
+    if (!canAnimate(false)) return;
+    try {
+      var prev = document.querySelector('.ym-pk-vs-toast');
+      if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+      var el = document.createElement('div');
+      el.className = 'ym-pk-vs-toast';
+      el.textContent = '⚔️ PK · VS';
+      document.body.appendChild(el);
+      setTimeout(function () { if (el && el.parentNode) el.parentNode.removeChild(el); }, 600);
+    } catch (ePk) {}
+  }
+
+  function pkRaceBarHtml(side, key) {
+    if (!side) return '';
+    var tps = Number(side.tokPerSec) || 0;
+    var ratio = side.streaming
+      ? Math.max(0.14, Math.min(1, tps > 0 ? (tps / 85) : 0.28))
+      : ((side.content || '').trim() ? 1 : 0.08);
+    return '<div class="ym-pk-race-track"><div class="ym-pk-race-fill' + (key === 'right' ? ' side-b' : '') + '" style="transform:scaleX(' + ratio.toFixed(3) + ')"></div></div>';
+  }
+
+  /* 9. Concurrent Refresh Domino Wave & Per-Station Return Ripple */
+  function startDominoWave() {
+    if (!canAnimate(false)) return;
+    var rows = document.querySelectorAll('#stationListBox .mini');
+    for (var i = 0; i < rows.length && i < 10; i++) {
+      var el = rows[i];
+      el.classList.remove('ym-domino');
+      el.style.setProperty('--ym-dly', (i * 28) + 'ms');
+      (function (node) {
+        requestAnimationFrame(function () {
+          if (node && node.isConnected) node.classList.add('ym-domino');
+        });
+        setTimeout(function () {
+          if (node) node.classList.remove('ym-domino');
+        }, 920);
+      })(el);
+    }
+  }
+
+  function pulseStationReturn(stId) {
+    if (!stId || !canAnimate(false)) return;
+    var row = document.querySelector('#stationListBox .mini[data-stid="' + stId + '"]');
+    if (!row) return;
+    row.classList.remove('ym-ret-pop');
+    requestAnimationFrame(function () {
+      if (row && row.isConnected) row.classList.add('ym-ret-pop');
+    });
+    setTimeout(function () {
+      if (row) row.classList.remove('ym-ret-pop');
+    }, 440);
+  }
+
+  function bootYouthMotion() {
+    initGyroFoil();
+    initMascotEyes();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootYouthMotion);
+  } else {
+    setTimeout(bootYouthMotion, 0);
+  }
+
+  global.YouthMotion = {
+    heroAuraHtml: heroAuraHtml,
+    pulseSegLiquid: pulseSegLiquid,
+    pulseTabLiquid: pulseTabLiquid,
+    updatePtrBubble: updatePtrBubble,
+    popPtrBubble: popPtrBubble,
+    onNumberRoll: onNumberRoll,
+    triggerCheckinStamp: triggerCheckinStamp,
+    burstConfetti: burstConfetti,
+    captureStationRects: captureStationRects,
+    playStationFlip: playStationFlip,
+    mascotSvg: mascotSvg,
+    triggerPkVsFlash: triggerPkVsFlash,
+    pkRaceBarHtml: pkRaceBarHtml,
+    startDominoWave: startDominoWave,
+    pulseStationReturn: pulseStationReturn
+  };
+})(typeof window !== 'undefined' ? window : this);
 </script>
 
 </body>
