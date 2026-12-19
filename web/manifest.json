@@ -4,7 +4,8 @@
     "src/styles/01-base-layout.css",
     "src/styles/02-motion-gestures.css",
     "src/styles/03-workstation-chat.css",
-    "src/styles/04-liquid-glass.css"
+    "src/styles/04-liquid-glass.css",
+    "src/styles/05-youth-motion.css"
   ],
   "body": "src/body.html",
   "modules": [
@@ -23,7 +24,8 @@
     "src/modules/12-chat-tools-executor.js",
     "src/modules/13-chat-continuous-loop.js",
     "src/modules/14-chat-canvas-pk-voice.js",
-    "src/modules/15-oklch-palette-boot.js"
+    "src/modules/15-oklch-palette-boot.js",
+    "src/modules/16-youth-motion-engine.js"
   ],
   "output": "../design-final.html"
 }

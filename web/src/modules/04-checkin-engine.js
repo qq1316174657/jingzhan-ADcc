@@ -850,6 +850,10 @@
       if (byId(id)) commitAcctRunner(vstC);
       syncStationBgUi(id);
       if (gck && (gck.kind === 'done' || gck.kind === 'already')) {
+        if (window.YouthMotion) {
+          if (typeof window.YouthMotion.triggerCheckinStamp === 'function') window.YouthMotion.triggerCheckinStamp(id);
+          if (gck.kind === 'done' && typeof window.YouthMotion.burstConfetti === 'function') window.YouthMotion.burstConfetti(26);
+        }
         tipMsg(gck.text + ' · ' + acctDisplayName(st, actA), 0, 'ok');
         return;
       }
@@ -973,13 +977,17 @@
             if (ctl) racers.push(ctl.promise);
             var rOne = await Promise.race(racers);
             if (rOne === BATCH_ABORTED || (ctl && ctl.stopped)) {
-              if (targets[i].state === 'loading') targets[i].state = 'idle';
+              var _abA = activeAcctOf(targets[i]);
+              if (targets[i].state === 'loading') targets[i].state = targets[i].live ? 'ok' : 'idle';
+              if (_abA && _abA.state === 'loading') _abA.state = _abA.live ? 'ok' : 'idle';
               results[i] = 'skip';
               break;
             }
             if (rOne === '__timeout__') {
               timedOut = true;
+              var _toA = activeAcctOf(targets[i]);
               if (targets[i].state === 'loading') targets[i].state = 'error';
+              if (_toA && _toA.state === 'loading') _toA.state = 'error';
               results[i] = 'error';
               if (!stepFired) {
                 done++;
@@ -1057,6 +1065,17 @@
       syncOvRefreshProg();
       resetPtrIndicator();
     }
+    if (!auto && activeTab === 'stations' && window.YouthMotion && typeof window.YouthMotion.startDominoWave === 'function') {
+      window.YouthMotion.startDominoWave();
+    }
+    var _stepUiT = null;
+    function scheduleStepUiSync() {
+      if (_stepUiT) return;
+      _stepUiT = setTimeout(function () {
+        _stepUiT = null;
+        if (refreshing && !rCtl.stopped) refreshUiSync();
+      }, 220);
+    }
     try {
       await refreshPool(targets, 14, function (doneN, totN, stDone, acctDone) {
         if (!auto && ovRefreshProg.active && totN > 1 && !rCtl.stopped) {
@@ -1065,7 +1084,12 @@
           ovRefreshProg.label = '已完成 ' + acctDisplayName(stDone, acctDone) + '（' + doneN + '/' + totN + '）';
           syncOvRefreshProg();
         }
+        if (!auto && !rCtl.stopped) scheduleStepUiSync();
+        if (!auto && stDone && stDone.id && window.YouthMotion && typeof window.YouthMotion.pulseStationReturn === 'function') {
+          window.YouthMotion.pulseStationReturn(stDone.id);
+        }
       }, { abortCtl: rCtl, skipDroppedSession: true });
+      if (_stepUiT) { clearTimeout(_stepUiT); _stepUiT = null; }
       if (ovRefreshProg.active) {
         ovRefreshProg.done = ovRefreshProg.total;
         ovRefreshProg.label = '同步完成';
@@ -1080,8 +1104,18 @@
       ovRefreshProg.active = false;
       syncOvRefreshProg();
     } finally {
+      if (_stepUiT) { clearTimeout(_stepUiT); _stepUiT = null; }
       refreshing = false;
       _refreshAbort = null;
+      var clearedStuck = false;
+      targets.forEach(function (tSt) {
+        if (!tSt) return;
+        ensureAccounts(tSt).forEach(function (ta) {
+          if (ta && ta.state === 'loading') { ta.state = ta.live ? 'ok' : 'idle'; clearedStuck = true; }
+        });
+        if (tSt.state === 'loading') { tSt.state = tSt.live ? 'ok' : 'idle'; clearedStuck = true; }
+      });
+      if (clearedStuck) saveStations();
       if (pg0) pg0.classList.remove('refreshing');
       resetPtrIndicator();
       refreshUiSync();
@@ -2788,7 +2822,7 @@
         pr0 = { ok: true, kind: 'ok', mode: 'visible', text: '可正常触发 · 签到时将打开可见页自动过验证', at: Date.now() };
       }
       st.ckTriggerDiag = pr0;
-      if (pr0.kind === 'expired') { st.state = 'needlogin'; return { kind: 'expired' }; }
+      if (pr0.kind === 'expired') { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
       if (pr0.already) { markCheckinDone(st); return { kind: 'done' }; }
       if (pr0.ok) { markCheckinWired(st); return { kind: 'todo' }; }
       return { kind: 'fail' };
@@ -2807,7 +2841,7 @@
       if (st.adapterResolved === 'generic') {
         if (st.genStyle === 'chatgpt2api') {
           var gsP = await genericCkStats(st, cred);
-          if (gsP.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
+          if (gsP.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
           if (!gsP.absent && !gsP.error) {
             if (gsP.claimed) { markCheckinDone(st); return { kind: 'done' }; }
             markCheckinWired(st);
@@ -2820,7 +2854,7 @@
       }
       if (st.adapterResolved === 'voapi') {
         var vs = await voapiCkStats(st, cred);
-        if (vs.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
+        if (vs.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
         if (vs.absent) {
           if (checkinToday(st)) return { kind: 'done' };
           markCheckinWired(st);
@@ -2837,7 +2871,7 @@
         for (var i = 0; i < styles.length; i++) {
           var sres = styles[i] === 'a' ? await sub2CkStatusA(st, cred) : await sub2CkStatusB(st, cred);
           if (!sres || sres.absent) continue;
-          if (sres.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
+          if (sres.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
           if (sres.error || sres.unknown) continue;
           if (st.checkinStyle !== styles[i]) st.checkinStyle = styles[i];
           if (!sres.enabled) { if (!checkinToday(st)) st.checkin = 'off'; return { kind: 'off' }; }
@@ -2851,10 +2885,10 @@
       }
       var useSession = !(cred.token && cred.userId);
       var auth = await newApiCkAuth(st, cred, useSession);
-      if (useSession && auth.expired) { st.state = 'needlogin'; return { kind: 'expired' }; }
+      if (useSession && auth.expired) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
       if (st.veloera) {
         var vr = await veloeraCkStatus(st, auth);
-        if (vr.needLogin) { st.state = 'needlogin'; return { kind: 'expired' }; }
+        if (vr.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
         if (vr.absent) {
           if (checkinToday(st)) return { kind: 'done' };
           markCheckinWired(st);
@@ -2886,7 +2920,7 @@
         return checkinToday(st) ? { kind: 'done' } : { kind: 'fail' };
       }
       if (useSession && (g.status === 401 || g.status === 403)) {
-        st.state = 'needlogin';
+        syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效 (' + g.status + ')' });
         return { kind: 'expired' };
       }
       var gj = parseJsonSafe(g.text);
@@ -3307,6 +3341,9 @@ function syncCkUi() {
     if (skipN) parts.push('跳过已签 ' + skipN + ' 个');
     if (freshAlready) parts.push('无新进账 ' + freshAlready + ' 个');
     if (failN) parts.push('未进账 ' + failN + ' 个');
+    if (okN > 0 && window.YouthMotion && typeof window.YouthMotion.burstConfetti === 'function') {
+      window.YouthMotion.burstConfetti(34);
+    }
     tipMsg(parts.length
       ? ('签到完成 · ' + parts.join(' · '))
       : '签到完成 · 结果看清单', 0, failN ? 'warn' : 'ok');

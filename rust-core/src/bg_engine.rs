@@ -202,14 +202,15 @@ pub fn build_widget_snapshot_json(req_json: &str) -> String {
                 }
             }
 
+            let usage_off = a.get("usageDisabled").and_then(|v| v.as_bool()) == Some(true);
             let meta_conn_state = a.get("connState").and_then(|v| v.as_str()).unwrap_or("");
             let (acct_warn_tag, acct_warn_lvl) = if state == "needlogin" {
                 ("掉线", "warn")
-            } else if meta_conn_state == "fail" {
+            } else if !usage_off && meta_conn_state == "fail" {
                 ("不通", "err")
-            } else if meta_conn_state == "existent" {
+            } else if !usage_off && meta_conn_state == "existent" {
                 ("探针", "warn")
-            } else if meta_conn_state == "nokey" {
+            } else if !usage_off && meta_conn_state == "nokey" {
                 ("无钥", "warn")
             } else if state == "error" {
                 ("异常", "err")

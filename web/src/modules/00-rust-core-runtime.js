@@ -1,4 +1,4 @@
-/* ================= v4.1.6 Phase 8 · MirrorRustCore + MirrorDb SQLite 全生命周期运行时 ================= */
+/* ================= v4.1.10 Phase 8 · MirrorRustCore + MirrorDb SQLite 全生命周期运行时 ================= */
 (function (global) {
   function parseSafe(raw) {
     if (!raw || typeof raw !== 'string') return null;
@@ -19,7 +19,7 @@
       var direct = parseSafe(MuseBridge.getEngineInfo());
       if (direct && typeof direct === 'object') return direct;
     }
-    return { engine: 'java-fallback', phase: 8, version: '4.1.6' };
+    return { engine: 'java-fallback', phase: 8, version: '4.1.10' };
   }
   function parseCheckinResponse(family, httpStatus, rawBody) {
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
@@ -152,7 +152,7 @@
   }
 
   function collectLocalStorageSnapshot() {
-    var snap = { appVersion: 'v4.1.6', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    var snap = { appVersion: 'v4.1.10', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
     try {
       var stRaw = localStorage.getItem('relayStations');
       if (stRaw) {

@@ -22,7 +22,7 @@ function aggregateOverviewLive() {
     syncActiveToAccount(st);
     var c = dispCur(st);
     ensureAccounts(st).forEach(function (a) {
-      if (a.state === 'needlogin') expiredAccts++;
+      if (resolveAcctLoginView(st, a).expired) expiredAccts++;
       if (a.live && a.live.updatedAt && (!lastUpd || a.live.updatedAt > lastUpd)) lastUpd = a.live.updatedAt;
       if (a.live) {
         var lb = (a.live.balance != null) ? Number(a.live.balance)
@@ -197,12 +197,6 @@ function buildOverview() {
     '</header>' +
     '<div id="ptrIndicator"><div class="ptr-pill" id="ptrPill">' + PTR_SVG + '<span id="ptrText">下拉刷新</span></div></div>' +
     '<div class="wrap" id="overviewWrap">' +
-      '<div class="live-prog-bar' + (ovRefreshProg.active ? ' show' : '') + '" id="ovRefreshProg">' +
-        '<div class="live-prog-clip"><div class="live-prog-inner">' +
-          '<div class="prog-meta"><span class="prog-label" id="ovProgLabel">' + esc(ovRefreshProg.label || '正在同步站点数据…') + '</span><span class="prog-right"><b id="ovProgPct">0%</b><button type="button" class="prog-stop-btn" onclick="stopRefreshAll()">停止</button></span></div>' +
-          '<div class="prog-track"><div class="prog-fill active" id="ovProgFill"></div></div>' +
-        '</div></div>' +
-      '</div>' +
       '<div class="ov-head-row">' +
         '<div class="ov-head-left">' +
           '<h1 class="ov-title">镜站</h1>' +
@@ -215,7 +209,15 @@ function buildOverview() {
           '<button class="tb-pill accent ov-add" onclick="openAdd()" aria-label="添加中转站">' + PLUS_SVG + '<span>添加</span></button>' +
         '</div>' +
       '</div>' +
+      '<div class="live-prog-bar' + (ovRefreshProg.active ? ' show' : '') + '" id="ovRefreshProg">' +
+        '<div class="live-prog-clip"><div class="live-prog-inner">' +
+          '<div class="prog-meta"><span class="prog-label" id="ovProgLabel">' + esc(ovRefreshProg.label || '正在同步站点数据…') + '</span><span class="prog-right"><b id="ovProgPct">0%</b><button type="button" class="prog-stop-btn" onclick="stopRefreshAll()">停止</button></span></div>' +
+          '<div class="prog-track"><div class="prog-fill active" id="ovProgFill"></div></div>' +
+        '</div></div>' +
+      '</div>' +
       '<div class="ov-live-hero" id="ovLiveHero">' +
+        ((window.YouthMotion && typeof window.YouthMotion.heroAuraHtml === 'function') ? window.YouthMotion.heroAuraHtml(true) : '') +
+        '<div class="ov-lh-content" id="ovLiveHeroBody">' +
         '<div class="ov-lh-top">' +
           '<div class="ov-lh-bal-wrap">' +
             '<div class="ov-lh-label"><span>' + (hasRealBal ? '全站可用余额' : '全站总余额') + '</span>' + (!hasRealBal && ov.demoBalCnt ? '<span class="ov-lh-demo-tag">示例</span>' : '') + '</div>' +
@@ -244,6 +246,7 @@ function buildOverview() {
             '<div class="ov-lh-bar' + thirdBarCls + '"><i id="ovThirdFill" style="transform:scaleX(' + (thirdBarRatio > 0 ? Math.max(0.04, thirdBarRatio) : 0).toFixed(3) + ')"></i></div>' +
           '</button>' +
         '</div>' +
+        '</div>' +
       '</div>' +
       (manageMode
         ? '<div class="ov-manage-bar" id="ovManageBar">' +
@@ -253,7 +256,7 @@ function buildOverview() {
               SORT_TIME_SVG + '<span>按时间' + (sortState.by === 'time' ? (sortState.dir < 0 ? ' ↓' : ' ↑') : '') + '</span></button>' +
             '<span class="ov-manage-tip">共 ' + stations.length + ' 站</span>' +
           '</div>'
-        : '<button type="button" class="ov-ticker" id="ovActionTicker" onclick="onOvTickerTap(\'' + tkAct + '\')">' +
+        : '<button type="button" class="ov-ticker' + ((refreshing || ovRefreshProg.active) ? ' ym-sync-hidden' : '') + '" id="ovActionTicker" onclick="onOvTickerTap(\'' + tkAct + '\')">' +
             '<span class="ov-ticker-left"><span class="ov-ticker-badge' + tkBadgeCls + '">' + esc(tkBadge) + '</span><span class="ov-ticker-tx">' + esc(tkText) + '</span></span>' +
             '<span class="ov-ticker-act">' + esc(tkActTxt) + '</span>' +
           '</button>' +
@@ -433,6 +436,7 @@ function aggregateConnMetrics() {
   stations.forEach(function (st) {
     syncActiveToAccount(st);
     ensureAccounts(st).forEach(function (a) {
+      if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
       total++;
       var cs = connSummaryFor(st, a);
       if (cs) {
@@ -1099,7 +1103,7 @@ function renderCkLedger(opts) {
   var filtered = [];
   for (var i = 0; i < ckLedger.length; i++) {
     var it = ckLedger[i];
-    if (!it || !(it.usd > 0)) continue;
+    if (!it || (!(Number(it.usd) > 0) && !(Number(it.origAmt) > 0))) continue;
     if (ckLedgerBranch === 'today' && it.day !== today) continue;
     if (ckLedgerBranch === 'month' && it.month !== month) continue;
     filtered.push(it);
@@ -1141,6 +1145,7 @@ function renderCkLedger(opts) {
   }
   groups.sort(function (a, b) {
     if (Math.abs(b.usdSum - a.usdSum) > 1e-6) return b.usdSum - a.usdSum;
+    if (Math.abs(b.origSum - a.origSum) > 1e-6) return b.origSum - a.origSum;
     return (b.lastAt || 0) - (a.lastAt || 0);
   });
   var bTitle = ckLedgerBranch === 'today' ? '今日收益' : (ckLedgerBranch === 'month' ? '本月收益' : '累计收益');
@@ -1384,9 +1389,9 @@ function buildTools() {
       '<span class="tool-pair-chev">›</span></div>';
 }
 
-function kvCell(val, dec, prefix, label, en, suffix) {
+function kvCell(val, dec, prefix, label, en, suffix, emptyText) {
   var inner = val == null
-    ? '<div class="v pending">待接入</div>'
+    ? '<div class="v pending">' + esc(emptyText || '待接入') + '</div>'
     : '<div class="v" data-count="' + val + '" data-dec="' + dec + '"' +
       (prefix ? ' data-prefix="' + esc(prefix) + '"' : '') +
       (suffix ? ' data-suffix="' + esc(suffix) + '"' : '') + '>' + esc(fmtNum(val, dec, prefix, suffix || '')) + '</div>';
@@ -1412,8 +1417,11 @@ function buildDetailInner(st) {
       accts.map(function (a) {
         var acs = connSummaryFor(st, a);
         var dCls = '';
-        if (a.state === 'error' || (acs && !acs.ok && !acs.noKey && !acs.existent && !acs.skipped && !acs.staleModel)) dCls = 'err';
-        else if (a.state === 'needlogin' || (acs && !acs.ok && !acs.skipped && !acs.staleModel)) dCls = 'warn';
+        var aOffD = isAcctUsageDisabled(st, a);
+        var acsEff = aOffD ? null : acs;
+        var aExpD = resolveAcctLoginView(st, a).expired;
+        if (a.state === 'error' || (acsEff && !acsEff.ok && !acsEff.noKey && !acsEff.existent && !acsEff.skipped && !acsEff.staleModel)) dCls = 'err';
+        else if (a.state === 'needlogin' || aExpD || (acsEff && !acsEff.ok && !acsEff.skipped && !acsEff.staleModel)) dCls = 'warn';
         else if (a.live || (acs && acs.ok)) dCls = 'live';
         else if (acs && acs.skipped) dCls = 'info';
         var aCkOk = acctCheckinToday(st, a);
@@ -1432,17 +1440,26 @@ function buildDetailInner(st) {
     : '<div class="balance"' + balAttrs(st, d.balance) + '>' + fmtMoneyHtml(st, d.balance) + '</div>';
   var propRatio = d.prop != null ? Math.min(1, Math.max(0, d.prop / 100)) : 0;
   var propScale = propRatio > 0 ? Math.max(0.008, propRatio) : 0;
+  var isLiveConn = !!st.live;
+  var emptyKv = isLiveConn ? '—' : '待接入';
   var propHtml = d.prop != null
     ? '<div class="prop"><div class="prop-top"><span>今日扣费占累计</span><b id="detailPropVal">' + esc(d.propLabel || '') + '</b></div>' +
       '<div class="prop-track"><div class="prop-fill" id="detailPropFill" style="transform:scaleX(' + propScale.toFixed(4) + ')"></div></div></div>'
-    : '<div class="prop"><div class="prop-top"><span>今日扣费占累计</span><b id="detailPropVal">待接入</b></div>' +
+    : '<div class="prop"><div class="prop-top"><span>今日扣费占累计</span><b id="detailPropVal">' + emptyKv + '</b></div>' +
       '<div class="prop-track"><div class="prop-fill" id="detailPropFill" style="transform:scaleX(0)"></div></div></div>';
   var dcHere = dispCur(st);
+  var unitSuf = dcHere.tokens ? ' tokens' : (dcHere.points ? ' 积分' : '');
+  function kvDecFor(dv, defDec) {
+    if (dcHere.tokens) return 0;
+    if (dcHere.points) return (dv != null && Math.abs(dv - Math.round(dv)) < 0.005) ? 0 : 2;
+    return defDec;
+  }
+  var dvToday = dispVal(st, d.today), dvTotal = dispVal(st, d.total), dvAvg = dispVal(st, d.avg);
   var grid = '<div class="grid2 cross-grid">' +
-    kvCell(dispVal(st, d.today), dcHere.tokens ? 0 : 2, dcHere.sym, '今日扣费', 'TODAY', dcHere.tokens ? ' tokens' : '') +
-    kvCell(dispVal(st, d.total), dcHere.tokens ? 0 : 2, dcHere.sym, '累计扣费', 'TOTAL', dcHere.tokens ? ' tokens' : '') +
-    kvCell(d.requests, 0, '', '累计请求', 'REQUESTS') +
-    kvCell(dispVal(st, d.avg), dcHere.tokens ? 0 : d.avgDec, dcHere.sym, '单次均耗', 'AVG', dcHere.tokens ? ' tokens' : '') + '</div>';
+    kvCell(dvToday, kvDecFor(dvToday, 2), dcHere.sym, '今日扣费', 'TODAY', unitSuf, emptyKv) +
+    kvCell(dvTotal, kvDecFor(dvTotal, 2), dcHere.sym, '累计扣费', 'TOTAL', unitSuf, emptyKv) +
+    kvCell(d.requests, 0, '', d.reqFromDelta ? '扣费次数' : '累计请求', 'REQUESTS', '', emptyKv) +
+    kvCell(dvAvg, kvDecFor(dvAvg, d.avgDec), dcHere.sym, '单次均耗', 'AVG', unitSuf, emptyKv) + '</div>';
 
   var rowsRO = '', rowsCfg = '';
   if (st.live && st.live.concurrency != null) {
@@ -1477,7 +1494,7 @@ function buildDetailInner(st) {
       '<span class="lab">' + esc(sessCal) + '</span></div>' +
       '<div class="tok-trio">' + tokBoxes + '</div></div>';
   } else {
-    rowsRO += sessRow('会话量', 'TOKENS', 'pending', '', '待接入');
+    rowsRO += sessRow('会话量', 'TOKENS', 'pending', '', isLiveConn ? '站点未提供' : '待接入');
   }
   if (st.models && st.models.length) {
     rowsCfg += '<div class="sess-row model-row" onclick="openModels(\'' + escJs(st.id) + '\')">' +
@@ -1491,34 +1508,11 @@ function buildDetailInner(st) {
   var cred0 = getCred(st);
   var lcAk = acctKeyOf(st, actA);
   var loginChkBusy = !!(typeof loginCheckingMap !== 'undefined' && loginCheckingMap[lcAk]);
-  var lchk = st.loginCheck || null;
-  var sessCls = 'pending', sessTxt = '未登录';
-  var direct0 = !!(cred0 && callKeysOf(cred0).length && !cred0.sessionOk && !cred0.webToken);
-  if (direct0) {
-    sessCls = 'ok';
-    sessTxt = keysOf(cred0).length ? '密钥直连 · 可调用模型' : '令牌直连 · 可调用模型';
-  } else if (!st.webLogin) {
-    sessCls = (cred0 && (cred0.token || keysOf(cred0).length)) ? 'ok' : 'pending';
-    sessTxt = (cred0 && cred0.token) ? '访问令牌接入' : (keysOf(cred0).length ? '仅密钥接入' : '未配置凭据');
-  } else if (loginChkBusy) {
-    sessCls = 'pending';
-    sessTxt = '正在核验登录态…';
-  } else if (lchk && lchk.at) {
-    var lTime = fmtTime(lchk.at);
-    if (lchk.state === 'valid') { sessCls = 'ok'; sessTxt = '有效 · ' + lTime + (lchk.via ? (' · ' + lchk.via) : ''); }
-    else if (lchk.state === 'expired') { sessCls = 'warn'; sessTxt = '已失效 · ' + lTime + '（需重登）'; }
-    else if (lchk.state === 'waf') { sessCls = 'warn'; sessTxt = '人机盾拦截 · ' + lTime; }
-    else if (lchk.state === 'net') { sessCls = 'warn'; sessTxt = '网络/代理超时 · ' + lTime; }
-    else { sessCls = 'pending'; sessTxt = (lchk.text || '待核验') + ' · ' + lTime; }
-  } else if (st.state === 'needlogin') {
-    sessCls = 'warn'; sessTxt = '疑似已失效 · 点右侧核验';
-  } else if (cred0 && (cred0.sessionOk || cred0.webToken)) {
-    sessCls = 'ok'; sessTxt = '已保存登录态' + (cred0.sessionAt ? (' · ' + fmtTime(cred0.sessionAt)) : '');
-  } else if (cred0 && cred0.token && cred0.userId) {
-    sessCls = 'ok'; sessTxt = '访问令牌接入';
-  }
+  var lview = resolveAcctLoginView(st, actA, cred0);
+  var direct0 = lview.state === 'direct';
+  var sessCls = lview.cls, sessTxt = lview.text;
   var loginChkBtnHtml = (!direct0 && (st.webLogin || (cred0 && cred0.token && cred0.userId)))
-    ? ('<button type="button" class="mini-act' + (lchk && lchk.state === 'expired' ? ' on' : '') + '" style="margin-left:8px" onclick="checkStationLoginStatus(\'' + escJs(st.id) + '\')"' + (loginChkBusy ? ' disabled' : '') + '>' + (loginChkBusy ? '检测中…' : '检测登录态') + '</button>')
+    ? ('<button type="button" class="mini-act' + (lview.expired ? ' on' : '') + '" style="margin-left:8px" onclick="checkStationLoginStatus(\'' + escJs(st.id) + '\')"' + (loginChkBusy ? ' disabled' : '') + '>' + (loginChkBusy ? '检测中…' : '检测登录态') + '</button>')
     : '';
   rowsRO += '<div class="sess-row"><span class="k">登录状态</span>' +
     '<span class="v ' + sessCls + '" style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end">' +
@@ -1603,6 +1597,10 @@ function buildDetailInner(st) {
       '<span class="k">自动重登方式</span>' +
       '<span class="v' + relogRowCls + '"><span class="v-text">' + esc(relogRowVal) + '</span><span class="chev">›</span></span></div>';
   }
+  var isUsageOff = isAcctUsageDisabled(st, actA);
+  rowsMore += '<div class="sess-row link-row" onclick="toggleAcctUsageDisabled(\'' + escJs(st.id) + '\',\'' + escJs(actA.id) + '\')">' +
+    '<span class="k">模型与测活状态</span>' +
+    '<span class="v' + (isUsageOff ? ' warn' : '') + '"><span class="v-text">' + (isUsageOff ? '已停用（仅签到）· 点此启用' : '启用中 · 点此停用') + '</span><span class="chev">›</span></span></div>';
   var acctRowText = isMulti ? ((actA.label || '主号') + ' · 共 ' + accts.length + ' 个') : ((actA.label || '主号') + ' · 添加账号');
   rowsMore += '<div class="sess-row link-row acct-link" onclick="openAcctSheet(\'' + escJs(st.id) + '\')">' +
     '<span class="k">多账号管理</span>' +
@@ -1627,7 +1625,8 @@ function buildDetailInner(st) {
   }
   if (st.live && st.live.todayMissing) extraNotes += '<div class="demo-note">今日数据暂缺</div>';
   if ((st.state === 'error' || st.state === 'needlogin') && st.lastFail) extraNotes += '<div class="demo-note">' + esc(st.lastFail) + '</div>';
-  if (st.live && st.live.cumMissing) extraNotes += '<div class="demo-note">累计用量暂缺</div>';
+  if (d.costFromDelta) extraNotes += '<div class="demo-note">扣费统计按余额变动自动追踪（该站无官方用量明细接口）</div>';
+  else if (st.live && st.live.cumMissing) extraNotes += '<div class="demo-note">累计用量暂缺</div>';
   if (d.balFromKey) extraNotes += '<div class="demo-note">当前显示为钥额度</div>';
 
   var sessOk = !!(cred0 && cred0.sessionOk);
@@ -1663,7 +1662,7 @@ function buildDetailInner(st) {
       '</span></div>';
   } else if (!hasReloginBlock && !direct0 && st.webLogin && !(cred0 && (cred0.sessionOk || cred0.webToken))) {
     guideHtml = '<button type="button" class="alert-banner site-link guide-link" onclick="doLogin(\'' + escJs(st.id) + '\')"><span>先登录才能读数 · 去登录</span><span class="chev">›</span></button>';
-  } else if (!hasReloginBlock && !callKeysOf(cred0).length) {
+  } else if (!hasReloginBlock && !callKeysOf(cred0).length && !isAcctUsageDisabled(st, actA) && st.genStyle !== 'webdom' && st.genStyle !== 'webonly') {
     var canJumpKeyPage = !!(st.webLogin && (cred0 && (cred0.sessionOk || cred0.webToken)) && hasWebBridge());
     var goKeyFn = canJumpKeyPage ? ('openStationKeyPage(\'' + escJs(st.id) + '\')') : ('openKeyEdit(\'' + escJs(st.id) + '\')');
     var goKeyLabel = canJumpKeyPage ? '填密钥看模型与连通 · 去站内密钥页添加' : '填密钥看模型与连通 · 去填';
@@ -1751,7 +1750,7 @@ function buildDetailInner(st) {
   var mainBtn;
   if (ckSingleRunningFor(st)) {
     mainBtn = '<button class="dock-btn btn primary" disabled><i class="mini-spin dock-spin"></i>签到中…</button>';
-  } else if (!direct0 && st.webLogin && !sessOk && !(cred0 && cred0.webToken)) {
+  } else if (!direct0 && st.webLogin && (lview.expired || (!sessOk && !(cred0 && cred0.webToken)))) {
     if (pendingCk) mainBtn = '<button class="dock-btn btn warn" onclick="doLoginThenCheckin(\'' + escJs(st.id) + '\')">' + (everLogged ? '重新登录并签到' : '登录并签到') + '</button>';
     else mainBtn = '<button class="dock-btn btn warn" onclick="doLogin(\'' + escJs(st.id) + '\')">' + (everLogged ? '重新登录' : '登录') + '</button>';
   } else if (ckDis) {
@@ -1788,7 +1787,7 @@ function buildDetailInner(st) {
     '<div class="wrap" id="detailWrap">' +
       '<div id="detailAcctWrap">' + acctStripHtml + '</div>' +
       dProgHtml +
-      '<section class="card hero-card" id="detailHero"><div class="hero-top"><div class="hero-head">' +
+      '<section class="card hero-card" id="detailHero">' + ((window.YouthMotion && typeof window.YouthMotion.heroAuraHtml === 'function') ? window.YouthMotion.heroAuraHtml(true) : '') + '<div class="hero-top"><div class="hero-head">' +
         '<div class="balance-label lab" id="detailBalLabel">' + (d.balFromKey ? '钥额度' : '钱包余额') + (isMulti ? (' · ' + esc(actA.label || '主号')) : '') + '</div>' +
         '<div class="' + tag.cls + '" id="detailSiteTag">' + tag.text + '</div></div>' +
         '<div id="detailBalWrap">' + balHtml + '</div>' + propHtml + '</div><div id="detailGridWrap">' + grid + '</div>' +
@@ -1823,8 +1822,8 @@ function buildDetailInner(st) {
         ((st.state === 'loading' || refreshOneRunningFor(st)) ? ' disabled' : '') + '>' +
         ((st.state === 'loading' || refreshOneRunningFor(st)) ? '<i class="mini-spin dock-spin"></i>刷新中…' : '刷新') + '</button>' +
       '<button class="dock-btn btn btn-ghost" onclick="testOneConn(\'' + escJs(st.id) + '\')"' +
-        ((connBatch.running || connSingleRunningFor(st)) ? ' disabled' : '') + '>' +
-        (connSingleRunningFor(st) ? '<i class="mini-spin dock-spin"></i>检测中…' : '检测连通') + '</button>' +
+        ((connBatch.running || connSingleRunningFor(st) || isUsageOff) ? ' disabled' : '') + '>' +
+        (isUsageOff ? '已停用测活' : (connSingleRunningFor(st) ? '<i class="mini-spin dock-spin"></i>检测中…' : '检测连通')) + '</button>' +
       mainBtn +
     '</div>';
 }
@@ -2523,7 +2522,8 @@ function renderAll(keepId, forceHome) {
 function syncOverviewMetaInPlace(pg, newPg) {
   var subO = pg.querySelector('#ovTopSub'), subN = newPg.querySelector('#ovTopSub');
   if (subO && subN && subO.textContent !== subN.textContent) subO.textContent = subN.textContent;
-  var heroO = pg.querySelector('#ovLiveHero'), heroN = newPg.querySelector('#ovLiveHero');
+  var heroO = pg.querySelector('#ovLiveHeroBody') || pg.querySelector('#ovLiveHero');
+  var heroN = newPg.querySelector('#ovLiveHeroBody') || newPg.querySelector('#ovLiveHero');
   var _heroCleanO = heroO ? heroO.innerHTML.replace(/\s*\bpressing\b/g, '') : '';
   var _heroCleanN = heroN ? heroN.innerHTML.replace(/\s*\bpressing\b/g, '') : '';
   if (heroO && heroN && _heroCleanO !== _heroCleanN) {
@@ -2544,6 +2544,7 @@ function syncOverviewMetaInPlace(pg, newPg) {
   }
   var tkO = pg.querySelector('#ovActionTicker'), tkN = newPg.querySelector('#ovActionTicker');
   if (tkO && tkN) {
+    if (tkO.className !== tkN.className) tkO.className = tkN.className;
     if (tkO.getAttribute('onclick') !== tkN.getAttribute('onclick')) tkO.setAttribute('onclick', tkN.getAttribute('onclick'));
     if (tkO.innerHTML !== tkN.innerHTML) tkO.innerHTML = tkN.innerHTML;
   }
@@ -2634,7 +2635,11 @@ function syncOverviewInPlace(allowInBackground, opts) {
     var nm = newMinis[i];
     if (!nm) return;
     var oldPills = Array.prototype.map.call(m.querySelectorAll('.mini-pill'), function (p) { return p.textContent + '|' + p.className; });
-    m.className = nm.className;
+    var _keepYm = [];
+    if (m.classList.contains('ym-domino')) _keepYm.push('ym-domino');
+    if (m.classList.contains('ym-ret-pop')) _keepYm.push('ym-ret-pop');
+    if (m.classList.contains('ym-flip-run')) _keepYm.push('ym-flip-run');
+    m.className = _keepYm.length ? (nm.className + ' ' + _keepYm.join(' ')) : nm.className;
     if (m.innerHTML !== nm.innerHTML) {
       m.innerHTML = nm.innerHTML;
       var curPills = m.querySelectorAll('.mini-pill');
@@ -3110,11 +3115,19 @@ function refreshUiSync() {
     if (useSession && wafShielded(ures)) throw apiFail('GET /api/user/self (人机盾拦截)', ures);
     if (useSession && (ures.status === 401 || ures.status === 403)) throw loginFail('GET /api/user/self', ures);
     if (batch.deferred && ures && ures.ok) Object.assign(batch, fireExtras(headers));
-    if (!ures.ok) throw apiFail('GET /api/user/self', ures);
+    if (!ures.ok) {
+      var eNa = apiFail('GET /api/user/self', ures);
+      if (ures.status === 404 || ures.status === 405) eNa.familyAbsent = true;
+      throw eNa;
+    }
     var uj = null;
     try { uj = JSON.parse(ures.text); } catch (e) {}
     if (!uj || uj.success === false || !uj.data) {
-      if (useSession) throw loginFail('GET /api/user/self', ures);
+      if (useSession) {
+        var eNa2 = loginFail('GET /api/user/self', ures);
+        if (!uj) eNa2.familyAbsent = true;
+        throw eNa2;
+      }
       throw new Error('接口返回异常');
     }
     var dd = uj.data;
@@ -3381,7 +3394,9 @@ function refreshUiSync() {
       var pf = await fetchProfileBalance(st, headers, fetcher);
       if (pf != null) return { balance: pf, totalCost: null, requests: null, todayCost: null, sess: null, cumMissing: true };
       if (!meRes.ok && meRes.status === 0) throw apiFail('GET /api/v1/auth/me', meRes);
-      throw loginFail('GET /api/v1/auth/me', meRes);
+      var eSub = loginFail('GET /api/v1/auth/me', meRes);
+      if (meRes.status === 404 || meRes.status === 405 || !parseJsonSafe(meRes.text || '')) eSub.familyAbsent = true;
+      throw eSub;
     }
     /* v2.3.7：与 New API 同规矩——读到了余额但累计字段缺失（stats 没回
        或不带 total_actual_cost/total_requests）时记 cumMissing，

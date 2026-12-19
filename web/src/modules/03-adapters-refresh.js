@@ -87,8 +87,78 @@
     if (rAuth && !wafShielded(rAuth) && (rAuth.status === 401 || rAuth.status === 403)) {
       strongNeedLogin = loginFail('/auth/status', rAuth);
     }
-    /* 2) 通用 JSON 鉴权/资料端点（NextAuth / 自定义站） */
-    var genPaths = ['/api/user/profile', '/api/auth/session', '/api/auth/me', '/api/me'];
+    function extractDeepGenericBalance(rootObj) {
+      var ptsKeys = ['balance_points', 'remaining_credits', 'remaining_credit', 'credit_balance', 'available_credit', 'available_credits', 'total_credit', 'total_credits', 'compute_points', 'credit_amount', 'user_credit', 'user_credits', 'free_credit', 'paid_credit', 'gift_credit', 'points', 'credits', 'credit', 'remain_quota', 'left_quota', 'score', 'coins', 'coin'];
+      var usdKeys = ['available_balance', 'remain_balance', 'wallet_balance', 'user_balance', 'balance'];
+      var subKeys = ['wallet', 'account', 'quota_info', 'balance_info', 'credit_info', 'credits_info', 'user', 'data', 'stats', 'summary'];
+      var foundPts = null, foundUsd = null, foundCur = '';
+      function walk(o, depth) {
+        if (!o || typeof o !== 'object' || depth > 4) return;
+        if (!foundCur && typeof o.currency === 'string' && o.currency.trim()) foundCur = o.currency.trim().toUpperCase();
+        for (var i = 0; i < usdKeys.length; i++) {
+          var v = numOrNull(o[usdKeys[i]]);
+          if (v != null && v >= 0 && v < 1e8) {
+            if (foundUsd == null || (foundUsd === 0 && v > 0)) foundUsd = v;
+          }
+        }
+        for (var j = 0; j < ptsKeys.length; j++) {
+          var v2 = numOrNull(o[ptsKeys[j]]);
+          if (v2 != null && v2 >= 0 && v2 < 1e8) {
+            if (foundPts == null || (foundPts === 0 && v2 > 0)) foundPts = v2;
+          }
+        }
+        for (var s = 0; s < subKeys.length; s++) {
+          if (o[subKeys[s]] && typeof o[subKeys[s]] === 'object') walk(o[subKeys[s]], depth + 1);
+        }
+      }
+      walk(rootObj, 0);
+      return { usd: foundUsd, pts: foundPts, cur: foundCur };
+    }
+    async function tryReadRenderedDomBalance(targetUrl) {
+      if (typeof hasWebAct !== 'function' || !hasWebAct() || typeof webActNative !== 'function') return null;
+      try {
+        var runAct = function () {
+          return Promise.race([
+            webActNative(targetUrl, { readBalance: true }),
+            new Promise(function (res) { setTimeout(function () { res({ timeout: true }); }, 15000); })
+          ]);
+        };
+        var rAct = (typeof hasSameOriginPeer === 'function' && hasSameOriginPeer(st) && typeof withOriginWebLock === 'function')
+          ? await withOriginWebLock(base, async function () {
+              if (typeof switchNativeAcctSession === 'function') switchNativeAcctSession(st);
+              if (typeof syncAcctWebStorage === 'function') await syncAcctWebStorage(st, cred, { skipLock: true });
+              return await runAct();
+            })
+          : await runAct();
+        if (rAct && rAct.needLogin) return { needLogin: true };
+        if (rAct && rAct.ok && rAct.value != null && isFinite(Number(rAct.value))) {
+          return {
+            ok: true,
+            value: Number(rAct.value),
+            unit: String(rAct.unit || 'POINTS').toUpperCase(),
+            label: String(rAct.label || ''),
+            checkedIn: !!rAct.checkedIn
+          };
+        }
+      } catch (eDomB) {}
+      return null;
+    }
+    function applyDetectedUnit(unitStr) {
+      if (unitStr === 'POINTS') {
+        if (!st.dispType || st.dispType === 'USD' || st.dispType === 'POINTS') st.dispType = 'POINTS';
+      } else if (unitStr === 'CNY') {
+        st.voCurrency = 'CNY';
+      } else if (unitStr === 'TOKENS') {
+        if (!st.dispType || st.dispType === 'USD' || st.dispType === 'TOKENS') st.dispType = 'TOKENS';
+      }
+    }
+    var probeU = (st.webUrl && /^https?:\/\//i.test(st.webUrl) && originOf(st.webUrl) === base)
+      ? st.webUrl
+      : (base + (st.ckPage && st.ckPage.charAt(0) === '/' ? st.ckPage : '/'));
+    /* 2) 通用 JSON 鉴权/资料端点（NextAuth / YeeMagine / 自定义站） */
+    var genPaths = ['/api/user/profile', '/api/user/info', '/api/credit/balance', '/api/user/credit', '/api/user/credits', '/api/credit', '/api/credits', '/api/admin/user-info', '/api/admin/credit', '/api/user/balance', '/api/wallet', '/api/user/me', '/api/v1/user/info', '/api/account/info', '/api/user/dashboard', '/api/auth/session', '/api/auth/me', '/api/me'];
+    var partialUserObj = null;
+    var zeroFallback = null;
     for (var gi = 0; gi < genPaths.length; gi++) {
       var gp = genPaths[gi];
       var gr = await fetcher(base + gp, { headers: headers, timeoutMs: 6500 });
@@ -106,32 +176,76 @@
         : ((gj.data && typeof gj.data === 'object') ? gj.data : ((gj.user && typeof gj.user === 'object') ? gj.user : gj));
       if (!uObj || typeof uObj !== 'object') continue;
       var hasId = !!(uObj.id || uObj.uid || uObj.user_id || uObj.username || uObj.email || uObj.name || uObj.display_name || uObj.authenticated === true);
-      var balPts = numOrNull(uObj.balance_points != null ? uObj.balance_points : (uObj.points != null ? uObj.points : uObj.credits));
-      var balUsd = numOrNull(uObj.balance != null ? uObj.balance : uObj.credit);
+      var deepB = extractDeepGenericBalance(uObj);
+      var balPts = deepB.pts;
+      var balUsd = deepB.usd;
       if (!hasId && balPts == null && balUsd == null) continue;
-      st.genStyle = 'profile';
       if (uObj.id || uObj.uid || uObj.user_id) cred.webUserId = String(uObj.id || uObj.uid || uObj.user_id);
       if (uObj.email) cred.webUserEmail = String(uObj.email);
       if (uObj.username || uObj.name || uObj.display_name) cred.webUserName = String(uObj.username || uObj.name || uObj.display_name);
       try { cred.webUserRaw = JSON.stringify(uObj); } catch (eU) {}
-      if (balPts != null && balUsd == null && (!st.dispType || st.dispType === 'USD' || st.dispType === 'POINTS')) {
-        st.dispType = 'POINTS';
-      }
       if (!skipCkMark) noteCheckinFromUser(st, uObj);
+      var pickedVal = (balUsd != null && balUsd > 0) ? balUsd
+        : ((balPts != null && balPts > 0) ? balPts
+          : (balUsd != null ? balUsd : balPts));
+      var pickedIsPts = (balPts != null && balPts > 0 && !(balUsd != null && balUsd > 0)) || (balPts != null && balUsd == null);
+      if (pickedVal != null && pickedVal > 0) {
+        st.genStyle = 'profile';
+        if (deepB.cur === 'CNY') st.voCurrency = 'CNY';
+        else if (pickedIsPts) applyDetectedUnit('POINTS');
+        setCred(st, cred);
+        return {
+          balance: pickedVal,
+          totalCost: null, requests: null, todayCost: null,
+          sess: null, cumMissing: true
+        };
+      }
+      if (pickedVal === 0 && !zeroFallback) {
+        zeroFallback = { cur: deepB.cur, isPts: pickedIsPts };
+      }
+      if (!partialUserObj) partialUserObj = uObj;
+    }
+    /* 若资料接口只拿到身份或余额为 0，继续用离屏渲染页读取真实 SPA 截获接口与 DOM 余额（防 0 短路） */
+    if (partialUserObj || zeroFallback) {
       setCred(st, cred);
+      var domR0 = await tryReadRenderedDomBalance(probeU);
+      if (domR0 && domR0.ok && (domR0.value > 0 || !zeroFallback)) {
+        st.genStyle = 'webdom';
+        applyDetectedUnit(domR0.unit);
+        if (domR0.checkedIn && !skipCkMark) markCheckinDone(st);
+        return {
+          balance: domR0.value, totalCost: null, requests: null, todayCost: null,
+          sess: null, cumMissing: true
+        };
+      }
+      st.genStyle = 'profile';
+      if (zeroFallback) {
+        if (zeroFallback.cur === 'CNY') st.voCurrency = 'CNY';
+        else if (zeroFallback.isPts) applyDetectedUnit('POINTS');
+      }
       return {
-        balance: balUsd != null ? balUsd : balPts,
-        totalCost: null, requests: null, todayCost: null,
+        balance: zeroFallback ? 0 : null, totalCost: null, requests: null, todayCost: null,
         sess: null, cumMissing: true
       };
     }
     if (strongNeedLogin) throw strongNeedLogin;
     var allowWebOnly = !(opts && opts.noWebOnlyFallback)
       && st.adapterResolved !== 'newapi' && st.adapterResolved !== 'sub2' && st.adapterResolved !== 'voapi'
-      && !(st.live && st.live.balance != null);
+      && (st.genStyle === 'webdom' || st.genStyle === 'webonly' || !(st.live && st.live.balance != null));
     var hasProof = allowWebOnly && !!(cred && (cred.webToken || cred.webHasCookie || cred.webUserId || cred.webUserRaw || hasNativeOriginCookies(st)));
     if (hasProof) {
-      var probeU = base + (st.ckPage && st.ckPage.charAt(0) === '/' ? st.ckPage : '/');
+      /* 优先在原生离屏 WebView 渲染 SPA 页面并提取真实余额（无需 API 密钥） */
+      var domR = await tryReadRenderedDomBalance(probeU);
+      if (domR && domR.needLogin) throw loginFail(probeU, { status: 401 });
+      if (domR && domR.ok) {
+        st.genStyle = 'webdom';
+        applyDetectedUnit(domR.unit);
+        if (domR.checkedIn && !skipCkMark) markCheckinDone(st);
+        return {
+          balance: domR.value, totalCost: null, requests: null, todayCost: null,
+          sess: null, cumMissing: true
+        };
+      }
       var pr = await fetcher(probeU, { headers: headers, timeoutMs: 8000 });
       if (pr && !wafShielded(pr) && (pr.status === 401 || pr.status === 403)) {
         throw loginFail('/', pr);
@@ -140,7 +254,7 @@
         var finU = String(pr.url || '');
         var bouncedLogin = /\/(?:login|sign-in|signin)(?:[/?#]|$)/i.test(finU);
         var htmlTxt = String(pr.text || '');
-        var looksLikeLoginHtml = /type=["']password["']|sign[- ]?in|请登录|账号登录/i.test(htmlTxt) && !/余额|balance|quota|dashboard|console/i.test(htmlTxt);
+        var looksLikeLoginHtml = /type=["']password["']|sign[- ]?in|请登录|账号登录/i.test(htmlTxt) && !/余额|balance|quota|dashboard|console|积分|算力|credits/i.test(htmlTxt);
         if (bouncedLogin || looksLikeLoginHtml) throw loginFail('/', { status: 401 });
         st.genStyle = 'webonly';
         return {
@@ -549,7 +663,12 @@
     if (!st._isRunner) syncActiveToAccount(st); return out;
   }
   async function pullModelsOne(id, opts) {
-    opts = opts || {}; var st = byId(id); if (!st || modelsPulling[id]) return null; modelsPulling[id] = true;
+    opts = opts || {}; var st = byId(id); if (!st || modelsPulling[id]) return null;
+    if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, activeAcctOf(st))) {
+      if (!opts.silent) tipMsg(st.name + ' 当前账号已停用，不拉取模型');
+      return { ok: false, models: null, echo: '账号已停用' };
+    }
+    modelsPulling[id] = true;
     if (!opts.silent) { syncDetailInPlace(id); tipMsg('正在拉取 ' + st.name + ' 模型列表…'); }
     var res = { ok: false, models: null, source: '', echo: '' }, catRes = { removedTestModel: null, pendingVerify: false };
     try {
@@ -699,6 +818,11 @@
       while (idx < list.length && !ctl.stopped) {
         var st = list[idx++];
         if (!byId(st.id)) continue;
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, activeAcctOf(st))) {
+          modelsBatch.per[st.id] = { phase: 'done', ok: false, count: 0, text: '已停用 · 跳过' };
+          renderModelsBatchList();
+          continue;
+        }
         modelsBatch.per[st.id] = { phase: 'doing' };
         renderModelsBatchList();
         var r;
@@ -1852,6 +1976,7 @@
   var autoKeyTried = {};
   function maybeAutoFetchKeys(st) {
     if (!st || !st.webLogin || autoKeyTried[acctKeyOf(st)]) return;
+    if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, st._acctRef || activeAcctOf(st))) return;
     var cred = getCred(st) || {};
     if (keysOf(cred).length) return;
     /* 先占坑再发起：防刷新风暴/并发调用重复打列表接口；鉴权失败在
@@ -2143,6 +2268,11 @@ function renderKeysList() {
           renderKeysList();
           return;
         }
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, acct)) {
+          keyBatch.per[rk] = { phase: 'done', ok: false, text: '已停用 · 跳过' };
+          renderKeysList();
+          return;
+        }
         var vst = makeAcctRunner(st, acct);
         var cred = getCred(vst) || {};
         if (!cred.sessionOk && !cred.webToken) {
@@ -2272,8 +2402,9 @@ function renderKeysList() {
         } catch (e) {}
       })();
     }
-    /* v3.9.19 并行提速：有 API Key 且非快刷时，/v1/models 走纯 Key 通道，与会话读数互不冲突，提前并行发车省去一整轮 RTT */
-    var earlyModelsP = (!fastMode && callKeysOf(cred).length)
+    var _acctUsageOff = typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, st._acctRef || activeAcctOf(st));
+    /* v3.9.19 并行提速：有 API Key、未停用且非快刷时，/v1/models 走纯 Key 通道，提前并行发车省去一整轮 RTT */
+    var earlyModelsP = (!fastMode && !_acctUsageOff && callKeysOf(cred).length)
       ? fetchModels(st, cred).catch(function () { return null; })
       : null;
     /* v2.2.1：双路错误分开记，详情页分开显示，不许后一路覆盖前一路的原因 */
@@ -2318,8 +2449,7 @@ function renderKeysList() {
         if (cred.sessionAt || st.reloginBlock || !keysOf(cred).length) {
           attempted = true;
           sessionNeedLogin = true;
-          st.state = 'needlogin';
-          st.sessionError = '登录已失效，请重新登录';
+          syncAcctLoginState(st, 'expired', { skipCred: true, text: '登录已失效' });
         }
       } else {
         attempted = true;
@@ -2339,12 +2469,14 @@ function renderKeysList() {
           if (live2 && live2.balance != null && !live2.balanceStale) {
             applyBalanceDeltaCheckinRecognition(st, live2.balance, opts);
           }
-          st.state = 'ok';
           okData = true;
-          st.lastFail = null;
           st.lastOkTransport = (st._sessionVia === 'webview' || st._sessionVia === 'probe')
             ? 'webview' : 'session';
-          st.loginCheck = { state: 'valid', at: Date.now(), via: st.lastOkTransport === 'webview' ? '网页会话' : '会话直连', text: '登录态有效' };
+          syncAcctLoginState(st, 'valid', {
+            skipCred: true,
+            via: st.lastOkTransport === 'webview' ? '网页会话' : '会话直连',
+            text: '登录态有效'
+          });
           var c2 = getCred(st) || {};
           if (!c2.sessionOk) {
             c2.sessionOk = true; setCred(st, c2);
@@ -2363,9 +2495,7 @@ function renderKeysList() {
               ? (_rawNeedFail + ' · 请检查网络/代理后点击「重新登录」恢复')
               : '登录态已过期（401）· 请点击「重新登录」恢复';
             sessionNeedLogin = true;
-            st.state = 'needlogin';
-            st.sessionError = '登录已失效 · 请点击「重新登录」恢复';
-            st.loginCheck = { state: 'expired', at: Date.now(), text: '登录已失效' };
+            syncAcctLoginState(st, 'expired', { skipCred: true, lastFail: st.lastFail, text: '登录已失效' });
             if (c3.sessionOk) {
               c3.sessionOk = false; setCred(st, c3);
               delete autoKeyTried[acctKeyOf(st)];
@@ -2380,6 +2510,8 @@ function renderKeysList() {
             if (isDnsError(e)) dnsAborted = true;
             st.sessionError = (e && e.message) || '读取失败';
             if (st.state !== 'error') st.state = 'error';
+            var _isWafRef = !!(e && e.waf) || /人机盾|cloudflare/i.test(String(_rawNetFail));
+            syncAcctLoginState(st, _isWafRef ? 'waf' : 'net', { skipCred: true });
             if (!dnsAborted) {
               pushLocalDiag('refresh', st.name, 0, '会话读取异常: ' + (st.lastFail || st.sessionError), 'WARN');
             }
@@ -2391,7 +2523,7 @@ function renderKeysList() {
        不能拿开头捕获的旧对象去拉（旧对象写回会复活坏令牌，见 fetchModels 注） */
     var cred3 = getCred(st) || {};
     var forceBal = !!(opts && opts.forceBalance);
-    if (!dnsAborted && callKeysOf(cred3).length && (!(fastMode && okData) || (forceBal && !(st.live && st.live.balance != null)))) {
+    if (!dnsAborted && !_acctUsageOff && callKeysOf(cred3).length && (!(fastMode && okData) || (forceBal && !(st.live && st.live.balance != null)))) {
       if (!forceBal) {
         var models = earlyModelsP ? await earlyModelsP : await fetchModels(st, cred3);
         if (isAborted()) return 'skip';
@@ -2472,7 +2604,7 @@ function renderKeysList() {
     var c = getCredFor(st, a);
     return !!(((st.type === 'newapi' && c && c.token)) ||
                (c && callKeysOf(c).length) ||
-               (st.webLogin && c && (c.sessionOk || c.webToken)));
+               (st.webLogin && c && (c.sessionOk || c.webToken || c.webRefresh || c.webHasCookie || c.sessionAt)));
   }
   function refreshTargets() {
     return stations.filter(function (st) {
@@ -2560,6 +2692,18 @@ function renderKeysList() {
       }
     } finally {
       delete refreshOnes[ak];
+      var stFin = byId(id);
+      if (stFin) {
+        var aFin = acctByIdExact(stFin, actA.id);
+        if (aFin && aFin.state === 'loading') {
+          aFin.state = aFin.live ? 'ok' : 'idle';
+          if (stFin.activeAcctId === aFin.id) stFin.state = aFin.state;
+          saveStations();
+        } else if (stFin.state === 'loading') {
+          stFin.state = stFin.live ? 'ok' : 'idle';
+          saveStations();
+        }
+      }
     }
     if (!byId(id)) return;
     if (r === 'ok' && typeof touchAutoRefOk === 'function') touchAutoRefOk();
@@ -2591,7 +2735,7 @@ function renderKeysList() {
     var tip = '';
     var tipType = 'warn';
     try {
-      if (vst.adapterResolved === 'generic' && vst.genStyle !== 'chatgpt2api' && vst.genStyle !== 'profile') {
+      if (vst.adapterResolved === 'generic' && vst.genStyle !== 'chatgpt2api' && vst.genStyle !== 'profile' && vst.genStyle !== 'webdom') {
         vst.adapterResolved = null;
         if (vst.genStyle === 'webonly') vst.genStyle = null;
       }
@@ -2607,7 +2751,7 @@ function renderKeysList() {
         try {
           var liveNow = hasTokAuth
             ? await fetchNewApi(vst, cred, false, { skipCheckinMark: true })
-            : await fetchSessionAuto(vst, cred, { noWebOnlyFallback: true, skipCheckinMark: true });
+            : await fetchSessionAuto(vst, cred, { noWebOnlyFallback: (vst.adapterResolved !== 'generic' && vst.genStyle !== 'webdom'), skipCheckinMark: true });
           var prevL = vst.live;
           if (liveNow && liveNow.balance == null && prevL && prevL.balance != null) {
             liveNow.balance = prevL.balance;
@@ -2618,6 +2762,9 @@ function renderKeysList() {
           }
           vst.live = liveNow;
           vst.live.updatedAt = Date.now();
+          if (liveNow && liveNow.balance != null && !liveNow.balanceStale) {
+            applyBalanceDeltaCheckinRecognition(vst, liveNow.balance, { skipCheckinMark: true });
+          }
           vst.state = 'ok';
           vst.lastFail = null;
           vst.sessionError = null;
@@ -2910,6 +3057,9 @@ function renderKeysList() {
       }
     }
     cred.sessionAt = Date.now();
+    if (!deferState) {
+      syncAcctLoginState(st, 'valid', { keepState: true, skipCred: true, via: '网页登录', text: '刚刚登录成功' });
+    }
     clearNewApiRefreshCooldown(st);
   }
   /* 刷新失败时把探针粒度诊断并进 lastFail（探针那行在前，原生那行在后） */
