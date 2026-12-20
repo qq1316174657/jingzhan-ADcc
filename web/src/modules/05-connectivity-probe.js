@@ -57,12 +57,25 @@
      codex_cli_rs 0.20.0 → 0.178.0（rust-v0.178.0，12-04 发布），
      claude-cli 2.0.14 → 2.1.258（当前 2.1.x，12-04 已发 2.1.337）。
      Cline/Roo 查无专属模型请求 UA（走 SDK/默认 fetch），不入池。 */
+  var CLAUDE_CLI_VER = '2.1.353';
+  var CODEX_CLI_VER = '0.178.0';
+  function normalizeKnownClientUa(ua) {
+    var u = String(ua || '').trim();
+    if (!u) return '';
+    if (/^claude-cli\/[0-9]+\.[0-9]+\.[0-9]+/.test(u)) {
+      return u.replace(/^claude-cli\/[0-9]+\.[0-9]+\.[0-9]+/, 'claude-cli/' + CLAUDE_CLI_VER);
+    }
+    if (/^(codex_cli_rs|codex_vscode)\/[0-9]+\.[0-9]+\.[0-9]+/.test(u)) {
+      return u.replace(/^(codex_cli_rs|codex_vscode)\/[0-9]+\.[0-9]+\.[0-9]+/, '$1/' + CODEX_CLI_VER);
+    }
+    return u;
+  }
   var UA_POOL = [
-    'codex_cli_rs/0.178.0 (Linux 6.6.0; aarch64) xterm-256color',
-    'claude-cli/2.1.337 (external, cli)',
-    'claude-cli/2.1.337 (external, sdk-cli)',
-    'codex_cli_rs/0.178.0',
-    'codex_vscode/0.178.0 (Linux 6.6.0; aarch64)',
+    'codex_cli_rs/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64) xterm-256color',
+    'claude-cli/' + CLAUDE_CLI_VER + ' (external, cli)',
+    'claude-cli/' + CLAUDE_CLI_VER + ' (external, sdk-cli)',
+    'codex_cli_rs/' + CODEX_CLI_VER,
+    'codex_vscode/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64)',
     'opencode/2.4.1',
     'opencode-kilo-provider/1.0.0',
     'RooCode/3.18.0',
@@ -89,7 +102,7 @@
     if (!_clientUuidCache[k]) {
       var hex64 = '';
       while (hex64.length < 64) hex64 += Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
-      _clientUuidCache[k] = 'user_' + hex64.slice(0, 64) + '_account__session_' + _getClientSessionUuid(stId, 'claude');
+      _clientUuidCache[k] = 'user_' + hex64.slice(0, 64) + '_account_' + _getClientSessionUuid(stId, 'claude_acct') + '_session_' + _getClientSessionUuid(stId, 'claude');
     }
     return _clientUuidCache[k];
   }
@@ -117,8 +130,8 @@
   }
   function defaultSdkUaForModel(model, shape) {
     var fk = typeof probeFamilySlotKey === 'function' ? probeFamilySlotKey(model || '') : 'openai';
-    if (shape === 'messages' || fk === 'claude') return 'claude-cli/2.1.337 (external, cli)';
-    if (shape === 'responses' || fk === 'codex') return 'codex_cli_rs/0.178.0 (Linux 6.6.0; aarch64) xterm-256color';
+    if (shape === 'messages' || fk === 'claude') return 'claude-cli/' + CLAUDE_CLI_VER + ' (external, cli)';
+    if (shape === 'responses' || fk === 'codex') return 'codex_cli_rs/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64) xterm-256color';
     if (shape === 'gemini' || fk === 'gemini') return 'GeminiCLI/0.1.21';
     return 'OpenAI/JS 4.77.0';
   }
@@ -129,20 +142,20 @@
     }
     var fk = typeof probeFamilySlotKey === 'function' ? probeFamilySlotKey(model || '') : 'openai';
     var slot = (st && typeof getStationProbeSlot === 'function') ? getStationProbeSlot(st, model || '') : null;
-    if (slot && slot.ua && isUaCompatibleWithFamily(slot.ua, model, ep)) pushU(slot.ua);
-    if (st && st.probeUa && isUaCompatibleWithFamily(st.probeUa, model, ep)) pushU(st.probeUa);
+    if (slot && slot.ua && isUaCompatibleWithFamily(slot.ua, model, ep)) pushU(normalizeKnownClientUa(slot.ua));
+    if (st && st.probeUa && isUaCompatibleWithFamily(st.probeUa, model, ep)) pushU(normalizeKnownClientUa(st.probeUa));
     if (ep === 'responses' || fk === 'codex') {
-      pushU('codex_cli_rs/0.178.0 (Linux 6.6.0; aarch64) xterm-256color');
-      pushU('codex_cli_rs/0.178.0');
-      pushU('codex_vscode/0.178.0 (Linux 6.6.0; aarch64)');
+      pushU('codex_cli_rs/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64) xterm-256color');
+      pushU('codex_cli_rs/' + CODEX_CLI_VER);
+      pushU('codex_vscode/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64)');
       pushU('opencode/2.4.1');
       pushU('AiCode/1.0.0');
-      pushU('claude-cli/2.1.337 (external, cli)');
+      pushU('claude-cli/' + CLAUDE_CLI_VER + ' (external, cli)');
       pushU('RooCode/3.18.0');
       pushU('Cline/3.15.0');
     } else if (ep === 'messages' || fk === 'claude') {
-      pushU('claude-cli/2.1.337 (external, cli)');
-      pushU('claude-cli/2.1.337 (external, sdk-cli)');
+      pushU('claude-cli/' + CLAUDE_CLI_VER + ' (external, cli)');
+      pushU('claude-cli/' + CLAUDE_CLI_VER + ' (external, sdk-cli)');
       pushU('opencode/2.4.1');
       pushU('AiCode/1.0.0');
       pushU('RooCode/3.18.0');
@@ -153,8 +166,8 @@
       pushU('AiCode/1.0.0');
       pushU('RooCode/3.18.0');
     } else {
-      pushU('codex_cli_rs/0.178.0 (Linux 6.6.0; aarch64) xterm-256color');
-      pushU('claude-cli/2.1.337 (external, cli)');
+      pushU('codex_cli_rs/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64) xterm-256color');
+      pushU('claude-cli/' + CLAUDE_CLI_VER + ' (external, cli)');
       pushU('opencode/2.4.1');
       pushU('AiCode/1.0.0');
       pushU('RooCode/3.18.0');
@@ -216,16 +229,17 @@
       {
         h['anthropic-version'] = '2023-06-01';
         if (!opts.stripBeta) {
-          h['anthropic-beta'] = 'claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14';
+          h['anthropic-beta'] = 'claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,prompt-caching-2024-07-31';
           h['anthropic-dangerous-direct-browser-access'] = 'true';
           h['x-stainless-lang'] = 'js';
-          h['x-stainless-package-version'] = '0.55.1';
+          h['x-stainless-package-version'] = '1.20.0';
           h['x-stainless-os'] = 'Linux';
           h['x-stainless-arch'] = 'arm64';
           h['x-stainless-runtime'] = 'node';
           h['x-stainless-runtime-version'] = 'v22.14.0';
           h['x-stainless-retry-count'] = '0';
           h['x-stainless-timeout'] = '600';
+          if (shape === 'messages') h['x-stainless-helper-method'] = 'stream';
         }
       }
     } else if (u.indexOf('opencode') === 0 && u.indexOf('opencode-kilo') !== 0) {
@@ -533,7 +547,7 @@
     return list.join(',') || null;
   }
   function parseProbeCompat(compatStr) {
-    var out = { maxCompletion: false, noMaxTokens: false, minTokens: 0, codexInstructions: false, bearerAuth: false, noBeta: false, oneToken: false };
+    var out = { maxCompletion: false, noMaxTokens: false, minTokens: 0, codexInstructions: false, bearerAuth: false, noBeta: false, oneToken: false, ccBilling: false };
     if (!compatStr) return out;
     String(compatStr).split(',').forEach(function (tok) {
       if (tok === 'max_completion_tokens') out.maxCompletion = true;
@@ -542,6 +556,7 @@
       else if (tok === 'bearer_auth') out.bearerAuth = true;
       else if (tok === 'no_beta') out.noBeta = true;
       else if (tok === 'one_token') out.oneToken = true;
+      else if (tok === 'cc_billing') out.ccBilling = true;
       else if (tok === 'min_max_tokens') out.minTokens = Math.max(out.minTokens, 32);
       else if (tok.indexOf('min_max_tokens:') === 0) out.minTokens = Math.max(out.minTokens, parseInt(tok.slice(15), 10) || 32);
     });
@@ -802,7 +817,13 @@
          无 max_output_tokens）
        4 旧宽松体（v2.5.0：无 type 项＋max_output_tokens） */
   function probeIsAborted(cred) {
-    return !!(cred && cred._abort && cred._abort.stopped);
+    if (!cred) return false;
+    if (cred._abort && cred._abort.stopped) return true;
+    if (cred._deadlineAt && Date.now() > cred._deadlineAt) return true;
+    return false;
+  }
+  function probeIsTimedOut(cred) {
+    return !!(cred && cred._deadlineAt && Date.now() > cred._deadlineAt && !(cred._abort && cred._abort.stopped));
   }
   /* v4.0.80 结论排名（跨端点共用）：permDenied 压到最低档——
      它经常是次要端点（messages/gemini）被分组挡的误标，绝不
@@ -813,7 +834,7 @@
     if (!rr) return -1;
     var base;
     if (rr.ok) base = 100;
-    else if (rr.keyRejected || rr.modelMissing || rr.rateLimited) base = 90;
+    else if (rr.accountBanned || rr.keyRejected || rr.modelMissing || rr.rateLimited || rr.upstreamUnavailable) base = 92;
     else if (rr.blocked || (rr.identity && !rr.identityGeneric)) base = 80;
     else if (rr.apiErr && !rr.needsStream && !rr.dead) base = 70;
     else if (rr.identityGeneric) base = 40;
@@ -963,7 +984,7 @@
     var paths = probePathOrder(st, ep, opts);
     var slot = getStationProbeSlot(st, model);
     var sameEp = slot && slot.shape === ep;
-    var defaultStream = (ep === 'responses' || (typeof isReasoningLikeModel === 'function' && isReasoningLikeModel(model)));
+    var defaultStream = (ep === 'responses' || ep === 'messages' || (typeof isReasoningLikeModel === 'function' && isReasoningLikeModel(model)));
     var initStream = (opts && opts.streamLock !== undefined) ? !!opts.streamLock : (((slot && slot.streamOnly) || (cred && cred._budget && cred._budget._streamOnly)) ? true : (sameEp ? !!slot.stream : defaultStream));
     var initCompat = (opts && opts.compatLock !== undefined) ? opts.compatLock : (sameEp ? (slot.compat || null) : null);
     var last = null, lastPath = paths[0], lastDialect = 0, lastStream = initStream, lastCompat = initCompat;
@@ -996,9 +1017,12 @@
     }
     return { r: last, path: lastPath, dialect: lastDialect, stream: lastStream, compat: lastCompat, streamOnly: !!(last && last.needsStream) };
   }
-  var PROBE_REQ_CAP = 36;
+  var PROBE_REQ_CAP = 18;
   async function probeOnceAttempt(st, cred, model, shape, tier2, dialect, path, reqOpts) {
-    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+    if (probeIsAborted(cred)) {
+      if (probeIsTimedOut(cred)) return { ok: false, timedOut: true, netFail: true, text: '不通 · 检测超时（已自动停止）' };
+      return { ok: false, aborted: true, text: '已停止' };
+    }
     var b = cred && cred._budget;
     if (b) {
       /* v4.0.74：needsStream 的流式重试枪不被预算饿死（端点/方言
@@ -1014,7 +1038,15 @@
       b.left--;
     }
     var r = await probeOnceAttemptRun(st, cred, model, shape, tier2, dialect, path, reqOpts);
-    if (b && !r.aborted) b.last = r;
+    if (b && !r.aborted) {
+      b.last = r;
+      if (r.netFail) {
+        b.netFails = (b.netFails || 0) + 1;
+        if (b.netFails >= 2) b.left = 0;
+      } else {
+        b.netFails = 0;
+      }
+    }
     return r;
   }
   async function probeOnceAttemptRun(st, cred, model, shape, tier2, dialect, path, reqOpts) {
@@ -1054,9 +1086,18 @@
       }
     } else if (shape === 'messages') {
       var isCcProbe = !!(tier2 && cred._probeUa && String(cred._probeUa).indexOf('claude-cli') === 0);
-      payload = { model: model, max_tokens: cp.oneToken ? 1 : defMaxTok, messages: [{ role: 'user', content: 'ping' }] };
+      if (isCcProbe && !cp.noBeta && url.indexOf('?') < 0) url += '?beta=true';
+      payload = {
+        model: model,
+        max_tokens: cp.oneToken ? 1 : defMaxTok,
+        messages: [{ role: 'user', content: (isCcProbe && !cp.oneToken) ? [{ type: 'text', text: 'ping' }] : 'ping' }]
+      };
       if (isCcProbe && !cp.oneToken) {
-        payload.system = [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." }];
+        var ccSys = [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude.", cache_control: { type: 'ephemeral' } }];
+        if (cp.ccBilling) {
+          ccSys.unshift({ type: 'text', text: 'x-anthropic-billing-header: cc_version=' + CLAUDE_CLI_VER + '; cc_entrypoint=cli; cch=00000;' });
+        }
+        payload.system = ccSys;
         payload.metadata = { user_id: _buildClaudeCodeUserId(st && st.id) };
       }
       if (streamMode) payload.stream = true;
@@ -1083,7 +1124,10 @@
       stripBeta: !!cp.noBeta,
       stId: st && st.id
     });
-    var acceptH = streamMode ? { 'Accept': 'text/event-stream, application/json' } : { 'Accept': 'application/json' };
+    if (shape === 'messages' && tier2 && cred._probeUa && String(cred._probeUa).indexOf('claude-cli') === 0 && cp.bearerAuth && !cp.noBeta && uaH['anthropic-beta'] && uaH['anthropic-beta'].indexOf('oauth-2025-04-20') < 0) {
+      uaH['anthropic-beta'] = 'claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,prompt-caching-2024-07-31';
+    }
+    var acceptH = (shape === 'messages' || !streamMode) ? { 'Accept': 'application/json' } : { 'Accept': 'text/event-stream, application/json' };
     if (shape === 'messages') {
       headers = Object.assign(cp.bearerAuth ? {
         'Authorization': 'Bearer ' + cred.apiKey,
@@ -1141,11 +1185,16 @@
          先于权限分类判 dead，换端点继续，不误标密钥权限不足 */
       if (connShapeDead(res.status, body)) return Object.assign({ ok: false, dead: true, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark);
       if (res.status === 401 || res.status === 403) {
+        if (typeof accountBannedSemantics === 'function' && accountBannedSemantics(res)) {
+          return Object.assign({ ok: false, accountBanned: true, status: res.status,
+            text: connWithUpMsg('不通 · 账号已被封禁', res.status, body) }, webMark);
+        }
         if (connPermDenied(res.status, body)) {
           return Object.assign({ ok: false, permDenied: true, status: res.status,
             text: connWithUpMsg('不通 · 密钥权限不足', res.status, body) }, webMark);
         }
-        if (keyRejectSemantics(res)) {
+        /* messages 端点默认先用 x-api-key，若 401 命中无效令牌先留给上层翻 Bearer 试一次，其他端点或已用 Bearer 立即判密钥被拒 */
+        if (keyRejectSemantics(res) && (shape !== 'messages' || cp.bearerAuth)) {
           return Object.assign({ ok: false, keyRejected: true, status: res.status, text: connWithUpMsg('不通 · 密钥被拒', res.status, body) }, webMark);
         }
         if (res.status === 403 || (res.status === 401 && shape !== 'messages')) {
@@ -1358,9 +1407,11 @@
       return rCustom;
     }
     var slot0 = getStationProbeSlot(st, model);
-    var knownUa = (slot0 && slot0.ua && isUaCompatibleWithFamily(slot0.ua, model, ep))
-      ? slot0.ua
-      : ((st && st.probeUa && isUaCompatibleWithFamily(st.probeUa, model, ep)) ? st.probeUa : '');
+    var knownUa = normalizeKnownClientUa(
+      (slot0 && slot0.ua && isUaCompatibleWithFamily(slot0.ua, model, ep))
+        ? slot0.ua
+        : ((st && st.probeUa && isUaCompatibleWithFamily(st.probeUa, model, ep)) ? st.probeUa : '')
+    );
     var triedUaMap = {};
     var last = null;
     if (knownUa && knownUa !== 'OpenAI/JS 4.77.0') {
@@ -1377,25 +1428,29 @@
       }
       last = rKnown;
     }
-    var bare = await probeEndpointTry(st, cred, model, ep, false, opts);
-    /* v4.0.80：端点已确认 dead（分组不允许/停用），换 UA 也不会
-       活，不升档重打，留预算给主端点流式 */
-    if (bare.r.dead) { bare.r.tier = 0; bare.r.ua = null; return bare; }
-    if (!bare.r.blocked && !bare.r.identity) {
-      bare.r.tier = 0;
-      bare.r.ua = null;
-      return bare;
+    var skipBareForClaudeMsg = (ep === 'messages' && probeFamilySlotKey(model) === 'claude');
+    if (!skipBareForClaudeMsg) {
+      var bare = await probeEndpointTry(st, cred, model, ep, false, opts);
+      /* v4.0.80：端点已确认 dead（分组不允许/停用），换 UA 也不会
+         活，不升档重打，留预算给主端点流式 */
+      if (bare.r.dead) { bare.r.tier = 0; bare.r.ua = null; return bare; }
+      if (!bare.r.blocked && !bare.r.identity) {
+        bare.r.tier = 0;
+        bare.r.ua = null;
+        return bare;
+      }
+      last = bare;
     }
-    last = bare;
     var uas = uaOrderForModel(st, model, ep);
-    for (var i = 0; i < uas.length; i++) {
-      /* v4.0.80/81：UA 升档不许把预算烧穿，但身份被拒时升档池
-         必须逐个试完才许下结论——预留只留 2 枪给后续端点，
-         不许升档未尽就报客户端身份被拒 */
-      if (cred && cred._budget && cred._budget.left <= 2) break;
+    var minReserve = Math.max(2, Number(opts && opts.reserveShots) || 0);
+    var uaTriedHere = 0;
+    var maxUaPerEp = (opts && opts.reserveShots > 0) ? 4 : 6;
+    for (var i = 0; i < uas.length && uaTriedHere < maxUaPerEp; i++) {
+      if (cred && cred._budget && cred._budget.left <= minReserve) break;
       var candUa = uas[i];
       if (!candUa || candUa === 'OpenAI/JS 4.77.0' || triedUaMap[candUa]) continue;
       triedUaMap[candUa] = true;
+      uaTriedHere++;
       var c2 = Object.assign({}, cred, { _probeUa: candUa });
       var res = await probeEndpointTry(st, c2, model, ep, true, opts);
       if ((res.r.blocked || res.r.identity) && !res.r.budgetOut) {
@@ -1404,13 +1459,19 @@
           var resNb = await probeEndpointTry(st, c2, model, ep, true, optsNoBeta);
           if (resNb.r.ok || (!resNb.r.blocked && !resNb.r.identity)) res = resNb;
         } else if (candUa.indexOf('claude-cli') === 0 && ep === 'messages') {
-          var optsOneTok = Object.assign({}, opts || {}, { compatLock: mergeProbeCompat(opts && opts.compatLock, 'one_token') });
-          var resOt = await probeEndpointTry(st, c2, model, ep, true, optsOneTok);
-          if (resOt.r.ok || (!resOt.r.blocked && !resOt.r.identity)) res = resOt;
-          else if (!resOt.r.budgetOut) {
-            var optsB = Object.assign({}, opts || {}, { compatLock: mergeProbeCompat(mergeProbeCompat(opts && opts.compatLock, 'bearer_auth'), 'no_beta') });
-            var resBb = await probeEndpointTry(st, c2, model, ep, true, optsB);
-            if (resBb.r.ok || (!resBb.r.blocked && !resBb.r.identity)) res = resBb;
+          /* 先保留完整 Claude Code 头试 cc_billing + Bearer（覆盖 2026 严审 Claude Code 网关），再试纯 Bearer */
+          var optsCcB = Object.assign({}, opts || {}, { compatLock: mergeProbeCompat(mergeProbeCompat(opts && opts.compatLock, 'cc_billing'), 'bearer_auth') });
+          var resCcB = await probeEndpointTry(st, c2, model, ep, true, optsCcB);
+          if (resCcB.r.ok || (!resCcB.r.blocked && !resCcB.r.identity)) res = resCcB;
+          else if (!resCcB.r.budgetOut) {
+            var optsCcX = Object.assign({}, opts || {}, { compatLock: mergeProbeCompat(opts && opts.compatLock, 'cc_billing') });
+            var resCcX = await probeEndpointTry(st, c2, model, ep, true, optsCcX);
+            if (resCcX.r.ok || (!resCcX.r.blocked && !resCcX.r.identity)) res = resCcX;
+            else if (!resCcX.r.budgetOut) {
+              var optsB = Object.assign({}, opts || {}, { compatLock: mergeProbeCompat(mergeProbeCompat(opts && opts.compatLock, 'bearer_auth'), 'no_beta') });
+              var resBb = await probeEndpointTry(st, c2, model, ep, true, optsB);
+              if (resBb.r.ok || (!resBb.r.blocked && !resBb.r.identity)) res = resBb;
+            }
           }
         }
       }
@@ -1427,6 +1488,7 @@
       }
       last = res;
     }
+    if (!last) last = { r: { ok: false, text: '不通 · 接口异常' }, path: null, dialect: 0, stream: true, compat: null };
     last.r.tier = 2;
     last.r.ua = null;
     return last;
@@ -1473,7 +1535,7 @@
     var isClaude = /(^|[\/:_])claude/.test(m);
     var isGemini = /(^|[\/:_])gemini/.test(m);
     var order;
-    if (isClaude) order = sub2First ? ['messages', 'chat', 'responses', 'gemini', 'completions'] : ['chat', 'messages', 'responses', 'gemini', 'completions'];
+    if (isClaude) order = ['messages', 'chat', 'responses', 'gemini', 'completions'];
     else if (isGemini) order = sub2First ? ['gemini', 'chat', 'responses', 'messages', 'completions'] : ['chat', 'gemini', 'responses', 'messages', 'completions'];
     else if (sub2First) order = ['responses', 'chat', 'messages', 'gemini', 'completions'];
     else order = ['chat', 'responses', 'messages', 'gemini', 'completions'];
@@ -1554,7 +1616,8 @@
     }
     /* F4 + v3.9.7 并发隔离：每把钥独享独立 16 枪预算对象（挂在
        克隆后的 cred._budget 上），多站同时检测连通互不踩踏预算 */
-    cred = Object.assign({}, cred || {}, { _budget: { left: PROBE_REQ_CAP, last: null } });
+    var _dl = (cred && cred._deadlineAt) ? cred._deadlineAt : (Date.now() + 25000);
+    cred = Object.assign({}, cred || {}, { _budget: { left: PROBE_REQ_CAP, last: null, netFails: 0 }, _deadlineAt: _dl });
     var r = await probeStationWithKey(st, cred);
     r.keyUsed = cred && cred.apiKey;
     return r;
@@ -1636,7 +1699,7 @@
         return { ok: false, text: connApiErrText(0, lr.text) };
       }
       if (!models.length) return { ok: false, text: connApiErrText(0, lr.text) };
-      applyStationModelsCatalog(st, models, { complete: !lr.truncated });
+      applyStationModelsCatalog(st, models, { complete: !lr.truncated, source: 'key' });
       if (!st._isRunner) saveStations();
     }
     if (st.testModel) {
@@ -1650,6 +1713,9 @@
         return k === 'chat' && (typeof isNonChatUtilityModel !== 'function' || !isNonChatUtilityModel(m));
       });
       if (chatOnlyMs.length) models = chatOnlyMs;
+      if (typeof sortModelsForDisplayAndProbe === 'function') {
+        models = sortModelsForDisplayAndProbe(models, st, st._acctRef || activeAcctOf(st));
+      }
       if (st.lastOkModel && models.indexOf(st.lastOkModel) > 0) {
         models = [st.lastOkModel].concat(models.filter(function (m) { return m !== st.lastOkModel; }));
       }
@@ -1689,10 +1755,10 @@
       var rkS = probeVerdictRank(res.r, order[ei]);
       if (rkS > verdictRank) { verdictRank = rkS; verdict = res.r; }
       if (res.r.dead) continue;
-      var hardStop = !!(res.r.rateLimited || res.r.modelMissing || res.r.keyRejected || (res.r.text && res.r.text.indexOf('密钥被拒') >= 0));
+      var hardStop = !!(res.r.accountBanned || res.r.upstreamUnavailable || res.r.timedOut || res.r.rateLimited || res.r.modelMissing || res.r.keyRejected || (res.r.text && res.r.text.indexOf('密钥被拒') >= 0));
       if (!located && !res.r.permDenied) located = { ep: order[ei], path: res.path, dialect: res.dialect, stream: res.stream, compat: res.compat };
       if (hardStop) break;
-      if (ei < 2 && (res.r.apiErr || res.r.digest || res.r.unconfirmed || res.r.blocked || res.r.identity || res.r.permDenied)) continue;
+      if (ei < 2 && !res.r.netFail && (res.r.apiErr || res.r.digest || res.r.unconfirmed || res.r.blocked || res.r.identity || res.r.permDenied)) continue;
       if (ei >= 2 && verdictRank <= 30 && (res.r.permDenied || res.r.dead)) continue;
       break;
     }
@@ -1704,6 +1770,33 @@
     }
     verdict.model = first;
     if (pfWeb) verdict.web = true;
+    if (verdict.accountBanned && typeof syncAcctLoginState === 'function') {
+      syncAcctLoginState(st, 'banned', { skipCred: true, reason: typeof extractBanReason === 'function' ? extractBanReason(verdict.text || '') : '账号已被封禁' });
+    }
+    if (verdict.accountBanned || verdict.keyRejected || verdict.upstreamUnavailable || verdict.rateLimited || verdict.timedOut || verdict.netFail) return verdict;
+    var firstFk = probeFamilySlotKey(first);
+    var isIdBlockOnly = !!(verdict.blocked || verdict.identity);
+    if (isIdBlockOnly && !st.testModel && models.length > 1) {
+      var diffFamM = models.filter(function (mx) { return probeFamilySlotKey(mx) !== firstFk; })[0];
+      if (diffFamM) {
+        var diffOrder = probeEndpointOrder(st, diffFamM);
+        for (var dei = 0; dei < Math.min(2, diffOrder.length); dei++) {
+          if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+          var rDiff = await probeWithEscalation(st, cred, diffFamM, diffOrder[dei], { reserveShots: dei === 0 ? 4 : 0 });
+          if (rDiff.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+          if (rDiff.r.ok) {
+            st.lastOkModel = diffFamM;
+            persistProbeCombo(st, diffOrder[dei], rDiff, diffFamM);
+            rDiff.r.model = diffFamM;
+            rDiff.r.protocol = diffOrder[dei];
+            if (pfWeb) rDiff.r.web = true;
+            return rDiff.r;
+          }
+          if (!rDiff.r.dead) break;
+        }
+      }
+      return verdict;
+    }
     if (!(verdict.modelMissing || (verdict.apiErr && !verdict.dead))) return verdict;
     for (var mi = 1; mi < tryN; mi++) {
       if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
@@ -1789,30 +1882,53 @@ function renderConnList() {
   var titleEl = document.getElementById('connTitle'), isAllModelsMode = connBatch.mode === 'allModels';
   if (titleEl) titleEl.textContent = isAllModelsMode ? '全目录逐模型验证' : '检测连通';
   var sub = document.getElementById('connSub'), activeRows = connBatch.entries.filter(function (e) { return e && e.phase !== 'head'; });
-  var testedN = 0, okN = 0, noKeyN = 0, stoppedN = 0, skippedN = 0;
-  activeRows.forEach(function (e) { if (!e) return; if (e.stopped || e.phase === 'stopped') stoppedN++; else if (e.skipped && e.phase === 'done') skippedN++; else if (e.noKey && (e.phase === 'done' || !connBatch.running)) noKeyN++; else if (e.phase === 'done' && !e.untested) { testedN++; if (e.ok) okN++; } });
-  var totalN = (connBatch.running ? (connBatch.total || activeRows.length) : (activeRows.length || connBatch.total || stations.length)) - skippedN;
-  var wasStopped = !!(connBatch.stop || stoppedN > 0), remUntested = Math.max(0, totalN - testedN - noKeyN);
+  var testedN = 0, okN = 0, noKeyN = 0, stoppedN = 0, skippedN = 0, wrappedN = 0;
+  activeRows.forEach(function (e) {
+    if (!e) return;
+    if (e.stopped || e.phase === 'stopped') stoppedN++;
+    else if (e.skipped && e.phase === 'done') skippedN++;
+    else if (e.noKey && (e.phase === 'done' || !connBatch.running)) noKeyN++;
+    else if (e.phase === 'done' && e.untested) wrappedN++;
+    else if (e.phase === 'done') { testedN++; if (e.ok) okN++; }
+  });
+  var totalN = Math.max(0, (connBatch.running ? (connBatch.total || activeRows.length) : (activeRows.length || connBatch.total || stations.length)) - skippedN);
+  var settledN = Math.min(totalN, testedN + wrappedN + noKeyN);
+  var wasStopped = !!(connBatch.stop || stoppedN > 0), remUntested = Math.max(0, totalN - settledN);
   if (sub) {
-    if (connBatch.running) sub.textContent = '已实测 ' + testedN + ' / ' + totalN + (isAllModelsMode ? (' · 畅通 ' + okN) : '') + (noKeyN ? (' · 缺配置 ' + noKeyN) : '');
-    else if (wasStopped) sub.textContent = '已停止 · 已测 ' + testedN + '/' + totalN + (noKeyN ? (' · 缺配置 ' + noKeyN) : '') + (remUntested ? (' · 剩余未测 ' + remUntested) : '');
+    if (connBatch.running) sub.textContent = '已实测 ' + testedN + ' / ' + totalN + (isAllModelsMode ? (' · 畅通 ' + okN) : '') + (wrappedN ? (' · 跳过 ' + wrappedN) : '') + (noKeyN ? (' · 缺配置 ' + noKeyN) : '');
+    else if (wasStopped) sub.textContent = '已停止 · 实测 ' + testedN + '/' + totalN + (wrappedN ? (' · 跳过 ' + wrappedN) : '') + (noKeyN ? (' · 缺配置 ' + noKeyN) : '') + (remUntested ? (' · 未测 ' + remUntested) : '');
     else if (testedN === 0 && noKeyN > 0) sub.textContent = '未执行检测 · 缺配置 ' + noKeyN + ' 项';
-    else if (testedN === 0) sub.textContent = '尚未检测';
-    else if (testedN < totalN) { var sp = ['已测 ' + testedN + ' / ' + totalN]; if (isAllModelsMode) sp.push('畅通 ' + okN); if (noKeyN) sp.push('缺配置 ' + noKeyN); if (remUntested) sp.push('未测 ' + remUntested); sub.textContent = sp.join(' · '); }
+    else if (testedN === 0 && wrappedN === 0) sub.textContent = '尚未检测';
+    else if (wrappedN > 0 || remUntested > 0 || noKeyN > 0) {
+      var sp = [(isAllModelsMode ? '验证完成 · 实测 ' : '已测 ') + testedN + '/' + totalN];
+      if (isAllModelsMode) sp.push('畅通 ' + okN);
+      if (wrappedN) sp.push('提前跳过 ' + wrappedN);
+      if (noKeyN) sp.push('缺配置 ' + noKeyN);
+      if (remUntested) sp.push('未测 ' + remUntested);
+      sub.textContent = sp.join(' · ');
+    }
     else sub.textContent = isAllModelsMode ? ('验证完成 · 畅通 ' + okN + ' / ' + totalN) : ('连通检测结果 · 已测 ' + testedN + '/' + totalN);
   }
-  var doingEnt = connBatch.entries.filter(function (e) { return e && e.phase === 'doing'; })[0], ratio = totalN ? (testedN / totalN) : 0;
+  var doingEnt = connBatch.entries.filter(function (e) { return e && e.phase === 'doing'; })[0];
+  var ratio = totalN ? Math.min(1, settledN / totalN) : (!connBatch.running && !wasStopped ? 1 : 0);
   var pf = document.getElementById('connProgFill'), pp = document.getElementById('connProgPct'), pl = document.getElementById('connProgLabel');
   if (pp) pp.textContent = Math.round(ratio * 100) + '%';
   if (pl) {
-    if (connBatch.running) { var dn = doingEnt ? (doingEnt.targetModel ? (doingEnt.st ? (doingEnt.st.name + ' · ' + doingEnt.targetModel) : doingEnt.label) : (doingEnt.st ? doingEnt.st.name : doingEnt.label)) : ''; pl.textContent = dn ? ('正在检测：' + dn + '（已测 ' + testedN + '/' + totalN + '）') : ('已实测 ' + testedN + ' / ' + totalN); }
-    else if (wasStopped) pl.textContent = '已停止 · 已测 ' + testedN + '/' + totalN + ' · 剩余未测 ' + remUntested + (noKeyN ? (' · 缺配置 ' + noKeyN) : '');
+    if (connBatch.running) { var dn = doingEnt ? (doingEnt.targetModel ? (doingEnt.st ? (doingEnt.st.name + ' · ' + doingEnt.targetModel) : doingEnt.label) : (doingEnt.st ? doingEnt.st.name : doingEnt.label)) : ''; pl.textContent = dn ? ('正在检测：' + dn + '（' + settledN + '/' + totalN + '）') : ('已处理 ' + settledN + ' / ' + totalN); }
+    else if (wasStopped) pl.textContent = '已停止 · 实测 ' + testedN + '/' + totalN + (wrappedN ? (' · 提前跳过 ' + wrappedN) : '') + (remUntested ? (' · 剩余未测 ' + remUntested) : '');
     else if (testedN === 0 && noKeyN > 0) pl.textContent = '未执行检测 · 缺配置 ' + noKeyN + ' / ' + totalN + ' 项';
-    else if (testedN === 0) pl.textContent = '待检测 · 共 ' + totalN + ' 项';
-    else if (testedN < totalN) { var pp2 = ['已测 ' + testedN + '/' + totalN]; if (isAllModelsMode) pp2.push('畅通 ' + okN); if (noKeyN) pp2.push('缺配置 ' + noKeyN); if (remUntested) pp2.push('未测 ' + remUntested); pl.textContent = pp2.join(' · '); }
+    else if (testedN === 0 && wrappedN === 0) pl.textContent = '待检测 · 共 ' + totalN + ' 项';
+    else if (wrappedN > 0 || remUntested > 0 || noKeyN > 0) {
+      var pp2 = ['验证完成 · 实测 ' + testedN + '/' + totalN];
+      if (isAllModelsMode) pp2.push('畅通 ' + okN);
+      if (wrappedN) pp2.push('提前跳过 ' + wrappedN);
+      if (noKeyN) pp2.push('缺配置 ' + noKeyN);
+      if (remUntested) pp2.push('未测 ' + remUntested);
+      pl.textContent = pp2.join(' · ');
+    }
     else pl.textContent = isAllModelsMode ? ('全目录验证完成 · 畅通 ' + okN + '/' + totalN + ' 项') : ('检测完成 · 共 ' + totalN + ' 项');
   }
-  if (pf) { pf.style.transform = 'scaleX(' + (connBatch.running ? Math.max(0.06, ratio) : ratio) + ')'; pf.classList.toggle('active', !!connBatch.running); pf.classList.toggle('done', !connBatch.running && totalN > 0 && testedN === totalN && !wasStopped); pulseBarTrack(pf); }
+  if (pf) { var _cnTf = 'scaleX(' + (connBatch.running ? Math.max(0.06, ratio) : ratio) + ')'; var _cnChg = pf.style.transform !== _cnTf; if (_cnChg) pf.style.transform = _cnTf; pf.classList.toggle('active', !!connBatch.running); pf.classList.toggle('done', !connBatch.running && totalN > 0 && settledN >= totalN && !wasStopped); if (_cnChg) pulseBarTrack(pf); }
   var csb = document.getElementById('connFootStopBtn'), crb = document.getElementById('connFootReBtn'), cab = document.getElementById('connFootAllModelsBtn');
   if (csb) csb.style.display = connBatch.running ? '' : 'none';
   if (crb) { crb.style.display = connBatch.running ? 'none' : ''; crb.textContent = isAllModelsMode ? '快速检测' : '重新检测'; }
@@ -1822,6 +1938,8 @@ function renderConnList() {
 
   function openConnOverlay() {
     renderConnList();
+    var cl = document.getElementById('connList');
+    if (cl) cl.scrollTop = 0;
     var ov = document.getElementById('connOverlay');
     ov.classList.add('open');
     layerPush('conn');
@@ -1865,6 +1983,70 @@ function renderConnList() {
   /* v3.9.7 详情页「检测连通」支持多站/多账号同时并发点击：
      每个账号独占独立 runner、独立进度条 detailConnProgs[ak] 与独立 16 枪预算，
      在 A 站点击后切到 B 站可立即点击并发运行，互不灰掉、互不串结果、不抢切页面 */
+  /* 统一连通状态单一数据源同步：无论来自单站检测、逐模型验证、助手探测还是实测对话成功，
+     均同步回写 _modelVerifyMap、connSummary、connLog（「上次检测」）与 keyMeta(callable) */
+  function syncConnFromModelProbe(st, acct, model, info, opts) {
+    if (!st || !model || !info) return;
+    opts = opts || {};
+    var realSt = (st._isRunner && st._parentSt) ? st._parentSt : st;
+    var a = acct || (st._isRunner ? st._acctRef : activeAcctOf(realSt));
+    if (!a) return;
+    var ak = acctKeyOf(realSt, a);
+    var nowAt = Number(info.at) || Date.now();
+    var ok = !!info.ok;
+    var ms = Math.max(0, Number(info.ms) || 0);
+    if (!realSt._modelVerifyMap) realSt._modelVerifyMap = {};
+    if (!realSt._modelVerifyMap[ak]) realSt._modelVerifyMap[ak] = {};
+    realSt._modelVerifyMap[ak][model] = {
+      ok: ok, skipped: !!info.skipped, ms: ms, stream: !!info.stream,
+      respModel: info.respModel || model, text: ok ? '' : String(info.text || '').slice(0, 72), at: nowAt
+    };
+    var vst = makeAcctRunner(realSt, a);
+    var curTarget = a.testModel || (realSt.activeAcctId === a.id ? realSt.testModel : null);
+    var curSum = connSummaryOf(vst);
+    var shouldPromoteStation = !!opts.forceStation || (curTarget && curTarget === model) || (ok && (!curSum || !curSum.ok));
+    if (shouldPromoteStation) {
+      var cred = getCred(vst) || {};
+      var ks = callKeysOf(cred);
+      var kIdx = (typeof opts.keyIdx === 'number' && opts.keyIdx >= 0) ? opts.keyIdx : 0;
+      if (ok && keysOf(cred).length) {
+        noteKeyResult(vst, Math.min(kIdx, keysOf(cred).length - 1), 'ok', info.web ? 'probe+web' : undefined, 'callable');
+      }
+      var resObj = {
+        ok: ok, skipped: !!info.skipped, existent: false,
+        reason: ok ? '' : String(info.text || '接口异常').replace(/^不通 · /, ''),
+        text: ok ? ('连通 · ' + (ms ? ((ms / 1000).toFixed(1) + 's') : '可用')) : (info.text || '不通 · 接口异常'),
+        ua: info.ua || null, tier: (info.tier === 0 || info.tier === 2) ? info.tier : null,
+        web: !!info.web, stream: !!info.stream, model: model, respModel: info.respModel || null, ms: ms
+      };
+      setConnSummary(vst, connSummaryFromKeyResults([resObj]));
+      pushConnLog(vst, {
+        tail: ks[kIdx] ? keyTail(ks[kIdx]) : null,
+        ok: ok, skipped: info.skipped || undefined,
+        cat: ok ? '连通' : (info.skipped ? (info.text || '模型自测') : resObj.reason),
+        model: model, respModel: info.respModel || null, ua: info.ua || null,
+        tier: resObj.tier, web: info.web || undefined, stream: info.stream || undefined,
+        ms: ms, at: nowAt
+      });
+      if (!opts.noUi) {
+        syncDetailInPlace(realSt.id);
+        syncOverviewInPlace(true);
+      }
+    }
+  }
+  function stopOneConn(id) {
+    var st = byId(id);
+    if (!st) return;
+    var actA = activeAcctOf(st);
+    var ak = acctKeyOf(st, actA);
+    var rec = connSingles[ak];
+    if (!rec) return;
+    if (rec.abort) rec.abort.stop();
+    delete detailConnProgs[ak];
+    delete connSingles[ak];
+    syncDetailInPlace(id);
+    tipMsg(acctDisplayName(st, actA) + ' · 已停止连通检测');
+  }
   async function testOneConn(id) {
     var st = byId(id);
     if (!st) return;
@@ -1874,18 +2056,22 @@ function renderConnList() {
       return;
     }
     var ak = acctKeyOf(st, actA);
-    if (connSingles[ak]) return;
-    if (connBatch.running) { tipMsg('正在批量检测中 · 稍等'); return; }
-    if (refreshing) { tipMsg('正在刷新中 · 稍等再检测'); return; }
-    if (ckBatch.running) { tipMsg('正在签到中 · 稍等再检测'); return; }
+    if (connSingles[ak]) { stopOneConn(id); return; }
     if (window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') { try { MuseBridge.clearDnsCache(); } catch (eD) {} }
-    connSingles[ak] = { id: id, acctId: actA.id, startedAt: Date.now() };
+    var sCtl = makeBatchAbort();
+    connSingles[ak] = { id: id, acctId: actA.id, startedAt: Date.now(), abort: sCtl };
     var vst = makeAcctRunner(st, actA);
-    syncDetailInPlace(id);
     var cred = getCred(vst) || {};
-    var keys = keysOf(cred);
+    var keys = callKeysOf(cred, vst);
+    var realKeyCount = keysOf(cred).length;
+    detailConnProgs[ak] = {
+      active: true, id: id, done: 0, total: Math.max(1, keys.length),
+      label: keys.length > 1 ? ('并发检测 ' + keys.length + ' 把密钥…') : ('正在检测 ' + (vst.testModel || '连通性') + '…')
+    };
+    syncDetailInPlace(id);
     var summary = '';
     var keyResults = [];
+    var connSumSingle = null;
     try {
       if (!keys.length) {
         pushConnLog(vst, {
@@ -1894,43 +2080,51 @@ function renderConnList() {
         });
         summary = '未检测到密钥';
       } else {
-        if (keys.length > 1) {
-          detailConnProgs[ak] = { active: true, id: id, done: 0, total: keys.length, label: '并发检测 ' + keys.length + ' 把密钥…' };
-          syncDetailInPlace(id);
-          if (!(vst.models && vst.models.length)) {
-            try { var mPre = await fetchModels(vst, cred); if (mPre) vst.models = mPre; } catch (eM) {}
-          }
+        if (keys.length > 1 && !(vst.models && vst.models.length)) {
+          try { var mPre = await sCtl.race(fetchModels(vst, cred)); if (mPre && mPre !== BATCH_ABORTED) vst.models = mPre; } catch (eM) {}
         }
         var resSlots = new Array(keys.length);
         var lineSlots = new Array(keys.length);
         var kiNext = 0, kiDone = 0;
         async function testOneKeyWorker() {
-          while (kiNext < keys.length) {
+          while (kiNext < keys.length && !sCtl.stopped) {
             var ki = kiNext++;
             var t0 = Date.now();
-            var keyCred = Object.assign({}, cred, { apiKey: keys[ki], keys: [keys[ki]] });
+            var keyCred = Object.assign({}, cred, { apiKey: keys[ki], keys: [keys[ki]], _abort: sCtl, _deadlineAt: Date.now() + 25000 });
             var r;
-            try { r = await probeStation(vst, keyCred); }
+            try { r = await sCtl.race(probeStation(vst, keyCred)); }
             catch (e) { r = { ok: false, text: '不通 · 接口异常' + (e && e.message ? (' · ' + String(e.message).slice(0, 80)) : '') }; }
+            if (r === BATCH_ABORTED || (r && r.aborted) || sCtl.stopped) break;
             var text = r.text, existent = false;
             var reasonRaw = String(r.text || '').replace(/^不通 · /, '');
             if (r.ok) {
-              noteKeyResult(vst, ki, 'ok', r.web ? 'probe+web' : undefined, 'callable');
-            } else if (r.text && r.text.indexOf('密钥被拒') >= 0) {
-              noteKeyResult(vst, ki, 'rejected');
-            } else if (!r.skipped && !r.netFail && !(r.text && r.text.indexOf('网络不通') >= 0)) {
+              if (ki < realKeyCount) noteKeyResult(vst, ki, 'ok', r.web ? 'probe+web' : undefined, 'callable');
+            } else if (r.keyRejected || (r.text && r.text.indexOf('密钥被拒') >= 0)) {
+              if (ki < realKeyCount) noteKeyResult(vst, ki, 'rejected');
+            } else if (!r.accountBanned && !r.skipped && !r.netFail && !r.timedOut && !(r.text && r.text.indexOf('网络不通') >= 0)) {
               var kcv = null;
-              try { kcv = await keyChannelVerify(vst, keys[ki]); } catch (e2) {}
+              try { kcv = await sCtl.race(keyChannelVerify(vst, keys[ki])); } catch (e2) {}
+              if (kcv === BATCH_ABORTED || sCtl.stopped) break;
               if (kcv && kcv.verdict === 'ok') {
                 text = '已验存在 · 探针未通（' + reasonRaw + '）';
                 existent = true;
                 if (kcv.web) r.web = true;
-                noteKeyResult(vst, ki, 'ok',
-                  kcv.web && kcv.via ? kcv.via + '+web' : kcv.via, 'existent');
+                if (ki < realKeyCount) {
+                  noteKeyResult(vst, ki, 'ok',
+                    kcv.web && kcv.via ? kcv.via + '+web' : kcv.via, 'existent');
+                }
               }
             }
             var msElapsed = Date.now() - t0;
             var tierVal = (r.tier === 0 || r.tier === 2) ? r.tier : null;
+            if (r.model) {
+              if (!st._modelVerifyMap) st._modelVerifyMap = {};
+              if (!st._modelVerifyMap[ak]) st._modelVerifyMap[ak] = {};
+              st._modelVerifyMap[ak][r.model] = {
+                ok: !!r.ok, skipped: !!r.skipped, ms: msElapsed, stream: !!r.stream,
+                respModel: r.respModel || r.model, text: r.ok ? '' : String(r.text || '').slice(0, 72), at: Date.now()
+              };
+            }
             pushConnLog(vst, {
               tail: keyTail(keys[ki]), ok: !!r.ok, skipped: r.skipped || undefined,
               cat: existent ? '已验存在' : (r.ok ? '连通' : (r.skipped ? (r.text || '模型自测') : reasonRaw)),
@@ -1949,9 +2143,9 @@ function renderConnList() {
             if (keys.length > 1) ln = '钥 …' + keyTail(keys[ki]) + ' ' + ln;
             lineSlots[ki] = ln;
             kiDone++;
-            if (keys.length > 1 && detailConnProgs[ak]) {
+            if (detailConnProgs[ak]) {
               detailConnProgs[ak].done = kiDone;
-              detailConnProgs[ak].label = '已完成 ' + kiDone + ' / ' + keys.length + ' 把密钥';
+              detailConnProgs[ak].label = keys.length > 1 ? ('已完成 ' + kiDone + ' / ' + keys.length + ' 把密钥') : '检测完成';
               syncDetailInPlace(id);
             }
           }
@@ -1964,20 +2158,22 @@ function renderConnList() {
           if (lineSlots[kIdx]) summary = summary ? (summary + '；' + lineSlots[kIdx]) : lineSlots[kIdx];
         }
       }
-      var connSumSingle = connSummaryFromKeyResults(keyResults);
-      setConnSummary(vst, connSumSingle);
-      if (byId(id)) commitAcctRunner(vst, { skipFields: ['testModel', 'testModelStale', 'testModelPendingVerify'] });
+      if (!sCtl.stopped && (keyResults.length || !keys.length)) {
+        connSumSingle = connSummaryFromKeyResults(keyResults);
+        setConnSummary(vst, connSumSingle);
+        if (byId(id)) commitAcctRunner(vst, { skipFields: ['testModel', 'testModelStale', 'testModelPendingVerify'] });
+      }
     } finally {
       delete detailConnProgs[ak];
-      delete connSingles[ak];
+      if (connSingles[ak] && connSingles[ak].abort === sCtl) delete connSingles[ak];
     }
     if (!byId(id)) return;
-    syncConnBatchFromSingle(st, actA, keyResults);
+    if (!sCtl.stopped) syncConnBatchFromSingle(st, actA, keyResults);
     syncDetailInPlace(id);
     syncOverviewInPlace(true);
     syncToolsBodyInPlace();
     syncNativeMetaToAndroid(true);
-    if (summary) {
+    if (!sCtl.stopped && summary) {
       var connTipType = (connSumSingle && connSumSingle.skipped) ? 'info'
         : ((connSumSingle && connSumSingle.ok)
           ? ((connSumSingle.totalKeys > 1 && connSumSingle.okCount < connSumSingle.totalKeys) ? 'warn' : 'ok')
@@ -2000,7 +2196,6 @@ function renderConnList() {
   }
   async function testConnectivity() {
     if (connBatch.running) { openConnOverlay(); return; }
-    if (anyConnSingleRunning()) { tipMsg('单站检测进行中 · 稍等'); return; }
     if (isAnyModalOpen()) return;
     if (refreshing) { tipMsg('正在刷新中 · 稍等再检测'); return; }
     if (ckBatch.running) { tipMsg('正在签到中 · 稍等再检测'); return; }
@@ -2020,6 +2215,7 @@ function renderConnList() {
       }
       accts.forEach(function (a) {
         if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(s2, a)) return;
+        if (connSingles[acctKeyOf(s2, a)]) return;
         var ks = callKeysOf(getCredFor(s2, a) || {});
         var aLbl = isMultiA ? (a.label || '主号') : s2.name;
         if (!ks.length) {
@@ -2063,7 +2259,7 @@ function renderConnList() {
             var firstKeyEnt = grp.filter(function (x) { return !x.noKey; })[0];
             if (firstKeyEnt) {
               var vstPre = makeAcctRunner(stDone, firstKeyEnt.acct || activeAcctOf(stDone));
-              try { var mp = await cCtl.race(fetchModels(vstPre, getCred(vstPre) || {})); if (mp && mp !== BATCH_ABORTED) { applyStationModelsCatalog(vstPre, mp, { complete: true }); applyStationModelsCatalog(stDone, mp, { complete: true }); } } catch (eM2) {}
+              try { var mp = await cCtl.race(fetchModels(vstPre, getCred(vstPre) || {})); if (mp && mp !== BATCH_ABORTED) { applyStationModelsCatalog(vstPre, mp, { complete: true, source: 'key' }); applyStationModelsCatalog(stDone, mp, { complete: true, source: 'key' }); } } catch (eM2) {}
             }
           }
           var acctChunks = [], acctChunkMap = {};
@@ -2118,9 +2314,9 @@ function renderConnList() {
                 ent.stream = !!r.stream;
                 if (r.ok) {
                   noteKeyResult(vst, ki, 'ok', r.web ? 'probe+web' : undefined, 'callable');
-                } else if (r.text && r.text.indexOf('密钥被拒') >= 0) {
+                } else if (r.keyRejected || (r.text && r.text.indexOf('密钥被拒') >= 0)) {
                   noteKeyResult(vst, ki, 'rejected');
-                } else if (!r.skipped && !r.netFail && !(r.text && r.text.indexOf('网络不通') >= 0)) {
+                } else if (!r.accountBanned && !r.skipped && !r.netFail && !r.timedOut && !(r.text && r.text.indexOf('网络不通') >= 0)) {
                   var kcv = null;
                   try { kcv = await cCtl.race(keyChannelVerify(vst, keys[ki])); } catch (e2) {}
                   if (kcv === BATCH_ABORTED || cCtl.stopped) {
@@ -2137,6 +2333,15 @@ function renderConnList() {
                     noteKeyResult(vst, ki, 'ok',
                       kcv.web && kcv.via ? kcv.via + '+web' : kcv.via, 'existent');
                   }
+                }
+                if (r.model) {
+                  var akBatch = acctKeyOf(st, acct);
+                  if (!st._modelVerifyMap) st._modelVerifyMap = {};
+                  if (!st._modelVerifyMap[akBatch]) st._modelVerifyMap[akBatch] = {};
+                  st._modelVerifyMap[akBatch][r.model] = {
+                    ok: !!r.ok, skipped: !!r.skipped, ms: ent.ms, stream: !!r.stream,
+                    respModel: r.respModel || r.model, text: r.ok ? '' : String(r.text || '').slice(0, 72), at: Date.now()
+                  };
                 }
                 pushConnLog(vst, {
                   tail: keyTail(keys[ki]), ok: !!r.ok, skipped: r.skipped || undefined,
@@ -2196,7 +2401,8 @@ function renderConnList() {
   async function probeExplicitModelWithKey(st, cred, modelName) {
     if (probeIsAborted(cred)) return { ok: false, aborted: true, model: modelName, text: '已停止' };
     var puidM = (cred && cred.probeUserId) || ((stationFamily(st) === 'newapi' && cred) ? (cred.userId || cred.webUserId || '') : '');
-    var c = Object.assign({}, cred || {}, { _budget: { left: PROBE_REQ_CAP, last: null } }, puidM ? { probeUserId: puidM } : {}), order = probeEndpointOrder(st, modelName), verdict = null, verdictRank = -1;
+    var _dlM = (cred && cred._deadlineAt) ? cred._deadlineAt : (Date.now() + 20000);
+    var c = Object.assign({}, cred || {}, { _budget: { left: PROBE_REQ_CAP, last: null, netFails: 0 }, _deadlineAt: _dlM }, puidM ? { probeUserId: puidM } : {}), order = probeEndpointOrder(st, modelName), verdict = null, verdictRank = -1;
     for (var ei = 0; ei < order.length; ei++) {
       if (probeIsAborted(c)) return { ok: false, aborted: true, model: modelName, text: '已停止' };
       var res = await probeWithEscalation(st, c, modelName, order[ei],
@@ -2216,10 +2422,10 @@ function renderConnList() {
       if (res.r.ok) { persistProbeCombo(st, order[ei], res, modelName); res.r.model = modelName; res.r.protocol = order[ei]; return res.r; }
       var rkE = probeVerdictRank(res.r, order[ei]);
       if (rkE > verdictRank) { verdictRank = rkE; verdict = res.r; }
-      var hardStop = !!(res.r.rateLimited || res.r.modelMissing || res.r.keyRejected || (res.r.text && res.r.text.indexOf('密钥被拒') >= 0));
+      var hardStop = !!(res.r.accountBanned || res.r.upstreamUnavailable || res.r.timedOut || res.r.rateLimited || res.r.modelMissing || res.r.keyRejected || (res.r.text && res.r.text.indexOf('密钥被拒') >= 0));
       if (res.r.dead) continue;
       if (hardStop) break;
-      if (ei < 2 && (res.r.apiErr || res.r.digest || res.r.unconfirmed || res.r.blocked || res.r.identity || res.r.permDenied)) continue;
+      if (ei < 2 && !res.r.netFail && (res.r.apiErr || res.r.digest || res.r.unconfirmed || res.r.blocked || res.r.identity || res.r.permDenied)) continue;
       if (ei >= 2 && verdictRank <= 30 && (res.r.permDenied || res.r.dead)) continue;
       break;
     }
@@ -2233,7 +2439,6 @@ function renderConnList() {
   }
   async function testAllModelsConnectivity(scopeStationId) {
     if (connBatch.running) { openConnOverlay(); return; }
-    if (anyConnSingleRunning()) { tipMsg('单站检测进行中 · 稍等'); return; }
     if (refreshing) { tipMsg('正在刷新中 · 稍等再检测'); return; }
     if (ckBatch.running) { tipMsg('正在签到中 · 稍等再检测'); return; }
     if (keyBatch.running) { tipMsg('正在获取密钥 · 稍等再检测'); return; }
@@ -2247,25 +2452,34 @@ function renderConnList() {
     openConnOverlay();
     try {
       var planGroups = [];
+      var MAX_VERIFY_PER_ACCT = 80;
       for (var ti = 0; ti < targetSts.length && !cCtl.stopped; ti++) {
         var st0 = targetSts[ti]; if (!byId(st0.id)) continue; syncActiveToAccount(st0);
-        var actA = activeAcctOf(st0), cred0 = getCredFor(st0, actA) || {}, ks0 = callKeysOf(cred0);
-        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st0, actA)) continue;
-        if (!ks0.length) { connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, noKey: true, text: '未检测到密钥', st: st0, acct: actA }); continue; }
-        var catalog = (actA.models && actA.models.length) ? actA.models.slice() : ((st0.models && st0.models.length) ? st0.models.slice() : []);
-        if (!catalog.length) {
-          var vstPre = makeAcctRunner(st0, actA);
-          try {
-            var fetched = await cCtl.race(fetchModelsSmart(vstPre, cred0));
-            if (fetched === BATCH_ABORTED || cCtl.stopped) break;
-            if (fetched && fetched.ok && fetched.models && fetched.models.length) { applyStationModelsCatalog(vstPre, fetched.models, { complete: fetched.complete !== false }); commitAcctRunner(vstPre, { onlyFields: ['models', 'testModel', 'testModelStale', 'testModelPendingVerify'] }); catalog = fetched.models.slice(); }
-          } catch (eCat) {}
+        var acctList = scopeStationId ? [activeAcctOf(st0)] : ensureAccounts(st0);
+        for (var ai = 0; ai < acctList.length && !cCtl.stopped; ai++) {
+          var actA = acctList[ai]; if (!actA) continue;
+          if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st0, actA)) continue;
+          if (!scopeStationId && connSingles[acctKeyOf(st0, actA)]) continue;
+          var cred0 = getCredFor(st0, actA) || {}, ks0 = callKeysOf(cred0);
+          if (!ks0.length) { connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, noKey: true, text: '未检测到密钥', st: st0, acct: actA }); continue; }
+          var catalog = (actA.models && actA.models.length) ? actA.models.slice() : ((st0.models && st0.models.length) ? st0.models.slice() : []);
+          if (!catalog.length) {
+            var vstPre = makeAcctRunner(st0, actA);
+            try {
+              var fetched = await cCtl.race(fetchModelsSmart(vstPre, cred0));
+              if (fetched === BATCH_ABORTED || cCtl.stopped) break;
+              if (fetched && fetched.ok && fetched.models && fetched.models.length) { applyStationModelsCatalog(vstPre, fetched.models, { complete: fetched.complete !== false, source: fetched.source }); commitAcctRunner(vstPre, { onlyFields: ['models', 'modelsSource', 'testModel', 'testModelStale', 'testModelPendingVerify'] }); catalog = fetched.models.slice(); }
+            } catch (eCat) {}
+          }
+          if (!catalog.length) { connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, noKey: true, text: '未拉取到模型目录', st: st0, acct: actA }); continue; }
+          var orderedCat = (typeof sortModelsForDisplayAndProbe === 'function') ? sortModelsForDisplayAndProbe(catalog, st0, actA) : catalog;
+          var probeCat = orderedCat.slice(0, MAX_VERIFY_PER_ACCT);
+          var capNote = orderedCat.length > MAX_VERIFY_PER_ACCT ? ('前 ' + probeCat.length + '/' + orderedCat.length + ' 优先模型') : (probeCat.length + ' 模型');
+          connBatch.entries.push({ label: acctDisplayName(st0, actA) + ' · ' + capNote, phase: 'head', st: st0 });
+          var stEntries = [];
+          for (var mi = 0; mi < probeCat.length; mi++) { var entM = { label: probeCat[mi], phase: '', st: st0, acct: actA, keyIdx: 0, targetModel: probeCat[mi], sub: true }; connBatch.entries.push(entM); stEntries.push(entM); }
+          planGroups.push({ st: st0, acct: actA, entries: stEntries });
         }
-        if (!catalog.length) { connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, noKey: true, text: '未拉取到模型目录', st: st0, acct: actA }); continue; }
-        connBatch.entries.push({ label: acctDisplayName(st0, actA) + ' · ' + catalog.length + ' 模型', phase: 'head', st: st0 });
-        var stEntries = [];
-        for (var mi = 0; mi < catalog.length; mi++) { var entM = { label: catalog[mi], phase: '', st: st0, acct: actA, keyIdx: 0, targetModel: catalog[mi], sub: true }; connBatch.entries.push(entM); stEntries.push(entM); }
-        planGroups.push({ st: st0, acct: actA, entries: stEntries });
       }
       connBatch.total = connBatch.entries.filter(function (e) { return e && e.phase !== 'head'; }).length;
       renderConnList(); if (cCtl.stopped || !planGroups.length) return;
@@ -2277,36 +2491,83 @@ function renderConnList() {
           if (!keys.length) continue;
           if (!st._modelVerifyMap) st._modelVerifyMap = {}; if (!st._modelVerifyMap[ak]) st._modelVerifyMap[ak] = {};
           var mIdx = 0, mResults = [];
-          /* v4.0.85：同站连续 3 个模型同一终局原因（身份被拒/密钥
-             被拒/站方暂时不可用）且无一畅通，剩余提前收尾标同因，
-             不再逐个烧枪（原 503 早停推广） */
-          var consecReason = '', consecReasonN = 0, wrappedReason = '';
+          /* 分级早停：密钥被拒/账号封禁/站方503 按全站收尾；客户端身份被拒按模型族（claude/codex/gemini/openai）独立收尾，绝不连坐其他系列模型 */
+          var consecReason = '', consecReasonN = 0, consecFailN = 0, wrappedReason = '', wrappedDetail = '';
+          var famStat = Object.create(null);
+          function getFamStat(mName) {
+            var fk = probeFamilySlotKey(mName);
+            return famStat[fk] || (famStat[fk] = { key: fk, okN: 0, idN: 0, failN: 0, wrapped: '', detail: '' });
+          }
+          function famLabelOf(fk) {
+            return fk === 'claude' ? 'Claude' : (fk === 'codex' ? 'GPT/Codex' : (fk === 'gemini' ? 'Gemini' : 'OpenAI'));
+          }
           async function amModelWorker() {
             while (mIdx < grp.entries.length && !cCtl.stopped) {
               var ent = grp.entries[mIdx++];
+              var fs = getFamStat(ent.targetModel);
               if (wrappedReason) {
                 ent.phase = 'done'; ent.ok = false; ent.untested = true; ent.model = ent.targetModel;
-                ent.text = '不通 · ' + wrappedReason + ' · 同站连续 3 个' + wrappedReason + '已提前收尾';
+                ent.text = '不通 · ' + wrappedReason + ' · ' + (wrappedDetail || ('同站连续 3 个' + wrappedReason + '已提前收尾'));
+                scheduleAmList(); continue;
+              }
+              if (fs.wrapped) {
+                ent.phase = 'done'; ent.ok = false; ent.untested = true; ent.model = ent.targetModel;
+                ent.text = '不通 · ' + fs.wrapped + ' · ' + fs.detail;
                 scheduleAmList(); continue;
               }
               ent.phase = 'doing'; scheduleAmList();
-              var vst = makeAcctRunner(st, acct), t0 = Date.now(), r;
-              try { r = await cCtl.race(probeExplicitModelWithKey(vst, Object.assign({}, cred, { apiKey: keys[0], keys: [keys[0]], _abort: cCtl }), ent.targetModel)); }
-              catch (eP) { r = { ok: false, model: ent.targetModel, text: '不通 · 接口异常' + (eP && eP.message ? (' · ' + String(eP.message).slice(0, 80)) : '') }; }
+              var vst = makeAcctRunner(st, acct), t0 = Date.now(), r = null, usedKeyIdx = 0;
+              var maxKeyProbe = Math.min(keys.length, 3);
+              for (var kTry = 0; kTry < maxKeyProbe && !cCtl.stopped; kTry++) {
+                usedKeyIdx = kTry;
+                try { r = await cCtl.race(probeExplicitModelWithKey(vst, Object.assign({}, cred, { apiKey: keys[kTry], keys: [keys[kTry]], _abort: cCtl }), ent.targetModel)); }
+                catch (eP) { r = { ok: false, model: ent.targetModel, text: '不通 · 接口异常' + (eP && eP.message ? (' · ' + String(eP.message).slice(0, 80)) : '') }; }
+                if (r === BATCH_ABORTED || (r && r.aborted) || cCtl.stopped) break;
+                if (r && (r.ok || r.skipped)) break;
+                if (!(r && (r.keyRejected || r.permDenied || r.modelMissing))) break;
+              }
               if (r === BATCH_ABORTED || (r && r.aborted) || cCtl.stopped) { ent.phase = 'stopped'; ent.ok = false; ent.stopped = true; ent.text = '已停止'; scheduleAmList(); break; }
+              if (!r) r = { ok: false, model: ent.targetModel, text: '不通 · 接口异常' };
               ent.phase = 'done'; ent.untested = false; ent.stopped = false; ent.ok = !!r.ok; ent.skipped = !!r.skipped; ent.ms = r.skipped ? 0 : Math.max(1, Date.now() - t0);
               ent.model = ent.targetModel; ent.respModel = r.respModel || null; ent.ua = r.ua || null; ent.tier = (r.tier === 0 || r.tier === 2) ? r.tier : null; ent.web = !!r.web; ent.stream = !!r.stream;
               ent.text = formatConnRowText({ ok: ent.ok, ms: ent.ms, model: ent.model, respModel: ent.respModel, text: r.text, hideModelSuffix: true });
-              st._modelVerifyMap[ak][ent.targetModel] = { ok: ent.ok, skipped: ent.skipped, ms: ent.ms, stream: ent.stream, respModel: ent.respModel, text: ent.text, at: Date.now() };
+              st._modelVerifyMap[ak][ent.targetModel] = { ok: ent.ok, skipped: ent.skipped, ms: ent.ms, stream: ent.stream, respModel: ent.respModel, text: ent.ok ? '' : String(ent.text || '').slice(0, 72), at: Date.now() };
               mResults.push({ ok: ent.ok, skipped: ent.skipped, model: ent.model, respModel: ent.respModel, ms: ent.ms, ua: ent.ua, tier: ent.tier, web: ent.web, stream: ent.stream, reason: String(r.text || '').replace(/^不通 · /, ''), text: r.text });
-              var termReason = r.upstreamUnavailable ? '站方暂时不可用'
-                : ((r.blocked || r.identity) ? '客户端身份被拒'
-                : (r.keyRejected ? '密钥被拒' : ''));
-              if (termReason) {
-                if (termReason === consecReason) consecReasonN++; else { consecReason = termReason; consecReasonN = 1; }
-                if (consecReasonN >= 3 && !mResults.some(function (x) { return x.ok; })) wrappedReason = termReason;
+              var stTermReason = r.accountBanned ? '账号已被封禁'
+                : (r.keyRejected ? '密钥被拒'
+                : (r.upstreamUnavailable ? '站方暂时不可用' : ''));
+              if (stTermReason) {
+                if (stTermReason === consecReason) consecReasonN++; else { consecReason = stTermReason; consecReasonN = 1; }
+                if (consecReasonN >= 3 && !mResults.some(function (x) { return x.ok; })) {
+                  wrappedReason = stTermReason;
+                  wrappedDetail = '同站连续 3 个' + stTermReason + '已提前收尾';
+                }
               } else if (!r.skipped) { consecReason = ''; consecReasonN = 0; }
-              if (ent.ok) noteKeyResult(vst, 0, 'ok', ent.web ? 'probe+web' : undefined, 'callable');
+              if (ent.ok) {
+                consecFailN = 0;
+                fs.okN++; fs.idN = 0; fs.failN = 0;
+                noteKeyResult(vst, usedKeyIdx, 'ok', ent.web ? 'probe+web' : undefined, 'callable');
+              } else if (!ent.skipped) {
+                consecFailN++;
+                fs.failN++;
+                if (r.blocked || r.identity) {
+                  fs.idN++;
+                  if (fs.idN >= 3 && fs.okN === 0) {
+                    fs.wrapped = '客户端身份被拒';
+                    fs.detail = famLabelOf(fs.key) + ' 系列连续 3 个身份被拒已跳过（其余系列继续测）';
+                  }
+                } else {
+                  fs.idN = 0;
+                }
+                if (!fs.wrapped && fs.failN >= 8 && fs.okN === 0) {
+                  fs.wrapped = '连续失败';
+                  fs.detail = famLabelOf(fs.key) + ' 系列连续 8 个不通已跳过（其余系列继续测）';
+                }
+                if (consecFailN >= 16 && !mResults.some(function (x) { return x.ok; })) {
+                  wrappedReason = '连续失败';
+                  wrappedDetail = '同站连续 16 个模型均不通已提前收尾（防风控）';
+                }
+              }
               commitAcctRunner(vst, { onlyFields: [], skipFields: ['testModel', 'testModelStale', 'testModelPendingVerify'] }); scheduleAmList();
             }
           }
@@ -2315,7 +2576,23 @@ function renderConnList() {
           if (mResults.length && byId(st.id)) {
             var curTarget = acct.testModel || (st.activeAcctId === acct.id ? st.testModel : null);
             var matchedForSummary = curTarget ? mResults.filter(function (x) { return x.model === curTarget; }) : mResults;
-            if (matchedForSummary.length) { var vstSum = makeAcctRunner(st, acct); setConnSummary(vstSum, connSummaryFromKeyResults(matchedForSummary)); commitAcctRunner(vstSum, { skipFields: ['testModel', 'testModelStale', 'testModelPendingVerify'] }); }
+            if (matchedForSummary.length) {
+              var vstSum = makeAcctRunner(st, acct);
+              var sumM = connSummaryFromKeyResults(matchedForSummary, { unit: 'model' });
+              setConnSummary(vstSum, sumM);
+              var bestM = matchedForSummary.filter(function (x) { return x && x.ok; })[0] || matchedForSummary[0];
+              if (bestM) {
+                pushConnLog(vstSum, {
+                  tail: keys[0] ? keyTail(keys[0]) : null,
+                  ok: !!bestM.ok, skipped: bestM.skipped || undefined,
+                  cat: bestM.ok ? '连通' : (bestM.skipped ? (bestM.text || '模型自测') : String(bestM.reason || '接口异常')),
+                  model: bestM.model || null, respModel: bestM.respModel || null, ua: bestM.ua || null,
+                  tier: bestM.tier, web: bestM.web || undefined, stream: bestM.stream || undefined,
+                  ms: bestM.ms || 0, at: Date.now()
+                });
+              }
+              commitAcctRunner(vstSum, { skipFields: ['testModel', 'testModelStale', 'testModelPendingVerify'] });
+            }
           }
         }
       }

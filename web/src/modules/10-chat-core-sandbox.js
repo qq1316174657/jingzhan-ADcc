@@ -152,7 +152,7 @@
   var CHAT_ROUTE_CACHE_LS = 'relayChatRouteCache_v1';
   var CHAT_PERSIST_COMPAT_LS = 'relayChatPersistCompat_v1';
   var CHAT_HEALTH_LS = 'relayChatModelHealth_v1';
-  var CHAT_MODES = ['chat', 'task', 'continuous'];
+  var CHAT_MODES = ['chat', 'task'];
   var CHAT_THINK_LEVELS = ['auto', 'off', 'low', 'medium', 'high', 'xhigh'];
   var CHAT_THINK_LABELS = { auto: '自动', off: '关闭', low: '低', medium: '中', high: '高', xhigh: '超高' };
 
@@ -164,12 +164,14 @@
     nativePersistent: true, // v4.0.35: 优先尝试 OpenAI 官方原生持续推理（gpt-6.3-astra）
     webSearch: false,
     autoCompact: true,
+    toolAutoApprove: true,
     autoApply: false,
     shellEnable: false,
     shellRoot: false,
     shellAuto: false,
     thinkingLevel: 'auto',
     autoSelectModel: true,
+    autoModelName: '',
     autoStrategy: 'balanced',
     drawModel: null,
     customTools: ['draw', 'img'],
@@ -181,7 +183,7 @@
     shareFullStationsCtx: false,
     phoneControlEnable: false,
     phoneControlAuto: false,
-    cfgVer: 4065
+    cfgVer: 4066
   };
   try {
     var _cRaw = localStorage.getItem(CHAT_CFG_LS) || localStorage.getItem('relayChatCfg_v2') || localStorage.getItem('relayChatCfg_v1');
@@ -229,8 +231,16 @@
         chatCfg.cfgVer = 4065;
         try { localStorage.setItem(CHAT_CFG_LS, JSON.stringify(chatCfg)); } catch (eMig65) {}
       }
+      if (oldVer < 4067) {
+        if (chatCfg.toolAutoApprove == null) chatCfg.toolAutoApprove = true;
+        if (chatCfg.autoModelName == null) chatCfg.autoModelName = '';
+        chatCfg.nativePersistent = false;
+        chatCfg.cfgVer = 4067;
+        try { localStorage.setItem(CHAT_CFG_LS, JSON.stringify(chatCfg)); } catch (eMig67) {}
+      }
     }
   } catch (e) {}
+  if (chatCfg.toolAutoApprove == null) chatCfg.toolAutoApprove = true;
   if (CHAT_THINK_LEVELS.indexOf(chatCfg.thinkingLevel) < 0) chatCfg.thinkingLevel = 'auto';
   if (!Array.isArray(chatCfg.backupModels)) chatCfg.backupModels = [];
   function saveChatCfgOnly() { try { localStorage.setItem(CHAT_CFG_LS, JSON.stringify(chatCfg)); } catch (e) {} }
@@ -385,7 +395,7 @@
   }
   /* v4.0.78：所有会话级模式只存会话对象，不再全局跟随（用户定：当前会话开什么模式就只能当前会话）。
      字段：mode/agentMode（运行模式）、pkMode/pkTargetB、drawRatio、webSearch、thinkingLevel，另 drawMode 见 v4.0.77 */
-  function sessChatMode(s) { s = s || activeChatSess(); var m = s && s.mode; return CHAT_MODES.indexOf(m) >= 0 ? m : ((s && s.agentMode === false) ? 'chat' : 'task'); }
+  function sessChatMode(s) { s = s || activeChatSess(); var m = s && s.mode; if (m === 'continuous') m = 'task'; return CHAT_MODES.indexOf(m) >= 0 ? m : ((s && s.agentMode === false) ? 'chat' : 'task'); }
   function sessAgentMode(s) { return sessChatMode(s) !== 'chat'; }
   function sessPkMode(s) { s = s || activeChatSess(); return !!(s && s.pkMode); }
   function setSessPkMode(v) { var s = activeChatSess(); if (s) { s.pkMode = !!v; saveChatSessions(); } }
@@ -1046,8 +1056,17 @@
   window.__museGhResult = function (cbId, res) { var cb = chatGhCbs[cbId]; if (cb) { delete chatGhCbs[cbId]; cb(res || { ok: false, error: 'empty' }); } };
   window.__museContinuousAction = function (action) {
     var ownerId = _continuousOwnerSessId || activeChatId;
-    if (action === 'stop') { stopChatRun(ownerId); tipMsg('已从通知栏停止持续任务'); }
-    else if (action === 'toggle_pause') { toggleChatAgentPause(ownerId); }
+    var hasChatCont = !!(chatRunState && chatRunState.running);
+    if (action === 'stop') {
+      if (!hasChatCont && typeof gwRuntime !== 'undefined' && gwRuntime && gwRuntime.running && typeof onGwToggleEnabled === 'function') {
+        onGwToggleEnabled(false);
+        tipMsg('已从通知栏停止本地聚合网关');
+        return;
+      }
+      stopChatRun(ownerId);
+      tipMsg('已从通知栏停止持续任务');
+    }
+    else if (action === 'toggle_pause') { if (hasChatCont) toggleChatAgentPause(ownerId); }
   };
   window.__museTtsDone = function () {
     if (typeof _chatSpeakingMsgIdx !== 'undefined' && _chatSpeakingMsgIdx >= 0) {
@@ -1623,11 +1642,9 @@
   function modeLabelOf(m) {
     return m === 'continuous' ? '持续模式' : (m === 'task' ? '任务模式' : '对话模式');
   }
-  function isNativePersistentModel(model) {
-    var m = String(model || '').toLowerCase();
-    return /gpt-6\.3-astra/.test(m);
-  }
+  function isNativePersistentModel() { return false; }
   function setChatModeInternal(m, persist) {
+    if (m === 'continuous') m = 'task';
     if (CHAT_MODES.indexOf(m) < 0) m = 'task';
     var s = activeChatSess();
     if (s) { s.mode = m; s.agentMode = (m !== 'chat'); if (persist) saveChatSessions(); }
@@ -1667,9 +1684,10 @@
     var runCtx = getSessionRunState(s ? s.id : activeChatId);
     var lbl = document.getElementById('chatModelLabel');
     if (lbl) {
+      var autoNameNow = (s && s.autoModelName) || chatCfg.autoModelName || '';
       if (chatCfg.autoSelectModel) {
-        var hasMsgs = !!(s && Array.isArray(s.messages) && s.messages.length > 0);
-        lbl.textContent = (hasMsgs && s.model) ? ('✨ 自动 · ' + s.model) : '✨ 自动选模（按对话路由）';
+        var dispAutoM = autoNameNow || (s && s.model) || '';
+        lbl.textContent = dispAutoM ? ('⚡ auto/' + dispAutoM) : '⚡ auto · 选择同名模型';
       } else {
         lbl.textContent = (st && s.model) ? (st.name + ' · ' + s.model) : (s && s.model ? s.model : '选择中转站模型');
       }
@@ -1686,7 +1704,7 @@
     var isExternalWs = !!(chatActiveWs && !chatActiveWs.isDefault && chatActiveWs.id !== 'ws_workstation');
     var curWsId = getCurrentWsId();
     var wsSessCnt = getSessionsInWorkspace(curWsId).length;
-    if (wsRow) wsRow.classList.add('show');
+    if (wsRow) wsRow.classList.toggle('show', isExternalWs || stagedN > 0);
     if (chatActiveWs) {
       var kindIco = chatActiveWs.kind === 'git' ? '🔗 ' : (chatActiveWs.kind === 'saf' ? '📁 ' : '🗂 ');
       if (wsLbl) wsLbl.textContent = kindIco + chatActiveWs.name;
@@ -1703,19 +1721,18 @@
     if (gitInfo) gitInfo.textContent = providerDisplayName(chatActiveWs && chatActiveWs.provider) + ' 待推送 ' + stagedN + ' 个文件改动';
 
     var _cm = sessChatMode(s);
-    var isNativeReady = _cm === 'continuous' && s && isNativePersistentModel(s.model) && chatCfg.nativePersistent !== false;
     var modeBtn = document.getElementById('chatModeBtn');
     if (modeBtn) {
       modeBtn.classList.toggle('on', _cm === 'task');
-      modeBtn.classList.toggle('cont-on', _cm === 'continuous');
-      var mTxt = _cm === 'continuous' ? '持续' : (_cm === 'task' ? '任务' : '对话');
+      modeBtn.classList.remove('cont-on');
+      var mTxt = _cm === 'task' ? '任务' : '对话';
       modeBtn.innerHTML = esc(mTxt) + '<span class="pill-caret">▴</span>';
     }
     var thinkBtn = document.getElementById('chatThinkBtn');
     if (thinkBtn) {
       var tl = sessThinkLevel(s);
-      thinkBtn.classList.toggle('think-on', tl !== 'auto' && !isNativeReady);
-      var tTxt = isNativeReady ? '思考:24h' : ('思考:' + (CHAT_THINK_LABELS[tl] || '自动'));
+      thinkBtn.classList.toggle('think-on', tl !== 'auto');
+      var tTxt = '思考:' + (CHAT_THINK_LABELS[tl] || '自动');
       thinkBtn.innerHTML = esc(tTxt) + '<span class="pill-caret">▴</span>';
     }
     var webBtn = document.getElementById('chatWebBtn');
@@ -2146,7 +2163,7 @@
         for (var ai = 0; ai < accts.length && !ctl.stopped; ai++) {
           var a = accts[ai];
           if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) continue;
-          var cred = getCredFor(st, a) || {}, ks = keysOf(cred);
+          var cred = getCredFor(st, a) || {}, ks = callKeysOf(cred);
           if (!ks.length) continue;
           var models = (Array.isArray(a.models) && a.models.length) ? a.models.slice() : ((Array.isArray(st.models) && st.models.length) ? st.models.slice() : []);
           if (!models.length) {
@@ -2155,8 +2172,8 @@
               var fetched = await abortCtl.race(fetchModelsSmart(vstPre, cred));
               if (fetched === BATCH_ABORTED || ctl.stopped) break;
               if (fetched && fetched.ok && fetched.models && fetched.models.length) {
-                applyStationModelsCatalog(vstPre, fetched.models, { complete: fetched.complete !== false });
-                commitAcctRunner(vstPre, { onlyFields: ['models', 'testModel', 'testModelStale', 'testModelPendingVerify'] });
+                applyStationModelsCatalog(vstPre, fetched.models, { complete: fetched.complete !== false, source: fetched.source });
+                commitAcctRunner(vstPre, { onlyFields: ['models', 'modelsSource', 'testModel', 'testModelStale', 'testModelPendingVerify'] });
                 models = fetched.models.slice();
               }
             } catch (eCat) {}
@@ -2167,13 +2184,14 @@
           var ak = acctKeyOf(st, a);
           if (!st._modelVerifyMap[ak]) st._modelVerifyMap[ak] = {};
           var baseKey = String(st.apiBase || st.siteUrl || '');
-          /* v4.0.73：不参与测通的类型（生图等）不进探测任务 */
-          models.filter(function (m) { var k = (typeof modelKindOf === 'function') ? modelKindOf(m).kind : 'chat'; return k === 'chat' || k === 'embedding'; }).slice(0, 120).forEach(function (m) {
+          var chatModels = models.filter(function (m) { var k = (typeof modelKindOf === 'function') ? modelKindOf(m).kind : 'chat'; return k === 'chat' || k === 'embedding'; });
+          if (typeof sortModelsForDisplayAndProbe === 'function') chatModels = sortModelsForDisplayAndProbe(chatModels, st, a);
+          chatModels.slice(0, 60).forEach(function (m) {
             var sig = baseKey + '||' + ks[0] + '||' + m;
             if (dedupMap[sig]) {
               dedupMap[sig].targets.push({ st: st, acct: a, ak: ak, model: m });
             } else {
-              var entry = { st: st, acct: a, cred: cred, key: ks[0], model: m, targets: [{ st: st, acct: a, ak: ak, model: m }] };
+              var entry = { st: st, acct: a, cred: cred, key: ks[0], keys: ks.slice(0, 3), model: m, targets: [{ st: st, acct: a, ak: ak, model: m }] };
               dedupMap[sig] = entry;
               tasks.push(entry);
             }
@@ -2188,7 +2206,7 @@
         return;
       }
       if (window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') { try { MuseBridge.clearDnsCache(); } catch (eD) {} }
-      var cursor = 0, lastRenderAt = 0, stInFlight = Object.create(null);
+      var cursor = 0, lastRenderAt = 0, stInFlight = Object.create(null), stStat = Object.create(null);
       async function acquireStSlot(sid) {
         while ((stInFlight[sid] || 0) >= 2 && !ctl.stopped) {
           await new Promise(function (res) { setTimeout(res, 120); });
@@ -2202,24 +2220,62 @@
         while (cursor < tasks.length && !ctl.stopped) {
           var item = tasks[cursor++];
           var sidLock = item.st ? item.st.id : '';
+          var stInfo = stStat[sidLock] || (stStat[sidLock] = { okN: 0, consecFail: 0, consecTerm: 0, termRsn: '', wrapped: '', fams: Object.create(null) });
+          var itemFk = (typeof probeFamilySlotKey === 'function') ? probeFamilySlotKey(item.model) : 'openai';
+          var famInfo = stInfo.fams[itemFk] || (stInfo.fams[itemFk] = { okN: 0, idN: 0, failN: 0, wrapped: '' });
+          if (stInfo.wrapped || famInfo.wrapped) {
+            ctl.done++;
+            if (_chatModelProbeCtl === ctl) updateChatModelProbeBtn(true, ctl.done, ctl.total);
+            continue;
+          }
           await acquireStSlot(sidLock);
-          var vst = makeAcctRunner(item.st, item.acct), t0 = Date.now(), r;
+          var vst = makeAcctRunner(item.st, item.acct), t0 = Date.now(), r = null;
+          var tryKeys = (Array.isArray(item.keys) && item.keys.length) ? item.keys : [item.key];
           try {
-            r = await abortCtl.race(probeExplicitModelWithKey(vst, Object.assign({}, item.cred, { apiKey: item.key, keys: [item.key], _abort: abortCtl }), item.model));
+            for (var ki = 0; ki < tryKeys.length && !ctl.stopped; ki++) {
+              r = await abortCtl.race(probeExplicitModelWithKey(vst, Object.assign({}, item.cred, { apiKey: tryKeys[ki], keys: [tryKeys[ki]], _abort: abortCtl }), item.model));
+              if (r === BATCH_ABORTED || (r && r.aborted) || ctl.stopped) break;
+              if (r && (r.ok || r.skipped)) break;
+              if (!(r && (r.keyRejected || r.permDenied || r.modelMissing))) break;
+            }
           } catch (eP) {
             r = { ok: false, model: item.model, text: '不通 · 接口异常' };
           } finally {
             releaseStSlot(sidLock);
           }
           if (r === BATCH_ABORTED || (r && r.aborted) || ctl.stopped) break;
+          if (!r) r = { ok: false, model: item.model, text: '不通 · 接口异常' };
           var ms = Math.max(1, Date.now() - t0);
           var ok = !!(r && r.ok);
+          if (ok) {
+            stInfo.okN++; stInfo.consecFail = 0; stInfo.consecTerm = 0; stInfo.termRsn = '';
+            famInfo.okN++; famInfo.idN = 0; famInfo.failN = 0;
+          } else if (!(r && r.skipped)) {
+            stInfo.consecFail++;
+            famInfo.failN++;
+            var tr0 = r.accountBanned ? '账号已被封禁' : (r.keyRejected ? '密钥被拒' : (r.upstreamUnavailable ? '站方暂时不可用' : ''));
+            if (tr0) {
+              if (tr0 === stInfo.termRsn) stInfo.consecTerm++; else { stInfo.termRsn = tr0; stInfo.consecTerm = 1; }
+              if (stInfo.consecTerm >= 3 && stInfo.okN === 0) stInfo.wrapped = tr0;
+            } else { stInfo.consecTerm = 0; stInfo.termRsn = ''; }
+            if (r.blocked || r.identity) {
+              famInfo.idN++;
+              if (famInfo.idN >= 3 && famInfo.okN === 0) famInfo.wrapped = '客户端身份被拒';
+            } else { famInfo.idN = 0; }
+            if (!famInfo.wrapped && famInfo.failN >= 8 && famInfo.okN === 0) famInfo.wrapped = '连续失败';
+            if (stInfo.consecFail >= 16 && stInfo.okN === 0) stInfo.wrapped = '连续失败';
+          }
           var txt = formatConnRowText({ ok: ok, ms: ms, model: item.model, respModel: r && r.respModel, text: r && r.text });
           item.targets.forEach(function (tg) {
             if (!tg.st._modelVerifyMap) tg.st._modelVerifyMap = {};
             if (!tg.st._modelVerifyMap[tg.ak]) tg.st._modelVerifyMap[tg.ak] = {};
-            tg.st._modelVerifyMap[tg.ak][tg.model] = { ok: ok, skipped: !!(r && r.skipped), ms: ms, stream: !!(r && r.stream), respModel: r && r.respModel, text: txt, at: Date.now() };
-            if (ok) recordModelLiveSuccess(tg.st, tg.acct, tg.model, ms);
+            tg.st._modelVerifyMap[tg.ak][tg.model] = { ok: ok, skipped: !!(r && r.skipped), ms: ms, stream: !!(r && r.stream), respModel: r && r.respModel, text: ok ? '' : String(txt || '').slice(0, 72), at: Date.now() };
+            if (ok) {
+              recordModelLiveSuccess(tg.st, tg.acct, tg.model, ms);
+              if (typeof syncConnFromModelProbe === 'function') {
+                syncConnFromModelProbe(tg.st, tg.acct, tg.model, { ok: true, ms: ms, stream: !!(r && r.stream), respModel: r && r.respModel, ua: r && r.ua, tier: r && r.tier, web: !!(r && r.web), at: Date.now() }, { noUi: true });
+              }
+            }
             else if (r && r.skipped) { /* 不参与测通不记失败/不熔断 */ }
             else {
               var pKey = tg.st.id + '::' + (tg.acct && tg.acct.id || 'default') + '::' + tg.model;
@@ -2347,7 +2403,7 @@
       return sc;
     }
     if (intentKey === 'persistent') {
-      if (isNativePersistentModel(m) && chatCfg.nativePersistent !== false) sc += 110;
+      /* gpt-6.3-astra experimental native persistent bias removed */
       if (isClaudeOpus || isClaudeSonnet) sc += 48;
       else if (isGpt6 || isGpt5 || isCodex) sc += 46;
       else if (isOSeries || isGemPro) sc += 38;
@@ -2468,13 +2524,17 @@
       syncActiveToAccount(st);
       ensureAccounts(st).forEach(function (a) {
         if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
+        if (typeof isAcctBanned === 'function' && isAcctBanned(st, a)) return;
         var cred = getCredFor(st, a) || {};
         if (!callKeysOf(cred).length) return;
         var cs = connSummaryFor(st, a);
+        var delSetC = {};
+        (Array.isArray(a.deletedModels) ? a.deletedModels : []).forEach(function (d) { if (d) delSetC[String(d).toLowerCase()] = true; });
+        (Array.isArray(st.deletedModels) ? st.deletedModels : []).forEach(function (d) { if (d) delSetC[String(d).toLowerCase()] = true; });
         var models = (Array.isArray(a.models) && a.models.length) ? a.models.slice() : ((Array.isArray(st.models) && st.models.length) ? st.models.slice() : []);
         if (!models.length && (a.testModel || st.lastOkModel)) models = [a.testModel || st.lastOkModel];
         models.forEach(function (m) {
-          if (!m || isNonChatUtilityModel(m)) return;
+          if (!m || delSetC[String(m).toLowerCase()] || isNonChatUtilityModel(m)) return;
           var sig = st.id + '::' + a.id + '::' + m;
           if (seen[sig]) return;
           seen[sig] = true;
@@ -2580,6 +2640,30 @@
     }
     var cands = collectAutoModelCandidates(intent.key, opts);
     if (!cands.length) return null;
+    var sessRef = opts.sess || activeChatSess();
+    var targetAutoModel = String(opts.autoModelName || (sessRef && sessRef.autoModelName) || chatCfg.autoModelName || '').trim();
+    if (targetAutoModel) {
+      var sameAll = cands.filter(function (c) {
+        return c.model === targetAutoModel || c.model.toLowerCase() === targetAutoModel.toLowerCase() || isSameTierModelMatch(targetAutoModel, c.model);
+      });
+      if (sameAll.length) {
+        sameAll.sort(function (a, b) {
+          var aExact = a.model.toLowerCase() === targetAutoModel.toLowerCase() ? 1 : 0;
+          var bExact = b.model.toLowerCase() === targetAutoModel.toLowerCase() ? 1 : 0;
+          if (b.tier !== a.tier) return b.tier - a.tier;
+          if (bExact !== aExact) return bExact - aExact;
+          return b.score - a.score;
+        });
+        var sameViable = sameAll.filter(function (c) { return c.tier >= 1 && !c.knownBad; });
+        var samePool = sameViable.length ? sameViable : sameAll;
+        var bestSame = samePool[0];
+        var sameFallbacks = samePool.slice(1, 12);
+        var reasonSame = ['auto/' + targetAutoModel, '同名择优'];
+        if (bestSame.tags && bestSame.tags.length) reasonSame.push(bestSame.tags[0]);
+        else if (bestSame.tier === 0) reasonSame.push('冷却兜底');
+        return { best: bestSame, ranked: sameFallbacks, intent: intent, autoModelName: targetAutoModel, reason: reasonSame.join(' · ') };
+      }
+    }
     var viable = cands.filter(function (c) { return c.tier >= 1 && !c.knownBad; });
     var pool = viable.length ? viable : cands;
     var best = pool[0];
@@ -2587,7 +2671,7 @@
     var reasonParts = [intent.label];
     if (best.tags && best.tags.length) reasonParts.push(best.tags[0]);
     else if (best.tier === 0) reasonParts.push('全站冷却兜底');
-    return { best: best, ranked: diversified, intent: intent, reason: reasonParts.join(' · ') };
+    return { best: best, ranked: diversified, intent: intent, autoModelName: best.model, reason: reasonParts.join(' · ') };
   }
 
   function renderChatModelPicker() {
@@ -2603,20 +2687,60 @@
         '</div>' +
         '<button type="button" class="mini-act" onclick="event.stopPropagation();clearManualDrawModel()">清除指定</button>' +
       '</div>');
-    } else if (!q && _chatModelPickPurpose !== 'draw') {
-      var isAutoOn = !!chatCfg.autoSelectModel;
-      html.push('<div class="chat-auto-card' + (isAutoOn ? ' on' : '') + '" onclick="toggleChatAutoSelectModel(true,true)">' +
-        '<div class="chat-auto-card-main">' +
-          '<div class="chat-auto-card-t">✨ 自动选择模型（智能路由）</div>' +
-          '<div class="chat-auto-card-s">提问时按代码、识图、推理、长文与线路延迟自动选最佳模型</div>' +
-        '</div>' +
-        '<button type="button" class="mini-act' + (isAutoOn ? ' on' : '') + '" onclick="event.stopPropagation();toggleChatAutoSelectModel(!chatCfg.autoSelectModel,true)">' + (isAutoOn ? '已开启' : '开启') + '</button>' +
-      '</div>');
+    } else if (_chatModelPickPurpose === 'main') {
+      var curAutoM = (sess && sess.autoModelName) || chatCfg.autoModelName || '';
+      var groupMap = {};
+      stations.forEach(function (stG) {
+        if (!stG) return;
+        syncActiveToAccount(stG);
+        ensureAccounts(stG).forEach(function (aG) {
+          if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stG, aG)) return;
+          if (typeof isAcctBanned === 'function' && isAcctBanned(stG, aG)) return;
+          var crG = getCredFor(stG, aG) || {};
+          if (!callKeysOf(crG).length) return;
+          var msG = (Array.isArray(aG.models) && aG.models.length) ? aG.models : ((Array.isArray(stG.models) && stG.models.length) ? stG.models : []);
+          if (!msG.length && (aG.testModel || stG.lastOkModel)) msG = [aG.testModel || stG.lastOkModel];
+          msG.forEach(function (mG) {
+            if (!mG || isNonChatUtilityModel(mG)) return;
+            var lowG = mG.toLowerCase();
+            if (q && lowG.indexOf(q) < 0 && ('auto/' + lowG).indexOf(q) < 0) return;
+            var hsG = getModelHealthState(stG, aG, mG);
+            if (_chatModelOnlyOk && !hsG.provenOk) return;
+            if (!groupMap[lowG]) groupMap[lowG] = { name: mG, total: 0, okN: 0, bestMs: 0, stNames: [] };
+            var gObj = groupMap[lowG];
+            gObj.total++;
+            if (hsG.provenOk) {
+              gObj.okN++;
+              if (hsG.ms > 0 && (!gObj.bestMs || hsG.ms < gObj.bestMs)) gObj.bestMs = hsG.ms;
+            }
+            if (gObj.stNames.indexOf(stG.name) < 0 && gObj.stNames.length < 3) gObj.stNames.push(stG.name);
+          });
+        });
+      });
+      var autoGroups = Object.keys(groupMap).map(function (k) { return groupMap[k]; });
+      autoGroups.sort(function (a, b) {
+        if ((b.okN > 0 ? 1 : 0) !== (a.okN > 0 ? 1 : 0)) return (b.okN > 0 ? 1 : 0) - (a.okN > 0 ? 1 : 0);
+        if (b.total !== a.total) return b.total - a.total;
+        return a.name.localeCompare(b.name);
+      });
+      if (autoGroups.length) {
+        html.push('<div class="ck-row head"><div class="ck-name">⚡ 同名模型自动路由（auto/ · 智能选最快可用站 · ' + autoGroups.length + ' 组）</div></div>');
+        autoGroups.slice(0, q ? 80 : 30).forEach(function (g) {
+          var isAutoSel = !!(chatCfg.autoSelectModel && curAutoM && curAutoM.toLowerCase() === g.name.toLowerCase());
+          var gIdx = _chatModelRowsRef.length;
+          _chatModelRowsRef.push({ autoGroup: true, model: g.name });
+          var metaTags = '<span class="mo-tag">' + g.total + '站</span>' +
+            (g.okN > 0 ? ('<span class="mo-tag ok"> · ' + g.okN + '通' + (g.bestMs ? (' ' + g.bestMs + 'ms') : '') + '</span>') : '') +
+            (g.stNames.length ? ('<span class="mo-tag" style="color:var(--dim);font-weight:500"> · ' + esc(g.stNames.join('/')) + '</span>') : '');
+          html.push('<div class="mo-item' + (isAutoSel ? ' mo-sel' : '') + '"><span class="mo-name" onclick="pickChatModelByIdx(' + gIdx + ')">⚡ auto/' + esc(g.name) + (isAutoSel ? '<span class="mo-tag ok"> · 当前</span>' : '') + metaTags + '</span><span class="mo-ops"><button class="mini-act' + (isAutoSel ? ' on' : '') + '" onclick="pickChatModelByIdx(' + gIdx + ')">' + (isAutoSel ? '已选' : '自动路由') + '</button></span></div>');
+        });
+      }
     }
     stations.forEach(function (st) {
       syncActiveToAccount(st);
       ensureAccounts(st).forEach(function (a) {
         if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
+        if (typeof isAcctBanned === 'function' && isAcctBanned(st, a)) return;
         var cred = getCredFor(st, a) || {}; if (!callKeysOf(cred).length) return;
         stCount++;
         var dispSt = acctDisplayName(st, a), ak = acctKeyOf(st, a), vMap = (st._modelVerifyMap && st._modelVerifyMap[ak]) || null;
@@ -2643,6 +2767,7 @@
           html.push('<div class="mo-item"><span class="mo-name" style="color:var(--sub)">暂未拉取目录 · 点右侧拉取</span><span class="mo-ops"><button class="mini-act on" onclick="pickChatModelByIdx(' + ci + ')">拉取模型</button></span></div>');
           return;
         }
+        if (typeof sortModelsForDisplayAndProbe === 'function') filtered = sortModelsForDisplayAndProbe(filtered, st, a);
         filtered.slice(0, 120).forEach(function (m) {
           mCount++;
           var isSel = _chatModelPickPurpose === 'main' && !chatCfg.autoSelectModel && sess && sess.stId === st.id && (sess.acctId || 'default') === a.id && sess.model === m;
@@ -2677,6 +2802,20 @@
   async function pickChatModelByIdx(idx) {
     var item = _chatModelRowsRef[idx]; if (!item) return;
     if (item.pullOnly) { await pullModelsOne(item.stId, { silent: false }); renderChatModelPicker(); return; }
+    if (item.autoGroup && item.model) {
+      chatCfg.autoSelectModel = true;
+      chatCfg.autoModelName = item.model;
+      saveChatCfgOnly();
+      var sAg = activeChatSess();
+      if (sAg) {
+        sAg.autoModelName = item.model;
+        sAg.model = item.model;
+        saveChatSessions();
+      }
+      syncChatTopbar(); closeChatModelOverlay();
+      tipMsg('✓ 已启用同名自动路由：auto/' + item.model + '（故障自动切同名畅通站）');
+      return;
+    }
     if (_chatModelPickPurpose === 'draw') {
       chatCfg.drawModel = { stId: item.stId, acctId: item.acctId, model: item.model };
       saveChatCfgOnly();
@@ -2696,7 +2835,7 @@
     }
     var wasAuto = !!chatCfg.autoSelectModel;
     if (wasAuto) { chatCfg.autoSelectModel = false; saveChatCfgOnly(); }
-    var s = activeChatSess(); s.stId = item.stId; s.acctId = item.acctId; s.model = item.model;
+    var s = activeChatSess(); s.stId = item.stId; s.acctId = item.acctId; s.model = item.model; s.autoModelName = '';
     delete chatCircuitBreaker[item.stId + '::' + (item.acctId || 'default')];
     saveChatSessions(); syncChatTopbar(); closeChatModelOverlay();
     tipMsg('已手动指定模型：' + item.model + (isNativePersistentModel(item.model) ? '（支持官方 24h 原生持续推理）' : (wasAuto ? '（自动选模已暂停）' : '')));

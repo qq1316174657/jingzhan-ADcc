@@ -1258,6 +1258,8 @@
     var hasSk = !!(window.MuseBridge && typeof MuseBridge.hasSearchApiKey === 'function' && MuseBridge.hasSearchApiKey());
     if (skh) skh.textContent = hasSk ? '✓ 已加密保存 Tavily 搜索增强 Key（留空保持不变）' : '内置零密钥联网与搜图开箱即用；填 Tavily Key 可进一步提速';
     document.getElementById('chatOptAutoCompact').checked = chatCfg.autoCompact !== false;
+    var taEl = document.getElementById('chatOptToolAutoApprove');
+    if (taEl) taEl.checked = chatCfg.toolAutoApprove !== false;
     document.getElementById('chatOptAutoApply').checked = !!chatCfg.autoApply;
     document.getElementById('chatOptShellEnable').checked = !!chatCfg.shellEnable;
     document.getElementById('chatOptShellRoot').checked = !!chatCfg.shellRoot;
@@ -1286,6 +1288,8 @@
     var sk = (document.getElementById('chatSearchKeyInput') ? document.getElementById('chatSearchKeyInput').value : '').trim();
     if (sk && window.MuseBridge && typeof MuseBridge.saveSearchApiKey === 'function') { try { MuseBridge.saveSearchApiKey(sk); } catch (e) {} }
     chatCfg.autoCompact = !!document.getElementById('chatOptAutoCompact').checked;
+    var taEl2 = document.getElementById('chatOptToolAutoApprove');
+    if (taEl2) chatCfg.toolAutoApprove = !!taEl2.checked;
     chatCfg.autoApply = !!document.getElementById('chatOptAutoApply').checked;
     chatCfg.shellEnable = !!document.getElementById('chatOptShellEnable').checked;
     chatCfg.shellRoot = !!document.getElementById('chatOptShellRoot').checked;
@@ -1315,7 +1319,7 @@
      真实 id 存注册表，永不把用户字符串拼进 JS 字符串。 */
   var _chatCardIdBuf = [];
   function regChatCardId(id) { var i = _chatCardIdBuf.length; _chatCardIdBuf.push(String(id == null ? '' : id)); return i; }
-  function resolveChatCardApprovalByIdx(idx, approved) { var id = _chatCardIdBuf[idx]; if (id != null) resolveChatCardApproval(id, approved); }
+  function resolveChatCardApprovalByIdx(idx, approved, mode) { var id = _chatCardIdBuf[idx]; if (id != null) resolveChatCardApproval(id, approved, mode); }
   function runChatCardFileByIdx(idx) { var id = _chatCardIdBuf[idx]; if (id != null && typeof runChatCardFileById === 'function') runChatCardFileById(id); }
   function downloadChatCardFileByIdx(idx) { var id = _chatCardIdBuf[idx]; if (id != null && typeof downloadChatCardFileById === 'function') downloadChatCardFileById(id); }
   function rollbackChatEditCardByIdx(idx) { var id = _chatCardIdBuf[idx]; if (id != null) rollbackChatEditCard(id); }
@@ -1847,7 +1851,11 @@
     var actsHtml = '';
     if (card.status === 'pending') {
       var cardIdx = regChatCardId(card.id);
-      actsHtml = '<div class="chat-tool-acts"><button type="button" class="mini-act on" onclick="resolveChatCardApprovalByIdx(' + cardIdx + ',true)">' + (card.kind === 'shell' || card.tool === 'run_code' ? '允许执行' : (card.tool === 'station_delete_station' ? '确认删除' : (PHONE_TOOL_NAMES[card.tool] ? '允许控屏' : (card.tool === 'connector_request' ? '允许写入' : '确认应用')))) + '</button><button type="button" class="mini-act" onclick="resolveChatCardApprovalByIdx(' + cardIdx + ',false)">拒绝</button></div>';
+      var isPhoneCard = typeof PHONE_TOOL_NAMES !== 'undefined' && !!PHONE_TOOL_NAMES[card.tool];
+      var allowSessBtn = (!card.noSessAuto && card.tool !== 'station_delete_station' && !isPhoneCard)
+        ? '<button type="button" class="mini-act" onclick="resolveChatCardApprovalByIdx(' + cardIdx + ',true,\'session\')">本会话免确认</button>'
+        : '';
+      actsHtml = '<div class="chat-tool-acts"><button type="button" class="mini-act on" onclick="resolveChatCardApprovalByIdx(' + cardIdx + ',true)">' + (card.kind === 'shell' || card.tool === 'run_code' ? '允许执行' : (card.tool === 'station_delete_station' ? '确认删除' : (isPhoneCard ? '允许控屏' : (card.tool === 'connector_request' ? '允许写入' : '确认应用')))) + '</button>' + allowSessBtn + '<button type="button" class="mini-act" onclick="resolveChatCardApprovalByIdx(' + cardIdx + ',false)">拒绝</button></div>';
     } else if (card.status === 'ok' && card.kind === 'diff') {
       var btns = '', rLang = (card.path && !card.rolledBack && card.tool !== 'delete_file') ? detectRunnableLang(card.path, '') : '';
       var cardIdx2 = regChatCardId(card.id);
@@ -2036,19 +2044,23 @@
     var thinkHtml = sp.think
       ? '<details class="chat-think' + (isThinkingNow ? ' thinking-live' : '') + '"' + (isThinkingNow ? ' open' : '') + '><summary onclick="this.parentNode.setAttribute(\'data-user-toggle\',\'1\')">' + thinkTitleHtml + '<span class="think-chev">▾</span></summary><div class="chat-think-body">' + esc(sp.think) + '</div></details>'
       : '';
-    var nonWebCards = [], webSources = [], runningWebTitles = [];
+    var processCards = [], visualCards = [], pendingCards = [], webSources = [], runningWebTitles = [];
     if (Array.isArray(m.cards) && m.cards.length) {
       m.cards.forEach(function (cd) {
         if (!cd) return;
+        if (cd.status === 'pending') {
+          pendingCards.push(cd);
+          return;
+        }
         if (cd.tool === 'web_search') {
           if (cd.status === 'running') {
             runningWebTitles.push(cd.title || '联网检索中');
           } else if (cd.status === 'ok' && cd.kind === 'web' && Array.isArray(cd.results)) {
             var validWeb = cd.results.filter(function (it) { return it && it.url; });
             if (validWeb.length) validWeb.forEach(function (it) { webSources.push(it); });
-            else nonWebCards.push(cd);
+            else processCards.push(cd);
           } else {
-            nonWebCards.push(cd);
+            processCards.push(cd);
           }
         } else if (cd.tool === 'fetch_url') {
           if (cd.status === 'running') {
@@ -2056,23 +2068,55 @@
           } else if (cd.status === 'ok' && cd.url) {
             webSources.push({ title: cd.summary || cd.title || cd.url, url: cd.url, snippet: '' });
           } else {
-            nonWebCards.push(cd);
+            processCards.push(cd);
           }
+        } else if ((cd.kind === 'images' && Array.isArray(cd.images) && cd.images.length) || (cd.kind === 'cred' && Array.isArray(cd.items) && cd.items.length)) {
+          visualCards.push(cd);
         } else {
-          nonWebCards.push(cd);
+          processCards.push(cd);
         }
       });
     }
-    var cardsHtml = nonWebCards.map(renderToolCardHtml).join('');
-    if (runningWebTitles.length) {
-      cardsHtml += '<div class="chat-web-running-pill"><i class="mini-spin"></i><span>正在检索：' + esc(runningWebTitles[runningWebTitles.length - 1]) + '</span></div>';
+    var toolsFoldHtml = '';
+    var totalProcCount = processCards.length + runningWebTitles.length;
+    if (totalProcCount > 0) {
+      var runProcCount = runningWebTitles.length;
+      var errProcCount = 0;
+      var latestRunLabel = runningWebTitles.length ? runningWebTitles[runningWebTitles.length - 1] : '';
+      var badgeList = [];
+      processCards.forEach(function (cd) {
+        if (cd.status === 'running') {
+          runProcCount++;
+          latestRunLabel = cd.title || cd.badge || cd.tool || '工具执行中';
+        } else if (cd.status === 'err' || cd.status === 'rejected') {
+          errProcCount++;
+        }
+        var bTxt = String(cd.badge || cd.tool || '').trim();
+        if (bTxt && badgeList.indexOf(bTxt) < 0 && badgeList.length < 4) badgeList.push(bTxt);
+      });
+      var toolsLive = !!(m.streaming && (runProcCount > 0 || !sp.body));
+      var foldTitleHtml = toolsLive
+        ? ('<span class="tools-fold-l"><i class="mini-spin"></i><span class="tools-fold-title">正在执行 · ' + esc(String(latestRunLabel || '处理中').slice(0, 26)) + '（' + totalProcCount + '步）</span></span>')
+        : ('<span class="tools-fold-l"><span class="tools-fold-title">' + (errProcCount > 0 ? ('已完成 ' + totalProcCount + ' 步 · ' + errProcCount + ' 项异常') : ('已完成 ' + totalProcCount + ' 步')) + '</span></span>');
+      var foldMetaHtml = badgeList.length ? ('<span class="tools-fold-meta">' + esc(badgeList.join('·')) + '</span>') : '';
+      var procInnerHtml = processCards.map(function (cd) {
+        var dotC = cd.status === 'ok' ? 'ok' : (cd.status === 'err' || cd.status === 'rejected' ? 'err' : 'run');
+        var stL = cd.status === 'ok' ? '完成' : (cd.status === 'running' ? '运行中' : (cd.status === 'rejected' ? '已拒' : '失败'));
+        var detailHtml = renderToolCardHtml(cd);
+        return '<details class="chat-step-row" data-cid="st-' + esc(cd.id) + '"><summary onclick="this.parentNode.setAttribute(\'data-user-toggle\',\'1\')"><span class="step-dot ' + dotC + '"></span><span class="step-badge">' + esc(cd.badge || cd.tool || 'TOOL') + '</span><span class="step-title">' + esc(cd.title || '') + '</span><span class="step-st ' + dotC + '">' + stL + '</span></summary><div class="chat-step-detail">' + detailHtml + '</div></details>';
+      }).join('');
+      if (runningWebTitles.length) {
+        procInnerHtml += '<div class="chat-web-running-pill"><i class="mini-spin"></i><span>正在检索：' + esc(runningWebTitles[runningWebTitles.length - 1]) + '</span></div>';
+      }
+      toolsFoldHtml = '<details class="chat-tools-fold' + (toolsLive ? ' is-live' : '') + '" data-cid="tools-fold"><summary onclick="this.parentNode.setAttribute(\'data-user-toggle\',\'1\')">' + foldTitleHtml + '<span class="tools-fold-r">' + foldMetaHtml + '<span class="tools-fold-chev">›</span></span></summary><div class="chat-tools-fold-body">' + procInnerHtml + '</div></details>';
     }
+    var afterBodyHtml = visualCards.map(renderToolCardHtml).join('') + pendingCards.map(renderToolCardHtml).join('');
     if (webSources.length) {
       var seenSrc = {}, uniqSrc = [];
       webSources.forEach(function (it) {
         if (it && it.url && !seenSrc[it.url]) { seenSrc[it.url] = true; uniqSrc.push(it); }
       });
-      cardsHtml += '<details class="chat-sources-box"><summary><span>🌐 参考来源（' + uniqSrc.length + ' 个网页 · 点击展开）</span><span class="chat-sources-chev">▾</span></summary><div class="chat-web-list">' +
+      afterBodyHtml += '<details class="chat-sources-box" data-cid="sources-box"><summary onclick="this.parentNode.setAttribute(\'data-user-toggle\',\'1\')"><span>🌐 参考来源（' + uniqSrc.length + ' 个网页 · 点击展开）</span><span class="chat-sources-chev">▾</span></summary><div class="chat-web-list">' +
         uniqSrc.map(function (it) {
           var lIdx = registerChatLink(it.url);
           return '<div class="chat-web-item" onclick="openChatLinkByIdx(event,' + lIdx + ')">' +
@@ -2111,14 +2155,13 @@
     if (m.totalMs) statParts.push((m.totalMs / 1000).toFixed(1) + 's');
     var isSpk = (typeof _chatSpeakingMsgIdx !== 'undefined' && _chatSpeakingMsgIdx === idx && _chatSpeakingSessId === activeChatId);
     var opsHtml = !m.streaming ? ('<span class="chat-msg-ops">' +
-      (!m.isDrawMsg ? ('<button type="button" class="chat-op-btn' + (isSpk ? ' speaking' : '') + '" onclick="toggleSpeakChatMsg(' + idx + ')">' + (isSpk ? '⏹ 停止' : '🔊 朗读') + '</button>' +
-      '<button type="button" class="chat-op-btn" onclick="copyChatMsgByIdx(' + idx + ',false)">复制MD</button>' +
-      '<button type="button" class="chat-op-btn" onclick="copyChatMsgByIdx(' + idx + ',true)">纯文本</button>') : '') +
-      '<button type="button" class="chat-op-btn" onclick="regenerateChatMsg(' + idx + ')">重生成</button>' +
+      (!m.isDrawMsg ? ('<button type="button" class="chat-op-btn" onclick="copyChatMsgByIdx(' + idx + ',false)">复制</button>' +
+      '<button type="button" class="chat-op-btn' + (isSpk ? ' speaking' : '') + '" onclick="toggleSpeakChatMsg(' + idx + ')">' + (isSpk ? '停读' : '朗读') + '</button>') : '') +
+      '<button type="button" class="chat-op-btn" onclick="regenerateChatMsg(' + idx + ')">重试</button>' +
       '<button type="button" class="chat-op-btn" onclick="forkChatFromIdx(' + idx + ')">分叉</button>' +
       '<button type="button" class="chat-op-btn" onclick="deleteChatMsgByIdx(' + idx + ')">删</button>' +
     '</span>') : '';
-    return '<div class="chat-bubble">' + autoHtml + npHtml + swHtml + healHtml + thinkHtml + bodyHtml + cardsHtml + errHtml + resumeBar + '</div><div class="chat-msg-foot"><span class="chat-msg-stat">' + esc(statParts.join(' · ')) + '</span>' + opsHtml + '</div>';
+    return '<div class="chat-bubble">' + autoHtml + npHtml + swHtml + healHtml + thinkHtml + toolsFoldHtml + bodyHtml + afterBodyHtml + errHtml + resumeBar + '</div><div class="chat-msg-foot"><span class="chat-msg-stat">' + esc(statParts.join(' · ')) + '</span>' + opsHtml + '</div>';
   }
   /* 流式增量 morph（v4.0.89）：旧实现每 ~65ms 整行 innerHTML 重建，未变化的
      图片/转圈动画/思考区/工具卡节点全被替换，动画重启动画、图片重解码，
@@ -2227,7 +2270,7 @@
         '<div class="chat-quick-grid">' +
           '<button type="button" class="chat-quick-card" onclick="fillChatPrompt(\'帮我写一个 Python 素数筛与性能测试脚本保存为 prime.py，并直接用 run_code 在内置引擎跑通验证。\')"><b><svg class="qc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>写并运行 Python 程序</b><span>内置 CPython 3.12 免外部软件</span></button>' +
           '<button type="button" class="chat-quick-card" onclick="pickChatImages()"><b><svg class="qc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>传截图识图排错</b><span>智能长截图保清缩放 · 视觉分析</span></button>' +
-          '<button type="button" class="chat-quick-card" onclick="setChatModeInternal(\'continuous\',true);syncChatTopbar();fillChatPrompt(\'请先拆解可验证的验收清单，帮我实现一个完整项目并逐步运行自测直到全部通过：\')"><b><svg class="qc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>启动持续模式</b><span>官方 24h 原生通道 + 本地双引擎</span></button>' +
+          '<button type="button" class="chat-quick-card" onclick="openChatModelOverlay()"><b><svg class="qc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>同名模型自动路由</b><span>auto/ 智能选最快站 · 故障无缝切换</span></button>' +
           '<button type="button" class="chat-quick-card" onclick="openChatModelOverlay()"><b><svg class="qc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>配置备用模型链</b><span>限流/掉线/欠费自动无感切站</span></button>' +
         '</div></div>';
       return;

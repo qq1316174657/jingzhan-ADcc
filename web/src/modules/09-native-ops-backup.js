@@ -266,7 +266,9 @@
           var stWarnLvl = 'err';
           var stEligCk = false;
           var stHasTodoCk = false;
-          var isVoCny = !!(st.voCurrency && String(st.voCurrency).toUpperCase() === 'CNY');
+          var isVoCny = !!(st.voCurrency && String(st.voCurrency).toUpperCase() === 'CNY') || (dc.key === 'CNY');
+          var isUsdCountable = (dc.key === 'USD' && !dc.points && !dc.tokens && !dc.requests && !dc.custom && billingModeOf(st) !== 'payg' && billingModeOf(st) !== 'unmetered');
+          var _subDlW = billingModeOf(st) === 'subscription' ? subscriptionDaysLeft(st) : null;
           var stMeta = {
             id: st.id, name: st.name, siteUrl: st.siteUrl, apiHost: st.apiHost || st.siteUrl || '',
             apiBase: effApiBase(st), probeUa: st.probeUa || '', customHeaders: sanitizeCustomHeaders(st.customHeaders) || null,
@@ -277,13 +279,20 @@
             sub2NoRefresh: !!st.sub2NoRefresh,
             srvClockOffsetMs: stationClockOffsetMs(st),
             voCny: isVoCny,
+            nativeCurrency: st.nativeCurrency || st.voCurrency || '',
+            billingMode: billingModeOf(st),
+            providerKind: detectProviderKind(st) || '',
+            lowBalThreshold: (st.lowBalThreshold != null && Number(st.lowBalThreshold) > 0) ? Number(st.lowBalThreshold) : 0,
+            subExpireAt: st.subExpireAt || '',
+            subDaysLeft: _subDlW,
             points: !!dc.points,
             dispType: st.dispType || '',
             tokens: !!dc.tokens,
+            requestsUnit: !!dc.requests,
             sym: dc.sym || '$', rate: dc.rate || 1,
             accounts: accts.map(function (a) {
               var bal = (a.live && a.live.balance != null) ? a.live.balance : null;
-              if (bal != null && !dc.points && !dc.tokens && !isVoCny) totalUsd += bal;
+              if (bal != null && isUsdCountable) totalUsd += bal;
               if (a.live && a.live.todayCost != null && !dc.points && !dc.tokens) {
                 var stDayW = typeof stationTodayStr === 'function' ? stationTodayStr(st) : todayStr();
                 var tcDayW = a.live.todayCostDay || (a.live.updatedAt ? fmtLocalDate(new Date(Number(a.live.updatedAt))) : '');
@@ -292,16 +301,18 @@
                   if (!isVoCny) todayCostUsd += tc;
                 }
               }
-              if (acctCheckinEligible(st, a)) {
+              var aBannedBg = typeof isAcctBanned === 'function' && isAcctBanned(st, a);
+              if (!aBannedBg && acctCheckinEligible(st, a)) {
                 eligN++;
                 stEligCk = true;
                 if (acctCheckinToday(st, a)) doneN++;
                 else stHasTodoCk = true;
               }
-              var acs = connSummaryFor(st, a);
+              var acs = aBannedBg ? null : connSummaryFor(st, a);
               var cState = (acs && !acs.staleModel) ? (acs.ok ? 'ok' : (acs.skipped ? 'selftest' : (acs.noKey ? 'nokey' : (acs.existent ? 'existent' : 'fail')))) : '';
               var aTag = '', aLvl = 'err';
-              if (a.state === 'needlogin') { aTag = '掉线'; aLvl = 'warn'; }
+              if (aBannedBg) { aTag = '封禁'; aLvl = 'err'; }
+              else if (a.state === 'needlogin') { aTag = '掉线'; aLvl = 'warn'; }
               else if (!a.usageDisabled && acs && !acs.ok && !acs.staleModel && !acs.skipped) {
                 if (acs.noKey) { aTag = '无钥'; aLvl = 'warn'; }
                 else if (acs.existent) { aTag = '探针'; aLvl = 'warn'; }
@@ -316,12 +327,13 @@
               }
               return {
                 id: a.id, label: a.label || '主号', usageDisabled: !!a.usageDisabled,
+                banned: aBannedBg,
                 dispName: acctDisplayName(st, a),
                 credKey: credKeyOf(st, a),
                 acctKey: acctKeyOf(st, a),
                 state: a.state || 'idle',
                 connState: cState,
-                checkin: isCheckinDisabled(st, a) ? 'none' : (a.checkin || 'pending'),
+                checkin: (aBannedBg || isCheckinDisabled(st, a)) ? 'none' : (a.checkin || 'pending'),
                 checkinDay: a.checkinDay || '',
                 srvClockOffsetMs: stationClockOffsetMs(a && a._srvMs ? a : st),
                 balance: bal
@@ -334,11 +346,13 @@
           if (stHasWarn) warnN++;
           else if (stConn) okN++;
           var actA = activeAcctOf(st);
-          var actLiveBal = (actA && actA.live && actA.live.balance != null) ? actA.live.balance : null;
+          var totWBal = (typeof stationTotalBalanceOf === 'function')
+            ? stationTotalBalanceOf(st).balance
+            : ((actA && actA.live && actA.live.balance != null) ? actA.live.balance : null);
           var ckFlag = stEligCk ? (stHasTodoCk ? 'todo' : 'done') : '';
           var wRow = {
             name: st.name,
-            val: actLiveBal != null ? fmtMoney(st, actLiveBal) : '—',
+            val: totWBal != null ? fmtMoney(st, totWBal) : '—',
             ok: !stHasWarn,
             ck: ckFlag
           };
@@ -1541,7 +1555,7 @@
       var cat = String((it && it.cat) || '').toLowerCase();
       var stCode = Number(it && it.status) || 0;
       var msg = String((it && it.msg) || '');
-      if (/origin_unbound|origin_mismatch|未绑定站点源|未绑定站点|与当前站点不匹配/i.test(msg)) {
+      if (/vault_missing|origin_unbound|origin_mismatch|未读到该站密码|未找到该站密码|未绑定站点源|未绑定站点|与当前站点不匹配/i.test(msg)) {
         return '恢复建议：进入该站「详情 → 更多 → 自动重登方式」重新保存一次密码，即可恢复自动重登';
       }
       if (/cross-account|串号/i.test(msg)) {
@@ -1770,6 +1784,14 @@
           ckApi: st.ckApi || null, reloginCk: !!st.reloginCk, reloginMode: (st.reloginMode === 'github' || st.reloginMode === 'password') ? st.reloginMode : null, visitCk: st.visitCk === true ? true : (st.visitCk === false ? false : null), ckNeedVisible: !!st.ckNeedVisible,
           checkinDisabled: isCheckinDisabled(st),
           remark: normalizeRemark(st.remark || '') || null,
+          customGroup: (typeof normalizeCustomGroup === 'function' ? normalizeCustomGroup(st.customGroup || '') : '') || null,
+          providerKind: st.providerKind || null,
+          billingMode: st.billingMode || null,
+          costTier: (st.costTier === 0 || st.costTier === 1 || st.costTier === 2) ? st.costTier : null,
+          lowBalThreshold: (st.lowBalThreshold != null && Number(st.lowBalThreshold) > 0) ? Number(st.lowBalThreshold) : null,
+          nativeCurrency: st.nativeCurrency || null,
+          subExpireAt: st.subExpireAt || null,
+          noKeyRequired: !!st.noKeyRequired,
           customHeaders: (opts.includeCreds ? getMergedStationCustomHeaders(st) : sanitizeCustomHeaders(st.customHeaders)) || null,
           proxy: st.proxy || null, addedAt: st.addedAt || Date.now(),
           activeAcctId: st.activeAcctId || (activeAcctOf(st) && activeAcctOf(st).id) || 'default',
@@ -2169,6 +2191,15 @@
         }
         var impRmExist = normalizeRemark(item.remark || '');
         if (impRmExist && !normalizeRemark(exist.remark || '')) exist.remark = impRmExist;
+        var impCgExist = typeof normalizeCustomGroup === 'function' ? normalizeCustomGroup(item.customGroup || '') : '';
+        if (impCgExist && !normalizeCustomGroup(exist.customGroup || '')) exist.customGroup = impCgExist;
+        if (item.providerKind && !exist.providerKind) exist.providerKind = item.providerKind;
+        if (item.billingMode && !exist.billingMode) exist.billingMode = item.billingMode;
+        if ((item.costTier === 0 || item.costTier === 1 || item.costTier === 2) && exist.costTier == null) exist.costTier = item.costTier;
+        if (Number(item.lowBalThreshold) > 0 && !exist.lowBalThreshold) exist.lowBalThreshold = Number(item.lowBalThreshold);
+        if (item.nativeCurrency && !exist.nativeCurrency) exist.nativeCurrency = item.nativeCurrency;
+        if (item.subExpireAt && !exist.subExpireAt) exist.subExpireAt = item.subExpireAt;
+        if (item.noKeyRequired) exist.noKeyRequired = true;
         // H-03: never overwrite existing station's proxy or customHeaders from backup import
         if (Array.isArray(item.accounts) && item.accounts.length) {
           var exAccts = ensureAccounts(exist);
@@ -2208,6 +2239,14 @@
           reloginCk: !!item.reloginCk, reloginMode: (item.reloginMode === 'github' || item.reloginMode === 'password') ? item.reloginMode : undefined, visitCk: typeof item.visitCk === 'boolean' ? item.visitCk : undefined, ckNeedVisible: !!item.ckNeedVisible,
           checkinDisabled: !!item.checkinDisabled,
           remark: normalizeRemark(item.remark || '') || null,
+          customGroup: (typeof normalizeCustomGroup === 'function' ? normalizeCustomGroup(item.customGroup || '') : '') || null,
+          providerKind: item.providerKind || null,
+          billingMode: item.billingMode || null,
+          costTier: (item.costTier === 0 || item.costTier === 1 || item.costTier === 2) ? item.costTier : null,
+          lowBalThreshold: (Number(item.lowBalThreshold) > 0) ? Number(item.lowBalThreshold) : null,
+          nativeCurrency: item.nativeCurrency || null,
+          subExpireAt: item.subExpireAt || null,
+          noKeyRequired: !!item.noKeyRequired,
           customHeaders: null, hasSensitiveHeaders: false,
           proxy: cleanProxy, dataKind: 'none', checkin: item.checkinDisabled ? 'none' : 'pending', note: null,
           seed: null, extraRows: null, addedAt: Number(item.addedAt) || Date.now(),
