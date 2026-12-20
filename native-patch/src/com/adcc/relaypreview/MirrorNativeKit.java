@@ -935,15 +935,15 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.1.11";
+        return "4.1.12";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.1.11");
-            o.put("versionCode", 4111);
-            o.put("apiLevel", 4111);
+            o.put("versionName", "4.1.12");
+            o.put("versionCode", 4112);
+            o.put("apiLevel", 4112);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -2779,11 +2779,6 @@ public final class MirrorNativeKit {
                         if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
                         JSONObject a = accts.optJSONObject(j);
                         if (a == null) continue;
-                        if (a.optBoolean("banned", false)
-                                || "banned".equalsIgnoreCase(a.optString("acctStatus", ""))
-                                || "banned".equalsIgnoreCase(a.optString("reloginBlock", ""))) {
-                            continue;
-                        }
                         try {
                             boolean acctMutated = false;
                             String aid = a.optString("id", "default");
@@ -2800,8 +2795,7 @@ public final class MirrorNativeKit {
                             boolean hasKey = pickPrimaryKeyBg(cred).length() > 0;
                             boolean hasAuth = cred != null && (cred.optBoolean("sessionOk", false)
                                     || cred.optString("webToken", "").length() > 0
-                                    || cred.optString("webAccessToken", "").length() > 0
-                                    || (cred.optString("token", "").length() > 0 && (cred.optString("userId", "").length() > 0 || cred.optString("webUserId", "").length() > 0)));
+                                    || (cred.optString("token", "").length() > 0 && cred.optString("userId", "").length() > 0));
                             Double beforeBal = a.has("balance") && !a.isNull("balance") ? a.optDouble("balance") : null;
                             Double curBal = beforeBal;
                             if (hasAuth || hasKey || beforeBal != null) stConn = true;

@@ -35,12 +35,6 @@ static ACTIVE_HTTP: Lazy<DashMap<String, ActiveHttp>> = Lazy::new(DashMap::new);
 static HTTP_EPOCH: AtomicU64 = AtomicU64::new(0);
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 static CLIENT_POOL: Lazy<DashMap<String, Client>> = Lazy::new(DashMap::new);
-static DNS_CACHE: Lazy<DashMap<String, (Instant, Vec<SocketAddr>)>> = Lazy::new(DashMap::new);
-const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
-
-pub fn clear_dns_cache() {
-    DNS_CACHE.clear();
-}
 
 pub fn next_req_id(prefix: &str) -> String {
     let seq = REQ_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -56,27 +50,19 @@ impl Resolve for SafeDnsResolver {
         let host = name.as_str().to_string();
         let allow_private = self.allow_private;
         Box::pin(async move {
-            let cache_key = format!("{}|priv={}", host.to_ascii_lowercase(), if allow_private { 1 } else { 0 });
-            if let Some(ent) = DNS_CACHE.get(&cache_key) {
-                if ent.0.elapsed() < DNS_CACHE_TTL && !ent.1.is_empty() {
-                    let cached = ent.1.clone();
-                    return Ok(Box::new(cached.into_iter()) as Addrs);
-                }
-            }
-            let host_for_block = host.clone();
             let addrs = tokio::task::spawn_blocking(move || -> Result<Vec<SocketAddr>, std::io::Error> {
-                if !allow_private && is_disallowed_host_literal(&host_for_block) {
+                if !allow_private && is_disallowed_host_literal(&host) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
-                        format!("安全拦截：禁止访问本机、私网或保留地址 ({})", host_for_block),
+                        format!("安全拦截：禁止访问本机、私网或保留地址 ({})", host),
                     ));
                 }
                 let mut out = Vec::new();
-                for addr in (host_for_block.as_str(), 0).to_socket_addrs()? {
+                for addr in (host.as_str(), 0).to_socket_addrs()? {
                     if !allow_private && is_disallowed_ip(addr.ip()) {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
-                            format!("安全拦截：目标域名解析到本机/私网/保留地址 ({})", host_for_block),
+                            format!("安全拦截：目标域名解析到本机/私网/保留地址 ({})", host),
                         ));
                     }
                     out.push(addr);
@@ -84,7 +70,7 @@ impl Resolve for SafeDnsResolver {
                 if out.is_empty() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::NotFound,
-                        format!("DNS_FAIL: Unable to resolve host \"{}\"", host_for_block),
+                        format!("DNS_FAIL: Unable to resolve host \"{}\"", host),
                     ));
                 }
                 Ok(out)
@@ -92,10 +78,6 @@ impl Resolve for SafeDnsResolver {
             .await
             .map_err(|e| Box::new(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())) as Box<dyn std::error::Error + Send + Sync>)?
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
-            if DNS_CACHE.len() > 256 {
-                DNS_CACHE.retain(|_, (ts, _)| ts.elapsed() < DNS_CACHE_TTL);
-            }
-            DNS_CACHE.insert(cache_key, (Instant::now(), addrs.clone()));
             Ok(Box::new(addrs.into_iter()) as Addrs)
         })
     }
@@ -185,11 +167,10 @@ pub fn get_or_build_client(proxy_spec: &str, allow_private: bool) -> Result<Clie
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(SafeDnsResolver { allow_private }))
-        .pool_max_idle_per_host(24)
-        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(45))
         .tcp_keepalive(Duration::from_secs(30))
-        .tcp_nodelay(true)
-        .connect_timeout(Duration::from_secs(12));
+        .connect_timeout(Duration::from_secs(15));
     if clean_proxy.eq_ignore_ascii_case("direct") || clean_proxy.is_empty() {
         builder = builder.no_proxy();
     } else {

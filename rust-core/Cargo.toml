@@ -1,6 +1,6 @@
 [package]
 name = "mirror_core"
-version = "4.1.11"
+version = "4.1.12"
 edition = "2021"
 description = "MirrorStation (镜站) Mobile Rust Core Engine (HTTP/TLS, SSE Stream, WebDAV, Workspace FS/Regex/ZIP, AES-256-GCM Crypto)"
 

@@ -273,7 +273,7 @@ impl Default for RuntimeConfig {
 }
 
 struct GatewayState {
-    running: bool, started_at: u64, bind_addr: String, config: Arc<RuntimeConfig>,
+    running: bool, started_at: u64, bind_addr: String, config: RuntimeConfig,
     shutdown_tx: Option<watch::Sender<bool>>, logs: VecDeque<GatewayLogItem>,
     total_requests: AtomicU64, ok_requests: AtomicU64, failover_count: AtomicU64,
     affinity_hits: AtomicU64, translated_count: AtomicU64,
@@ -283,10 +283,10 @@ impl GatewayState {
     fn new() -> Self {
         Self {
             running: false, started_at: 0, bind_addr: String::new(),
-            config: Arc::new(RuntimeConfig {
+            config: RuntimeConfig {
                 port: 18080, allow_lan: false, api_key: String::new(), strategy: "smart".to_string(),
                 affinity: true, failover: true, only_verified: true, cross_protocol: true, routes: Vec::new(),
-            }),
+            },
             shutdown_tx: None, logs: VecDeque::with_capacity(MAX_LOGS + 4),
             total_requests: AtomicU64::new(0), ok_requests: AtomicU64::new(0), failover_count: AtomicU64::new(0),
             affinity_hits: AtomicU64::new(0), translated_count: AtomicU64::new(0),
@@ -499,11 +499,10 @@ async fn write_bytes_response(stream: &mut TcpStream, status: u16, content_type:
 async fn write_chunk(stream: &mut TcpStream, data: &[u8]) -> bool {
     if data.is_empty() { return true; }
     let sz = format!("{:x}\r\n", data.len());
-    let mut frame = Vec::with_capacity(sz.len() + data.len() + 2);
-    frame.extend_from_slice(sz.as_bytes());
-    frame.extend_from_slice(data);
-    frame.extend_from_slice(b"\r\n");
-    stream.write_all(&frame).await.is_ok() && stream.flush().await.is_ok()
+    stream.write_all(sz.as_bytes()).await.is_ok()
+        && stream.write_all(data).await.is_ok()
+        && stream.write_all(b"\r\n").await.is_ok()
+        && stream.flush().await.is_ok()
 }
 
 async fn write_json_error(stream: &mut TcpStream, status: u16, err_type: &str, msg: &str) {
@@ -1372,14 +1371,8 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
             };
             let out_bytes = serde_json::to_vec(&out_body).unwrap_or_else(|_| req.body.clone());
             let req_t0 = now_ms();
-            let has_backup = cfg.failover && (idx + 1 < max_tries);
-            let first_byte_secs = if want_stream {
-                if has_backup { 22 } else { 45 }
-            } else {
-                if has_backup { 40 } else { 90 }
-            };
             let send_res = timeout(
-                Duration::from_secs(first_byte_secs),
+                Duration::from_secs(if want_stream { 45 } else { 90 }),
                 client.request(Method::POST, &target_url).headers(hmap).body(out_bytes).send(),
             ).await;
             let resp = match send_res {
@@ -1573,7 +1566,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
 }
 
 async fn handle_client_conn(mut stream: TcpStream, peer: SocketAddr) {
-    let cfg = { let st = GW_STATE.read().await; Arc::clone(&st.config) };
+    let cfg = { let st = GW_STATE.read().await; st.config.clone() };
     if !cfg.allow_lan && !peer.ip().is_loopback() {
         write_json_error(&mut stream, 403, "forbidden", "当前仅允许本机回环访问，请在镜站开启局域网共享").await;
         return;
@@ -1650,11 +1643,11 @@ pub fn gateway_start_json(req_json: &str) -> String {
         {
             let mut st = GW_STATE.write().await;
             st.running = true; st.started_at = now_ms(); st.bind_addr = actual_bind.clone();
-            st.config = Arc::new(RuntimeConfig {
+            st.config = RuntimeConfig {
                 port: actual_port, allow_lan: req.allow_lan, api_key: req.api_key.trim().to_string(),
                 strategy: normalize_strategy(&req.strategy), affinity: req.affinity, failover: req.failover,
                 only_verified: req.only_verified, cross_protocol: req.cross_protocol, routes: clean_routes,
-            });
+            };
             st.shutdown_tx = Some(tx);
         }
         tokio::spawn(async move {
@@ -1692,17 +1685,14 @@ pub fn gateway_sync_routes_json(req_json: &str) -> String {
         let clean_routes = sanitize_routes(req.routes);
         let (auto_cnt, pair_cnt) = summarize_exposed_models(&clean_routes);
         let mut st = GW_STATE.write().await;
-        let mut next_cfg = (*st.config).clone();
-        if let Some(k) = req.api_key { if k.trim().len() >= 8 { next_cfg.api_key = k.trim().to_string(); } }
-        if let Some(s) = req.strategy { next_cfg.strategy = normalize_strategy(&s); }
-        if let Some(a) = req.affinity { next_cfg.affinity = a; }
-        if let Some(f) = req.failover { next_cfg.failover = f; }
-        if let Some(ov) = req.only_verified { next_cfg.only_verified = ov; }
-        if let Some(cp) = req.cross_protocol { next_cfg.cross_protocol = cp; }
-        next_cfg.routes = clean_routes;
-        let route_cnt = next_cfg.routes.len();
-        st.config = Arc::new(next_cfg);
-        json!({"ok": true, "running": st.running, "routeCount": route_cnt, "autoModels": auto_cnt, "providerModels": pair_cnt}).to_string()
+        if let Some(k) = req.api_key { if k.trim().len() >= 8 { st.config.api_key = k.trim().to_string(); } }
+        if let Some(s) = req.strategy { st.config.strategy = normalize_strategy(&s); }
+        if let Some(a) = req.affinity { st.config.affinity = a; }
+        if let Some(f) = req.failover { st.config.failover = f; }
+        if let Some(ov) = req.only_verified { st.config.only_verified = ov; }
+        if let Some(cp) = req.cross_protocol { st.config.cross_protocol = cp; }
+        st.config.routes = clean_routes;
+        json!({"ok": true, "running": st.running, "routeCount": st.config.routes.len(), "autoModels": auto_cnt, "providerModels": pair_cnt}).to_string()
     })
 }
 
