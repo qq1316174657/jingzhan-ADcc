@@ -15,6 +15,10 @@ import {
   setStorageModeInDb,
   exportEncryptedDb,
   restoreEncryptedDb,
+  getKvFromDb,
+  putKvToDb,
+  deleteKvFromDb,
+  putKvBatchToDb,
 } from './db';
 
 /** Typed runtime facade mirroring window.MirrorRustCore & window.MirrorDb for Vite TS builds. */
@@ -37,5 +41,9 @@ export const MirrorTypedRuntime = {
     setStorageModeInDb,
     exportEncryptedDb,
     restoreEncryptedDb,
+    getKvFromDb,
+    putKvToDb,
+    deleteKvFromDb,
+    putKvBatchToDb,
   },
 };

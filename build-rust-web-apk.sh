@@ -20,17 +20,33 @@ cd "$(dirname "$0")"
 RUST_ABIS="${RUST_ABIS:-arm64-v8a}"
 ANDROID_MIN_API="${ANDROID_MIN_API:-24}"
 SKIP_RUST_BUILD="${SKIP_RUST_BUILD:-0}"
+export RUST_ABIS ANDROID_MIN_API
 
-echo "=== [Stage 1/4] Building modular Web frontend ==="
-if command -v python3 >/dev/null 2>&1; then
-  python3 scripts/build-web.py
-else
+if ! [[ "$ANDROID_MIN_API" =~ ^[0-9]+$ ]] || [ "$ANDROID_MIN_API" -lt 21 ]; then
+  echo "ERROR: ANDROID_MIN_API must be a valid integer >= 21 (got: $ANDROID_MIN_API)" >&2
+  exit 1
+fi
+MANIFEST_MIN_SDK="$(grep -oE 'android:minSdkVersion="[0-9]+"' native-patch/AndroidManifest.xml | head -n1 | grep -oE '[0-9]+')"
+if [ -n "$MANIFEST_MIN_SDK" ] && [ "$MANIFEST_MIN_SDK" != "$ANDROID_MIN_API" ]; then
+  echo "ERROR: ANDROID_MIN_API ($ANDROID_MIN_API) does not match AndroidManifest.xml minSdkVersion ($MANIFEST_MIN_SDK)" >&2
+  exit 1
+fi
+echo "Using ANDROID_MIN_API=$ANDROID_MIN_API | RUST_ABIS=$RUST_ABIS"
+
+echo "=== [Stage 1/4] Building & verifying modular Web frontend ==="
+if ! command -v python3 >/dev/null 2>&1; then
   echo "ERROR: python3 is required to assemble web/src -> design-final.html" >&2
   exit 1
 fi
+python3 scripts/build-web.py
+python3 scripts/build-web.py --verify
 
-echo "=== [Stage 2/4] Running Impeccable + Rust+Web Audit Gate ==="
-python3 scripts/impeccable-ui-audit.py
+echo "=== [Stage 2/4] Running Prebuild Verify + Impeccable Audit Gate ==="
+if [ "${SKIP_PREBUILD_VERIFY:-0}" != "1" ] && [ -x scripts/prebuild-verify.sh ]; then
+  ./scripts/prebuild-verify.sh --strict-version --skip-missing-tools
+else
+  python3 scripts/impeccable-ui-audit.py
+fi
 
 echo "=== [Stage 3/4] Compiling Rust Core (libmirror_core.so) ==="
 if [ "$SKIP_RUST_BUILD" != "1" ]; then
@@ -51,19 +67,36 @@ if [ "$SKIP_RUST_BUILD" != "1" ]; then
       x86_64)      rustup target add x86_64-linux-android >/dev/null 2>&1 || true ;;
     esac
   done
-  rm -rf native-patch/jniLibs
-  mkdir -p native-patch/jniLibs
+  JNI_STAGE="native-patch/.jniLibs-staging-$$"
+  rm -rf "$JNI_STAGE"
+  mkdir -p "$JNI_STAGE"
+  trap 'rm -rf "$JNI_STAGE"' EXIT
   (
     cd rust-core
-    cargo ndk "${NDK_ARGS[@]}" --platform "$ANDROID_MIN_API" -o ../native-patch/jniLibs build --release
+    cargo ndk "${NDK_ARGS[@]}" --platform "$ANDROID_MIN_API" -o "../$JNI_STAGE" build --release
   )
-  echo "Rust native libraries built:"
+  for abi in $RUST_ABIS; do
+    if [ ! -s "$JNI_STAGE/$abi/libmirror_core.so" ]; then
+      echo "ERROR: Rust build did not produce $JNI_STAGE/$abi/libmirror_core.so; keeping existing jniLibs intact." >&2
+      exit 1
+    fi
+  done
+  rm -rf native-patch/jniLibs
+  mv "$JNI_STAGE" native-patch/jniLibs
+  trap - EXIT
+  echo "Rust native libraries built & atomically staged:"
   find native-patch/jniLibs -name "*.so" -exec ls -lh {} +
 else
-  echo "Skipping Rust build (SKIP_RUST_BUILD=1); reusing native-patch/jniLibs if present."
+  echo "Skipping Rust build (SKIP_RUST_BUILD=1); verifying existing native-patch/jniLibs..."
 fi
+for abi in $RUST_ABIS; do
+  if [ ! -s "native-patch/jniLibs/$abi/libmirror_core.so" ]; then
+    echo "ERROR: Missing required Rust library: native-patch/jniLibs/$abi/libmirror_core.so" >&2
+    exit 1
+  fi
+done
 
 echo "=== [Stage 4/4] Packaging & Signing Android APK ==="
 VNAME="$(grep -oE 'android:versionName="[^"]+"' native-patch/AndroidManifest.xml | head -n1 | cut -d'"' -f2)"
 DEFAULT_OUT="$PWD/jingzhan-v${VNAME}-rust-web-mobile.apk"
-exec ./build-native-apk.sh "${1:-}" "${2:-}" "${3:-$DEFAULT_OUT}"
+REQUIRE_RUST_CORE=1 exec ./build-native-apk.sh "${1:-}" "${2:-}" "${3:-$DEFAULT_OUT}"

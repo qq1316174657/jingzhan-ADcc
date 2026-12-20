@@ -1,5 +1,6 @@
 pub mod bg_engine;
 pub mod crypto;
+pub mod gateway;
 pub mod http;
 pub mod jni_bridge;
 pub mod protocol;
@@ -64,7 +65,8 @@ pub fn engine_info_json() -> String {
             "workspace_fs",
             "regex_search",
             "zip_ops",
-            "backup_crypto"
+            "backup_crypto",
+            "local_gateway"
         ]
     })
     .to_string()
@@ -80,7 +82,7 @@ mod tests {
         assert_eq!(v["engine"], "rust+web");
         assert_eq!(v["phase"], 8);
         assert_eq!(v["panicGuard"], "catch_unwind");
-        assert_eq!(v["modules"].as_array().unwrap().len(), 22);
+        assert_eq!(v["modules"].as_array().unwrap().len(), 23);
         assert!(try_runtime().is_ok());
     }
 }

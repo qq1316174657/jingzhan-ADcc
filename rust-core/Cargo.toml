@@ -1,6 +1,6 @@
 [package]
 name = "mirror_core"
-version = "4.1.10"
+version = "4.1.11"
 edition = "2021"
 description = "MirrorStation (镜站) Mobile Rust Core Engine (HTTP/TLS, SSE Stream, WebDAV, Workspace FS/Regex/ZIP, AES-256-GCM Crypto)"
 
@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 jni = "0.21"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "net", "io-util"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "socks", "stream", "json"] }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

@@ -1,10 +1,10 @@
 /** Complete domain models for MirrorStation (镜站) v4.1.10 Rust+Web+SQLite. */
 
-export type StationFamily = 'newapi' | 'sub2' | 'voapi' | 'generic';
+export type StationFamily = 'newapi' | 'veloera' | 'sub2' | 'voapi' | 'generic';
 export type StationState = 'idle' | 'loading' | 'ok' | 'error' | 'needlogin';
-export type ReloginMode = 'github' | 'password';
+export type ReloginMode = 'github' | 'linuxdo' | 'password';
 export type CheckinState = 'pending' | 'todo' | 'done' | 'none';
-export type DisplayCurrencyType = 'USD' | 'CNY' | 'CUSTOM' | 'POINTS' | 'TOKENS';
+export type DisplayCurrencyType = 'USD' | 'CNY' | 'EUR' | 'HKD' | 'CUSTOM' | 'POINTS' | 'TOKENS' | 'REQUESTS';
 
 export interface LiveMetrics {
   balance: number | null;
@@ -29,7 +29,7 @@ export interface LiveMetrics {
 }
 
 export interface LoginCheckStatus {
-  state: 'valid' | 'expired' | 'waf' | 'net';
+  state: 'valid' | 'expired' | 'waf' | 'net' | 'banned';
   at: number;
   via?: string;
   text: string;
@@ -75,6 +75,7 @@ export interface StationAccount {
   testModelStale?: boolean;
   testModelPendingVerify?: boolean;
   deletedModels?: string[];
+  modelsSource?: string;
   usageDisabled?: boolean;
   localSpend?: { day: string; today: number; total: number; drops: number; updatedAt?: number } | null;
   chainStale?: boolean;
@@ -86,6 +87,9 @@ export interface StationAccount {
   loginCheck?: LoginCheckStatus | null;
   lastKnownBal?: number | null;
   lastKnownBalAt?: number | null;
+  acctStatus?: 'banned' | 'active' | string;
+  banReason?: string | null;
+  banAt?: number | null;
 }
 
 export interface StationConfig extends StationAccount {

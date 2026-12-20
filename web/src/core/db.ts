@@ -42,21 +42,26 @@ export interface DbCheckpointResult {
 }
 
 let dbCbSeq = 0;
-const dbCallbacks: Record<string, (payload: unknown) => void> = {};
+
+function getSharedDbCallbacks(): Record<string, (payload: unknown) => void> {
+  if (typeof window === 'undefined') return {};
+  const w = window as unknown as Record<string, unknown>;
+  if (!w.__museDbCallbacks || typeof w.__museDbCallbacks !== 'object') {
+    w.__museDbCallbacks = {};
+  }
+  return w.__museDbCallbacks as Record<string, (payload: unknown) => void>;
+}
 
 function ensureGlobalCallback(): void {
   if (typeof window === 'undefined') return;
   const w = window as unknown as Record<string, unknown>;
-  if (typeof w.__museDbCoreResult !== 'function') {
-    w.__museDbCoreResult = (cbId: string, payload: unknown) => {
-      const fn = dbCallbacks[cbId];
+  const reg = getSharedDbCallbacks();
+  if (typeof w.__museDbResult !== 'function') {
+    w.__museDbResult = (cbId: string, payload: unknown) => {
+      const fn = reg[cbId];
       if (fn) {
-        delete dbCallbacks[cbId];
-        try {
-          fn(payload);
-        } catch {
-          // ignore callback errors
-        }
+        delete reg[cbId];
+        try { fn(payload); } catch {}
       }
     };
   }
@@ -86,12 +91,20 @@ export function dbInvokeAsync<T = Record<string, unknown>>(
     return;
   }
   ensureGlobalCallback();
+  const reg = getSharedDbCallbacks();
   let cbId = '';
   if (cb) {
-    cbId = `dbc_${++dbCbSeq}`;
-    dbCallbacks[cbId] = cb as (payload: unknown) => void;
+    cbId = `db_ts_${++dbCbSeq}`;
+    reg[cbId] = cb as (payload: unknown) => void;
   }
-  b.dbInvokeAsync(cmd, JSON.stringify(payload), cbId);
+  try {
+    b.dbInvokeAsync(cmd, JSON.stringify(payload), cbId);
+  } catch (e) {
+    if (cbId && reg[cbId]) {
+      delete reg[cbId];
+      try { (cb as (payload: unknown) => void)({ ok: false, error: String(e) }); } catch {}
+    }
+  }
 }
 
 export function queryDbStatus(): DbStatusResult | null {
@@ -139,4 +152,32 @@ export function restoreEncryptedDb(
   cb?: (res: { ok: boolean; stations?: number; dbBytes?: number; error?: string }) => void
 ): void {
   dbInvokeAsync('db.restoreEncryptedDb', { envelope, password }, cb);
+}
+
+export function getKvFromDb(key: string): string | null {
+  if (!key) return null;
+  const b = getBridge();
+  if (b && typeof b.dbGetKv === 'function') {
+    try {
+      const val = b.dbGetKv(key);
+      if (typeof val === 'string' && val.length > 0) return val;
+    } catch {}
+  }
+  const res = dbInvokeSync<{ ok: boolean; found?: boolean; value?: string }>('db.getKv', { key });
+  if (res && res.ok && res.found && typeof res.value === 'string') return res.value;
+  return null;
+}
+
+export function putKvToDb(key: string, value: string | null): void {
+  if (!key) return;
+  dbInvokeAsync('db.putKv', { key, value });
+}
+
+export function deleteKvFromDb(key: string): void {
+  if (!key) return;
+  dbInvokeAsync('db.putKv', { key, value: null });
+}
+
+export function putKvBatchToDb(kv: Record<string, string | null>): void {
+  dbInvokeAsync('db.putKvBatch', { kv });
 }
