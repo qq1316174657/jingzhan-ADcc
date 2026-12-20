@@ -1,6 +1,6 @@
 {
   "name": "jingzhan-web",
-  "version": "4.1.11",
+  "version": "4.1.12",
   "private": true,
   "type": "module",
   "description": "MirrorStation (镜站) Modular Web Frontend for Rust+Web+SQLite Mobile Stack",

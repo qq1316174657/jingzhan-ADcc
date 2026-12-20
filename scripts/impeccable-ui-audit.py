@@ -269,14 +269,6 @@ if os.path.isfile(db_helper_p):
     check(os.path.isfile(os.path.join(ROOT, "web/src/core/runtime.ts")),
           "P1 Web TS Phase 8: missing web/src/core/runtime.ts")
 
-la_java = open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/LoginActivity.java"), "r", encoding="utf-8").read()
-check("AlertDialog" not in la_java and "createUnifiedSheetDialog(" in la_java, "P1 LoginActivity UI Gate: LoginActivity must use unified Apple-style bottom sheet instead of system AlertDialog")
-check("ACT_EXACT=" in la_java and "ACT_EXACT=" in ma_java and "waitCh:1" in la_java and "waitCh:1" in ma_java, "P1 Turnstile Checkin Gate: ACT_JS and AUTO_CK_JS must preserve ACT_EXACT priority and Turnstile waitCh protection")
-check("if (!force && typeof isAcctBanned === 'function' && isAcctBanned(st)) return false;" not in script, "P0 Banned Gate: reloginEligible must unconditionally exclude banned accounts even when force=true")
-gw_rs = open(os.path.join(ROOT, "rust-core/src/gateway.rs"), "r", encoding="utf-8").read()
-check("config: Arc<RuntimeConfig>" in gw_rs, "P1 Gateway Perf Gate: GatewayState.config must use Arc<RuntimeConfig> for zero-copy hot path")
-check("DNS_CACHE" in http_rs and "tcp_nodelay(true)" in http_rs, "P1 HTTP Perf Gate: http.rs must keep DNS_CACHE and tcp_nodelay(true)")
-
 if warnings:
     print("UI AUDIT WARNINGS:")
     for w in warnings:

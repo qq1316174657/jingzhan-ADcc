@@ -19,7 +19,7 @@
       var direct = parseSafe(MuseBridge.getEngineInfo());
       if (direct && typeof direct === 'object') return direct;
     }
-    return { engine: 'java-fallback', phase: 8, version: '4.1.11' };
+    return { engine: 'java-fallback', phase: 8, version: '4.1.12' };
   }
   function parseCheckinResponse(family, httpStatus, rawBody) {
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
@@ -87,7 +87,7 @@
     'relayDailyCk', 'relayAutoCkCatchup', 'relayNodeLatency', 'relayCkLedgerAggV1',
     'relaySpendLedgerV1', 'relayLocalGwCfgV1', 'relayOvViewModeV1', 'relayOvCustomGrpV1', 'relayOvGrpCollapsedV1',
     'relayChatCfg_v3', 'relayChatConnectors_v2', 'relayChatWsMeta_v1',
-    'relayChatPersistCompat_v1', 'relayChatPrompts_v1', 'relayModelSpeed_v1'
+    'relayChatPersistCompat_v1', 'relayChatPrompts_v1', 'relayModelSpeed_v1', 'relayRemarkTagsV1'
   ];
   var KV_SET = {};
   for (var _ki = 0; _ki < KV_KEYS.length; _ki++) KV_SET[KV_KEYS[_ki]] = true;
@@ -153,7 +153,7 @@
   }
 
   function collectLocalStorageSnapshot() {
-    var snap = { appVersion: 'v4.1.11', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    var snap = { appVersion: 'v4.1.12', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
     try {
       var stRaw = localStorage.getItem('relayStations');
       if (stRaw) {

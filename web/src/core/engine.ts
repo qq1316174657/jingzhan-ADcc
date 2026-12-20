@@ -11,7 +11,7 @@ export function queryRustEngineInfo(): RustEngineInfo {
       // fall through
     }
   }
-  return { engine: 'java-fallback', phase: 8, version: '4.1.11' };
+  return { engine: 'java-fallback', phase: 8, version: '4.1.12' };
 }
 
 export function isRustCoreActive(): boolean {

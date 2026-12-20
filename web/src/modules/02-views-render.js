@@ -404,10 +404,13 @@ function buildOverview() {
             '</div>' +
           '</div>') +
       (!manageMode && stations.length >= 4
-        ? '<div class="ov-search-bar" id="ovSearchBar">' +
-            '<svg class="ov-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
-            '<input id="ovSearchInp" class="ov-search-inp" type="search" autocomplete="off" value="' + esc(ovSearchQuery || '') + '" placeholder="搜站名 / 网址 / 分组 / 模型…" aria-label="快速搜索站点或模型" oninput="onOvSearchInput(this.value)">' +
-            '<button type="button" class="ov-search-clr" id="ovSearchClr" aria-label="清空搜索" style="' + (hasSearchQ ? '' : 'display:none') + '" onclick="clearOvSearch()">✕</button>' +
+        ? '<div class="ov-search-row' + (hasSearchQ ? ' focused' : '') + '" id="ovSearchRow">' +
+            '<div class="ov-search-bar" id="ovSearchBar">' +
+              '<svg class="ov-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
+              '<input id="ovSearchInp" class="ov-search-inp" type="search" autocomplete="off" value="' + esc(ovSearchQuery || '') + '" placeholder="搜站名、网址或模型…" aria-label="快速搜索站点或模型" onfocus="onOvSearchFocus(true)" onblur="onOvSearchFocus(false)" oninput="onOvSearchInput(this.value)">' +
+              '<button type="button" class="ov-search-clr' + (hasSearchQ ? ' show' : '') + '" id="ovSearchClr" aria-label="清空搜索" onclick="clearOvSearch()">✕</button>' +
+            '</div>' +
+            '<button type="button" class="ov-search-cancel" id="ovSearchCancel" onmousedown="event.preventDefault()" onclick="cancelOvSearch()">取消</button>' +
           '</div>'
         : '') +
       (!manageMode
@@ -596,9 +599,22 @@ function setSpendLedgerChartDays(n) {
   renderSpendLedger();
 }
 function toggleSpendLedgerAcct(key) {
-  spendLedgerExpandedKey = (spendLedgerExpandedKey === key) ? null : key;
+  var next = (spendLedgerExpandedKey === key) ? null : key;
+  spendLedgerExpandedKey = next;
   doHaptic('tick');
-  renderSpendLedger();
+  var listEl = document.getElementById('spendLedgerList');
+  if (!listEl) { renderSpendLedger(); return; }
+  var wraps = listEl.querySelectorAll('.ledger-acct-wrap[data-sk]');
+  if (!wraps.length) { renderSpendLedger(); return; }
+  Array.prototype.forEach.call(wraps, function (w) {
+    var shouldOpen = w.getAttribute('data-sk') === next;
+    if (w.classList.contains('open') === shouldOpen) return;
+    if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
+      MirrorSpringFold.toggleCard(w, shouldOpen, { openClass: 'open', drawerSel: ':scope > .msf-drawer', innerSel: ':scope > .msf-drawer-inner', chevSel: '.ledger-chev svg', headSel: '.ledger-acct-row' });
+    } else {
+      w.classList.toggle('open', shouldOpen);
+    }
+  });
 }
 function renderSpendLedger() {
   var sumEl = document.getElementById('spendLedgerSummary');
@@ -686,12 +702,12 @@ function renderSpendLedger() {
       : (g.currency === 'TOKENS' ? ('−' + fmtCompactTokensStr(g.sum))
         : (g.currency === 'REQUESTS' ? ('−' + Math.round(g.sum) + ' 次')
           : ('−' + g.sym + fmtNum(g.sum, 2, '', ''))));
-    var subHtml = isExp ? ('<div class="gw-mdl-chain">' + g.items.slice(0, 12).map(function (it) {
+    var subHtml = '<div class="msf-drawer"><div class="msf-drawer-inner"><div class="gw-mdl-chain">' + g.items.slice(0, 12).map(function (it) {
       return esc(it.day + ' ' + fmtTime(it.ts) + ' · ' + (it.dispText || it.amount) + (it.source === 'server' ? ' (服务端)' : ' (余额差)'));
-    }).join('<br>') + '</div>') : '';
-    return '<div class="ledger-acct-wrap"><div class="ck-row ledger-acct-row" role="button" tabindex="0" onclick="toggleSpendLedgerAcct(\'' + escJs(g.key) + '\')">' +
+    }).join('<br>') + '</div></div></div>';
+    return '<div class="ledger-acct-wrap' + (isExp ? ' open' : '') + '" data-sk="' + esc(g.key) + '"><div class="ck-row ledger-acct-row" role="button" tabindex="0" aria-expanded="' + (isExp ? 'true' : 'false') + '" onclick="toggleSpendLedgerAcct(\'' + escJs(g.key) + '\')">' +
       '<div class="ck-main"><div class="ck-name">' + esc(g.stName) + '</div><div class="ck-sub-line">' + g.items.length + ' 笔 · ' + esc(g.currency) + '</div></div>' +
-      '<span class="ck-right"><span class="ck-st warn">' + esc(totTxt) + '</span></span>' +
+      '<span class="ck-right"><span class="ck-st warn">' + esc(totTxt) + '</span><span class="ledger-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg></span></span>' +
     '</div>' + subHtml + '</div>';
   }).join('');
 }
@@ -1496,9 +1512,18 @@ function toggleCkLedgerAcct(idx) {
   var w = wraps[idx];
   if (!w) return;
   var key = w.getAttribute('data-ak') || '';
-  ckLedgerExpandedKey = (ckLedgerExpandedKey === key) ? null : key;
+  var next = (ckLedgerExpandedKey === key) ? null : key;
+  ckLedgerExpandedKey = next;
   doHaptic('tick');
-  renderCkLedger();
+  Array.prototype.forEach.call(wraps, function (w2) {
+    var shouldOpen = (w2.getAttribute('data-ak') || '') === next;
+    if (w2.classList.contains('open') === shouldOpen) return;
+    if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
+      MirrorSpringFold.toggleCard(w2, shouldOpen, { openClass: 'open', drawerSel: ':scope > .msf-drawer', innerSel: ':scope > .msf-drawer-inner', chevSel: '.ledger-chev svg', headSel: '.ledger-acct-row' });
+    } else {
+      w2.classList.toggle('open', shouldOpen);
+    }
+  });
 }
 function fmtLedgerGroupTotal(g) {
   var st = g.stId ? byId(g.stId) : null;
@@ -1635,25 +1660,22 @@ function renderCkLedger(opts) {
     var amtStr = fmtLedgerGroupTotal(g);
     var latestStr = (g.lastDay || '') + (g.lastAt ? (' ' + fmtTime(g.lastAt)) : '');
     var metaStr = (g.count > 1 ? (g.count + ' 笔合计 · 最近 ' + latestStr) : ('1 笔 · ' + latestStr));
-    var subHtml = '';
-    if (exp) {
-      subHtml = '<div class="ledger-sub-list">' +
-        g.items.map(function (subIt) {
-          var tStr = (subIt.day || '') + (subIt.at ? (' ' + fmtTime(subIt.at)) : '');
-          var sAmt = subIt.dispText || fmtUsdCompact(subIt.usd);
-          return '<div class="ledger-sub-item"><span>' + esc(tStr) + '</span><span class="ls-amt">' + esc(sAmt) + '</span></div>';
-        }).join('') +
-      '</div>';
-    }
-    return '<div class="ledger-acct-wrap' + (exp ? ' exp' : '') + '" data-ak="' + esc(g.key) + '">' +
-      '<button type="button" class="ledger-acct-row" onclick="toggleCkLedgerAcct(' + idx + ')">' +
+    var subHtml = '<div class="msf-drawer"><div class="msf-drawer-inner"><div class="ledger-sub-list">' +
+      g.items.map(function (subIt) {
+        var tStr = (subIt.day || '') + (subIt.at ? (' ' + fmtTime(subIt.at)) : '');
+        var sAmt = subIt.dispText || fmtUsdCompact(subIt.usd);
+        return '<div class="ledger-sub-item"><span>' + esc(tStr) + '</span><span class="ls-amt">' + esc(sAmt) + '</span></div>';
+      }).join('') +
+    '</div></div></div>';
+    return '<div class="ledger-acct-wrap' + (exp ? ' open' : '') + '" data-ak="' + esc(g.key) + '">' +
+      '<button type="button" class="ledger-acct-row" aria-expanded="' + (exp ? 'true' : 'false') + '" onclick="toggleCkLedgerAcct(' + idx + ')">' +
         '<div class="ck-main">' +
           '<div class="ck-name">' + esc(g.name) + '</div>' +
           '<div class="m-status ck-sub-line">' + esc(metaStr) + '</div>' +
         '</div>' +
         '<div class="ck-right">' +
           '<span class="ck-st ok mono">' + esc(amtStr) + '</span>' +
-          '<span class="ledger-ar">›</span>' +
+          '<span class="ledger-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg></span>' +
         '</div>' +
       '</button>' +
       subHtml +
@@ -1986,16 +2008,37 @@ function buildDetailInner(st) {
   } else {
     rowsRO += sessRow('会话量', 'TOKENS', 'pending', '', isLiveConn ? '站点未提供' : '待接入');
   }
+  var cred0 = getCred(st);
+  var rawKeys0 = keysOf(cred0);
+  var keyValDisplay = rawKeys0.length
+    ? (maskKey(rawKeys0[0]) + (rawKeys0.length > 1 ? (' +' + (rawKeys0.length - 1)) : ''))
+    : keyStateText(cred0);
+  rowsCfg += '<div class="sess-row link-row key-link" onclick="openKeyEdit(\'' + escJs(st.id) + '\')">' +
+    '<span class="k">接口密钥</span>' +
+    '<span class="v"><span class="v-text det-key-mono">' + esc(keyValDisplay) + '</span><span class="chev">›</span></span></div>';
+  if (rawKeys0.length) {
+    var _kLinkSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+    var _kBundleSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6"/><path d="M9 16h4"/></svg>';
+    var _kExportSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>';
+    rowsCfg += '<div class="sess-row key-copy-row">' +
+      '<button type="button" class="key-copy-btn primary" onclick="copyStationKey(\'' + escJs(st.id) + '\')">' + COPY_SVG + '<span>复制密钥</span></button>' +
+      '<button type="button" class="key-copy-btn" onclick="copyStationApiBase(\'' + escJs(st.id) + '\')">' + _kLinkSvg + '<span>复制地址</span></button>' +
+      '<button type="button" class="key-copy-btn" onclick="copyStationKeyAndBase(\'' + escJs(st.id) + '\')">' + _kBundleSvg + '<span>密钥+地址</span></button>' +
+      '<button type="button" class="key-copy-btn" onclick="openExportCfgOverlay(\'' + escJs(st.id) + '\')">' + _kExportSvg + '<span>导出配置</span></button>' +
+    '</div>';
+  }
+  var connSumM = connSummaryFor(st, actA);
   if (st.models && st.models.length) {
+    var mdlPillCls = (connSumM && !connSumM.ok && !connSumM.skipped && !connSumM.staleModel) ? 'det-mdl-pill warn' : 'det-mdl-pill ok';
+    var mdlPillTxt = (connSumM && connSumM.ok) ? (st.models.length + ' 个畅通') : (st.models.length + ' 个可用');
     rowsCfg += '<div class="sess-row model-row" onclick="openModels(\'' + escJs(st.id) + '\')">' +
-      '<span class="k">模型列表</span>' +
-      '<span class="v ok"><span class="v-text">' + st.models.length + ' 个</span><span class="chev">›</span></span></div>';
+      '<span class="k">可用模型</span>' +
+      '<span class="v"><span class="' + mdlPillCls + '">' + esc(mdlPillTxt) + '</span><span class="chev">›</span></span></div>';
   } else {
     rowsCfg += '<div class="sess-row model-row" onclick="pullModelsOne(\'' + escJs(st.id) + '\')">' +
-      '<span class="k">模型列表</span>' +
+      '<span class="k">可用模型</span>' +
       '<span class="v"><span class="v-text">' + ((typeof modelsPulling !== 'undefined' && modelsPulling[st.id]) ? '拉取中…' : '点按拉取') + '</span><span class="chev">›</span></span></div>';
   }
-  var cred0 = getCred(st);
   var lcAk = acctKeyOf(st, actA);
   var loginChkBusy = !!(typeof loginCheckingMap !== 'undefined' && loginCheckingMap[lcAk]);
   var lview = resolveAcctLoginView(st, actA, cred0);
@@ -2051,17 +2094,6 @@ function buildDetailInner(st) {
     '</label></span></div>';
   var rawWebUrl = stationWebUrl(st);
   var safeWebUrl = /^https?:\/\//i.test(rawWebUrl) ? rawWebUrl : '#';
-  rowsCfg += '<div class="sess-row link-row key-link" onclick="openKeyEdit(\'' + escJs(st.id) + '\')">' +
-    '<span class="k">密钥与地址</span>' +
-    '<span class="v"><span class="v-text">' + esc(keyStateText(cred0)) + '</span><span class="chev">›</span></span></div>';
-  if (keysOf(cred0).length) {
-    rowsCfg += '<div class="sess-row key-copy-row">' +
-      '<button type="button" class="key-copy-btn primary" onclick="copyStationKey(\'' + escJs(st.id) + '\')">' + COPY_SVG + '<span>复制密钥</span></button>' +
-      '<button type="button" class="key-copy-btn" onclick="copyStationApiBase(\'' + escJs(st.id) + '\')">' + COPY_SVG + '<span>复制地址</span></button>' +
-      '<button type="button" class="key-copy-btn" onclick="copyStationKeyAndBase(\'' + escJs(st.id) + '\')"><span>密钥+地址</span></button>' +
-      '<button type="button" class="key-copy-btn" onclick="openExportCfgOverlay(\'' + escJs(st.id) + '\')"><span>导出配置</span></button>' +
-    '</div>';
-  }
   var rowsMore = '';
   var ckDiag = ckDis ? null : st.ckTriggerDiag;
   var ckStepN = hasCkSteps(st) ? st.ckSteps.length : 0;
@@ -2086,9 +2118,12 @@ function buildDetailInner(st) {
       ckCfgCls = ' warn';
     }
   }
-  rowsMore += '<div class="sess-row link-row ckcfg-link" onclick="openCkCfg(\'' + escJs(st.id) + '\')">' +
+  var ckCfgCompact = ckDis ? '已关签到'
+    : (st.ckBtnText ? (String(st.ckBtnText).slice(0, 10) + (st.ckNeedVisible ? ' · 安全验证' : ''))
+      : (ckCfgLabel + (st.ckNeedVisible && ckCfgLabel.indexOf('验证') < 0 ? ' · 安全验证' : '')));
+  rowsCfg += '<div class="sess-row link-row ckcfg-link" onclick="openCkCfg(\'' + escJs(st.id) + '\')">' +
     '<span class="k">签到页与按钮</span>' +
-    '<span class="v' + ckCfgCls + '"><span class="v-text">' + esc(ckCfgLabel) + '</span><span class="chev">›</span></span></div>';
+    '<span class="v' + ckCfgCls + '"><span class="v-text">' + esc(ckCfgCompact) + '</span><span class="chev">›</span></span></div>';
   if (st.webLogin) {
     var pwAcctName = savedPwAccountOf(st, actA);
     var isLdMode = typeof isLinuxDoReloginMode === 'function' && isLinuxDoReloginMode(st);
@@ -2136,8 +2171,9 @@ function buildDetailInner(st) {
     '<span class="v"><span class="v-text">' + esc(hostOf(st.siteUrl)) + '</span><span class="chev">›</span></span></a>';
   var moreWarn = !!(ckDiag && ckDiag.at && !ckDiag.ok);
   var moreSummary = moreWarn ? '签到触发异常'
-    : (st.webLogin ? (st.hasPw ? '签到 · 密码已存 · 账号 · 代理' : '签到 · 密码 · 账号 · 代理 · 官网') : '签到 · 账号 · 代理 · 官网');
+    : (st.webLogin ? (st.hasPw ? '代理 · 请求头 · 重登已存' : '代理 · 请求头 · 重登') : '代理 · 请求头 · 账号');
   var moreOpen = !!(typeof detailMoreOpen !== 'undefined' && detailMoreOpen[st.id]);
+  var usageOpen = !!(typeof detailUsageOpen !== 'undefined' && detailUsageOpen[st.id]);
 
   var note = noteFor(st);
   var extraNotes = '';
@@ -2309,48 +2345,127 @@ function buildDetailInner(st) {
       '<div class="prog-track"><div class="prog-fill active" id="dProgFill" style="transform:scaleX(' + Math.max(0.08, dRatio) + ')"></div></div>' +
     '</div></div></div>';
 
+  var _akLed = acctKeyOf(st, actA), _dayLed = stationTodayStr(st), _todayLed = null;
+  if (typeof ckLedger !== 'undefined' && Array.isArray(ckLedger)) {
+    for (var _liD = ckLedger.length - 1; _liD >= 0; _liD--) {
+      if (ckLedger[_liD] && ckLedger[_liD].acctKey === _akLed && ckLedger[_liD].day === _dayLed) { _todayLed = ckLedger[_liD]; break; }
+    }
+  }
+  var heroPillCls = 'det-hero-pill';
+  var heroPillTxt = tag.text;
+  if (_todayLed && Number(_todayLed.origAmt) > 0) {
+    heroPillCls = 'det-hero-pill ok';
+    heroPillTxt = '今签 ' + fmtMoneyDelta(st, Number(_todayLed.origAmt));
+  } else if (_todayLed && Number(_todayLed.usd) > 0) {
+    heroPillCls = 'det-hero-pill ok';
+    heroPillTxt = '今签 ' + fmtUsdCompact(Number(_todayLed.usd));
+  } else if (isBannedDet || /err|bad/.test(String(tag.cls || ''))) {
+    heroPillCls = 'det-hero-pill err';
+  } else if (/warn|need/.test(String(tag.cls || ''))) {
+    heroPillCls = 'det-hero-pill warn';
+  } else if (ckDoneToday || /ok|live/.test(String(tag.cls || ''))) {
+    heroPillCls = 'det-hero-pill ok';
+  }
+
+  var heroChipsHtml = '';
+  var remarkClean = normalizeRemark(st.remark || '');
+  if (remarkClean) {
+    var rSegs = remarkClean.split(/[·•,，\/]+/).map(function (x) { return x.trim(); }).filter(Boolean).slice(0, 3);
+    rSegs.forEach(function (sg, si) {
+      heroChipsHtml += '<button type="button" class="det-hero-tag ' + (si % 2 === 0 ? 'blue' : 'green') + '" onclick="openDetailRemarkQuick(\'' + escJs(st.id) + '\')">' + esc(sg.slice(0, 14)) + '</button>';
+    });
+  } else {
+    var _hqTags = (typeof getRemarkQuickTags === 'function') ? getRemarkQuickTags().slice(0, 2) : ['公益', '活动'];
+    if (_hqTags.length) {
+      _hqTags.forEach(function (tg, ti) {
+        var _hl = (typeof remarkTagDisplayLabel === 'function') ? remarkTagDisplayLabel(tg) : tg;
+        heroChipsHtml += '<button type="button" class="det-hero-tag ' + (ti % 2 === 0 ? 'blue' : 'green') + '" onclick="openDetailRemarkQuick(\'' + escJs(st.id) + '\',\'' + escJs(tg) + '\')">' + esc('+' + _hl.slice(0, 10)) + '</button>';
+      });
+    } else {
+      heroChipsHtml += '<button type="button" class="det-hero-tag blue" onclick="openDetailRemarkQuick(\'' + escJs(st.id) + '\')">+添加备注</button>';
+    }
+  }
+  var displayApiUrl = String(st.apiBase || st.siteUrl || '').replace(/\/+$/, '').replace(/\/v1$/i, '');
+  if (displayApiUrl) {
+    heroChipsHtml += '<button type="button" class="det-hero-url" onclick="copyStationApiBase(\'' + escJs(st.id) + '\')">' + esc(displayApiUrl) + '</button>';
+  }
+
+  var detFoldChevSvg = '<span class="det-fold-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg></span>';
+  var usageChipTxt = (dvToday != null && dvToday > 0)
+    ? ('今日 ' + dcHere.sym + fmtNum(dvToday, kvDecFor(dvToday, 2), '', unitSuf) + ' · ' + sessTxt)
+    : (sessTxt + (ckDis ? '' : (' · ' + ckText)));
+  var usageChipCls = (isBannedDet || isExpiredDet) ? 'det-fold-chip warn' : 'det-fold-chip blue';
+  var titleDisp = esc(st.name) + (isMulti ? (' · ' + esc(actA.label || '主号')) : '');
   var navBal = (isMulti ? (esc(actA.label || '主号') + ' · ') : '') + (d.balance == null ? '—' : fmtMoney(st, d.balance));
-  return '<header class="detail-topbar" id="detailTopbar">' +
+
+  return '<header class="detail-topbar det-v23-topbar" id="detailTopbar">' +
       '<button class="nav-btn back" onclick="goHome()" aria-label="返回">' +
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>' +
         '<span>返回</span></button>' +
-      '<div class="topbar-mid"><div class="detail-title-line"><span class="site-name">' + esc(st.name) + '</span>' +
+      '<div class="topbar-mid"><div class="detail-title-line"><span class="site-name">' + titleDisp + '</span>' +
         (pagerText ? '<span class="detail-pager">' + pagerText + '</span>' : '') + '</div>' +
         '<div class="detail-nav-bal">' + navBal + '</div></div>' +
-      '<button class="nav-btn muted" onclick="openDetailMenu(\'' + escJs(st.id) + '\')" aria-label="更多操作">' +
-        '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>' +
-      '</button>' +
+      '<button class="nav-btn det-op-btn" onclick="openDetailMenu(\'' + escJs(st.id) + '\')" aria-label="更多操作">操作</button>' +
     '</header>' +
-    '<div class="wrap" id="detailWrap">' +
+    '<div class="wrap det-v23-wrap" id="detailWrap">' +
       '<div id="detailAcctWrap">' + acctStripHtml + '</div>' +
       dProgHtml +
-      '<section class="card hero-card" id="detailHero">' + ((window.YouthMotion && typeof window.YouthMotion.heroAuraHtml === 'function') ? window.YouthMotion.heroAuraHtml(true) : '') + '<div class="hero-top"><div class="hero-head">' +
-        '<div class="balance-label lab" id="detailBalLabel">' + (d.balFromKey ? '钥额度' : '钱包余额') + (isMulti ? (' · ' + esc(actA.label || '主号')) : '') + '</div>' +
-        '<div class="' + tag.cls + '" id="detailSiteTag">' + tag.text + '</div></div>' +
-        '<div id="detailBalWrap">' + balHtml + '</div>' + propHtml + '</div><div id="detailGridWrap">' + grid + '</div>' +
+      '<section class="card hero-card det-v23-hero" id="detailHero">' + ((window.YouthMotion && typeof window.YouthMotion.heroAuraHtml === 'function') ? window.YouthMotion.heroAuraHtml(true) : '') +
+        '<div class="det-v23-hero-head">' +
+          '<div class="balance-label lab" id="detailBalLabel">' + (d.balFromKey ? '密钥可用额度' : '账户可用余额') + '</div>' +
+          '<div class="' + heroPillCls + '" id="detailSiteTag"><i class="det-pill-dot"></i><span>' + esc(heroPillTxt) + '</span></div>' +
+        '</div>' +
+        '<div id="detailBalWrap" class="det-v23-bal">' + balHtml + '</div>' +
+        '<div class="det-hero-pills" id="detailHeroPills">' + heroChipsHtml + '</div>' +
       '</section>' +
       '<div id="detailBanner">' + bannerHtml + '</div>' +
-      '<div class="det-remark-card" id="detailRemarkCard">' +
-        '<div class="det-remark-head">' +
-          '<span class="det-remark-title">📝 站点备注</span>' +
-          '<div class="det-remark-tags">' +
-            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + escJs(st.id) + '\',\'赠送：\')">+赠送</button>' +
-            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + escJs(st.id) + '\',\'充值：\')">+充值</button>' +
-            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + escJs(st.id) + '\',\'活动：\')">+活动</button>' +
-            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + escJs(st.id) + '\',\'公益\')">+公益</button>' +
-            '<button type="button" class="det-remark-chip" onclick="appendStationRemarkTag(\'' + escJs(st.id) + '\',\'限速\')">+限速</button>' +
-          '</div>' +
-        '</div>' +
-        '<input id="detRemarkInp" class="det-remark-inp" type="text" maxlength="120" value="' + esc(st.remark || '') + '" placeholder="记录赠送 / 充值 / 活动信息，回车或离开自动保存…" onblur="saveStationRemark(\'' + escJs(st.id) + '\',this.value)" onkeydown="if(event.key===\'Enter\'){event.preventDefault();this.blur();}">' +
-      '</div>' +
-      '<div class="d-card sess" id="detailRO">' + rowsRO + '</div>' +
-      '<div class="d-card cfg-card" id="detailCfg">' + rowsCfg + '</div>' +
-      '<div class="detail-more-card' + (moreOpen ? ' open' : '') + '" id="detailMore">' +
-        '<button type="button" class="detail-more-head" onclick="toggleDetailMore(\'' + escJs(st.id) + '\')">' +
-          '<span class="k">更多设置</span>' +
-          '<span class="r"><span class="sub-chip' + (moreWarn ? ' warn' : '') + '">' + esc(moreSummary) + '</span><span class="chev">›</span></span>' +
+      '<div class="d-card cfg-card det-v23-cfg" id="detailCfg">' + rowsCfg + '</div>' +
+      '<div class="detail-more-card det-v23-fold' + (usageOpen ? ' open' : '') + '" id="detailUsageCard">' +
+        '<button type="button" class="detail-more-head" aria-expanded="' + (usageOpen ? 'true' : 'false') + '" onclick="toggleDetailUsage(\'' + escJs(st.id) + '\')">' +
+          '<span class="det-fold-left"><span class="k">用量与状态</span><span class="' + usageChipCls + '" id="detailUsageChip">' + esc(usageChipTxt) + '</span></span>' +
+          detFoldChevSvg +
         '</button>' +
-        '<div class="detail-more-body">' + rowsMore + '</div>' +
+        '<div class="msf-drawer"><div class="msf-drawer-inner"><div class="detail-more-body det-usage-inner">' +
+          '<div class="det-usage-prop">' + propHtml + '</div>' +
+          '<div id="detailGridWrap">' + grid + '</div>' +
+          '<div class="det-usage-ro" id="detailRO">' + rowsRO + '</div>' +
+          '<div class="det-remark-card det-remark-inline" id="detailRemarkCard">' +
+            '<div class="det-remark-head">' +
+              '<span class="det-remark-title">📝 站点备注</span>' +
+              '<div class="det-remark-ops">' +
+                '<button type="button" id="detRemarkResetBtn" class="det-remark-op" style="' + ((typeof _remarkTagEditMode !== 'undefined' && _remarkTagEditMode) ? '' : 'display:none') + '" onclick="resetRemarkQuickTags(\'' + escJs(st.id) + '\')">恢复默认</button>' +
+                '<button type="button" id="detRemarkAddToggleBtn" class="det-remark-op' + ((typeof _remarkTagAddOpen !== 'undefined' && _remarkTagAddOpen) ? ' on' : '') + '" onclick="toggleRemarkTagAddBox(\'' + escJs(st.id) + '\')">＋添加</button>' +
+                '<button type="button" id="detRemarkEditBtn" class="det-remark-op' + ((typeof _remarkTagEditMode !== 'undefined' && _remarkTagEditMode) ? ' on' : '') + '" onclick="toggleRemarkTagEditMode(\'' + escJs(st.id) + '\')">' + ((typeof _remarkTagEditMode !== 'undefined' && _remarkTagEditMode) ? '完成' : '管理') + '</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="det-remark-tags" id="detRemarkTags">' + (typeof buildRemarkTagsInnerHtml === 'function' ? buildRemarkTagsInnerHtml(st.id) : '') + '</div>' +
+            '<div class="det-remark-add-row' + ((typeof _remarkTagAddOpen !== 'undefined' && _remarkTagAddOpen) ? ' show' : '') + '" id="detRemarkAddRow">' +
+              '<input id="detRemarkNewTagInp" class="det-remark-add-inp" type="text" maxlength="16" placeholder="输入自定义标签，如：主力、低延迟…" aria-label="新增自定义备注标签" onkeydown="if(event.key===\'Enter\'){event.preventDefault();addRemarkQuickTag(\'' + escJs(st.id) + '\');}">' +
+              '<button type="button" class="det-remark-add-btn" onclick="addRemarkQuickTag(\'' + escJs(st.id) + '\')">添加</button>' +
+              '<button type="button" class="det-remark-add-cancel" onclick="toggleRemarkTagAddBox(\'' + escJs(st.id) + '\',false)">取消</button>' +
+            '</div>' +
+            '<input id="detRemarkInp" class="det-remark-inp" type="text" maxlength="120" value="' + esc(st.remark || '') + '" placeholder="记录赠送 / 充值 / 活动信息，回车或离开自动保存…" aria-label="站点备注" onblur="saveStationRemark(\'' + escJs(st.id) + '\',this.value)" onkeydown="if(event.key===\'Enter\'){event.preventDefault();this.blur();}">' +
+          '</div>' +
+          '<div class="det-remark-card det-remark-inline det-hdr-card" id="detailHeadersCard">' +
+            '<div class="det-remark-head">' +
+              '<span class="det-remark-title">🧩 自定义请求头</span>' +
+              '<div class="det-remark-ops">' +
+                '<button type="button" id="detHdrPresetBtn" class="det-remark-op' + ((typeof _detHdrPresetOpen !== 'undefined' && _detHdrPresetOpen) ? ' on' : '') + '" onclick="toggleDetailHeaderPresets(\'' + escJs(st.id) + '\')">' + ((typeof _detHdrPresetOpen !== 'undefined' && _detHdrPresetOpen) ? '预设 ▴' : '预设 ▾') + '</button>' +
+                '<button type="button" class="det-remark-op" onclick="clearDetailCustomHeaders(\'' + escJs(st.id) + '\')">清空</button>' +
+                '<button type="button" class="det-remark-op on" onclick="saveDetailCustomHeaders(\'' + escJs(st.id) + '\')">保存</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="det-hdr-preset-panel' + ((typeof _detHdrPresetOpen !== 'undefined' && _detHdrPresetOpen) ? ' show' : '') + '" id="detHdrPresetPanel">' + (typeof buildDetailHeaderPresetsHtml === 'function' ? buildDetailHeaderPresetsHtml(st.id) : '') + '</div>' +
+            '<textarea id="detCustomHeadersInp" class="det-hdr-inp mono" rows="3" placeholder=\'{"User-Agent":"claude-cli/2.1.353 (external, cli)"}\' aria-label="自定义请求头 JSON" onblur="saveDetailCustomHeaders(\'' + escJs(st.id) + '\',true)">' + esc(typeof formatDetailHeadersJson === 'function' ? formatDetailHeadersJson(st) : '') + '</textarea>' +
+          '</div>' +
+        '</div></div></div>' +
+      '</div>' +
+      '<div class="detail-more-card det-v23-fold' + (moreOpen ? ' open' : '') + '" id="detailMore">' +
+        '<button type="button" class="detail-more-head" aria-expanded="' + (moreOpen ? 'true' : 'false') + '" onclick="toggleDetailMore(\'' + escJs(st.id) + '\')">' +
+          '<span class="det-fold-left"><span class="k">更多设置</span><span class="det-fold-chip' + (moreWarn ? ' warn' : '') + '">' + esc(moreSummary) + '</span></span>' +
+          detFoldChevSvg +
+        '</button>' +
+        '<div class="msf-drawer"><div class="msf-drawer-inner"><div class="detail-more-body">' + rowsMore + '</div></div></div>' +
       '</div>' +
       '<div id="detailNotes">' + (note ? '<div class="demo-note">' + esc(note) + '</div>' : '') + extraNotes + '</div>' +
     '</div>' +
@@ -2942,12 +3057,19 @@ function syncDetailInPlace(id) {
   if (blO && blN && blO.innerHTML !== blN.innerHTML) blO.innerHTML = blN.innerHTML;
   var tgO = host.querySelector('#detailSiteTag'), tgN = tmp.querySelector('#detailSiteTag');
   if (tgO && tgN) {
-    var tagChanged = tgO.textContent !== tgN.textContent || tgO.className !== tgN.className;
+    var tagChanged = tgO.innerHTML !== tgN.innerHTML || tgO.className !== tgN.className;
     if (tagChanged) {
       tgO.className = tgN.className;
-      tgO.textContent = tgN.textContent;
+      tgO.innerHTML = tgN.innerHTML;
       stampEl(tgO);
     }
+  }
+  var hpO = host.querySelector('#detailHeroPills'), hpN = tmp.querySelector('#detailHeroPills');
+  if (hpO && hpN && hpO.innerHTML !== hpN.innerHTML) hpO.innerHTML = hpN.innerHTML;
+  var ucO = host.querySelector('#detailUsageChip'), ucN = tmp.querySelector('#detailUsageChip');
+  if (ucO && ucN) {
+    if (ucO.className !== ucN.className) ucO.className = ucN.className;
+    if (ucO.textContent !== ucN.textContent) ucO.textContent = ucN.textContent;
   }
   var bwO = host.querySelector('#detailBalWrap'), bwN = tmp.querySelector('#detailBalWrap');
   if (bwO && bwN && bwO.innerHTML !== bwN.innerHTML) bwO.innerHTML = bwN.innerHTML;
@@ -2958,16 +3080,24 @@ function syncDetailInPlace(id) {
   var gwO = host.querySelector('#detailGridWrap'), gwN = tmp.querySelector('#detailGridWrap');
   if (gwO && gwN && gwO.innerHTML !== gwN.innerHTML) gwO.innerHTML = gwN.innerHTML;
 
-  ['detailRemarkCard', 'detailBanner', 'detailRO', 'detailCfg', 'detailMore', 'detailNotes'].forEach(function (cid) {
-    if (cid === 'detailRemarkCard' && document.activeElement && document.activeElement.id === 'detRemarkInp') return;
+  ['detailRemarkCard', 'detailHeadersCard', 'detailBanner', 'detailRO', 'detailCfg', 'detailNotes'].forEach(function (cid) {
+    if (cid === 'detailHeadersCard' && ((document.activeElement && document.activeElement.closest && document.activeElement.closest('#detailHeadersCard')) || (typeof _detHdrPresetOpen !== 'undefined' && _detHdrPresetOpen))) return;
+    if (cid === 'detailRemarkCard' && ((document.activeElement && document.activeElement.closest && document.activeElement.closest('#detailRemarkCard')) || (typeof _remarkTagEditMode !== 'undefined' && _remarkTagEditMode) || (typeof _remarkTagAddOpen !== 'undefined' && _remarkTagAddOpen))) return;
     var o = document.getElementById(cid), n = tmp.querySelector('#' + cid);
     if (o && n && o.innerHTML !== n.innerHTML) {
       o.innerHTML = n.innerHTML;
     }
-    if (cid === 'detailMore' && o && n) {
-      o.className = n.className;
-    }
   });
+  var dmO = document.getElementById('detailMore'), dmN = tmp.querySelector('#detailMore');
+  if (dmO && dmN) {
+    var dmHeadO = dmO.querySelector('.detail-more-head .det-fold-chip'), dmHeadN = dmN.querySelector('.detail-more-head .det-fold-chip');
+    if (dmHeadO && dmHeadN) {
+      if (dmHeadO.className !== dmHeadN.className) dmHeadO.className = dmHeadN.className;
+      if (dmHeadO.textContent !== dmHeadN.textContent) dmHeadO.textContent = dmHeadN.textContent;
+    }
+    var dmBodyO = dmO.querySelector('.detail-more-body'), dmBodyN = dmN.querySelector('.detail-more-body');
+    if (dmBodyO && dmBodyN && dmBodyO.innerHTML !== dmBodyN.innerHTML) dmBodyO.innerHTML = dmBodyN.innerHTML;
+  }
   /* v4.3.4：原地比对更新 #detailDock 内各按钮，绝不整块重写 innerHTML 避免液态玻璃 backdrop-filter 重建闪白 */
   var dockO = document.getElementById('detailDock'), dockN = tmp.querySelector('#detailDock');
   if (dockO && dockN) {
