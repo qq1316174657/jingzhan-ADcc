@@ -190,24 +190,6 @@ public class BgTaskJobService extends JobService {
                         .putString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, today)
                         .putInt(KEY_RETRY_COUNT, 0)
                         .apply();
-                try {
-                    MirrorDbHelper dbh = MirrorDbHelper.getInstance(this);
-                    String curRaw = dbh.getKvString("relayDailyCk");
-                    boolean alreadyToday = false;
-                    if (curRaw != null && curRaw.length() > 2) {
-                        JSONObject curObj = new JSONObject(curRaw);
-                        alreadyToday = today.equals(curObj.optString("day", ""));
-                    }
-                    if (!alreadyToday) {
-                        JSONObject stamp = new JSONObject();
-                        stamp.put("day", today);
-                        stamp.put("source", "bg");
-                        stamp.put("at", System.currentTimeMillis());
-                        stamp.put("summary", "");
-                        stamp.put("per", new JSONObject());
-                        dbh.putKvString("relayDailyCk", stamp.toString());
-                    }
-                } catch (Throwable ignoredDbCk) {}
                 return false;
             }
             MirrorNativeKit.appendDiagLogEx(this, "WARN", "bg-job", "checkin-retryable", 0,

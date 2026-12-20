@@ -2,7 +2,10 @@ package com.adcc.relaypreview;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.view.Window;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.DialogInterface;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -21,12 +24,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.util.Base64;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.Window;
-import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -45,7 +45,6 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.Toast;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -187,7 +186,6 @@ public class LoginActivity extends Activity {
     private Button backOriginBtn = null;
     private LinearLayout oauthHelpBar = null;
     private TextView oauthHelpMsg = null;
-    private Dialog activeSheetDialog = null;
     private static final String DESKTOP_CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private boolean pickingBtn = false;
     private final java.util.ArrayList<JSONObject> markedSteps = new java.util.ArrayList<JSONObject>();
@@ -358,9 +356,6 @@ public class LoginActivity extends Activity {
                     if (pos.has("py")) p.put("py", Math.max(0.0, Math.min(1.0, pos.optDouble("py", 0.5))));
                     p.put("fix", pos.optInt("fix", 0) == 1 ? 1 : 0);
                     out.put("pos", p);
-                }
-                if (src.optInt("needVisible", 0) == 1 || src.optBoolean("needVisible", false)) {
-                    out.put("needVisible", 1);
                 }
                 return out.length() > 0 ? out : null;
             } catch (Exception ignored) {
@@ -771,7 +766,6 @@ public class LoginActivity extends Activity {
             + "var CH_ERR=/turnstile|captcha|安全验证|人机验证|请完成验证/i;"
             + "var LOAD_RE=/^(加载中|载入中|loading|正在加载|请稍候)[\\.…]*$/i;"
             + "var CL=/签到|领取|打卡|福利|补满|check[\\s-]?in|daily\\s?check|claim/i;"
-            + "var ACT_EXACT=/^(立即签到|点击签到|马上签到|立即领取|领取额度|领取福利|补满额度|立即打卡|确认签到|claim\\s?now)$/i;"
             + "var EXACT=/^(签到|领取|打卡|立即领取|立即签到|点击签到|每日签到|马上签到|领取额度|领取福利|补满额度|每日打卡|check[\\s-]?in|claim|claim\\s?now)$/i;"
             + "var STRONG=/立即签到|点击签到|每日签到|马上签到|签到领|打卡签到|领取今日|领取奖励|立即领取|领取额度|每日打卡|check[\\s-]?in|claim\\s?now/i;"
             + "var AL=/已签到|已领取|已打卡|签到完成|已连续签到|明日再来|明天再来|今日已签|今日已领|已完成签到|已补满|额度已满|今日已满|无可领|无需领取|暂不可领|已领完|already.*check|claimed/i;"
@@ -790,7 +784,7 @@ public class LoginActivity extends Activity {
             + "function chDom(){var c=qaAll(CH_SEL);for(var i=0;i<c.length;i++)if(vs(c[i]))return 1;var dls=qaAll('[role=dialog],[class*=modal],[class*=dialog],[role=alert],[class*=toast],[class*=message]');for(var j=0;j<dls.length;j++){if(vs(dls[j])&&CH_RE.test(tx(dls[j])))return 1;}return 0;}"
             + "function scrollCh(){if(chScr)return;var c=qaAll(CH_SEL);for(var i=0;i<c.length;i++){if(vs(c[i])){chScr=1;try{c[i].scrollIntoView({block:'center',inline:'center'});}catch(e){}return;}}}"
             + "function ch(){var d=chDom(),tok=cf();if(d&&!chT0)chT0=Date.now();if(tok){if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}return 0;}if(d){scrollCh();return 1;}if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}return 0;}"
-            + "function inNav(e){if(!e)return 0;var r=String(e.getAttribute&&e.getAttribute('role')||'').toLowerCase();if(r==='menuitem'||r==='tab'||r==='menuitemcheckbox'||r==='menuitemradio')return 1;var cl=String(e.className||'');if(/menu-item|submenu-title|nav-item|navigation-item|navigation-sub-title|tab-item/i.test(cl))return 1;if(e.closest&&e.closest('nav,aside,header,[role=menu],[role=menubar],[role=tablist],.ant-menu,.el-menu,.n-menu,.semi-navigation,[class*=sidebar i],[class*=sidenav i],[class*=menu i],[class*=navbar i]'))return 1;try{var s0=tx(e).replace(/\\s+/g,'');if(!ACT_EXACT.test(s0)&&e.parentElement){var rc=e.getBoundingClientRect(),sibs=e.parentElement.children,sameRow=0;if(rc.top<240&&sibs&&sibs.length>=3&&sibs.length<=8){for(var si=0;si<sibs.length;si++){var sb=sibs[si];if(sb===e||!vs(sb))continue;var sr=sb.getBoundingClientRect();if(Math.abs(sr.top-rc.top)<14&&sr.width>24&&sr.height>18&&sr.height<68)sameRow++;}if(sameRow>=2)return 1;}}}catch(exN){}return 0;}"
+            + "function inNav(e){if(!e)return 0;var r=String(e.getAttribute&&e.getAttribute('role')||'').toLowerCase();if(r==='menuitem'||r==='tab'||r==='menuitemcheckbox'||r==='menuitemradio')return 1;var cl=String(e.className||'');if(/menu-item|submenu-title|nav-item|navigation-item|navigation-sub-title|tab-item/i.test(cl))return 1;return !!(e.closest&&e.closest('nav,aside,header,[role=menu],[role=menubar],[role=tablist],.ant-menu,.el-menu,.n-menu,.semi-navigation,[class*=sidebar i],[class*=sidenav i],[class*=menu i],[class*=navbar i]'));}"
             + "function elKey(e){if(!e)return '';return (e.tagName||'')+'|'+(e.id||'')+'|'+tx(e).slice(0,24)+'|'+(e.getAttribute&&e.getAttribute('href')||'');}"
             + "function normFuz(s){return String(s||'').toLowerCase().replace(/[\\(（\\[【][^\\)）\\]】]{0,20}[\\)）\\]】]/g,'').replace(/[$¥€£]?\\s*\\d+(?:\\.\\d+)?\\s*(?:天|次|元|刀|分|%|usd|cny|days?)?/gi,'').replace(/[\\s+\\-·•:：_]/g,'');}"
             + "function splitKw(s){return String(s||'').split(/[\\/|｜,，、\\n]+/).map(function(x){return x.trim();}).filter(Boolean);}"
@@ -800,7 +794,7 @@ public class LoginActivity extends Activity {
             + "function findByAnchor(anc,fallbackTxt,isStep){if(!anc&&!fallbackTxt)return null;var kws=splitKw((anc&&anc.kw)||'');if(!kws.length&&fallbackTxt)kws=splitKw(fallbackTxt);var wantCtx=(anc&&anc.ctx)||'';var wantPos=(anc&&anc.pos)||null;if(!kws.length&&!wantCtx&&!wantPos)return null;var cands=qaAll(INTER_SEL+',summary,li,div,span');var best=null,bestSc=0,bestBy='anchor',bestAl=null;for(var i=0;i<cands.length;i++){var e=cands[i];if(!vs(e))continue;var tag=e.tagName;if(tag==='DIV'||tag==='SPAN'||tag==='LI'){if(e.children.length>4)continue;var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var cur='';try{cur=w.getComputedStyle(e).cursor||'';}catch(ex){}if(cur!=='pointer'&&!e.querySelector('svg,i,img'))continue;}var t=tx(e);if(t.length>48)continue;if(DEL_BD.test(t.replace(/\\s+/g,'')))continue;var sc=0,hitKw=0,hitCtx=0;if(kws.length&&t){var nt=normFuz(t),tl=t.toLowerCase();for(var ki=0;ki<kws.length;ki++){var k=kws[ki],kl=k.toLowerCase(),nk=normFuz(k);if(tl===kl){sc=Math.max(sc,55);hitKw=1;}else if(tl.indexOf(kl)>=0){sc=Math.max(sc,44);hitKw=1;}else if(nk.length>=2&&nt.indexOf(nk)>=0){sc=Math.max(sc,36);hitKw=1;}}}if(wantCtx){var cs=ctxOverlap(elCtxText(e),wantCtx);if(cs){sc+=cs;hitCtx=1;}}var ps=wantPos?posScore(e,wantPos):{sc:0,dist:9};sc+=ps.sc;var ok=(hitKw&&sc>=36)||(hitCtx&&ps.sc>=18&&sc>=34)||(!kws.length&&ps.dist<=0.10&&ps.sc>=28);if(!ok)continue;if(!isStep&&(isDis(e)||AL.test(t.replace(/\\s+/g,'')))){if(!bestAl&&sc>=40)bestAl={e:e,t:t||'已签到'};continue;}if(sc>bestSc){bestSc=sc;best=e;bestBy=hitKw?(hitCtx||ps.sc>=18?'anchor':'kw'):(hitCtx?'anchor':'pos');}}if(best)return {e:best,t:tx(best)||(kws[0]||'anchor'),by:bestBy};if(bestAl)return {a:bestAl};if(!isStep&&wantPos&&!kws.length){try{var vw=Math.max(1,window.innerWidth||390),vh=Math.max(1,window.innerHeight||800);var hit=D.elementFromPoint(wantPos.rx*vw,wantPos.ry*vh);if(hit&&hit.closest)hit=hit.closest('button,a,[role=button],[role=menuitem],[role=tab],input[type=button],input[type=submit]')||hit;if(hit&&vs(hit)&&!DEL_BD.test(tx(hit).replace(/\\s+/g,''))){var hcur='';try{hcur=window.getComputedStyle(hit).cursor||'';}catch(ex2){}if(hit.tagName==='BUTTON'||hit.tagName==='A'||hit.getAttribute('role')==='button'||hcur==='pointer'){if(isDis(hit)||AL.test(tx(hit).replace(/\\s+/g,'')))return {a:{e:hit,t:tx(hit)||'已签到'}};return {e:hit,t:tx(hit)||'pos-btn',by:'pos'};}}}catch(ex3){}}return null;}"
             + "function findStepEl(st){if(!st)return null;var ds=allDocs();if(st.sel){for(var i=0;i<ds.length;i++){try{var q=ds[i].querySelector(st.sel);if(q&&vs(q)){var qt=tx(q);var uniq=ds[i].querySelectorAll(st.sel).length===1;if(uniq||!st.text||!qt||qt.indexOf(st.text)>=0||st.text.indexOf(qt)>=0)return q;}}catch(e){}}}var mAnc=findByAnchor(st,st.text||'',1);if(mAnc&&mAnc.e)return mAnc.e;if(st.text){var best=null,bestL=999;var c1=qaAll(INTER_SEL+',summary,li');for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(!ht||ht.length>42)continue;if(ht===st.text||ht.indexOf(st.text)>=0){if(ht.length<bestL){bestL=ht.length;best=he;}}}if(best)return best;var c2=qaAll('div,span');for(var k=0;k<c2.length;k++){var de=c2[k];if(!vs(de)||de.children.length>3)continue;var dt=tx(de);if(dt&&dt.length<=32&&(dt===st.text||dt.indexOf(st.text)>=0)&&dt.length<bestL){bestL=dt.length;best=de;}}if(best)return best;}if(st.sel){for(var m=0;m<ds.length;m++){try{var q2=ds[m].querySelector(st.sel);if(q2&&vs(q2))return q2;}catch(e){}}}return null;}"
             + "var navd=0,clickedNavs={},expandedSubs={},subExpCnt=0,clickedDrawers={},drawerOpened=0;"
-            + "function sc(){var ds=allDocs(),hasChNow=chDom()&&!cf();if(H&&H.sel){for(var di=0;di<ds.length;di++){try{var nl=ds[di].querySelectorAll(H.sel);var q=nl.length?nl[0]:null;if(q&&vs(q)){var qt=tx(q)||'';if(LOAD_RE.test(qt))return{c:null,a:null,loading:1};var qd=isDis(q);var normQt=qt.replace(/\\d+/g,'#'),normHt=String(H.text||'').replace(/\\d+/g,'#');var txtOk=(nl.length===1)||!H.text||!qt||qt.indexOf(H.text)>=0||normQt.indexOf(normHt)>=0||AL.test(qt);if(txtOk){if(AL.test(qt))return{c:null,a:{e:q,t:qt||H.text||'已签到'}};if(qd)return hasChNow?{c:null,a:null,waitCh:1}:{c:null,a:{e:q,t:qt||H.text||'已签到'}};if(!DEL_BD.test(qt.replace(/\\s+/g,'')))return{c:{e:q,t:qt||H.text||'custom',nav:0},a:null};}}}catch(e){}}}if(H&&H.text){var bH=null,bL=999,waitH=0;var c1=qaAll(INTER_SEL);for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(ht&&ht.length<=40&&ht.indexOf(H.text)>=0){if(AL.test(ht))return{c:null,a:{e:he,t:ht}};if(isDis(he)){if(hasChNow){waitH=1;continue;}return{c:null,a:{e:he,t:ht}};}if(ht.length<bL){bL=ht.length;bH={e:he,t:ht,nav:0};}}}if(bH)return{c:bH,a:null};if(waitH)return{c:null,a:null,waitCh:1};var c2=qaAll('div,span');for(var j2=0;j2<c2.length;j2++){var he2=c2[j2];if(!vs(he2)||he2.children.length>2)continue;var ht2=tx(he2);if(ht2&&ht2.length<=30&&ht2.indexOf(H.text)>=0&&!AL.test(ht2)&&!isDis(he2)&&ht2.length<bL){bL=ht2.length;bH={e:he2,t:ht2,nav:0};}}if(bH)return{c:bH,a:null};}if(H&&H.anchor){var ma=findByAnchor(H.anchor,H.text||'',0);if(ma&&ma.e)return{c:{e:ma.e,t:ma.t,nav:0},a:null};if(ma&&ma.a){if(hasChNow&&!AL.test(String(ma.a.t||'')))return{c:null,a:null,waitCh:1};return{c:null,a:ma.a};}}var es=qaAll(INTER_SEL),best=null,bestP=-1,a=null,waitAuto=0;for(var i=0;i<es.length;i++){var e=es[i];if(!vs(e))continue;var t=tx(e),s=t.replace(/\\s+/g,'');if(!s||s.length>36||BD.test(s))continue;var d=isDis(e);if(AL.test(s)){if(!a)a={e:e,t:t};continue;}if(d&&EXACT.test(s)){if(hasChNow){waitAuto=1;continue;}if(!a)a={e:e,t:t+'(已不可点)'};continue;}if(!d&&CL.test(s)){var hr=String(e.getAttribute&&e.getAttribute('href')||'');var isLink=(e.tagName==='A'&&hr&&hr!=='#'&&hr.indexOf('javascript:')!==0);var nav=(inNav(e)||isLink)?1:0;if(nav&&clickedNavs[elKey(e)])continue;var p=nav?20:(ACT_EXACT.test(s)?105:(EXACT.test(s)?90:(STRONG.test(s)?80:60)));if(p>bestP){bestP=p;best={e:e,t:t,nav:nav};}}}if(!best&&!a){var dvs=qaAll('div,span');for(var k=0;k<dvs.length;k++){var de=dvs[k];if(!vs(de)||de.children.length>2||inNav(de))continue;var dt=tx(de),w=dt.replace(/\\s+/g,'');if(!w||w.length>16||BD.test(w))continue;var dw=(de.ownerDocument&&de.ownerDocument.defaultView)||window;var cur='';try{cur=dw.getComputedStyle(de).cursor||'';}catch(ex){}if(cur!=='pointer'&&!EXACT.test(w))continue;if(AL.test(w)||isDis(de)){if(isDis(de)&&!AL.test(w)&&hasChNow){waitAuto=1;continue;}if(AL.test(w)||EXACT.test(w)){a={e:de,t:dt};break;}continue;}if(CL.test(w)){best={e:de,t:dt,nav:0};break;}}}return{c:best,a:a,waitCh:(!best&&!a&&waitAuto)?1:0};}"
+            + "function sc(){var ds=allDocs();if(H&&H.sel){for(var di=0;di<ds.length;di++){try{var nl=ds[di].querySelectorAll(H.sel);var q=nl.length?nl[0]:null;if(q&&vs(q)){var qt=tx(q)||'';if(LOAD_RE.test(qt))return{c:null,a:null,loading:1};var qd=isDis(q);var normQt=qt.replace(/\\d+/g,'#'),normHt=String(H.text||'').replace(/\\d+/g,'#');var txtOk=(nl.length===1)||!H.text||!qt||qt.indexOf(H.text)>=0||normQt.indexOf(normHt)>=0||AL.test(qt);if(txtOk){if(qd||AL.test(qt))return{c:null,a:{e:q,t:qt||H.text||'已签到'}};if(!DEL_BD.test(qt.replace(/\\s+/g,'')))return{c:{e:q,t:qt||H.text||'custom',nav:0},a:null};}}}catch(e){}}}if(H&&H.anchor){var ma=findByAnchor(H.anchor,H.text||'',0);if(ma&&ma.e)return{c:{e:ma.e,t:ma.t,nav:0},a:null};if(ma&&ma.a)return{c:null,a:ma.a};}if(H&&H.text){var bH=null,bL=999;var c1=qaAll(INTER_SEL);for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(ht&&ht.length<=40&&ht.indexOf(H.text)>=0){var hd=isDis(he);if(hd||AL.test(ht))return{c:null,a:{e:he,t:ht}};if(ht.length<bL){bL=ht.length;bH={e:he,t:ht,nav:0};}}}if(bH)return{c:bH,a:null};var c2=qaAll('div,span');for(var j2=0;j2<c2.length;j2++){var he2=c2[j2];if(!vs(he2)||he2.children.length>2)continue;var ht2=tx(he2);if(ht2&&ht2.length<=30&&ht2.indexOf(H.text)>=0&&!AL.test(ht2)&&!isDis(he2)&&ht2.length<bL){bL=ht2.length;bH={e:he2,t:ht2,nav:0};}}if(bH)return{c:bH,a:null};}var es=qaAll(INTER_SEL),best=null,bestP=-1,a=null;for(var i=0;i<es.length;i++){var e=es[i];if(!vs(e))continue;var t=tx(e),s=t.replace(/\\s+/g,'');if(!s||s.length>36||BD.test(s))continue;var d=isDis(e);if(AL.test(s)){if(!a)a={e:e,t:t};continue;}if(d&&EXACT.test(s)){if(!a)a={e:e,t:t+'(已不可点)'};continue;}if(!d&&CL.test(s)){var hr=String(e.getAttribute&&e.getAttribute('href')||'');var isLink=(e.tagName==='A'&&hr&&hr!=='#'&&hr.indexOf('javascript:')!==0);var nav=(inNav(e)||isLink)?1:0;if(nav&&clickedNavs[elKey(e)])continue;var p=nav?20:(EXACT.test(s)?95:(STRONG.test(s)?80:60));if(p>bestP){bestP=p;best={e:e,t:t,nav:nav};}}}if(!best&&!a){var dvs=qaAll('div,span');for(var k=0;k<dvs.length;k++){var de=dvs[k];if(!vs(de)||de.children.length>2||inNav(de))continue;var dt=tx(de),w=dt.replace(/\\s+/g,'');if(!w||w.length>16||BD.test(w))continue;var dw=(de.ownerDocument&&de.ownerDocument.defaultView)||window;var cur='';try{cur=dw.getComputedStyle(de).cursor||'';}catch(ex){}if(cur!=='pointer'&&!EXACT.test(w))continue;if(AL.test(w)||isDis(de)){if(AL.test(w)||EXACT.test(w)){a={e:de,t:dt};break;}continue;}if(CL.test(w)){best={e:de,t:dt,nav:0};break;}}}return{c:best,a:a};}"
             + "function tryExpandMenu(){if(subExpCnt<2){var subs=qaAll('[aria-expanded=false],[data-state=closed],.ant-menu-submenu-title,.el-sub-menu__title,.semi-navigation-sub-title,.n-submenu>.n-menu-item-content');for(var i=0;i<subs.length;i++){var se=subs[i];if(!vs(se))continue;var st=tx(se),ss=st.replace(/\\s+/g,'');if(!ss||ss.length>24||BD.test(ss)||!SUB_P.test(ss))continue;var sk=elKey(se);if(expandedSubs[sk])continue;expandedSubs[sk]=1;subExpCnt++;safeClick(se);return {kind:'sub',t:st};}}if(drawerOpened<2){var drs=qaAll('button[aria-label*=menu i],[role=button][aria-label*=menu i],button[aria-label*=菜单],[role=button][aria-label*=菜单],button[aria-label*=导航],[class*=hamburger i],[class*=menu-toggle i],[class*=menu-btn i],[class*=sidebar-toggle i],[class*=nav-toggle i],.semi-navigation-collapse-btn');for(var j=0;j<drs.length;j++){var de=drs[j];if(!vs(de)||isDis(de))continue;var dt=tx(de);if(dt&&BD.test(dt))continue;var dk='d:'+elKey(de)+':'+j;if(clickedDrawers[dk])continue;clickedDrawers[dk]=1;drawerOpened++;safeClick(de);return {kind:'drawer',t:dt||'菜单'};}var hBtns=qaAll('header button,header [role=button],header a,nav button,nav [role=button],[class*=header i] button,[class*=header i] [role=button],[class*=topbar i] button,[class*=navbar i] button,[class*=navbar i] [role=button]');for(var k=0;k<hBtns.length;k++){var hb=hBtns[k];if(!vs(hb)||isDis(hb))continue;var ht=tx(hb);if(ht&&!/^[☰≡]+$/.test(ht))continue;if(!ht&&!hb.querySelector('svg,i,img'))continue;var r=hb.getBoundingClientRect();var ww=((hb.ownerDocument&&hb.ownerDocument.defaultView)||window).innerWidth||390;if(r.width>=18&&r.width<=68&&r.height>=18&&r.height<=68&&r.top<100&&(r.left<140||r.right>ww-140)){var hk='h:'+Math.round(r.left)+':'+Math.round(r.top);if(clickedDrawers[hk])continue;clickedDrawers[hk]=1;drawerOpened++;safeClick(hb);return {kind:'drawer',t:'侧边菜单'};}}}return null;}"
             + "function pt(){var n=qaAll('[class*=toast],[class*=message],[class*=alert],[role=alert],[class*=notify],[class*=snack]'),o=[];for(var i=0;i<n.length;i++)if(vs(n[i])){var t=tx(n[i]);if(t)o.push(t);}return o.join(' · ');}"
             + "function mok(){var m=qaAll('[role=dialog] button,[class*=modal] button,[class*=dialog] button,[class*=popup] button');for(var i=0;i<m.length;i++){var b=m[i];if(!vs(b)||isDis(b))continue;if(/^(确认|确定|提交|继续|签到|立即签到|领取|验证|确认签到|confirm|submit|ok|verify)$/i.test(tx(b).replace(/\\s+/g,''))){safeClick(b);return 1;}}return 0;}"
@@ -821,7 +815,7 @@ public class LoginActivity extends Activity {
             + "function saveStepIdx(v){try{sessionStorage.setItem(stKey,String(v));}catch(e){}try{window.name='__JZACST_:'+__NONCE__+':'+v;}catch(e){}}"
             + "stepIdx=readStepIdx();"
             + "ban(steps.length?'正在按前置菜单步骤定位签到按钮…':'正在定位签到按钮并等待安全验证…',0);"
-            + "var sc0=0,cfW=0,pc=0,preHits=0,ticks=0,chReadyTicks=0,chRetryClicks=0;"
+            + "var sc0=0,cfW=0,pc=0,preHits=0,ticks=0;"
             + "function loop(){if(dn)return;armAll();var t=pt(),h=clicked?OK.test(t):false,chPend=ch()||(CH_ERR.test(t)&&!cf()),tok=cf();"
             + "if(net.exp){ban('登录已失效，请重新登录',0);rp({needLogin:true,clicked:!!clicked,chPassed:!!chDone,chMs:chMs});return;}"
             + "if(!clicked&&!clicking&&hasSkeleton()&&ticks<8){ticks++;setTimeout(loop,650);return;}"
@@ -831,11 +825,9 @@ public class LoginActivity extends Activity {
             + "var btnDis=!!(clicked&&clickedEl&&(!clickedEl.isConnected||isDis(clickedEl)));"
             + "var newAl=!!(s.a&&(!preAlKeys||!preAlKeys[elKey(s.a.e)]||btnDis));"
             + "if(clicked&&(net.ok||(h&&(Date.now()-clickAt>=650)))){var okTitle=chDone?'✓ 安全验证已通过 · 签到完成，即将自动返回核验余额…':'✓ 签到请求已提交成功 · 即将自动返回核验余额…';ban(okTitle,1);rp({ok:true,clicked:true,netOk:!!net.ok,successHint:!!h,btnDis:btnDis,netAmt:net.amt,netQuota:net.quota,chPassed:!!chDone,chMs:chMs,text:net.msg||t});return;}"
-            + "if(net.al||(clicked&&newAl&&!chPend&&Date.now()-clickAt>=700)||(!clicked&&ticks>=6&&s.a&&!s.c&&!s.waitCh)){ban('✓ 页面显示今日已签 · 即将自动返回…',1);rp({ok:true,already:true,clicked:!!clicked,chPassed:!!chDone,chMs:chMs,text:net.msg||t||(s.a&&s.a.t)||''});return;}"
-            + "if(clicked&&(net.chErr||CH_ERR.test(t))&&chRetryClicks<4&&Date.now()-clickAt>=1200){clicked=0;clicking=0;net.chErr=0;chReadyTicks=0;chRetryClicks++;ban('等待人机验证通过后自动重试签到…',0);setTimeout(loop,2400);return;}"
+            + "if(net.al||(clicked&&newAl&&!chPend&&Date.now()-clickAt>=700)||(!clicked&&ticks>=6&&s.a&&!s.c&&!chPend)){ban('✓ 页面显示今日已签 · 即将自动返回…',1);rp({ok:true,already:true,clicked:!!clicked,chPassed:!!chDone,chMs:chMs,text:net.msg||t||(s.a&&s.a.t)||''});return;}"
             + "if(clicked&&net.err&&!chPend&&!net.chErr){ban('签到返回提示：'+net.err+' · 可手动确认后点右上角返回',0);if(ticks<45){setTimeout(loop,1200);return;}}"
-            + "if(chPend){if(!sc0){sc0=1;preHits=net.hits;}if(!clicked&&!clicking&&s.c&&!s.c.nav&&!s.waitCh){chReadyTicks++;if(chReadyTicks>=3){if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}chPend=0;}}if(chPend){ban(s.waitCh?'等待 Cloudflare 人机验证解锁签到按钮…':'正在等待安全验证自动通过，请稍候…',0);if(ticks<55)setTimeout(loop,1000);else ban('安全验证等待超时 · 可手动验证后点右上角「返回」',0);return;}}"
-            + "if(!clicked&&!clicking&&s.waitCh){ban('等待人机验证解锁签到按钮…',0);if(ticks<55){setTimeout(loop,1000);return;}}"
+            + "if(chPend){if(!sc0){sc0=1;preHits=net.hits;}ban('正在等待安全验证自动通过，请稍候…',0);if(ticks<50)setTimeout(loop,1000);else ban('安全验证等待超时 · 可手动验证后点右上角「返回」',0);return;}"
             + "if(clicked&&(sc0||tok||net.chErr)){ban('✓ 安全验证已通过 · 正在提交签到…',1);cfW++;if(cfW>=2&&!pc&&net.hits<=preHits&&mok()){pc=1;}if(ticks<54){setTimeout(loop,1000);return;}}"
             + "if(clicked&&!pc&&Date.now()-clickAt>=1400&&net.hits<=preHits&&mok()){pc=1;setTimeout(loop,1000);return;}"
             + "if(!clicked&&!clicking&&s.c){if(s.c.nav&&navd<3){navd++;clickedNavs[elKey(s.c.e)]=1;ban('正在进入菜单「'+s.c.t+'」…',0);safeClick(s.c.e);setTimeout(loop,1250);return;}clicking=1;var targetEl=s.c.e,targetTxt=s.c.t;preAlKeys=snapAlKeys();ban('已定位「'+targetTxt+'」· 正在滚动并自动点击…',0);try{targetEl.scrollIntoView({behavior:'instant',block:'center',inline:'center'});}catch(e){try{targetEl.scrollIntoView(true);}catch(e2){}}setTimeout(function(){if(dn)return;net={ok:0,al:0,exp:0,err:'',chErr:0,hits:0,msg:'',amt:null,quota:null};clicked=1;clickAt=Date.now();clickedEl=targetEl;preHits=0;ban('已点击「'+targetTxt+'」· 等待签到响应与安全验证…',0);safeClick(targetEl);setTimeout(loop,950);},380);return;}"
@@ -939,22 +931,16 @@ public class LoginActivity extends Activity {
             + "dkBtn.addEventListener('click',function(ev){ev.preventDefault();ev.stopPropagation();dockPos=(dockPos==='top'?'bottom':'top');try{RelayPickSink.setDock(__NONCE__,dockPos);}catch(e){}renderBar();},false);"
             + "if(pendingFinal){"
             + "var pf=pendingFinal,pp=pf.anc&&pf.anc.pos;var posTag=pp?('位置('+Math.round(pp.rx*100)+'%,'+Math.round(pp.ry*100)+'%)'):'';"
-            + "var chNote=pf.hasCh?' · 含人机验证(自动可见签到)':'';"
-            + "info.textContent='已定位：'+(pf.txt?('「'+pf.txt.slice(0,10)+'」'):'图标钮')+(posTag?(' · '+posTag):'')+chNote;"
+            + "var ctxTag=(pf.anc&&pf.anc.ctx)?(' · 邻近「'+pf.anc.ctx.slice(0,8)+'」'):'';"
+            + "info.textContent='已定位：'+(pf.txt?('「'+pf.txt.slice(0,10)+'」'):'图标钮')+(posTag?(' · '+posTag):'')+ctxTag;"
             + "head.appendChild(info);head.appendChild(dkBtn);bar.appendChild(head);"
-            + "var kwIn=D.createElement('input');kwIn.id='__jz_kw_in';kwIn.type='text';kwIn.maxLength=48;kwIn.value=(pf.anc&&pf.anc.kw)||pf.txt||'';kwIn.placeholder='按钮文字/关键词（已签后可手改为「立即签到」）';"
+            + "var kwIn=D.createElement('input');kwIn.id='__jz_kw_in';kwIn.type='text';kwIn.maxLength=48;kwIn.value=(pf.anc&&pf.anc.kw)||pf.txt||'';kwIn.placeholder='微调关键词（多词用 / 分隔，留空则用位置+锚点）';"
             + "kwIn.style.cssText='box-sizing:border-box;display:block;width:100%;height:32px;margin:0 0 6px 0;padding:0 10px;border-radius:8px;border:1px solid rgba(148,163,184,.45);background:rgba(30,41,59,.95);color:#f8fafc;font-size:12px;outline:none;';"
             + "bar.appendChild(kwIn);"
-            + "var optRow=D.createElement('div');optRow.style.cssText='box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:6px;margin:0 0 6px 0;padding:0;';"
-            + "var txtOnlyBtn=D.createElement('button');txtOnlyBtn.type='button';"
-            + "function syncTxtOnlyBtn(){txtOnlyBtn.textContent=(pf.textOnly?'✓ ':'○ ')+'仅按文字绑定（防选择器失效）';txtOnlyBtn.style.cssText='box-sizing:border-box;flex:1 1 auto;margin:0;height:26px;padding:0 8px;border-radius:7px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:'+(pf.textOnly?'#34d399':'#cbd5e1')+';background:'+(pf.textOnly?'rgba(16,185,129,.18)':'rgba(148,163,184,.14)')+';border:1px solid '+(pf.textOnly?'rgba(52,211,153,.55)':'rgba(148,163,184,.28)')+';';}"
-            + "syncTxtOnlyBtn();"
-            + "txtOnlyBtn.addEventListener('click',function(ev){ev.preventDefault();ev.stopPropagation();pf.textOnly=!pf.textOnly;syncTxtOnlyBtn();},false);"
-            + "optRow.appendChild(txtOnlyBtn);bar.appendChild(optRow);"
             + "var cfRow=D.createElement('div');cfRow.style.cssText='box-sizing:border-box;display:flex;gap:6px;align-items:center;margin:0;padding:0;';"
             + "function mkCfBtn(txt,bg,grow,fn){var b=D.createElement('button');b.type='button';b.textContent=txt;b.style.cssText='box-sizing:border-box;flex:'+(grow?'1.3 1 0':'0.8 1 0')+';margin:0;width:auto;min-width:0;height:34px;padding:0 8px;border-radius:9px;font-size:12px;font-weight:700;color:#fff;white-space:nowrap;cursor:pointer;border:1px solid rgba(255,255,255,.22);background:'+bg+';';b.addEventListener('click',function(ev){ev.preventDefault();ev.stopPropagation();fn();},false);return b;}"
             + "cfRow.appendChild(mkCfBtn('重选','rgba(100,116,139,.7)',false,function(){clrPendingHighlight();pendingFinal=null;renderBar();}));"
-            + "cfRow.appendChild(mkCfBtn('✓ 确认保存'+(pf.outSteps.length?('（含'+pf.outSteps.length+'步）'):''),'#059669',true,function(){var kwVal=(kwIn.value||'').trim().slice(0,48);var ancOut=Object.assign({},pf.anc||{});if(kwVal)ancOut.kw=kwVal;else delete ancOut.kw;if(pf.hasCh)ancOut.needVisible=1;var saveTxt=kwVal||pf.txt;var saveSel=(pf.textOnly&&saveTxt)?'':pf.sel;pendingFinal=null;offAll(true);renderBar('✓ 已保存：'+(saveTxt||saveSel||'签到按钮')+(pf.hasCh?'（安全验证）':'')+(pf.outSteps.length?'（含 '+pf.outSteps.length+' 步）':''));try{RelayPickSink.pickedFull(__NONCE__,pf.hitUrl,saveSel,saveTxt,pf.outSteps.length?JSON.stringify(pf.outSteps):'',JSON.stringify(ancOut));}catch(err){renderBar('回调异常：'+err);}}));"
+            + "cfRow.appendChild(mkCfBtn('✓ 确认保存'+(pf.outSteps.length?('（含'+pf.outSteps.length+'步）'):''),'#059669',true,function(){var kwVal=(kwIn.value||'').trim().slice(0,48);var ancOut=Object.assign({},pf.anc||{});if(kwVal)ancOut.kw=kwVal;else delete ancOut.kw;var saveTxt=pf.txt;pendingFinal=null;offAll(true);renderBar('✓ 已保存：'+(kwVal||saveTxt||pf.sel||'签到按钮')+(pf.outSteps.length?'（含 '+pf.outSteps.length+' 步）':''));try{RelayPickSink.pickedFull(__NONCE__,pf.hitUrl,pf.sel,saveTxt,pf.outSteps.length?JSON.stringify(pf.outSteps):'',JSON.stringify(ancOut));}catch(err){renderBar('回调异常：'+err);}}));"
             + "bar.appendChild(cfRow);return;}"
             + "var trail='';for(var i=0;i<steps.length;i++){trail+=(i?' → ':'')+NUMS[i]+stepLabel(steps[i]).slice(0,8);}"
             + "var nextN=steps.length+1;"
@@ -1031,9 +1017,7 @@ public class LoginActivity extends Activity {
             + "clrPendingHighlight();"
             + "try{el.style.outline='3px solid #10b981';el.style.outlineOffset='2px';el.style.boxShadow='0 0 0 5px rgba(16,185,129,.35)';}catch(e){}"
             + "showPickBox(el,'#10b981');"
-            + "var hasCh=!!(D.querySelector(\"iframe[src*='challenges.cloudflare.com'],iframe[src*='turnstile'],iframe[src*='hcaptcha'],iframe[src*='recaptcha'],.cf-turnstile,[data-sitekey]\")||/Cloudflare\\s*人机|人机校验|人机验证|安全验证/i.test(String((D.body&&D.body.innerText)||'').slice(0,2200)));"
-            + "var fragSel=!!(sel&&sel.indexOf(':nth-of-type(')>=0);"
-            + "pendingFinal={hitUrl:hitUrl,sel:sel,txt:txt,anc:anc,outSteps:outSteps,el:el,hasCh:hasCh,textOnly:!!(txt&&(hasCh||fragSel))};"
+            + "pendingFinal={hitUrl:hitUrl,sel:sel,txt:txt,anc:anc,outSteps:outSteps,el:el};"
             + "renderBar();}"
             + "function attach(w){if(!w||!w.document)return;var d=w.document;"
             + "try{if(w.__ckTs)w.removeEventListener('touchstart',w.__ckTs,true);"
@@ -1430,6 +1414,9 @@ public class LoginActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String u) {
                 CookieManager.getInstance().flush();
+                if (isOAuthKeepAliveHost(u) && !isLoginFlowPath(u)) {
+                    saveAcctCookiesAsync();
+                }
                 if ("keys".equals(mode) && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u) && sameSiteHost(u)) {
                     try { webView.evaluateJavascript(KEYS_PASSIVE_JS + "(" + JSONObject.quote(sessionNonce) + ")", null); } catch (Exception ignored) {}
                 }
@@ -1758,19 +1745,53 @@ public class LoginActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 21) b.setStateListAnimator(null);
     }
     private void stylePrimaryPillBtn(Button b, float den, boolean night) {
-        int fill = night ? 0xFF0A84FF : 0xFF0071E3;
-        int ripple = 0x33FFFFFF;
+        int fill = night ? 0xFF1A2D45 : 0xFFE7F2FF;
+        int stroke = night ? 0x550A84FF : 0x380071E3;
+        int tx = night ? 0xFF7DC4FF : 0xFF0062C7;
+        int ripple = night ? 0x330A84FF : 0x220071E3;
         b.setTextSize(13.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setAllCaps(false);
-        b.setTextColor(0xFFFFFFFF);
+        b.setTextColor(tx);
         b.setMinWidth(0); b.setMinimumWidth(0);
         b.setMinHeight(0); b.setMinimumHeight(0);
         int ph = Math.round(14 * den);
         b.setPadding(ph, 0, ph, 0);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(makePillBg(fill, 0, 0, 17 * den, ripple));
+        b.setBackground(makePillBg(fill, stroke, Math.max(1, Math.round(den * 0.75f)), 17 * den, ripple));
         if (Build.VERSION.SDK_INT >= 21) b.setStateListAnimator(null);
+    }
+
+    private static boolean isOAuthKeepAliveHost(String url) {
+        if (url == null || url.length() == 0) return false;
+        String h = MirrorNativeKit.hostOfUrl(url).toLowerCase(java.util.Locale.US);
+        return "github.com".equals(h) || h.endsWith(".github.com")
+                || "linux.do".equals(h) || "connect.linux.do".equals(h)
+                || "accounts.google.com".equals(h);
+    }
+
+    private boolean isUiNightMode() {
+        return getIntent() != null && getIntent().getIntExtra(EXTRA_DARK, 0) == 1;
+    }
+
+    private Dialog createStyledDialog(LinearLayout cardOut, float den, boolean night) {
+        Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        int cardBg = night ? 0xFF1C1C1E : 0xFFFFFFFF;
+        int stroke = night ? 0x22FFFFFF : 0x16000000;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(cardBg);
+        bg.setCornerRadius(22 * den);
+        bg.setStroke(Math.max(1, Math.round(den * 0.75f)), stroke);
+        cardOut.setBackground(bg);
+        dlg.setContentView(cardOut);
+        Window w = dlg.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int maxW = Math.min(Math.round(getResources().getDisplayMetrics().widthPixels * 0.90f), Math.round(372 * den));
+            w.setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        return dlg;
     }
     private void styleSecondaryPillBtn(Button b, float den, boolean night, boolean accentTone) {
         int fill = accentTone ? (night ? 0x240A84FF : 0x160071E3) : (night ? 0xFF1C1C1E : 0xFFEBEBF0);
@@ -1796,15 +1817,15 @@ public class LoginActivity extends Activity {
         oauthHelpBar = new LinearLayout(this); oauthHelpBar.setOrientation(LinearLayout.VERTICAL);
         oauthHelpBar.setBackgroundColor(bg); oauthHelpBar.setPadding(padH, padV, padH, padV); oauthHelpBar.setVisibility(View.GONE);
         oauthHelpMsg = new TextView(this); oauthHelpMsg.setTextSize(12); oauthHelpMsg.setTextColor(tx);
-        oauthHelpMsg.setText("检测到第三方授权异常（invalid_request），可先预登 Linux.do、清理缓存或使用外部浏览器登录");
+        oauthHelpMsg.setText("检测到第三方授权异常（invalid_request），可先登录 Linux.do 或用 Chrome 登录");
         oauthHelpBar.addView(oauthHelpMsg);
         HorizontalScrollView hsv = new HorizontalScrollView(this); hsv.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL); row.setPadding(0, Math.round(6 * den), 0, 0);
-        row.addView(makeOAuthChip("预登 Linux.do", den, night, new View.OnClickListener() { @Override public void onClick(View v) { startLinuxDoPreLogin(); } }));
-        row.addView(makeOAuthChip("清理缓存", den, night, new View.OnClickListener() { @Override public void onClick(View v) { clearOAuthAndReloadRoot(); } }));
-        row.addView(makeOAuthChip("切换桌面版", den, night, new View.OnClickListener() { @Override public void onClick(View v) { toggleDesktopUaAndReload(); } }));
-        row.addView(makeOAuthChip("外部浏览器", den, night, new View.OnClickListener() { @Override public void onClick(View v) { openInExternalChrome(); } }));
-        row.addView(makeOAuthChip("粘贴导入凭据", den, night, new View.OnClickListener() { @Override public void onClick(View v) { showSmartCredentialImportDialog(); } }));
+        row.addView(makeOAuthChip("先登 Linux.do", den, night, new View.OnClickListener() { @Override public void onClick(View v) { startLinuxDoPreLogin(); } }));
+        row.addView(makeOAuthChip("清缓存从首页重登", den, night, new View.OnClickListener() { @Override public void onClick(View v) { clearOAuthAndReloadRoot(); } }));
+        row.addView(makeOAuthChip("切换电脑UA", den, night, new View.OnClickListener() { @Override public void onClick(View v) { toggleDesktopUaAndReload(); } }));
+        row.addView(makeOAuthChip("用 Chrome 打开", den, night, new View.OnClickListener() { @Override public void onClick(View v) { openInExternalChrome(); } }));
+        row.addView(makeOAuthChip("导入令牌/Cookie", den, night, new View.OnClickListener() { @Override public void onClick(View v) { showSmartCredentialImportDialog(); } }));
         hsv.addView(row); oauthHelpBar.addView(hsv);
         View hDiv = new View(this);
         hDiv.setBackgroundColor(uiHairColor);
@@ -1838,7 +1859,8 @@ public class LoginActivity extends Activity {
                     + "var m=s.match(/(?:封禁理由|封禁原因|禁用原因|原因|reason)\\s*[:：]\\s*([^\\n。!！；;]{2,80})/i);if(m&&m[1])return m[1].trim();"
                     + "var m2=s.match(/((?:账号|用户|账户)(?:已|被)?(?:封禁|禁用|冻结|拉黑|停用)[^\\n]{0,60})/i);if(m2&&m2[1])return m2[1].trim();"
                     + "return s.slice(0,90);}"
-                    + "function notifyBan(raw){if(!raw||!BAN_RE.test(raw))return false;if(window.MuseProbeSink&&MuseProbeSink.accountBanned){MuseProbeSink.accountBanned(N,pickReason(raw));return true;}return false;}"
+                    + "var AMBIG_AUTH_RE=/username or password|password is incorrect|invalid credentials|wrong password|用户名或密码|账号或密码|密码错误|密码不正确/i;"
+                    + "function notifyBan(raw){if(!raw||AMBIG_AUTH_RE.test(raw)||!BAN_RE.test(raw))return false;if(window.MuseProbeSink&&MuseProbeSink.accountBanned){MuseProbeSink.accountBanned(N,pickReason(raw));return true;}return false;}"
                     + "function scanDom(){var els=document.querySelectorAll('[role=dialog],[role=alert],[class*=modal],[class*=dialog],[class*=toast],[class*=alert],[class*=message],[class*=notice]');"
                     + "for(var i=0;i<els.length;i++){var t=(els[i].innerText||els[i].textContent||'').trim();if(t&&t.length<=600&&notifyBan(t))return;}"
                     + "var bt=((document.body&&document.body.innerText)||'').slice(0,1800);if(bt&&/账号已被封禁|用户已被封禁|封禁理由/.test(bt))notifyBan(bt);}"
@@ -1881,7 +1903,7 @@ public class LoginActivity extends Activity {
                 "登录授权报错: " + (errHint == null ? "invalid_request" : errHint) + (diag.length() > 0 ? (" [" + diag + "]") : ""), false);
         if (oauthHelpBar == null || oauthHelpMsg == null) return;
         oauthHelpMsg.setText("检测到授权报错 (invalid_request)" + (diag.length() > 0 ? (" · " + diag) : "")
-                + "\n建议点「预登 Linux.do」或「清理缓存」；也可在「外部浏览器」登录后粘贴导入令牌或密钥");
+                + "\n建议点「先登 Linux.do」或「清缓存从首页重登」；也可直接「用 Chrome 打开」并导入令牌");
         oauthHelpBar.setVisibility(View.VISIBLE);
     }
     private void startLinuxDoPreLogin() {
@@ -1903,297 +1925,43 @@ public class LoginActivity extends Activity {
             showToast("已返回原站，请重新点击登录", Toast.LENGTH_SHORT);
         }
     }
-    private void dismissActiveSheetDialog() {
-        if (activeSheetDialog != null) {
-            try { activeSheetDialog.dismiss(); } catch (Exception ignored) {}
-            activeSheetDialog = null;
-        }
-    }
-    private void styleDangerPillBtn(Button b, float den, boolean night) {
-        int fill = night ? 0x26FF453A : 0x16D70015;
-        int stroke = night ? 0x42FF453A : 0x2CD70015;
-        int tx = night ? 0xFFFF453A : 0xFFD70015;
-        int ripple = night ? 0x33FF453A : 0x22D70015;
-        b.setTextSize(13.5f);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setAllCaps(false);
-        b.setTextColor(tx);
-        b.setMinWidth(0); b.setMinimumWidth(0);
-        b.setMinHeight(0); b.setMinimumHeight(0);
-        int ph = Math.round(14 * den);
-        b.setPadding(ph, 0, ph, 0);
-        b.setGravity(Gravity.CENTER);
-        b.setBackground(makePillBg(fill, stroke, Math.max(1, Math.round(den * 0.75f)), 14 * den, ripple));
-        if (Build.VERSION.SDK_INT >= 21) b.setStateListAnimator(null);
-    }
-    private Dialog createUnifiedSheetDialog(String title, String subtitle, boolean allowSoftInput, LinearLayout[] bodyOut) {
-        dismissActiveSheetDialog();
-        float den = getResources().getDisplayMetrics().density;
-        boolean night = uiNight;
-        int sheetBg = night ? 0xFF141416 : 0xFFF5F5F7;
-        int handleCol = night ? 0x38FFFFFF : 0x24000000;
-        int ink = night ? 0xFFF5F5F7 : 0xFF1D1D1F;
-        int subCol = night ? 0xFFA1A1A6 : 0xFF6E6E73;
-        int border = night ? 0x20FFFFFF : 0x12000000;
-
-        final Dialog dlg = new Dialog(this);
-        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dlg.setCanceledOnTouchOutside(true);
-
-        LinearLayout shell = new LinearLayout(this);
-        shell.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(sheetBg);
-        float rTop = 22f * den;
-        bg.setCornerRadii(new float[]{rTop, rTop, rTop, rTop, 0f, 0f, 0f, 0f});
-        bg.setStroke(Math.max(1, Math.round(den * 0.75f)), border);
-        shell.setBackground(bg);
-
-        View handle = new View(this);
-        GradientDrawable hd = new GradientDrawable();
-        hd.setColor(handleCol);
-        hd.setCornerRadius(3f * den);
-        handle.setBackground(hd);
-        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(Math.round(36 * den), Math.round(4 * den));
-        hLp.gravity = Gravity.CENTER_HORIZONTAL;
-        hLp.topMargin = Math.round(10 * den);
-        hLp.bottomMargin = Math.round(6 * den);
-        shell.addView(handle, hLp);
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Math.round(18 * den), Math.round(6 * den), Math.round(14 * den), Math.round(10 * den));
-
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        TextView tvTitle = new TextView(this);
-        tvTitle.setText(title);
-        tvTitle.setTextSize(17f);
-        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        tvTitle.setTextColor(ink);
-        titleCol.addView(tvTitle);
-        if (subtitle != null && subtitle.length() > 0) {
-            TextView tvSub = new TextView(this);
-            tvSub.setText(subtitle);
-            tvSub.setTextSize(12f);
-            tvSub.setTextColor(subCol);
-            tvSub.setSingleLine(true);
-            tvSub.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            subLp.topMargin = Math.round(2 * den);
-            titleCol.addView(tvSub, subLp);
-        }
-        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button closeBtn = new Button(this);
-        closeBtn.setText("✕");
-        styleIconPillBtn(closeBtn, den, night);
-        closeBtn.setTextSize(14f);
-        closeBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { dlg.dismiss(); }
-        });
-        int closeSz = Math.round(32 * den);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(closeSz, closeSz);
-        clp.leftMargin = Math.round(10 * den);
-        header.addView(closeBtn, clp);
-        shell.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        ScrollView sc = new ScrollView(this);
-        sc.setVerticalScrollBarEnabled(false);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(Math.round(14 * den), Math.round(2 * den), Math.round(14 * den), Math.round(18 * den));
-        sc.addView(body, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        shell.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        dlg.setContentView(shell);
-        Window w = dlg.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            int screenW = getResources().getDisplayMetrics().widthPixels;
-            int maxW = Math.round(440 * den);
-            int targetW = screenW > maxW ? maxW : ViewGroup.LayoutParams.MATCH_PARENT;
-            w.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT);
-            w.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            w.setDimAmount(night ? 0.62f : 0.40f);
-            if (allowSoftInput) {
-                w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                        | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
-            }
-        }
-        bodyOut[0] = body;
-        activeSheetDialog = dlg;
-        return dlg;
-    }
-    private LinearLayout addSheetGroupCard(LinearLayout parent, String sectionLabel, float den, boolean night) {
-        if (sectionLabel != null && sectionLabel.length() > 0) {
-            TextView lbl = new TextView(this);
-            lbl.setText(sectionLabel);
-            lbl.setTextSize(11.5f);
-            lbl.setTypeface(Typeface.DEFAULT_BOLD);
-            lbl.setTextColor(night ? 0xFF98989D : 0xFF6E6E73);
-            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lLp.leftMargin = Math.round(6 * den);
-            lLp.topMargin = parent.getChildCount() == 0 ? Math.round(2 * den) : Math.round(12 * den);
-            lLp.bottomMargin = Math.round(6 * den);
-            parent.addView(lbl, lLp);
-        }
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable cd = new GradientDrawable();
-        cd.setColor(night ? 0xFF1C1C1E : 0xFFFFFFFF);
-        cd.setCornerRadius(16f * den);
-        cd.setStroke(Math.max(1, Math.round(den * 0.75f)), night ? 0x1EFFFFFF : 0x12000000);
-        card.setBackground(cd);
-        if (Build.VERSION.SDK_INT >= 21) card.setClipToOutline(true);
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        parent.addView(card, cLp);
-        return card;
-    }
-    private void addSheetActionRow(LinearLayout card, String title, String subtitle, String badgeText,
-                                   boolean badgeAccent, boolean danger, boolean showDividerTop,
-                                   float den, boolean night, final Runnable onTap) {
-        if (showDividerTop) {
-            View div = new View(this);
-            div.setBackgroundColor(night ? 0x1AFFFFFF : 0x12000000);
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(den * 0.75f)));
-            dLp.leftMargin = Math.round(14 * den);
-            dLp.rightMargin = Math.round(14 * den);
-            card.addView(div, dLp);
-        }
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setClickable(true);
-        row.setFocusable(true);
-        int padH = Math.round(14 * den);
-        int padV = Math.round(12 * den);
-        row.setPadding(padH, padV, padH, padV);
-        row.setMinimumHeight(Math.round(54 * den));
-        int ripple = night ? 0x22FFFFFF : 0x14000000;
-        row.setBackground(makePillBg(Color.TRANSPARENT, 0, 0, 0f, ripple));
-
-        LinearLayout textCol = new LinearLayout(this);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-        TextView tvT = new TextView(this);
-        tvT.setText(title);
-        tvT.setTextSize(14.5f);
-        tvT.setTypeface(Typeface.DEFAULT_BOLD);
-        tvT.setTextColor(danger ? (night ? 0xFFFF453A : 0xFFD70015) : (night ? 0xFFF5F5F7 : 0xFF1D1D1F));
-        textCol.addView(tvT);
-
-        if (subtitle != null && subtitle.length() > 0) {
-            TextView tvS = new TextView(this);
-            tvS.setText(subtitle);
-            tvS.setTextSize(12f);
-            tvS.setTextColor(night ? 0xFFA1A1A6 : 0xFF6E6E73);
-            tvS.setLineSpacing(Math.round(2 * den), 1.0f);
-            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            sLp.topMargin = Math.round(2 * den);
-            textCol.addView(tvS, sLp);
-        }
-        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        if (badgeText != null && badgeText.length() > 0) {
-            TextView badge = new TextView(this);
-            badge.setText(badgeText);
-            badge.setTextSize(11f);
-            badge.setTypeface(Typeface.DEFAULT_BOLD);
-            int bFill = badgeAccent ? (night ? 0x240A84FF : 0x160071E3) : (night ? 0xFF2C2C2E : 0xFFEBEBF0);
-            int bTx = badgeAccent ? (night ? 0xFF0A84FF : 0xFF0071E3) : (night ? 0xFFA1A1A6 : 0xFF515154);
-            GradientDrawable bd = new GradientDrawable();
-            bd.setColor(bFill);
-            bd.setCornerRadius(999f);
-            badge.setBackground(bd);
-            badge.setTextColor(bTx);
-            badge.setPadding(Math.round(8 * den), Math.round(3 * den), Math.round(8 * den), Math.round(3 * den));
-            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            bLp.leftMargin = Math.round(8 * den);
-            row.addView(badge, bLp);
-        }
-
-        TextView chevron = new TextView(this);
-        chevron.setText("›");
-        chevron.setTextSize(18f);
-        chevron.setTextColor(night ? 0x66FFFFFF : 0x44000000);
-        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        chLp.leftMargin = Math.round(8 * den);
-        row.addView(chevron, chLp);
-
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                dismissActiveSheetDialog();
-                if (onTap != null) onTap.run();
-            }
-        });
-        card.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-    }
     private void clearOAuthAndReloadRoot() {
-        if (finished) return;
         try {
             float den = getResources().getDisplayMetrics().density;
-            boolean night = uiNight;
-            LinearLayout[] bodyRef = new LinearLayout[1];
-            final Dialog dlg = createUnifiedSheetDialog("清理站点与授权缓存", "不影响其他中转站已隔离的账号登录态", false, bodyRef);
-            LinearLayout body = bodyRef[0];
-
-            LinearLayout infoCard = addSheetGroupCard(body, null, den, night);
-            TextView msg = new TextView(this);
-            msg.setText("• 仅清当前站：清除当前站点及 Connect 授权缓存并重载首页（推荐，保留其他站的 GitHub / L 站会话）。\n• 同时清除全部第三方授权：额外清除应用内 Linux.do、GitHub、Google 的授权 Cookie，用于彻底换号或修复授权死循环。");
-            msg.setTextSize(12.5f);
-            msg.setTextColor(night ? 0xFFA1A1A6 : 0xFF515154);
-            msg.setLineSpacing(Math.round(3 * den), 1.0f);
-            msg.setPadding(Math.round(14 * den), Math.round(12 * den), Math.round(14 * den), Math.round(12 * den));
-            infoCard.addView(msg);
-
-            int btnH = Math.round(44 * den);
-            Button btnCur = new Button(this);
-            btnCur.setText("仅清当前站并重载首页（推荐）");
-            stylePrimaryPillBtn(btnCur, den, night);
-            btnCur.setBackground(makePillBg(night ? 0xFF0A84FF : 0xFF0071E3, 0, 0, 14 * den, 0x33FFFFFF));
-            btnCur.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    dlg.dismiss();
-                    doClearOAuthAndReloadRoot(false);
-                }
-            });
-            LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, btnH);
-            b1Lp.topMargin = Math.round(12 * den);
-            body.addView(btnCur, b1Lp);
-
-            Button btnAll = new Button(this);
-            btnAll.setText("同时清除全部第三方授权 Cookie");
-            styleDangerPillBtn(btnAll, den, night);
-            btnAll.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    dlg.dismiss();
-                    doClearOAuthAndReloadRoot(true);
-                }
-            });
-            LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, btnH);
-            b2Lp.topMargin = Math.round(8 * den);
-            body.addView(btnAll, b2Lp);
-
-            Button btnCancel = new Button(this);
-            btnCancel.setText("取消");
-            styleSecondaryPillBtn(btnCancel, den, night, false);
-            btnCancel.setBackground(makePillBg(night ? 0xFF1C1C1E : 0xFFFFFFFF, night ? 0x24FFFFFF : 0x16000000, Math.max(1, Math.round(den * 0.75f)), 14 * den, night ? 0x22FFFFFF : 0x14000000));
-            btnCancel.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { dlg.dismiss(); }
-            });
-            LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, btnH);
-            b3Lp.topMargin = Math.round(8 * den);
-            body.addView(btnCancel, b3Lp);
-
+            boolean night = isUiNightMode();
+            int ink = night ? 0xFFF5F5F7 : 0xFF1D1D1F;
+            int sub = night ? 0xFFA1A1A6 : 0xFF6E6E73;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            int p = Math.round(18 * den);
+            card.setPadding(p, p, p, Math.round(14 * den));
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText("清除 OAuth 与当前站缓存？");
+            tvTitle.setTextSize(16f); tvTitle.setTypeface(Typeface.DEFAULT_BOLD); tvTitle.setTextColor(ink);
+            card.addView(tvTitle);
+            TextView tvMsg = new TextView(this);
+            tvMsg.setText("此操作会清除当前站点以及应用内 Linux.do、GitHub、Google 的授权 Cookie（其他中转站已隔离的账号不受影响），确认继续？");
+            tvMsg.setTextSize(13f); tvMsg.setTextColor(sub); tvMsg.setPadding(0, Math.round(8 * den), 0, Math.round(14 * den));
+            card.addView(tvMsg);
+            final Dialog dlg = createStyledDialog(card, den, night);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.END);
+            int bh = Math.round(36 * den);
+            int gap = Math.round(8 * den);
+            Button bCancel = new Button(this); bCancel.setText("取消"); styleSecondaryPillBtn(bCancel, den, night, false);
+            LinearLayout.LayoutParams lp0 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, bh); lp0.rightMargin = gap;
+            bCancel.setLayoutParams(lp0);
+            bCancel.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); } });
+            Button bCur = new Button(this); bCur.setText("仅清当前站"); styleSecondaryPillBtn(bCur, den, night, false);
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, bh); lp1.rightMargin = gap;
+            bCur.setLayoutParams(lp1);
+            bCur.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); doClearOAuthAndReloadRoot(false); } });
+            Button bAll = new Button(this); bAll.setText("清除全部授权"); stylePrimaryPillBtn(bAll, den, night);
+            bAll.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, bh));
+            bAll.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); doClearOAuthAndReloadRoot(true); } });
+            row.addView(bCancel); row.addView(bCur); row.addView(bAll);
+            card.addView(row);
             dlg.show();
         } catch (Exception e) {
             doClearOAuthAndReloadRoot(false);
@@ -2224,7 +1992,7 @@ public class LoginActivity extends Activity {
             try { webView.loadUrl(dst); } catch (Exception ignored) {}
         }
         if (oauthHelpBar != null) oauthHelpBar.setVisibility(View.GONE);
-        showToast(desktopUaMode ? "已切换为桌面版网页视图并重载" : "已切回手机版网页视图并重载", Toast.LENGTH_SHORT);
+        showToast(desktopUaMode ? "已切换为桌面版 Chrome UA 并重试" : "已恢复手机版 Chrome UA 并重试", Toast.LENGTH_SHORT);
     }
     private void openInExternalChrome() {
         String target = (startOrigin != null && startOrigin.length() > 0) ? (startOrigin + "/") : initialLoginUrl;
@@ -2244,152 +2012,135 @@ public class LoginActivity extends Activity {
                 startActivity(fb); launched = true;
             } catch (Exception e) { showToast("未找到可用的外部浏览器", Toast.LENGTH_SHORT); }
         }
-        if (launched) showToast("已在外部浏览器打开 · 登录后可复制令牌或密钥回镜站导入", Toast.LENGTH_LONG);
+        if (launched) showToast("已在外部浏览器打开 · 登录后可复制令牌/密钥/Cookie回镜站导入", Toast.LENGTH_LONG);
     }
     private void showLoginToolsMenu() {
         if (finished) return;
+        final String[] items = new String[]{
+                "1. 先登录 Linux.do（解决 Connect 报错）",
+                "2. 清 OAuth 缓存并从站点首页重试",
+                "3. " + (desktopUaMode ? "切回手机版 Chrome UA" : "切换为桌面版 Chrome UA"),
+                "4. 用手机 Chrome 浏览器打开登录",
+                "5. 从 Chrome 粘贴导入（Cookie / 令牌 / 密钥）",
+                "6. 刷新当前页面"
+        };
         try {
             float den = getResources().getDisplayMetrics().density;
-            boolean night = uiNight;
-            String hostSub = MirrorNativeKit.hostOfUrl(startOrigin != null && startOrigin.length() > 0 ? startOrigin : initialLoginUrl);
-            String sub = (hostSub != null && hostSub.length() > 0) ? ("当前站点 · " + hostSub) : "页面操作、授权排错与外部浏览器登录";
-            LinearLayout[] bodyRef = new LinearLayout[1];
-            Dialog dlg = createUnifiedSheetDialog("登录工具", sub, false, bodyRef);
-            LinearLayout body = bodyRef[0];
-
-            LinearLayout pageCard = addSheetGroupCard(body, "页面操作", den, night);
-            addSheetActionRow(pageCard,
-                    "刷新当前页面",
-                    "重新加载当前网页，不清除已登录状态",
-                    null, false, false, false, den, night,
-                    new Runnable() {
-                        @Override public void run() {
-                            if (webView != null) { try { webView.reload(); } catch (Exception ignored) {} }
-                        }
-                    });
-            addSheetActionRow(pageCard,
-                    desktopUaMode ? "切回手机版网页视图" : "切换为桌面版网页视图",
-                    "遇移动端拦截或页面排版异常时切换桌面 Chrome 标识并重载",
-                    desktopUaMode ? "当前桌面版" : "当前手机版",
-                    desktopUaMode, false, true, den, night,
-                    new Runnable() {
-                        @Override public void run() { toggleDesktopUaAndReload(); }
-                    });
-
-            LinearLayout authCard = addSheetGroupCard(body, "授权排错", den, night);
-            addSheetActionRow(authCard,
-                    "清理当前站与授权缓存",
-                    "解决登录死循环或白屏，可选仅清当前站或清除全部第三方授权",
-                    null, false, false, false, den, night,
-                    new Runnable() {
-                        @Override public void run() { clearOAuthAndReloadRoot(); }
-                    });
-            addSheetActionRow(authCard,
-                    "预登录 Linux.do（L 站）",
-                    "仅限 L 站 Connect 授权报错时先在此完成登录，完成后点顶栏「回原站」",
-                    null, false, false, true, den, night,
-                    new Runnable() {
-                        @Override public void run() { startLinuxDoPreLogin(); }
-                    });
-
-            LinearLayout extCard = addSheetGroupCard(body, "外部浏览器与凭据导入", den, night);
-            addSheetActionRow(extCard,
-                    "在外部浏览器中打开",
-                    "调用手机 Chrome / 系统浏览器登录，适合人机验证或授权受阻时",
-                    null, false, false, false, den, night,
-                    new Runnable() {
-                        @Override public void run() { openInExternalChrome(); }
-                    });
-            addSheetActionRow(extCard,
-                    "粘贴导入令牌 / 密钥 / Cookie",
-                    "自动识别访问令牌、JWT、API 密钥（sk-…）、JSON 或 Cookie 并写入当前站",
-                    null, false, false, true, den, night,
-                    new Runnable() {
-                        @Override public void run() { showSmartCredentialImportDialog(); }
-                    });
-
+            boolean night = isUiNightMode();
+            int ink = night ? 0xFFF5F5F7 : 0xFF1D1D1F;
+            int hair = night ? 0x1EFFFFFF : 0x12000000;
+            int itemBg = night ? 0xFF262629 : 0xFFF7F8FA;
+            int ripple = night ? 0x28FFFFFF : 0x16000000;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            int p = Math.round(18 * den);
+            card.setPadding(p, p, p, Math.round(14 * den));
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText("登录排错与外部浏览器工具");
+            tvTitle.setTextSize(16f); tvTitle.setTypeface(Typeface.DEFAULT_BOLD); tvTitle.setTextColor(ink);
+            tvTitle.setPadding(0, 0, 0, Math.round(12 * den));
+            card.addView(tvTitle);
+            final Dialog dlg = createStyledDialog(card, den, night);
+            for (int idx = 0; idx < items.length; idx++) {
+                final int which = idx;
+                Button rowBtn = new Button(this);
+                rowBtn.setText(items[idx]);
+                rowBtn.setAllCaps(false);
+                rowBtn.setTextSize(13.5f);
+                rowBtn.setTextColor(ink);
+                rowBtn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                rowBtn.setMinHeight(0); rowBtn.setMinimumHeight(0);
+                rowBtn.setPadding(Math.round(14 * den), Math.round(11 * den), Math.round(14 * den), Math.round(11 * den));
+                rowBtn.setBackground(makePillBg(itemBg, hair, Math.max(1, Math.round(den * 0.5f)), 12 * den, ripple));
+                if (Build.VERSION.SDK_INT >= 21) rowBtn.setStateListAnimator(null);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.bottomMargin = Math.round(7 * den);
+                rowBtn.setLayoutParams(lp);
+                rowBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        dlg.dismiss();
+                        if (which == 0) startLinuxDoPreLogin();
+                        else if (which == 1) clearOAuthAndReloadRoot();
+                        else if (which == 2) toggleDesktopUaAndReload();
+                        else if (which == 3) openInExternalChrome();
+                        else if (which == 4) showSmartCredentialImportDialog();
+                        else if (which == 5 && webView != null) { try { webView.reload(); } catch (Exception ignored) {} }
+                    }
+                });
+                card.addView(rowBtn);
+            }
+            Button cancelBtn = new Button(this);
+            cancelBtn.setText("取消");
+            styleSecondaryPillBtn(cancelBtn, den, night, false);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(38 * den));
+            clp.topMargin = Math.round(4 * den);
+            cancelBtn.setLayoutParams(clp);
+            cancelBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); } });
+            card.addView(cancelBtn);
             dlg.show();
         } catch (Exception ignored) {}
     }
     private void showSmartCredentialImportDialog() {
         if (finished) return;
+        float den = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (16 * den); box.setPadding(pad, (int) (8 * den), pad, 0);
+        TextView hint = new TextView(this); hint.setTextSize(12);
+        hint.setText("在 Chrome 登录成功后，可复制以下任意一种粘贴导入：\n• 站点 Cookie（如 session=xxx; ...）\n• 系统访问令牌 / JWT（如 eyJ... 或 Bearer ...）\n• API 密钥（如 sk-...）\n• JSON（{\"token\":\"...\",\"userId\":\"...\"}）");
+        box.addView(hint);
+        final EditText input = new EditText(this); input.setHint("在此粘贴 Cookie / 令牌 / 密钥…"); input.setMinLines(3); input.setMaxLines(6);
         try {
-            float den = getResources().getDisplayMetrics().density;
-            boolean night = uiNight;
-            LinearLayout[] bodyRef = new LinearLayout[1];
-            final Dialog dlg = createUnifiedSheetDialog("粘贴导入登录凭据", "支持外部浏览器或电脑端复制的令牌、密钥与 Cookie", true, bodyRef);
-            LinearLayout body = bodyRef[0];
-
-            LinearLayout tipCard = addSheetGroupCard(body, "支持自动识别的格式", den, night);
-            TextView hint = new TextView(this);
-            hint.setText("• 系统访问令牌 / JWT（如 Bearer … 或 eyJ…，手机端推荐在个人设置页复制）\n• API 密钥（如 sk-…，导入后直接用于调用与拉取模型）\n• JSON 对象（{\"token\":\"…\",\"userId\":\"…\"} 或 {\"cookie\":\"…\"}）\n• 站点 Cookie（如 session=…; …，可从电脑浏览器开发者工具复制）");
-            hint.setTextSize(12f);
-            hint.setTextColor(night ? 0xFFA1A1A6 : 0xFF515154);
-            hint.setLineSpacing(Math.round(3 * den), 1.0f);
-            hint.setPadding(Math.round(14 * den), Math.round(10 * den), Math.round(14 * den), Math.round(10 * den));
-            tipCard.addView(hint);
-
-            final EditText input = new EditText(this);
-            input.setHint("在此粘贴令牌、API 密钥、JSON 或 Cookie…");
-            input.setTextSize(13.5f);
-            input.setTextColor(night ? 0xFFF5F5F7 : 0xFF1D1D1F);
-            input.setHintTextColor(night ? 0xFF7C7C82 : 0xFF8E8E93);
-            input.setGravity(Gravity.TOP | Gravity.START);
-            input.setMinLines(3);
-            input.setMaxLines(6);
-            input.setPadding(Math.round(12 * den), Math.round(10 * den), Math.round(12 * den), Math.round(10 * den));
-            GradientDrawable inBg = new GradientDrawable();
-            inBg.setColor(night ? 0xFF1C1C1E : 0xFFFFFFFF);
-            inBg.setCornerRadius(14f * den);
-            inBg.setStroke(Math.max(1, Math.round(den)), night ? 0x26FFFFFF : 0x1A000000);
-            input.setBackground(inBg);
-            try {
-                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
-                    CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
-                    if (cs != null) {
-                        String clip = cs.toString().trim();
-                        if (clip.length() >= 8 && clip.length() <= 8192 && (clip.contains("=") || clip.startsWith("sk-") || clip.startsWith("eyJ") || clip.startsWith("Bearer ") || clip.startsWith("{"))) input.setText(clip);
-                    }
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (cs != null) {
+                    String clip = cs.toString().trim();
+                    if (clip.length() >= 8 && clip.length() <= 8192 && (clip.contains("=") || clip.startsWith("sk-") || clip.startsWith("eyJ") || clip.startsWith("Bearer ") || clip.startsWith("{"))) input.setText(clip);
                 }
-            } catch (Exception ignored) {}
-            LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            inLp.topMargin = Math.round(10 * den);
-            body.addView(input, inLp);
-
-            LinearLayout btnRow = new LinearLayout(this);
-            btnRow.setOrientation(LinearLayout.HORIZONTAL);
-            int btnH = Math.round(44 * den);
-            Button cancelBtn = new Button(this);
-            cancelBtn.setText("取消");
-            styleSecondaryPillBtn(cancelBtn, den, night, false);
-            cancelBtn.setBackground(makePillBg(night ? 0xFF1C1C1E : 0xFFFFFFFF, night ? 0x24FFFFFF : 0x16000000, Math.max(1, Math.round(den * 0.75f)), 14 * den, night ? 0x22FFFFFF : 0x14000000));
-            cancelBtn.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { dlg.dismiss(); }
-            });
-            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, btnH, 1f);
-            cLp.rightMargin = Math.round(8 * den);
-            btnRow.addView(cancelBtn, cLp);
-
-            Button okBtn = new Button(this);
-            okBtn.setText("识别并导入");
-            stylePrimaryPillBtn(okBtn, den, night);
-            okBtn.setBackground(makePillBg(night ? 0xFF0A84FF : 0xFF0071E3, 0, 0, 14 * den, 0x33FFFFFF));
-            okBtn.setOnClickListener(new View.OnClickListener() {
+            }
+        } catch (Exception ignored) {}
+        box.addView(input);
+        try {
+            boolean night = isUiNightMode();
+            int ink = night ? 0xFFF5F5F7 : 0xFF1D1D1F;
+            int sub = night ? 0xFFA1A1A6 : 0xFF6E6E73;
+            int inpBg = night ? 0xFF262629 : 0xFFF5F6F8;
+            int hair = night ? 0x24FFFFFF : 0x18000000;
+            hint.setTextColor(sub);
+            input.setTextColor(ink);
+            input.setHintTextColor(sub);
+            input.setPadding(Math.round(10 * den), Math.round(8 * den), Math.round(10 * den), Math.round(8 * den));
+            GradientDrawable ibg = new GradientDrawable();
+            ibg.setColor(inpBg); ibg.setCornerRadius(10 * den); ibg.setStroke(Math.max(1, Math.round(den * 0.75f)), hair);
+            input.setBackground(ibg);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            int p = Math.round(18 * den);
+            card.setPadding(p, p, p, Math.round(14 * den));
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText("从浏览器导入登录态 / 凭据");
+            tvTitle.setTextSize(16f); tvTitle.setTypeface(Typeface.DEFAULT_BOLD); tvTitle.setTextColor(ink);
+            card.addView(tvTitle);
+            box.setPadding(0, Math.round(8 * den), 0, Math.round(12 * den));
+            card.addView(box);
+            final Dialog dlg = createStyledDialog(card, den, night);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL); row.setGravity(Gravity.END);
+            int bh = Math.round(36 * den);
+            Button bCancel = new Button(this); bCancel.setText("取消"); styleSecondaryPillBtn(bCancel, den, night, false);
+            LinearLayout.LayoutParams lp0 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, bh); lp0.rightMargin = Math.round(8 * den);
+            bCancel.setLayoutParams(lp0);
+            bCancel.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); } });
+            Button bOk = new Button(this); bOk.setText("识别并导入"); stylePrimaryPillBtn(bOk, den, night);
+            bOk.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, bh));
+            bOk.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    String raw = input.getText() == null ? "" : input.getText().toString().trim();
                     dlg.dismiss();
-                    applyImportedBrowserCredential(raw);
+                    applyImportedBrowserCredential(input.getText() == null ? "" : input.getText().toString().trim());
                 }
             });
-            btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, btnH, 1.35f));
-
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowLp.topMargin = Math.round(12 * den);
-            body.addView(btnRow, rowLp);
-
+            row.addView(bCancel); row.addView(bOk);
+            card.addView(row);
             dlg.show();
         } catch (Exception ignored) {}
     }
@@ -2739,7 +2490,7 @@ public class LoginActivity extends Activity {
             captureKeysStorageAndFinish(RESULT_OK);
             return;
         }
-        if (!"login".equals(mode) || webView == null) {
+        if (!"login".equals(mode) || webView == null || isOAuthKeepAliveHost(startOrigin) || isOAuthKeepAliveHost(webView.getUrl())) {
             saveAcctCookiesIfNeeded();
             finished = true;
             Intent out = new Intent();
@@ -2935,7 +2686,7 @@ public class LoginActivity extends Activity {
             return;
         }
         finished = true;
-        if (!"login".equals(mode)) {
+        if (!"login".equals(mode) || isOAuthKeepAliveHost(startOrigin) || (webView != null && isOAuthKeepAliveHost(webView.getUrl()))) {
             saveAcctCookiesIfNeeded();
         }
         Intent cancelOut = new Intent();
@@ -2995,7 +2746,7 @@ public class LoginActivity extends Activity {
         if (webView != null) {
             try { webView.onPause(); } catch (Exception ignored) {}
         }
-        if (!"login".equals(mode)) {
+        if (!"login".equals(mode) || isOAuthKeepAliveHost(startOrigin)) {
             saveAcctCookiesAsync();
         }
         super.onPause();
@@ -3012,7 +2763,6 @@ public class LoginActivity extends Activity {
         if (activeInstance == this) activeInstance = null;
         if (activeToast != null) { try { activeToast.cancel(); } catch (Exception ignored) {} activeToast = null; }
         handler.removeCallbacksAndMessages(null);
-        dismissActiveSheetDialog();
         closePopupWindow();
         if (webView != null) {
             try {
