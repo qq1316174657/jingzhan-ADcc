@@ -30,7 +30,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
         </div>
-        <div class="chat-ws-ctx-row show" id="chatWsRow">
+        <div class="chat-ws-ctx-row" id="chatWsRow">
           <button type="button" class="chat-pill-btn grow" id="chatWsBtn" onclick="openChatWsOverlay('local')">
             <span class="chat-pill-tx" id="chatWsLabel">🗂 默认工作区</span>
             <span class="chat-pill-sub" id="chatWsSub">工作区 ›</span>
@@ -179,6 +179,14 @@
 <div id="editSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="编辑站点">
   <div class="pop-head"><div class="rename-title" id="editTitle">添加中转站</div><button class="mo-close" onclick="closeEdit()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
+  <div class="f-row" id="fPresetWrap">
+    <div class="f-label lab">站点定位</div>
+    <div class="ov-grp-presets" id="fPresetRow">
+      <button type="button" class="ov-grp-preset on" data-preset="paid_relay" onclick="applySitePreset('paid_relay')">付费中转</button>
+      <button type="button" class="ov-grp-preset" data-preset="charity_relay" onclick="applySitePreset('charity_relay')">公益中转</button>
+    </div>
+    <div class="f-cred-hint" id="fPresetHint">默认免签 · 粘贴网址自动识别主流付费 API、订阅套餐与本地引擎</div>
+  </div>
   <div class="f-row">
     <div class="f-label lab">站名</div>
     <input id="fName" class="f-input" type="text" maxlength="30" autocomplete="off" aria-label="站名">
@@ -190,6 +198,59 @@
   <div class="f-row">
     <div class="f-label lab">站点备注（选填）</div>
     <input id="fRemark" class="f-input" type="text" maxlength="120" placeholder="记录赠送 / 充值 / 活动 / 限速等信息" autocomplete="off" aria-label="站点备注">
+  </div>
+  <div class="f-row">
+    <div class="f-label lab">自定义分组（选填 · 留空按站点类型自动归类）</div>
+    <input id="fCustomGroup" class="f-input" type="text" maxlength="16" placeholder="例如：主力 / 付费 / 公益 / 备用 / 维护中" autocomplete="off" aria-label="自定义分组">
+    <div class="ov-grp-presets">
+      <button type="button" class="ov-grp-preset" onclick="pickEditGroupPreset('主力')">主力</button>
+      <button type="button" class="ov-grp-preset" onclick="pickEditGroupPreset('付费')">付费</button>
+      <button type="button" class="ov-grp-preset" onclick="pickEditGroupPreset('公益')">公益</button>
+      <button type="button" class="ov-grp-preset" onclick="pickEditGroupPreset('备用')">备用</button>
+      <button type="button" class="ov-grp-preset muted" onclick="pickEditGroupPreset('')">按类型自动</button>
+    </div>
+  </div>
+  <div class="f-row">
+    <div class="f-label lab">计费方式、资产单位与预警设置</div>
+    <div class="f-bill-grid">
+      <select id="fBillingMode" class="f-input" aria-label="计费方式" onchange="syncBillingFormUi()">
+        <option value="prepaid">预充值余额</option>
+        <option value="subscription">订阅 / 周期套餐</option>
+        <option value="payg">按量直连（无查余）</option>
+        <option value="unmetered">本地 / 无限额引擎</option>
+      </select>
+      <select id="fAssetUnit" class="f-input" aria-label="资产单位" onchange="syncBillingFormUi()">
+        <option value="AUTO">自动识别币种</option>
+        <option value="USD">美元 ($)</option>
+        <option value="CNY">人民币 (¥)</option>
+        <option value="EUR">欧元 (€)</option>
+        <option value="HKD">港币 (HK$)</option>
+        <option value="POINTS">积分</option>
+        <option value="TOKENS">Tokens</option>
+        <option value="REQUESTS">次卡 (次)</option>
+        <option value="CUSTOM">自定义符号</option>
+      </select>
+    </div>
+    <div class="f-bill-grid f-bill-extra">
+      <select id="fCostTier" class="f-input" aria-label="本地网关成本层级">
+        <option value="auto">网关层级：自动</option>
+        <option value="0">公益 / 免费优先</option>
+        <option value="1">订阅套餐中级</option>
+        <option value="2">付费主力兜底</option>
+      </select>
+      <input id="fLowBalThresh" class="f-input" type="number" step="0.5" min="0" placeholder="低余额阈值（选填）" aria-label="单站低余额预警阈值">
+    </div>
+    <div class="f-bill-extra" id="fCustomSymRow" style="display:none">
+      <input id="fCustomSym" class="f-input" type="text" maxlength="6" placeholder="自定义符号，如 💎 或 豆" aria-label="自定义货币符号">
+    </div>
+    <div class="f-bill-extra" id="fSubExpireRow" style="display:none">
+      <input id="fSubExpireAt" class="f-input" type="date" aria-label="订阅套餐到期日">
+      <div class="f-cred-hint">可选填套餐到期日，总览、小组件与后台通知将在到期前 3 天预警</div>
+    </div>
+    <label class="f-check" id="fNoKeyRow" style="margin-top:8px">
+      <input id="fNoKeyReq" type="checkbox">
+      <span>允许免 API 密钥直连（适用于本地 Ollama / vLLM / LM Studio）</span>
+    </label>
   </div>
   <div class="f-row">
     <div class="f-label lab">添加方式</div>
@@ -443,9 +504,10 @@
   <div class="pop-head"><div class="rename-title" id="pwTitle">自动重登方式</div><button class="mo-close" onclick="closePwEdit()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
   <div class="f-row" style="margin-bottom:12px">
-    <div class="seg" id="pwModeSeg" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:4px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.12))">
-      <button type="button" class="btn btn-ghost" id="pwModeGhBtn" onclick="setPwMode('github')" style="min-height:36px;font-size:13px;border-radius:9px">GitHub OAuth</button>
-      <button type="button" class="btn btn-ghost" id="pwModePwBtn" onclick="setPwMode('password')" style="min-height:36px;font-size:13px;border-radius:9px">账号密码</button>
+    <div class="seg" id="pwModeSeg" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.12))">
+      <button type="button" class="btn btn-ghost" id="pwModeGhBtn" onclick="setPwMode('github')" style="min-height:36px;font-size:12.5px;border-radius:9px">GitHub</button>
+      <button type="button" class="btn btn-ghost" id="pwModeLdBtn" onclick="setPwMode('linuxdo')" style="min-height:36px;font-size:12.5px;border-radius:9px">L站 (Linux.do)</button>
+      <button type="button" class="btn btn-ghost" id="pwModePwBtn" onclick="setPwMode('password')" style="min-height:36px;font-size:12.5px;border-radius:9px">账号密码</button>
     </div>
   </div>
   <div id="pwGhPane" style="display:none">
@@ -458,6 +520,17 @@
       <button type="button" class="btn btn-ghost" style="flex:1" id="pwGhTestBtn" onclick="testGithubReloginNow()">测试静默重登</button>
     </div>
     <div class="f-cred-hint" style="margin-top:4px">GitHub 登录的站点掉线或签到时，会自动复用已加密保存的 GitHub 会话静默授权重登，无需填写站内密码。</div>
+  </div>
+  <div id="pwLdPane" style="display:none">
+    <div class="f-row">
+      <div class="f-label lab">Linux.do (L站) 登录态快照</div>
+      <div id="pwLdStatusBox" style="padding:12px 14px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.08));font-size:13px;line-height:1.55"></div>
+    </div>
+    <div class="f-row" style="display:flex;gap:8px">
+      <button type="button" class="btn btn-primary" style="flex:1" id="pwLdLoginBtn" onclick="refreshLinuxDoOAuthSession()">登录 / 刷新 L站</button>
+      <button type="button" class="btn btn-ghost" style="flex:1" id="pwLdTestBtn" onclick="testLinuxDoReloginNow()">测试静默重登</button>
+    </div>
+    <div class="f-cred-hint" style="margin-top:4px">L站（Linux.do / Connect）登录的中转站掉线或签到时，将优先走 L站 OAuth 静默授权重登，不再误点 GitHub。</div>
   </div>
   <div id="pwPwPane">
   <div class="f-row">
@@ -533,8 +606,9 @@
       </div>
     </div>
     <div class="mo-search">
-      <input id="modelSearch" class="f-input" type="search" placeholder="搜索模型名…" autocomplete="off" oninput="renderModelItems()" aria-label="搜索模型名称">
+      <input id="modelSearch" class="f-input" type="search" placeholder="搜索模型名…" autocomplete="off" oninput="onModelSearchInput()" aria-label="搜索模型名称">
     </div>
+    <div class="mo-filter-bar" id="moFilterBar"></div>
     <div class="mo-list" id="moList"></div>
   </div>
 </div>
@@ -590,9 +664,11 @@
       <div class="prog-track"><div class="prog-fill" id="rlProgFill"></div></div>
     </div>
     <div class="mo-list" id="rlList"></div>
-    <div class="ck-foot" id="rlFoot">
+    <div class="ck-foot show" id="rlFoot">
       <button type="button" class="btn btn-primary btn-grow" id="rlSkipBtn" onclick="skipCurrentRelogin()">跳过当前</button>
       <button type="button" class="btn btn-ghost" id="rlStopBtn" onclick="stopAutoReloginBatch()">停止</button>
+      <button type="button" class="btn btn-primary btn-grow" id="rlRetryFailBtn" style="display:none" onclick="retryFailedReloginBatch()">重试失败项</button>
+      <button type="button" class="btn btn-soft" id="rlReAllBtn" style="display:none" onclick="runAutoReloginManual()">重新检测</button>
     </div>
   </div>
 </div>
@@ -892,6 +968,169 @@
   </div>
 </div>
 
+
+<!-- ===== v4.1.10：本地聚合网关配置与路由抽屉（Rust 原生转发 · 本机/局域网 · auto/ 智能路由） ===== -->
+<div id="gatewayBackdrop" class="backdrop2" onclick="closeGatewaySheet()"></div>
+<div id="gatewaySheet" class="sheet2 gw-sheet" role="dialog" aria-modal="true" aria-label="本地聚合网关">
+  <div class="pop-head">
+    <div>
+      <div class="rename-title">本地聚合网关</div>
+      <div class="gw-head-sub">Rust 原生异步转发 · 多协议直通与 auto/ 智能路由</div>
+    </div>
+    <button type="button" class="mo-close" onclick="closeGatewaySheet()" aria-label="关闭">✕</button>
+  </div>
+  <div class="pop-body" id="gwSheetBody">
+    <div class="gw-sec-card">
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">启用本地聚合网关</div>
+          <div class="gw-row-sub" id="gwRunHint">开启后由前台服务保活，统一对外提供 OpenAI / Responses / Messages 接口</div>
+        </div>
+        <label class="ar-sw"><input type="checkbox" id="gwOptEnabled" onchange="onGwToggleEnabled(this.checked)"></label>
+      </div>
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">允许局域网设备连接（0.0.0.0）</div>
+          <div class="gw-row-sub">同 Wi-Fi 下电脑或其他设备可直连，所有请求强制校验下方密钥</div>
+        </div>
+        <label class="ar-sw"><input type="checkbox" id="gwOptLan" onchange="onGwToggleLan(this.checked)"></label>
+      </div>
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">监听端口</div>
+          <div class="gw-row-sub mono" id="gwLocalUrlPreview">http://127.0.0.1:18080/v1</div>
+        </div>
+        <div class="gw-port-wrap">
+          <input id="gwOptPort" class="gw-port-input" type="number" min="1024" max="65535" value="18080" aria-label="网关监听端口" onchange="onGwPortChange(this.value)">
+          <button type="button" class="gw-mini-btn" onclick="copyGwLocalUrl()">复制</button>
+        </div>
+      </div>
+      <div class="gw-row" id="gwLanUrlRow" style="display:none">
+        <div class="gw-row-main">
+          <div class="gw-row-title">局域网地址</div>
+          <div class="gw-row-sub mono" id="gwLanUrlPreview">正在获取局域网 IP…</div>
+        </div>
+        <div class="gw-port-wrap">
+          <button type="button" class="gw-mini-btn" onclick="refreshGwLanIps(true)">刷新</button>
+          <button type="button" class="gw-mini-btn on" onclick="copyGwLanUrl()">复制</button>
+        </div>
+      </div>
+      <div class="gw-key-box">
+        <div class="gw-key-top">
+          <span class="gw-key-lbl">本地网关密钥（Bearer / x-api-key）</span>
+          <div class="gw-key-ops">
+            <button type="button" class="gw-text-btn" id="gwKeyVisBtn" onclick="toggleGwKeyReveal()">显示</button>
+            <button type="button" class="gw-text-btn warn" onclick="resetGwApiKey()">重置</button>
+          </div>
+        </div>
+        <div class="gw-key-val-row">
+          <code class="gw-key-val" id="gwKeyDisplay">sk-jz-••••••••</code>
+          <button type="button" class="gw-mini-btn on" onclick="copyGwApiKey()">复制</button>
+        </div>
+      </div>
+      <div class="gw-btn-pair">
+        <button type="button" class="btn btn-soft gw-act-btn" onclick="copyGwClientConfig()">复制连接配置</button>
+        <button type="button" class="btn btn-primary gw-act-btn" id="gwSelfTestBtn" onclick="runGwSelfTest()">发起连通测试</button>
+      </div>
+      <div class="gw-test-echo" id="gwSelfTestEcho" style="display:none"></div>
+    </div>
+
+    <div class="gw-sec-label">auto/ 智能路由策略</div>
+    <div class="gw-sec-card">
+      <div class="gw-seg gw-seg-4" id="gwStrategySeg" role="tablist" aria-label="路由策略">
+        <button type="button" class="gw-seg-btn on" data-st="smart" onclick="setGwStrategy('smart')">智能</button>
+        <button type="button" class="gw-seg-btn" data-st="cost" onclick="setGwStrategy('cost')">省钱</button>
+        <button type="button" class="gw-seg-btn" data-st="order" onclick="setGwStrategy('order')">顺延</button>
+        <button type="button" class="gw-seg-btn" data-st="rotate" onclick="setGwStrategy('rotate')">轮询</button>
+      </div>
+      <div class="gw-strategy-hint" id="gwStrategyHint">按健康度与历史延迟自动择优，优先命中低延迟畅通节点</div>
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">跨协议自动互译（OpenAI ↔ Anthropic）</div>
+          <div class="gw-row-sub">客户端发 /v1/messages 或 /v1/chat/completions 时自动适配异构上游（含 SSE 流式）</div>
+        </div>
+        <label class="ar-sw"><input type="checkbox" id="gwOptCrossProto" checked onchange="onGwToggleCrossProto(this.checked)"></label>
+      </div>
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">仅导出已测畅通模型（推荐）</div>
+          <div class="gw-row-sub">避免把未验证或失效模型暴露给外部客户端</div>
+        </div>
+        <label class="ar-sw"><input type="checkbox" id="gwOptOnlyOk" checked onchange="onGwToggleOnlyOk(this.checked)"></label>
+      </div>
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">会话亲和（保缓存）与首字节前无感切站</div>
+          <div class="gw-row-sub">同会话粘滞原站点提升缓存命中；遇 402 / 429 / 5xx 首字节前自动换站</div>
+        </div>
+        <label class="ar-sw"><input type="checkbox" id="gwOptAffinity" checked onchange="onGwToggleAffinity(this.checked)"></label>
+      </div>
+    </div>
+
+    <div class="gw-sec-head-row">
+      <span class="gw-sec-label" style="margin:0">对外暴露模型清单</span>
+      <div class="gw-tab-mini" id="gwModelViewSeg">
+        <button type="button" class="gw-tab-btn on" data-mv="auto" onclick="setGwModelView('auto')">auto/ 聚合组</button>
+        <button type="button" class="gw-tab-btn" data-mv="provider" onclick="setGwModelView('provider')">按站点</button>
+      </div>
+    </div>
+    <div class="gw-sec-card gw-mdl-card" id="gwModelsPreviewList"></div>
+
+    <div class="gw-sec-head-row">
+      <span class="gw-sec-label" style="margin:0">实时转发日志</span>
+      <div class="gw-log-ops">
+        <span class="gw-stat-mini" id="gwStatSummary">0 请求</span>
+        <button type="button" class="gw-text-btn" onclick="refreshGwRuntimeStatus(true)">刷新</button>
+        <button type="button" class="gw-text-btn warn" onclick="clearGwRuntimeLogs()">清空</button>
+      </div>
+    </div>
+    <div class="gw-sec-card gw-log-card" id="gwLogsList"></div>
+  </div>
+</div>
+
+
+<!-- ===== v4.1.10：全站多资产构成抽屉 ===== -->
+<div id="assetBreakdownBackdrop" class="backdrop2" onclick="closeAssetBreakdownSheet()"></div>
+<div id="assetBreakdownSheet" class="sheet2 gw-sheet" role="dialog" aria-modal="true" aria-label="全站资产构成">
+  <div class="pop-head">
+    <div>
+      <div class="rename-title">全站资产构成</div>
+      <div class="gw-head-sub">按币种与计费单位独立统计 · 绝不盲猜汇率混算</div>
+    </div>
+    <button type="button" class="mo-close" onclick="closeAssetBreakdownSheet()" aria-label="关闭">✕</button>
+  </div>
+  <div class="pop-body" id="assetBreakdownBody"></div>
+</div>
+
+<!-- ===== v4.1.10：消耗账本弹窗（与签到账本并列 · 每日消耗趋势 + 逐站消费统计） ===== -->
+<div id="spendLedgerOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="消耗账本" onclick="if(event.target===this)closeSpendLedger()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">消耗账本</div>
+        <div class="mo-sub lab" id="spendLedgerSub">余额净消耗与服务端今日扣费自动记账</div>
+      </div>
+      <button type="button" class="mo-close" onclick="closeSpendLedger()" aria-label="关闭">✕</button>
+    </div>
+    <div class="ledger-summary" id="spendLedgerSummary"></div>
+    <div class="ledger-chart-box" id="spendLedgerChartBox" style="display:none">
+      <div class="ledger-chart-head">
+        <span class="ledger-chart-title" id="spendLedgerChartTitle">近 7 天消耗趋势</span>
+        <div class="ledger-chart-sw">
+          <button type="button" class="ledger-chart-btn on" id="spendChartBtn7" onclick="setSpendLedgerChartDays(7)">7天</button>
+          <button type="button" class="ledger-chart-btn" id="spendChartBtn30" onclick="setSpendLedgerChartDays(30)">30天</button>
+        </div>
+        <div class="ledger-chart-stats" id="spendLedgerChartStats"></div>
+      </div>
+      <div id="spendLedgerChartSvg"></div>
+    </div>
+    <div class="mo-list" id="spendLedgerList"></div>
+    <div class="ck-foot show" id="spendLedgerFoot">
+      <button type="button" class="btn btn-ghost" onclick="clearSpendLedger()">清空消耗记录</button>
+    </div>
+  </div>
+</div>
+
 <!-- ===== v4.0.16：应用内更新中心与直装弹层（内置默认 GitHub 仓库，零配置直装） ===== -->
 <div id="updateBackdrop" class="backdrop2" onclick="onUpdateBackdropTap()"></div>
 <div id="updateSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="检查更新与应用内安装">
@@ -899,7 +1138,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.1.10</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.1.11</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -1282,7 +1521,8 @@
       <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoSelectModel" checked><span class="bk-opt-txt"><span class="bk-opt-title">✨ 智能自动选模（按提问类型自动路由）</span><span class="bk-opt-sub">发问时自动识别代码、识图、深度推理、长文本或日常快问，综合连通延迟挑选最佳模型；手动指定模型后自动暂停</span></span></label>
       <label class="bk-opt-row"><input type="checkbox" id="chatOptNativePersistent" checked><span class="bk-opt-txt"><span class="bk-opt-title">优先 OpenAI 官方原生持续推理（gpt-6.3-astra）</span><span class="bk-opt-sub">持续模式下自动注入 persistent deadline(24h)、clock 托管工具与 background 异步轮询；不兼容中转站自动回退本地持续模式</span></span></label>
       <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoCompact" checked><span class="bk-opt-txt"><span class="bk-opt-title">工作站滚动上下文压缩</span><span class="bk-opt-sub">保活任务目标、计划与近期操作，自动压缩早期工具日志，支持无限步长任务</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoApply"><span class="bk-opt-txt"><span class="bk-opt-title">自动应用文件修改（仍保留一键撤回快照）</span><span class="bk-opt-sub">关闭时每次改文件弹出红绿 Diff 卡确认后再写盘</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptToolAutoApprove" checked><span class="bk-opt-txt"><span class="bk-opt-title">⚡ 工具免确认自动执行（推荐）</span><span class="bk-opt-sub">默认开启。沙盒代码运行、文件编辑（仍自动建快照可撤回）、站点操作与常规 Shell 免逐次弹窗；删除站点与 rm -rf / 等破坏性命令始终强制确认</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoApply"><span class="bk-opt-txt"><span class="bk-opt-title">自动应用文件修改（仍保留一键撤回快照）</span><span class="bk-opt-sub">关闭全局免确认时，可单独控制改文件是否弹出红绿 Diff 卡确认后再写盘</span></span></label>
       <label class="bk-opt-row"><input type="checkbox" id="chatOptShellEnable"><span class="bk-opt-txt"><span class="bk-opt-title">允许原生 Shell 终端工具<span class="bk-sens-tag">进阶</span></span><span class="bk-opt-sub">Python/JS 已默认内置免外部软件运行；此项仅在需执行系统/Termux 命令时开启</span></span></label>
       <label class="bk-opt-row"><input type="checkbox" id="chatOptShellRoot"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 使用 Root（su）权限<span class="bk-sens-tag">高危</span></span><span class="bk-opt-sub">仅在已 Root 设备需要高权限调试时开启</span></span></label>
       <label class="bk-opt-row"><input type="checkbox" id="chatOptShellAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 免确认自动执行</span><span class="bk-opt-sub">建议保持关闭</span></span></label>

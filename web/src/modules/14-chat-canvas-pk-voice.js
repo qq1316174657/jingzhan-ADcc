@@ -350,18 +350,38 @@
           else if (pk) headers.Authorization = 'Bearer ' + pk;
           var uid = c.userId || c.webUserId || '';
           if (uid) attachNewApiUser(headers, st, uid);
-          var r = await httpJsonCallFull(org + '/api/pricing', 'GET', headers, '', 14000);
-          if (!r || !r.ok || !r.body) return;
-          var j = JSON.parse(r.body);
+          var rawBody = '';
+          if ((c.sessionOk || c.webHasCookie) && typeof stationFetcher === 'function') {
+            try {
+              var sr = await stationFetcher(st)(org + '/api/pricing', { headers: headers, timeoutMs: 14000 });
+              if (sr && sr.ok && sr.text) rawBody = sr.text;
+            } catch (eSp) {}
+          }
+          if (!rawBody) {
+            var r = await httpJsonCallFull(org + '/api/pricing', 'GET', headers, '', 14000);
+            if (!r || !r.ok || !r.body) return;
+            rawBody = r.body;
+          }
+          var j = JSON.parse(rawBody);
           var list = Array.isArray(j.data) ? j.data : (j.data && Array.isArray(j.data.models) ? j.data.models : []);
           if (!list.length) return;
+          var gRatioMap = (j.group_ratio && typeof j.group_ratio === 'object') ? j.group_ratio : ((j.data && j.data.group_ratio && typeof j.data.group_ratio === 'object') ? j.data.group_ratio : null);
+          var uGrp = (typeof extractUserGroupFromCred === 'function') ? extractUserGroupFromCred(c) : '';
+          var gMul = 1;
+          if (gRatioMap) {
+            var gCand = (uGrp && gRatioMap[uGrp] != null) ? Number(gRatioMap[uGrp]) : (gRatioMap['default'] != null ? Number(gRatioMap['default']) : 1);
+            if (isFinite(gCand) && gCand > 0) gMul = gCand;
+          }
           var map = {};
           list.forEach(function (it) {
             if (!it || !it.model_name) return;
-            var mn = String(it.model_name).trim();
+            var mn = String(it.model_name).trim().replace(/^models\//i, '');
+            if (!mn) return;
             var qt = Number(it.quota_type || 0);
-            var mr = Number(it.model_ratio);
-            var mp = Number(it.model_price);
+            var mrRaw = Number(it.model_ratio);
+            var mpRaw = Number(it.model_price);
+            var mr = isFinite(mrRaw) ? (mrRaw * gMul) : NaN;
+            var mp = isFinite(mpRaw) ? (mpRaw * gMul) : NaN;
             var free = (qt === 0 && isFinite(mr) && mr <= 0) || (qt === 1 && isFinite(mp) && mp <= 0);
             var cr2 = Number(it.completion_ratio);
             var info = {
@@ -2132,11 +2152,9 @@
 
     if (_chatUpBarKind === 'mode') {
       var s = activeChatSess();
-      var isNativeReady = s && isNativePersistentModel(s.model) && chatCfg.nativePersistent !== false;
       var items = [
-        { k: 'chat', t: '对话', sub: '极速纯聊' },
-        { k: 'task', t: '任务', sub: '读写与运行' },
-        { k: 'continuous', t: isNativeReady ? '持续·原生' : '持续', sub: isNativeReady ? '24h 持续推理' : '长程验收闭环', cont: true }
+        { k: 'chat', t: '对话', sub: '轻量纯聊' },
+        { k: 'task', t: '任务', sub: '自主工具与运行' }
       ];
       pop.innerHTML =
         '<div class="chat-up-hint"><span>选择运行模式</span><span>点选即刻生效</span></div>' +
@@ -2148,9 +2166,7 @@
         '</div>';
     } else if (_chatUpBarKind === 'think') {
       var curT = sessThinkLevel();
-      var s2 = activeChatSess();
-      var nativeNote = (sessChatMode(s2) === 'continuous' && s2 && isNativePersistentModel(s2.model) && chatCfg.nativePersistent !== false)
-        ? '<span>原生 24h 模式由云端托管，切回后生效</span>' : '<span>一键直达档位</span>';
+      var nativeNote = '<span>一键直达档位</span>';
       pop.innerHTML =
         '<div class="chat-up-hint"><span>思考深度</span>' + nativeNote + '</div>' +
         '<div class="chat-up-strip">' +
@@ -2205,10 +2221,17 @@
           '<span class="ct-lbl">' + esc(d.label) + '</span>' +
         '</button>';
       }).join('');
+      var wsQuickRow = _chatCustomEditMode ? '' : (
+        '<div class="chat-up-ws-strip">' +
+          '<button type="button" class="mini-act" onclick="closeChatUpBar();openChatWsOverlay(\'local\')">🗂 工作区</button>' +
+          '<button type="button" class="mini-act" onclick="closeChatUpBar();openChatMemOverlay()">🧠 记忆</button>' +
+          '<button type="button" class="mini-act" onclick="closeChatUpBar();openChatFilesOverlay()">📄 文件</button>' +
+        '</div>'
+      );
       pop.innerHTML =
         '<div class="chat-up-more-head"><span class="chat-up-more-title">' + (_chatCustomEditMode ? '自定义底栏功能' : '全部功能') + '</span><span class="chat-up-more-ops">' + headOps + '</span></div>' +
         subHtml +
-        '<div class="chat-tool-grid">' + tilesHtml + '</div>';
+        '<div class="chat-tool-grid">' + tilesHtml + '</div>' + wsQuickRow;
     }
     pop.classList.add('open');
   }

@@ -2,6 +2,7 @@ package com.adcc.relaypreview;
 
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
@@ -31,15 +32,84 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
     public static final String DB_NAME = "mirror_station.db";
     public static final int DB_VERSION = 1;
 
+    private static final String GUARD_PREFS = "mirror_db_guard";
+    private static final String GUARD_FUTURE_VER = "downgrade_future_version";
+    private static final Object DB_FILE_LOCK = new Object();
+
+    private static final class DowngradeBlockedException extends RuntimeException {
+        final int futureVersion;
+        DowngradeBlockedException(int futureVer) {
+            super("数据库版本 (v" + futureVer + ") 高于当前应用支持版本 (v" + DB_VERSION + ")，已保护为只读模式");
+            this.futureVersion = futureVer;
+        }
+    }
+
     private static volatile MirrorDbHelper instance;
     private static volatile boolean readOnlyDowngrade = false;
     private static volatile int detectedFutureVersion = 0;
+    private SQLiteDatabase downgradeRoDb = null;
 
     private final Context appCtx;
 
     private MirrorDbHelper(Context ctx) {
         super(ctx.getApplicationContext(), DB_NAME, null, DB_VERSION);
         this.appCtx = ctx.getApplicationContext();
+        refreshDowngradeGuardState();
+    }
+
+    private int readDiskUserVersion(File f) {
+        if (f == null || !f.exists() || !f.isFile() || f.length() < 100) return 0;
+        FileInputStream fis = null;
+        try {
+            fis = new FileInputStream(f);
+            byte[] hdr = new byte[64];
+            int off = 0;
+            while (off < 64) {
+                int r = fis.read(hdr, off, 64 - off);
+                if (r <= 0) return 0;
+                off += r;
+            }
+            byte[] magic = "SQLite format 3\0".getBytes("US-ASCII");
+            for (int i = 0; i < magic.length; i++) {
+                if (hdr[i] != magic[i]) return 0;
+            }
+            return ((hdr[60] & 0xFF) << 24) | ((hdr[61] & 0xFF) << 16) | ((hdr[62] & 0xFF) << 8) | (hdr[63] & 0xFF);
+        } catch (Throwable ignored) {
+            return 0;
+        } finally {
+            if (fis != null) try { fis.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void persistDowngradeGuard(int futureVer) {
+        readOnlyDowngrade = futureVer > DB_VERSION;
+        detectedFutureVersion = readOnlyDowngrade ? futureVer : 0;
+        try {
+            SharedPreferences sp = appCtx.getSharedPreferences(GUARD_PREFS, Context.MODE_PRIVATE);
+            if (readOnlyDowngrade) sp.edit().putInt(GUARD_FUTURE_VER, futureVer).commit();
+            else sp.edit().remove(GUARD_FUTURE_VER).commit();
+        } catch (Throwable ignored) {}
+    }
+
+    private void refreshDowngradeGuardState() {
+        File dbFile = appCtx.getDatabasePath(DB_NAME);
+        int diskVer = readDiskUserVersion(dbFile);
+        if (diskVer > DB_VERSION) { persistDowngradeGuard(diskVer); return; }
+        int savedFuture = 0;
+        try { savedFuture = appCtx.getSharedPreferences(GUARD_PREFS, Context.MODE_PRIVATE).getInt(GUARD_FUTURE_VER, 0); } catch (Throwable ignored) {}
+        if (diskVer > 0 && diskVer <= DB_VERSION) {
+            if (savedFuture > DB_VERSION) persistDowngradeGuard(0);
+        } else if (savedFuture > DB_VERSION && dbFile != null && dbFile.exists()) {
+            readOnlyDowngrade = true;
+            detectedFutureVersion = savedFuture;
+        }
+    }
+
+    private synchronized void closeDowngradeRoDb() {
+        if (downgradeRoDb != null) {
+            try { downgradeRoDb.close(); } catch (Throwable ignored) {}
+            downgradeRoDb = null;
+        }
     }
 
     public static MirrorDbHelper getInstance(Context ctx) {
@@ -237,24 +307,41 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
     @Override
     public void onDowngrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // Guard against downgrade corruption: never drop tables; switch to read-only mode.
-        readOnlyDowngrade = true;
-        detectedFutureVersion = oldVersion;
+        persistDowngradeGuard(oldVersion);
+        throw new DowngradeBlockedException(oldVersion);
     }
 
     private SQLiteDatabase openDbForWrite() throws Exception {
+        refreshDowngradeGuardState();
         if (readOnlyDowngrade) {
             throw new IllegalStateException("数据库版本 (v" + detectedFutureVersion + ") 高于当前应用支持版本 (v" + DB_VERSION + ")，已保护为只读模式");
         }
-        SQLiteDatabase db = getWritableDatabase();
-        if (readOnlyDowngrade) {
-            throw new IllegalStateException("数据库版本 (v" + detectedFutureVersion + ") 高于当前应用支持版本 (v" + DB_VERSION + ")，已保护为只读模式");
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            if (readOnlyDowngrade) {
+                throw new IllegalStateException("数据库版本 (v" + detectedFutureVersion + ") 高于当前应用支持版本 (v" + DB_VERSION + ")，已保护为只读模式");
+            }
+            return db;
+        } catch (DowngradeBlockedException e) {
+            throw new IllegalStateException(e.getMessage(), e);
         }
-        return db;
     }
 
-    private SQLiteDatabase openDbForRead() {
-        return getReadableDatabase();
+    private synchronized SQLiteDatabase openDbForRead() {
+        refreshDowngradeGuardState();
+        if (readOnlyDowngrade) {
+            if (downgradeRoDb != null && downgradeRoDb.isOpen()) return downgradeRoDb;
+            File dbFile = appCtx.getDatabasePath(DB_NAME);
+            downgradeRoDb = SQLiteDatabase.openDatabase(dbFile.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+            return downgradeRoDb;
+        }
+        try {
+            return getReadableDatabase();
+        } catch (DowngradeBlockedException e) {
+            File dbFile = appCtx.getDatabasePath(DB_NAME);
+            downgradeRoDb = SQLiteDatabase.openDatabase(dbFile.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+            return downgradeRoDb;
+        }
     }
 
     public String dispatch(String cmd, String payloadJson) {
@@ -312,17 +399,57 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
     }
 
     private long countActiveRows(SQLiteDatabase db, String table, boolean hasSoftDelete) {
+        try { return countActiveRowsStrict(db, table, hasSoftDelete); } catch (Throwable ignored) { return 0L; }
+    }
+
+    private long countActiveRowsStrict(SQLiteDatabase db, String table, boolean hasSoftDelete) throws Exception {
         Cursor c = null;
         try {
-            String sql = hasSoftDelete
-                    ? ("SELECT COUNT(*) FROM " + table + " WHERE deleted_at IS NULL")
-                    : ("SELECT COUNT(*) FROM " + table);
+            String sql = hasSoftDelete ? ("SELECT COUNT(*) FROM " + table + " WHERE deleted_at IS NULL") : ("SELECT COUNT(*) FROM " + table);
             c = db.rawQuery(sql, null);
-            return (c != null && c.moveToFirst()) ? c.getLong(0) : 0L;
-        } catch (Throwable ignored) {
-            return 0L;
+            if (c != null && c.moveToFirst()) return c.getLong(0);
+            throw new IllegalStateException("查询表 " + table + " 行数返回空结果");
         } finally {
             if (c != null) try { c.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private int queryPragmaUserVersion(SQLiteDatabase db) {
+        Cursor c = null;
+        try {
+            c = db.rawQuery("PRAGMA user_version", null);
+            return (c != null && c.moveToFirst()) ? c.getInt(0) : 0;
+        } finally {
+            if (c != null) try { c.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void verifySqliteDbIntegrity(SQLiteDatabase db, int expectedUserVersion) throws Exception {
+        Cursor ic = null;
+        try {
+            ic = db.rawQuery("PRAGMA integrity_check", null);
+            if (ic == null || !ic.moveToFirst()) throw new IllegalStateException("数据库完整性校验无返回");
+            String first = ic.getString(0);
+            if (!"ok".equalsIgnoreCase(first == null ? "" : first.trim()) || ic.moveToNext()) {
+                throw new IllegalStateException("数据库完整性校验失败: " + (first == null ? "corrupt" : first));
+            }
+        } finally {
+            if (ic != null) try { ic.close(); } catch (Exception ignored) {}
+        }
+        int actualVer = queryPragmaUserVersion(db);
+        if (actualVer <= 0 || actualVer > DB_VERSION) throw new IllegalStateException("数据库实际版本 (v" + actualVer + ") 不受当前应用支持 (v" + DB_VERSION + ")");
+        if (expectedUserVersion > 0 && actualVer != expectedUserVersion) throw new IllegalStateException("数据库实际版本 (v" + actualVer + ") 与备份封套版本 (v" + expectedUserVersion + ") 不一致");
+        String[] requiredTables = new String[]{"stations", "accounts", "chat_sessions", "chat_messages", "kv_settings", "migration_meta"};
+        Set<String> found = new HashSet<String>();
+        Cursor tc = null;
+        try {
+            tc = db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null);
+            while (tc != null && tc.moveToNext()) { String tName = tc.getString(0); if (tName != null) found.add(tName); }
+        } finally {
+            if (tc != null) try { tc.close(); } catch (Exception ignored) {}
+        }
+        for (int i = 0; i < requiredTables.length; i++) {
+            if (!found.contains(requiredTables[i])) throw new IllegalStateException("备份库缺少必需数据表: " + requiredTables[i]);
         }
     }
 
@@ -767,7 +894,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             putMetaValue(db, "migrated_from_ls_at", nowStr);
             putMetaValue(db, "storage_mode", "sqlite_only");
-            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.10"));
+            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.11"));
             putMetaValue(db, "verify_counts", verifyObj.toString());
             putMetaValue(db, "verify_checksums", sumObj.toString());
 
@@ -815,7 +942,6 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             stExtra.remove("accounts"); // stored in accounts table
 
             ContentValues scv = new ContentValues();
-            scv.put("id", stId);
             scv.put("name", st.optString("name", ""));
             scv.put("base_url", st.optString("siteUrl", ""));
             scv.put("kind", st.optString("adapterResolved", st.optString("type", "")));
@@ -824,10 +950,14 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             scv.put("pinned", st.optBoolean("pinned", false) ? 1 : 0);
             scv.put("note", st.optString("remark", ""));
             scv.put("extra_json", stExtra.toString());
-            scv.put("created_at", st.optLong("addedAt", now));
             scv.put("updated_at", now);
             scv.putNull("deleted_at");
-            db.insertWithOnConflict("stations", null, scv, SQLiteDatabase.CONFLICT_REPLACE);
+            int stUpd = db.update("stations", scv, "id = ?", new String[]{stId});
+            if (stUpd <= 0) {
+                scv.put("id", stId);
+                scv.put("created_at", st.optLong("addedAt", now));
+                db.insertOrThrow("stations", null, scv);
+            }
 
             JSONArray accts = st.optJSONArray("accounts");
             if (accts == null || accts.length() == 0) {
@@ -979,7 +1109,6 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             JSONObject pkB = s.optJSONObject("pkTargetB");
             ContentValues scv = new ContentValues();
-            scv.put("id", sid);
             scv.put("ws_id", s.optString("wsId", "ws_workstation"));
             scv.put("title", s.optString("title", ""));
             scv.put("station_id", s.optString("stId", ""));
@@ -990,12 +1119,17 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             scv.put("ratio", s.optString("drawRatio", "auto"));
             scv.put("web_search", s.optBoolean("webSearch", false) ? 1 : 0);
             scv.put("thinking", s.optString("thinkingLevel", "auto"));
-            scv.put("draft", s.optString("draft", ""));
+            if (s.has("draft")) scv.put("draft", s.optString("draft", ""));
             scv.put("extra_json", sExtra.toString());
-            scv.put("created_at", s.optLong("createdAt", now));
             scv.put("updated_at", s.optLong("updatedAt", now));
             scv.putNull("deleted_at");
-            db.insertWithOnConflict("chat_sessions", null, scv, SQLiteDatabase.CONFLICT_REPLACE);
+            int sessUpd = db.update("chat_sessions", scv, "id = ?", new String[]{sid});
+            if (sessUpd <= 0) {
+                scv.put("id", sid);
+                if (!s.has("draft")) scv.put("draft", "");
+                scv.put("created_at", s.optLong("createdAt", now));
+                db.insertOrThrow("chat_sessions", null, scv);
+            }
 
             if (msgs != null) {
                 int baseSeq = (s.optBoolean("_hasMoreMessages", false) && s.optInt("_oldestSeq", 0) > 0)
@@ -1335,6 +1469,47 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         }
     }
 
+    public synchronized String getKvString(String key) {
+        if (key == null || key.trim().isEmpty()) return null;
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = openDbForRead();
+            c = db.rawQuery("SELECT value FROM kv_settings WHERE key = ?", new String[]{key.trim()});
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                return c.getString(0);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) try { c.close(); } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    public synchronized boolean putKvString(String key, String value) {
+        if (key == null || key.trim().isEmpty() || readOnlyDowngrade) return false;
+        String k = key.trim();
+        try {
+            SQLiteDatabase db = openDbForWrite();
+            JSONObject kv = new JSONObject();
+            if (value == null) kv.put(k, JSONObject.NULL);
+            else kv.put(k, value);
+            db.beginTransaction();
+            try {
+                upsertKvInTx(db, kv);
+                db.setTransactionSuccessful();
+                return true;
+            } finally {
+                db.endTransaction();
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public synchronized boolean deleteKvString(String key) {
+        return putKvString(key, null);
+    }
+
     private JSONObject handleSyncTelemetry(JSONObject p) throws Exception {
         SQLiteDatabase db = openDbForWrite();
         db.beginTransaction();
@@ -1491,20 +1666,67 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 meta.put("reloginCk", st.optBoolean("reloginCk", false));
                 meta.put("checkinDisabled", st.optBoolean("checkinDisabled", false));
                 meta.put("activeAcctId", st.optString("activeAcctId", "default"));
-                meta.put("voCny", "CNY".equalsIgnoreCase(st.optString("voCurrency", "")));
-                meta.put("dispType", st.optString("dispType", "USD"));
+                String natCur = st.optString("nativeCurrency", st.optString("voCurrency", "")).trim().toUpperCase(java.util.Locale.US);
+                boolean isVoCny = "CNY".equals(natCur);
+                String dispType = st.optString("dispType", "USD");
+                boolean isPts = "POINTS".equalsIgnoreCase(dispType);
+                boolean isTok = "TOKENS".equalsIgnoreCase(dispType);
+                boolean isReq = "REQUESTS".equalsIgnoreCase(dispType);
+                meta.put("voCny", isVoCny);
+                meta.put("nativeCurrency", natCur);
+                meta.put("billingMode", st.optString("billingMode", "prepaid"));
+                meta.put("providerKind", st.optString("providerKind", ""));
+                double lowTh = st.optDouble("lowBalThreshold", 0.0);
+                if (!Double.isNaN(lowTh) && !Double.isInfinite(lowTh) && lowTh > 0.0) meta.put("lowBalThreshold", lowTh);
+                String subExp = st.optString("subExpireAt", "").trim();
+                if (subExp.length() > 0) meta.put("subExpireAt", subExp);
+                meta.put("dispType", dispType);
+                meta.put("points", isPts);
+                meta.put("tokens", isTok);
+                meta.put("requestsUnit", isReq);
+                meta.put("genStyle", st.optString("genStyle", ""));
+                meta.put("probeUa", st.optString("probeUa", ""));
+                meta.put("ckPage", st.optString("ckPage", ""));
+                meta.put("sub2NoRefresh", st.optBoolean("sub2NoRefresh", false));
+                String sym = "$";
+                if ("CNY".equals(natCur) || (!natCur.equals("USD") && "CNY".equalsIgnoreCase(dispType))) sym = "¥";
+                else if ("EUR".equals(natCur) || "EUR".equalsIgnoreCase(dispType)) sym = "€";
+                else if ("HKD".equals(natCur)) sym = "HK$";
+                else if ("JPY".equals(natCur)) sym = "¥";
+                else if ("GBP".equals(natCur)) sym = "£";
+                else if ("CUSTOM".equalsIgnoreCase(dispType) && st.optString("customSymbol", "").length() > 0) sym = st.optString("customSymbol", "$");
+                double rate = 1.0;
+                if (natCur.length() == 0 && "CNY".equalsIgnoreCase(dispType)) rate = st.optDouble("usdRate", 1.0);
+                else if (natCur.length() == 0 && "CUSTOM".equalsIgnoreCase(dispType)) rate = st.optDouble("customRate", 1.0);
+                if (Double.isNaN(rate) || Double.isInfinite(rate) || rate <= 0.0) rate = 1.0;
+                meta.put("sym", sym);
+                meta.put("rate", rate);
+                long stSrvMs = st.optLong("_srvMs", 0L);
+                long stRecvMs = st.optLong("_srvRecvMs", 0L);
+                if (stSrvMs > 0L && stRecvMs > 0L) meta.put("srvClockOffsetMs", stSrvMs - stRecvMs);
+                String stIdStr = st.optString("id", "");
                 JSONArray rawAccts = st.optJSONArray("accounts");
                 JSONArray mAccts = new JSONArray();
                 if (rawAccts != null) {
                     for (int j = 0; j < rawAccts.length(); j++) {
                         JSONObject ra = rawAccts.optJSONObject(j);
                         if (ra == null) continue;
+                        String aid = ra.optString("id", "default");
                         JSONObject ma = new JSONObject();
-                        ma.put("id", ra.optString("id", "default"));
+                        ma.put("id", aid);
+                        boolean aBanned = "banned".equalsIgnoreCase(ra.optString("acctStatus", ""))
+                                || "banned".equalsIgnoreCase(ra.optString("reloginBlock", ""));
                         ma.put("label", ra.optString("label", "主号"));
+                        ma.put("usageDisabled", ra.optBoolean("usageDisabled", false));
+                        ma.put("banned", aBanned);
+                        ma.put("credKey", "default".equals(aid) ? ("cred_" + stIdStr) : ("cred_" + stIdStr + "__" + aid));
+                        ma.put("acctKey", "default".equals(aid) ? stIdStr : (stIdStr + "__" + aid));
                         ma.put("state", ra.optString("state", "idle"));
                         ma.put("checkin", ra.optString("checkin", "pending"));
                         ma.put("checkinDay", ra.optString("checkinDay", ""));
+                        long aSrvMs = ra.optLong("_srvMs", 0L);
+                        long aRecvMs = ra.optLong("_srvRecvMs", 0L);
+                        if (aSrvMs > 0L && aRecvMs > 0L) ma.put("srvClockOffsetMs", aSrvMs - aRecvMs);
                         JSONObject lv = ra.optJSONObject("live");
                         if (lv != null && lv.has("balance") && !lv.isNull("balance")) {
                             ma.put("balance", lv.optDouble("balance", 0.0));
@@ -1529,95 +1751,155 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         return new JSONObject().put("ok", true).put("storageMode", mode);
     }
 
+    private static String sha256HexBytes(byte[] data) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] dig = md.digest(data);
+        StringBuilder sb = new StringBuilder(dig.length * 2);
+        for (int i = 0; i < dig.length; i++) {
+            sb.append(Character.forDigit((dig[i] >> 4) & 0xF, 16));
+            sb.append(Character.forDigit(dig[i] & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
     private JSONObject handleExportEncryptedDb(JSONObject p) throws Exception {
         String password = p.optString("password", "");
-        if (password.length() == 0) {
-            return new JSONObject().put("ok", false).put("error", "整库导出必须提供加密口令");
+        if (password.length() == 0) return new JSONObject().put("ok", false).put("error", "整库导出必须提供加密口令");
+        byte[] rawBytes;
+        int exportVer;
+        synchronized (DB_FILE_LOCK) {
+            refreshDowngradeGuardState();
+            if (!readOnlyDowngrade) {
+                JSONObject ckpt = null;
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    ckpt = handleCheckpoint();
+                    if (ckpt.optBoolean("ok", false) && ckpt.optInt("busy", 1) == 0) break;
+                    try { Thread.sleep(120L); } catch (InterruptedException ignored) {}
+                }
+                if (ckpt == null || !ckpt.optBoolean("ok", false) || ckpt.optInt("busy", 1) != 0) {
+                    return new JSONObject().put("ok", false).put("error", "WAL 检查点未完成（存在并发读占用），为防止导出残缺备份已中止，请稍后重试");
+                }
+            }
+            File dbFile = appCtx.getDatabasePath(DB_NAME);
+            if (dbFile == null || !dbFile.exists() || !dbFile.isFile()) return new JSONObject().put("ok", false).put("error", "SQLite 数据库文件不存在");
+            if (dbFile.length() > 24L * 1024L * 1024L) return new JSONObject().put("ok", false).put("error", "数据库超过 24MB 导出上限，请先清理旧会话");
+            exportVer = readDiskUserVersion(dbFile);
+            if (exportVer <= 0) exportVer = DB_VERSION;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            FileInputStream fis = new FileInputStream(dbFile);
+            try {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = fis.read(buf)) != -1) bos.write(buf, 0, n);
+            } finally {
+                try { fis.close(); } catch (Exception ignored) {}
+            }
+            rawBytes = bos.toByteArray();
         }
-        handleCheckpoint();
-        File dbFile = appCtx.getDatabasePath(DB_NAME);
-        if (dbFile == null || !dbFile.exists() || !dbFile.isFile()) {
-            return new JSONObject().put("ok", false).put("error", "SQLite 数据库文件不存在");
+        byte[] magic = "SQLite format 3\0".getBytes("US-ASCII");
+        if (rawBytes.length < 100) return new JSONObject().put("ok", false).put("error", "导出失败：数据库文件异常过小");
+        for (int i = 0; i < magic.length; i++) {
+            if (rawBytes[i] != magic[i]) return new JSONObject().put("ok", false).put("error", "导出失败：SQLite 文件头校验不通过");
         }
-        if (dbFile.length() > 24L * 1024L * 1024L) {
-            return new JSONObject().put("ok", false).put("error", "数据库超过 24MB 导出上限，请先清理旧会话");
-        }
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        FileInputStream fis = new FileInputStream(dbFile);
-        try {
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = fis.read(buf)) != -1) bos.write(buf, 0, n);
-        } finally {
-            try { fis.close(); } catch (Exception ignored) {}
-        }
-        byte[] rawBytes = bos.toByteArray();
+        String dbSha = sha256HexBytes(rawBytes);
         JSONObject env = new JSONObject();
         env.put("schema", "jingzhan-sqlite-v1");
-        env.put("userVersion", DB_VERSION);
+        env.put("userVersion", exportVer);
         env.put("exportedAt", System.currentTimeMillis());
         env.put("dbBytes", rawBytes.length);
+        env.put("dbSha256", dbSha);
         env.put("dbBase64", Base64.encodeToString(rawBytes, Base64.NO_WRAP));
         String encrypted = MirrorNativeKit.encryptWithPassword(env.toString(), password);
-        return new JSONObject()
-                .put("ok", true)
-                .put("dbBytes", rawBytes.length)
-                .put("content", encrypted);
+        return new JSONObject().put("ok", true).put("dbBytes", rawBytes.length).put("dbSha256", dbSha).put("content", encrypted);
     }
 
     private JSONObject handleRestoreEncryptedDb(JSONObject p) throws Exception {
         String envelope = p.optString("envelope", "");
         String password = p.optString("password", "");
-        if (envelope.length() < 16 || password.length() == 0) {
-            return new JSONObject().put("ok", false).put("error", "缺少加密库内容或口令");
-        }
+        if (envelope.length() < 16 || password.length() == 0) return new JSONObject().put("ok", false).put("error", "缺少加密库内容或口令");
         String plain = MirrorNativeKit.decryptWithPassword(envelope, password);
         JSONObject env = new JSONObject(plain);
-        if (!"jingzhan-sqlite-v1".equals(env.optString("schema", ""))) {
-            return new JSONObject().put("ok", false).put("error", "不是有效的镜站整库备份文件");
-        }
+        if (!"jingzhan-sqlite-v1".equals(env.optString("schema", ""))) return new JSONObject().put("ok", false).put("error", "不是有效的镜站整库备份文件");
         int srcVer = env.optInt("userVersion", 0);
-        if (srcVer <= 0 || srcVer > DB_VERSION) {
-            return new JSONObject().put("ok", false).put("error", "备份库版本 (v" + srcVer + ") 高于当前应用版本 (v" + DB_VERSION + ")，拒绝降级恢复");
-        }
+        if (srcVer <= 0 || srcVer > DB_VERSION) return new JSONObject().put("ok", false).put("error", "备份库版本 (v" + srcVer + ") 高于当前应用版本 (v" + DB_VERSION + ")，拒绝降级恢复");
         byte[] dbBytes = Base64.decode(env.getString("dbBase64"), Base64.NO_WRAP);
-        // Verify 16-byte SQLite3 file header magic: "SQLite format 3\0"
+        long expBytes = env.optLong("dbBytes", -1L);
+        if (expBytes > 0 && dbBytes.length != expBytes) return new JSONObject().put("ok", false).put("error", "备份库体积校验失败（内容不完整）");
+        String expSha = env.optString("dbSha256", "").trim().toLowerCase(java.util.Locale.US);
+        if (expSha.length() == 64 && !expSha.equals(sha256HexBytes(dbBytes))) return new JSONObject().put("ok", false).put("error", "备份库 SHA-256 校验失败（内容已损坏）");
         byte[] magic = "SQLite format 3\0".getBytes("US-ASCII");
-        if (dbBytes.length < 100) {
-            return new JSONObject().put("ok", false).put("error", "数据库内容损坏（体积过小）");
-        }
+        if (dbBytes.length < 100) return new JSONObject().put("ok", false).put("error", "数据库内容损坏（体积过小）");
         for (int i = 0; i < magic.length; i++) {
-            if (dbBytes[i] != magic[i]) {
-                return new JSONObject().put("ok", false).put("error", "数据库头校验失败（非 SQLite 3 文件）");
-            }
+            if (dbBytes[i] != magic[i]) return new JSONObject().put("ok", false).put("error", "数据库头校验失败（非 SQLite 3 文件）");
         }
         File dbFile = appCtx.getDatabasePath(DB_NAME);
-        File tmpFile = new File(dbFile.getParentFile(), DB_NAME + ".restore.tmp");
-        FileOutputStream fos = new FileOutputStream(tmpFile);
+        File parentDir = dbFile.getParentFile();
+        if (parentDir != null && !parentDir.exists()) parentDir.mkdirs();
+        long stamp = System.currentTimeMillis();
+        File tmpFile = new File(parentDir, DB_NAME + ".restore." + stamp + ".tmp");
+        File bakFile = new File(parentDir, DB_NAME + ".bak." + stamp);
+        File bakWal = new File(parentDir, DB_NAME + ".bak." + stamp + "-wal");
+        File bakShm = new File(parentDir, DB_NAME + ".bak." + stamp + "-shm");
         try {
-            fos.write(dbBytes);
-            fos.flush();
-        } finally {
-            try { fos.close(); } catch (Exception ignored) {}
-        }
-        synchronized (MirrorDbHelper.class) {
-            try { close(); } catch (Throwable ignored) {}
-            File wal = new File(dbFile.getPath() + "-wal");
-            File shm = new File(dbFile.getPath() + "-shm");
-            if (wal.exists()) wal.delete();
-            if (shm.exists()) shm.delete();
-            if (dbFile.exists()) dbFile.delete();
-            if (!tmpFile.renameTo(dbFile)) {
-                tmpFile.delete();
-                return new JSONObject().put("ok", false).put("error", "替换数据库文件失败");
+            FileOutputStream fos = new FileOutputStream(tmpFile);
+            try {
+                fos.write(dbBytes);
+                fos.flush();
+                try { fos.getFD().sync(); } catch (Throwable ignored) {}
+            } finally {
+                try { fos.close(); } catch (Exception ignored) {}
             }
-            readOnlyDowngrade = false;
-            detectedFutureVersion = 0;
+            SQLiteDatabase tmpDb = null;
+            try {
+                tmpDb = SQLiteDatabase.openDatabase(tmpFile.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+                verifySqliteDbIntegrity(tmpDb, srcVer);
+                countActiveRowsStrict(tmpDb, "stations", true);
+            } finally {
+                if (tmpDb != null) try { tmpDb.close(); } catch (Throwable ignored) {}
+            }
+            long stCnt;
+            synchronized (DB_FILE_LOCK) {
+                synchronized (MirrorDbHelper.class) {
+                    closeDowngradeRoDb();
+                    try { close(); } catch (Throwable ignored) {}
+                    File wal = new File(dbFile.getPath() + "-wal");
+                    File shm = new File(dbFile.getPath() + "-shm");
+                    boolean hadMain = dbFile.exists(), hadWal = wal.exists(), hadShm = shm.exists();
+                    if (hadMain && !dbFile.renameTo(bakFile)) throw new IllegalStateException("无法备份现有数据库文件，已中止恢复以保护原数据");
+                    if (hadWal && !wal.renameTo(bakWal)) { if (hadMain) bakFile.renameTo(dbFile); throw new IllegalStateException("无法移动现有 WAL 文件，已回滚保留原数据"); }
+                    if (hadShm && !shm.renameTo(bakShm)) { if (hadWal) bakWal.renameTo(wal); if (hadMain) bakFile.renameTo(dbFile); throw new IllegalStateException("无法移动现有 SHM 文件，已回滚保留原数据"); }
+                    if (!tmpFile.renameTo(dbFile)) {
+                        if (hadMain) bakFile.renameTo(dbFile);
+                        if (hadWal) bakWal.renameTo(wal);
+                        if (hadShm) bakShm.renameTo(shm);
+                        throw new IllegalStateException("替换数据库文件失败，已自动回滚保留原数据库");
+                    }
+                    persistDowngradeGuard(0);
+                    try {
+                        SQLiteDatabase reopened = openDbForRead();
+                        verifySqliteDbIntegrity(reopened, srcVer);
+                        stCnt = countActiveRowsStrict(reopened, "stations", true);
+                    } catch (Throwable verifyErr) {
+                        closeDowngradeRoDb();
+                        try { close(); } catch (Throwable ignored) {}
+                        if (dbFile.exists()) dbFile.delete();
+                        if (wal.exists()) wal.delete();
+                        if (shm.exists()) shm.delete();
+                        if (hadMain) bakFile.renameTo(dbFile);
+                        if (hadWal) bakWal.renameTo(wal);
+                        if (hadShm) bakShm.renameTo(shm);
+                        refreshDowngradeGuardState();
+                        throw new IllegalStateException("恢复后复检失败，已自动回滚原数据库: " + verifyErr.getMessage(), verifyErr);
+                    }
+                    if (bakFile.exists()) bakFile.delete();
+                    if (bakWal.exists()) bakWal.delete();
+                    if (bakShm.exists()) bakShm.delete();
+                }
+            }
+            return new JSONObject().put("ok", true).put("stations", stCnt).put("dbBytes", dbBytes.length);
+        } finally {
+            if (tmpFile.exists()) tmpFile.delete();
         }
-        // Re-open & verify integrity immediately
-        SQLiteDatabase reopened = openDbForRead();
-        long stCnt = countActiveRows(reopened, "stations", true);
-        return new JSONObject().put("ok", true).put("stations", stCnt).put("dbBytes", dbBytes.length);
     }
 
     private JSONObject handleCheckpoint() throws Exception {

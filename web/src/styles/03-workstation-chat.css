@@ -755,6 +755,7 @@
   #connOverlay .prog-fill, #latOverlay .prog-fill { background: var(--blue); }
   #connOverlay .prog-meta b, #latOverlay .prog-meta b { color: var(--blue); }
   #reloginOverlay .prog-fill { background: var(--amber); }
+  #reloginOverlay .prog-fill.done { background: var(--green-dot); }
   #reloginOverlay .prog-meta b { color: var(--amber); }
   #keysOverlay .prog-fill, #modelsBatchOverlay .prog-fill { background: var(--blue); }
   /* v4.2.4: 单站模型列表浮层叠在「一键拉取模型」之上，返回时保留批量列表与滚动位置 */
@@ -1132,3 +1133,194 @@
     .pop-root { padding: 0.375rem 0.75rem calc(0.5rem + var(--safe-b)); }
   }
 
+
+  /* ================= v4.1.11 工具过程可折叠摘要栏（执行中自动展开，结束后自动折叠） ================= */
+  .chat-tools-fold {
+    margin-bottom: 0.5rem;
+    border-radius: 0.6875rem;
+    border: 1px solid var(--hair2);
+    background: var(--bg-sub);
+    overflow: hidden;
+  }
+  html.dark .chat-tools-fold {
+    background: rgba(255, 255, 255, .03);
+    border-color: rgba(255, 255, 255, .08);
+  }
+  .chat-tools-fold.is-live {
+    border-color: var(--blue-border, rgba(0, 122, 255, .28));
+  }
+  .chat-tools-fold > summary {
+    list-style: none;
+    padding: 0.4375rem 0.6875rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: calc(0.75rem * var(--font-scale, 1));
+    font-weight: 600;
+    color: var(--sub);
+    user-select: none;
+    -webkit-user-select: none;
+    min-height: 2.25rem;
+  }
+  .chat-tools-fold > summary::-webkit-details-marker { display: none; }
+  .chat-tools-fold.is-live > summary { color: var(--blue); }
+  .chat-tools-fold[open] > summary {
+    border-bottom: 1px solid var(--hair2);
+    color: var(--ink);
+  }
+  html.dark .chat-tools-fold[open] > summary {
+    border-bottom-color: rgba(255, 255, 255, .08);
+  }
+  .chat-tools-fold.is-live[open] > summary { color: var(--blue); }
+  .tools-fold-l {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+  .tools-fold-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tools-fold-r {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    flex: none;
+    max-width: 45%;
+  }
+  .tools-fold-meta {
+    font-family: var(--mono);
+    font-size: calc(0.6875rem * var(--chrome-font-scale, 1));
+    color: var(--dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tools-fold-chev {
+    font-size: 0.8em;
+    transition: transform .18s var(--ease-out, ease);
+    display: inline-block;
+    flex: none;
+  }
+  .chat-tools-fold[open] .tools-fold-chev { transform: rotate(180deg); }
+  .chat-tools-fold-body {
+    padding: 0.375rem 0.5rem 0.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    max-height: 22rem;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .chat-tools-fold-body .chat-tool-card {
+    margin: 0.1875rem 0;
+  }
+
+  /* ================= v4.1.12 移动端极简助手布局 + 扁平化步骤流 + 紧凑单行操作 ================= */
+  .chat-ws-ctx-row { display: none; }
+  .chat-ws-ctx-row.show { display: flex; }
+  .chat-plan-box { margin: 0.25rem 0.875rem 0; border-radius: 0.625rem; }
+  .chat-plan-box > summary { padding: 0.3125rem 0.6875rem; min-height: 1.875rem; font-size: calc(0.7188rem * var(--font-scale, 1)); }
+  .chat-agent-strip { margin: 0.25rem 0.875rem 0; padding: 0.25rem 0.625rem; min-height: 1.875rem; }
+  .chat-tools-fold {
+    margin-bottom: 0.4375rem;
+    border: none;
+    border-radius: 0.5625rem;
+    background: transparent;
+  }
+  html.dark .chat-tools-fold { background: transparent; border: none; }
+  .chat-tools-fold > summary {
+    padding: 0.25rem 0.125rem;
+    min-height: 1.875rem;
+    border-bottom: none !important;
+    font-size: calc(0.7813rem * var(--font-scale, 1));
+    color: var(--sub);
+  }
+  .chat-tools-fold.is-live > summary { color: var(--blue); }
+  .chat-tools-fold[open] > summary { color: var(--ink); }
+  .chat-tools-fold-body {
+    margin-top: 0.25rem;
+    padding: 0.25rem 0 0.25rem 0.5625rem;
+    border-left: 2px solid var(--hair);
+    gap: 0.1875rem;
+    max-height: 18rem;
+  }
+  html.dark .chat-tools-fold-body { border-left-color: rgba(255, 255, 255, .12); }
+  .chat-step-row {
+    border-radius: 0.5rem;
+    overflow: hidden;
+  }
+  .chat-step-row > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.3125rem 0.4375rem;
+    min-height: 1.875rem;
+    cursor: pointer;
+    font-size: calc(0.75rem * var(--font-scale, 1));
+    color: var(--sub);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .chat-step-row > summary::-webkit-details-marker { display: none; }
+  .chat-step-row[open] > summary { background: var(--bg-sub); color: var(--ink); }
+  html.dark .chat-step-row[open] > summary { background: rgba(255, 255, 255, .04); }
+  .step-dot {
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 50%;
+    flex: none;
+    background: var(--blue);
+  }
+  .step-dot.ok { background: var(--green-dot, var(--green)); }
+  .step-dot.err { background: var(--red); }
+  .step-badge {
+    font-family: var(--mono);
+    font-size: calc(0.6875rem * var(--chrome-font-scale, 1));
+    font-weight: 700;
+    color: var(--dim);
+    flex: none;
+  }
+  .step-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+  }
+  .step-st {
+    font-size: calc(0.6875rem * var(--chrome-font-scale, 1));
+    font-weight: 600;
+    flex: none;
+  }
+  .step-st.ok { color: var(--green); }
+  .step-st.err { color: var(--red); }
+  .step-st.run { color: var(--blue); }
+  .chat-step-detail {
+    padding: 0.1875rem 0 0.25rem;
+  }
+  .chat-step-detail .chat-tool-card {
+    margin: 0;
+    border-radius: 0.5625rem;
+  }
+  .chat-up-ws-strip {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin-top: 0.4375rem;
+    padding-top: 0.4375rem;
+    border-top: 1px solid var(--hair2);
+  }
+  .chat-up-ws-strip .mini-act {
+    flex: 1;
+    min-height: 2rem;
+    text-align: center;
+  }

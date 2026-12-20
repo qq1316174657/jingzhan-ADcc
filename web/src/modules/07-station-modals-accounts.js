@@ -12,6 +12,13 @@ function setTestModel(id, m) {
   st.testModel = (st.testModel === m) ? null : m;
   if (st.testModel) { st.testModelStale = null; st.testModelPendingVerify = false; }
   if (actA) { actA.testModel = st.testModel; actA.testModelStale = st.testModelStale; actA.testModelPendingVerify = st.testModelPendingVerify; actA._selVer = (Number(actA._selVer) || 0) + 1; }
+  if (st.testModel && typeof syncConnFromModelProbe === 'function') {
+    var _vmSet = (st._modelVerifyMap && st._modelVerifyMap[acctKeyOf(st, actA)]) || null;
+    var _vrSet = _vmSet ? _vmSet[st.testModel] : null;
+    if (_vrSet && _vrSet.ok === true) {
+      syncConnFromModelProbe(st, actA, st.testModel, _vrSet, { forceStation: true, noUi: true });
+    }
+  }
   saveStations(); renderModelItems(); renderAll(null);
 }
 function clearTestModel(id) {
@@ -20,10 +27,69 @@ function clearTestModel(id) {
   if (actA) { actA.testModel = null; actA.testModelStale = null; actA.testModelPendingVerify = false; actA._selVer = (Number(actA._selVer) || 0) + 1; }
   saveStations(); renderModelItems(); renderAll(null); tipMsg('已恢复自动选模');
 }
+var _moFilter = 'all';
+var _moShownCap = 80;
+var _moSearchTimer = null;
+function onModelSearchInput() {
+  _moShownCap = 80;
+  if (_moSearchTimer) clearTimeout(_moSearchTimer);
+  _moSearchTimer = setTimeout(function () {
+    _moSearchTimer = null;
+    renderModelItems();
+  }, 120);
+}
+function setModelFilter(f) {
+  _moFilter = (f === 'ok' || f === 'untested' || f === 'bad') ? f : 'all';
+  _moShownCap = 80;
+  renderModelItems();
+}
+function loadMoreModelItems() {
+  _moShownCap += 80;
+  renderModelItems();
+}
+function purgeFailedModels() {
+  var st = byId(modelsId);
+  if (!st || !Array.isArray(st.models) || !st.models.length) return;
+  var vMap = (st._modelVerifyMap && st._modelVerifyMap[acctKeyOf(st)]) || null;
+  if (!vMap) { tipMsg('当前没有已标不通的模型'); return; }
+  var toDel = st.models.filter(function (m) {
+    var vr = vMap[m];
+    return !!(vr && vr.ok === false && !vr.skipped);
+  });
+  if (!toDel.length) { tipMsg('当前没有已标不通的模型'); return; }
+  var delMap = {};
+  if (!Array.isArray(st.deletedModels)) st.deletedModels = [];
+  st.deletedModels.forEach(function (x) { delMap[x] = true; });
+  toDel.forEach(function (m) {
+    if (!delMap[m]) { delMap[m] = true; st.deletedModels.push(m); }
+    if (st.testModel === m) { st.testModel = null; st.testModelStale = null; st.testModelPendingVerify = false; }
+    if (st.lastOkModel === m) st.lastOkModel = null;
+  });
+  st.models = st.models.filter(function (m) { return !delMap[m]; });
+  var actP = activeAcctOf(st);
+  if (actP && toDel.indexOf(actP.lastOkModel) >= 0) actP.lastOkModel = null;
+  syncActiveToAccount(st);
+  try { pruneStaleModelRecords({ stId: st.id, persist: false }); } catch (ePrP) {}
+  saveStations();
+  if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
+  if (typeof syncGwUiAll === 'function') syncGwUiAll();
+  _moFilter = 'all';
+  _moShownCap = 80;
+  renderModelItems();
+  syncDetailInPlace(st.id);
+  if (typeof modelsBatch !== 'undefined' && modelsBatch && modelsBatch.per && modelsBatch.per[st.id] && modelsBatch.per[st.id].ok) {
+    modelsBatch.per[st.id].count = st.models.length;
+    modelsBatch.per[st.id].text = String(modelsBatch.per[st.id].text || '').replace(/^\d+/, String(st.models.length));
+    if (typeof renderModelsBatchList === 'function') renderModelsBatchList();
+  }
+  tipMsg('✓ 已批量清理 ' + toDel.length + ' 个不通模型（底部可一键恢复）', 0, 'ok');
+}
 function openModels(id) {
   var st = byId(id);
   if (!st || !st.models || !st.models.length) return;
   modelsId = id;
+  _moFilter = 'all';
+  _moShownCap = 80;
   var si = document.getElementById('modelSearch');
   if (si) si.value = '';
   renderModelItems();
@@ -40,10 +106,44 @@ function renderModelItems() {
   document.getElementById('moTitle').textContent = st.name + ' · 模型列表';
   var si = document.getElementById('modelSearch');
   var q = si ? si.value.trim().toLowerCase() : '';
-  var list = st.models.filter(function (m) { return !q || m.toLowerCase().indexOf(q) >= 0; });
-  document.getElementById('moSub').textContent = q
-    ? ('匹配 ' + list.length + ' / ' + st.models.length + ' 个模型')
-    : ('共 ' + st.models.length + ' 个模型 · 点选设为测试模型');
+  var vMap = (st._modelVerifyMap && st._modelVerifyMap[acctKeyOf(st)]) || null;
+  var idxByName = {};
+  var okCnt = 0, badCnt = 0, untCnt = 0;
+  for (var ii = 0; ii < st.models.length; ii++) {
+    var mn0 = st.models[ii];
+    if (idxByName[mn0] === undefined) idxByName[mn0] = ii;
+    var vr0 = vMap ? vMap[mn0] : null;
+    if (vr0 && vr0.ok === true) okCnt++;
+    else if (vr0 && vr0.ok === false && !vr0.skipped) badCnt++;
+    else untCnt++;
+  }
+  var ordered = (typeof sortModelsForDisplayAndProbe === 'function')
+    ? sortModelsForDisplayAndProbe(st.models, st, activeAcctOf(st))
+    : st.models.slice();
+  var filtered = ordered.filter(function (m) {
+    if (q && String(m).toLowerCase().indexOf(q) < 0) return false;
+    if (_moFilter === 'all') return true;
+    var vrF = vMap ? vMap[m] : null;
+    if (_moFilter === 'ok') return !!(vrF && vrF.ok === true);
+    if (_moFilter === 'bad') return !!(vrF && vrF.ok === false && !vrF.skipped);
+    return !(vrF && (vrF.ok === true || (vrF.ok === false && !vrF.skipped)));
+  });
+  var srcLabel = st.modelsSource === 'key' ? '密钥授权'
+    : (st.modelsSource === 'session' ? '登录态'
+      : (st.modelsSource === 'public' ? '公开目录' : ''));
+  document.getElementById('moSub').textContent = (q || _moFilter !== 'all')
+    ? ('匹配 ' + filtered.length + ' / ' + st.models.length + ' 个模型' + (srcLabel ? (' · ' + srcLabel) : ''))
+    : ('共 ' + st.models.length + ' 个模型' + (srcLabel ? (' · ' + srcLabel) : '') + ' · 点选设为测试模型');
+  var fbEl = document.getElementById('moFilterBar');
+  if (fbEl) {
+    fbEl.innerHTML = '<div class="mo-filter-chips">' +
+      '<button type="button" class="mo-chip' + (_moFilter === 'all' ? ' on' : '') + '" onclick="setModelFilter(\'all\')">全部 ' + st.models.length + '</button>' +
+      (okCnt ? ('<button type="button" class="mo-chip' + (_moFilter === 'ok' ? ' on' : '') + '" onclick="setModelFilter(\'ok\')">畅通 ' + okCnt + '</button>') : '') +
+      (untCnt ? ('<button type="button" class="mo-chip' + (_moFilter === 'untested' ? ' on' : '') + '" onclick="setModelFilter(\'untested\')">未测 ' + untCnt + '</button>') : '') +
+      (badCnt ? ('<button type="button" class="mo-chip' + (_moFilter === 'bad' ? ' on' : '') + '" onclick="setModelFilter(\'bad\')">不通 ' + badCnt + '</button>') : '') +
+    '</div>' +
+    (badCnt ? ('<button type="button" class="mo-chip danger" onclick="purgeFailedModels()">清理不通 (' + badCnt + ')</button>') : '');
+  }
   /* v3.9.8 安全加固：绝不把远端接口返回的模型名拼入内联 JS 字符串（阻断恶意中转站 XSS），
      统一传递整数索引并在函数内回查 st.models[idx] */
   var items = [];
@@ -52,12 +152,17 @@ function renderModelItems() {
   } else if (st.testModelStale && !st.testModel) {
     items.push('<div class="mo-item"><span class="mo-name">' + esc(st.testModelStale) + '<span class="mo-tag warn"> · 已从新目录移除</span></span><span class="mo-ops"><button class="mini-act" onclick="clearTestModel(\'' + escJs(st.id) + '\')">知道了</button></span></div>');
   }
-  var vMap = (st._modelVerifyMap && st._modelVerifyMap[acctKeyOf(st)]) || null;
-  for (var mi = 0; mi < st.models.length; mi++) {
-    var m = st.models[mi]; if (q && String(m).toLowerCase().indexOf(q) < 0) continue;
+  var showN = Math.min(filtered.length, _moShownCap);
+  for (var fi = 0; fi < showN; fi++) {
+    var m = filtered[fi];
+    var mi = idxByName[m];
+    if (mi === undefined) continue;
     var sel = st.testModel === m, vr = vMap ? vMap[m] : null;
     var vTag = modelKindSelfTestTag(m) || (vr ? (vr.skipped ? '<span class="mo-tag"> · ' + esc(vr.text || '模型自测') + '</span>' : (vr.ok ? ('<span class="mo-tag ok"> · 畅通 ' + (vr.ms ? ((vr.ms / 1000).toFixed(1) + 's') : '') + '</span>') : '<span class="mo-tag err"> · 不通</span>')) : '');
     items.push('<div class="mo-item' + (sel ? ' mo-sel' : '') + '"><span class="mo-name" onclick="setTestModelByIdx(' + mi + ')">' + esc(m) + (sel ? '<span class="mo-tag"> · 测试用</span>' : '') + vTag + '</span><span class="mo-ops"><button class="mini-act' + (sel ? ' on' : '') + '" onclick="setTestModelByIdx(' + mi + ')">' + (sel ? '取消测试' : '设为测试') + '</button><button class="mini-act" onclick="copyModelNameByIdx(' + mi + ')">复制</button><button class="mini-act mo-del" aria-label="删除模型" onclick="deleteModelByIdx(' + mi + ')">删除</button></span></div>');
+  }
+  if (filtered.length > showN) {
+    items.push('<button type="button" class="mo-more-btn" onclick="loadMoreModelItems()">显示更多（剩余 ' + (filtered.length - showN) + ' 个）</button>');
   }
   if (Array.isArray(st.deletedModels) && st.deletedModels.length && !q) {
     items.push('<div class="mo-item"><span class="mo-name">已手动删除 ' + st.deletedModels.length + ' 个模型<span class="mo-tag"> · 拉取不再加回</span></span><span class="mo-ops"><button class="mini-act" onclick="restoreDeletedModels()">恢复</button></span></div>');
@@ -85,10 +190,16 @@ function deleteModelByIdx(idx) {
   if (st.deletedModels.indexOf(m) < 0) st.deletedModels.push(m);
   if (st.testModel === m) { st.testModel = null; st.testModelStale = null; st.testModelPendingVerify = false; }
   if (st.lastOkModel === m) st.lastOkModel = null;
+  var actD = activeAcctOf(st);
+  if (actD && actD.lastOkModel === m) actD.lastOkModel = null;
+  var akD = acctKeyOf(st, actD);
+  if (st._modelVerifyMap && st._modelVerifyMap[akD]) delete st._modelVerifyMap[akD][m];
   syncActiveToAccount(st);
   /* v4.0.83 删模型即清其测通/健康记录，不死在存档里 */
   try { pruneStaleModelRecords({ stId: st.id, persist: false }); } catch (ePr4) {}
   saveStations();
+  if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
+  if (typeof syncGwUiAll === 'function') syncGwUiAll();
   renderModelItems();
   syncDetailInPlace(st.id);
   if (typeof modelsBatch !== 'undefined' && modelsBatch && modelsBatch.per && modelsBatch.per[st.id] && modelsBatch.per[st.id].ok) {
@@ -104,6 +215,8 @@ function restoreDeletedModels() {
   st.deletedModels = [];
   syncActiveToAccount(st);
   saveStations();
+  if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
+  if (typeof syncGwUiAll === 'function') syncGwUiAll();
   renderModelItems();
   tipMsg('已恢复删除的模型，正在重新拉取…');
   pullModelsOne(st.id, { silent: false });
@@ -248,6 +361,18 @@ function closeModels() {
       isOpen: function () { return document.getElementById('bgSyncSheet').classList.contains('open'); },
       close: function () { closeBgSyncSheet(); }
     },
+    gateway: {
+      isOpen: function () { var e = document.getElementById('gatewaySheet'); return !!(e && e.classList.contains('open')); },
+      close: function () { if (typeof closeGatewaySheet === 'function') closeGatewaySheet(); }
+    },
+    assetBreakdown: {
+      isOpen: function () { var e = document.getElementById('assetBreakdownSheet'); return !!(e && e.classList.contains('open')); },
+      close: function () { if (typeof closeAssetBreakdownSheet === 'function') closeAssetBreakdownSheet(); }
+    },
+    spendLedger: {
+      isOpen: function () { var e = document.getElementById('spendLedgerOverlay'); return !!(e && e.classList.contains('open')); },
+      close: function () { if (typeof closeSpendLedger === 'function') closeSpendLedger(); }
+    },
     update: {
       isOpen: function () { return document.getElementById('updateSheet').classList.contains('open'); },
       close: function () { closeUpdateSheet(); }
@@ -323,7 +448,7 @@ function handleNativeBack() {
   var acctRenamingId = null;
   function menuAccounts() { var id = menuStationId; closeDetailMenu(); openAcctSheet(id); }
 
-  function switchStationAccount(id, acctId) {
+  function switchStationAccount(id, acctId, opts) {
     var st = byId(id);
     if (!st) return;
     var accts = ensureAccounts(st);
@@ -343,7 +468,9 @@ function handleNativeBack() {
     hydrateAccountToStation(st, target);
     doHaptic('tick');
     /* v4.3.4：先零闪烁原地更新详情页，再异步落盘与同步原生会话，绝不阻塞切号首帧且绝不触发卡片合成层升降级闪屏 */
-    if (!syncDetailInPlace(id)) renderAll(id);
+    if (!(opts && opts.silentUi)) {
+      if (!syncDetailInPlace(id)) renderAll(id);
+    }
     setTimeout(function () {
       withOriginWebLock(siteOrigin(st), async function () {
         try {
@@ -383,7 +510,12 @@ function handleNativeBack() {
       var stPill = '';
       var aUsageOff = isAcctUsageDisabled(st, a);
       if (aUsageOff) stPill = '<span class="mini-pill warn">已停用</span>';
-      else if (acs && acs.ok) stPill = '<span class="mini-pill ok">正常</span>';
+      else if (acs && acs.ok) {
+        var _aOkTxt = (acs.totalKeys > 1 && acs.okCount != null && acs.okCount < acs.totalKeys)
+          ? (acs.text || (acs.okCount + '/' + acs.totalKeys + (acs.countUnit === 'model' ? '模型' : 'key')))
+          : '正常';
+        stPill = '<span class="mini-pill ok">' + esc(_aOkTxt) + '</span>';
+      }
       else if (acs && acs.skipped) stPill = '<span class="mini-pill info">自测</span>';
       else if (acs && !acs.ok && !acs.noKey && !acs.staleModel) stPill = '<span class="mini-pill err">不通</span>';
       else if (a.state === 'needlogin') stPill = '<span class="mini-pill warn">待登录</span>';
@@ -391,7 +523,7 @@ function handleNativeBack() {
       var aCred = getCredFor(st, a) || {};
       var kCnt = keysOf(aCred).length;
       var idTag = formatAcctIdentityTag(aCred);
-      var metaLine = (idTag ? (idTag + ' · ') : '') + balTxt + ' · ' + ckTxt + (kCnt ? (' · ' + kCnt + '把钥') : '');
+      var metaLine = (idTag ? (idTag + ' · ') : '') + balTxt + ' · ' + ckTxt + (kCnt ? (' · ' + kCnt + '个key') : '');
       var renForm = (acctRenamingId === a.id)
         ? '<div class="acct-rename-row" onclick="event.stopPropagation()">' +
             '<input id="acctRenInput" class="f-input" type="text" maxlength="20" value="' + esc(a.label || '') + '">' +
@@ -756,13 +888,66 @@ function handleNativeBack() {
     if (st.customHeaders && Object.keys(st.customHeaders).length) parts.push('请求头(' + Object.keys(st.customHeaders).length + ')');
     badge.textContent = parts.length ? parts.join(' · ') : '代理 · 基址 · 签到页 · 请求头';
   }
+  var formPresetKind = '';
+  function syncBillingFormUi() {
+    var bmEl = document.getElementById('fBillingMode');
+    var auEl = document.getElementById('fAssetUnit');
+    var csRow = document.getElementById('fCustomSymRow');
+    var seRow = document.getElementById('fSubExpireRow');
+    var bm = bmEl ? bmEl.value : 'prepaid';
+    var au = auEl ? auEl.value : 'AUTO';
+    if (csRow) csRow.style.display = (au === 'CUSTOM') ? '' : 'none';
+    if (seRow) seRow.style.display = (bm === 'subscription') ? '' : 'none';
+  }
+  function applySitePreset(pid) {
+    if (!Array.isArray(SITE_PRESETS)) return;
+    var pr = null;
+    for (var i = 0; i < SITE_PRESETS.length; i++) { if (SITE_PRESETS[i].id === pid) { pr = SITE_PRESETS[i]; break; } }
+    if (!pr) return;
+    formPresetKind = pr.providerKind || '';
+    formType = pr.type || 'apikey';
+    syncTypeUI();
+    var cbW = document.getElementById('fWebLogin');
+    if (cbW) cbW.checked = !!pr.webLogin;
+    var cbCk = document.getElementById('fCkDisabled');
+    if (cbCk) cbCk.checked = !!pr.checkinDisabled;
+    var bmEl = document.getElementById('fBillingMode');
+    if (bmEl) bmEl.value = pr.billingMode || 'prepaid';
+    var ctEl = document.getElementById('fCostTier');
+    if (ctEl) ctEl.value = (pr.costTier === 0 || pr.costTier === 1 || pr.costTier === 2) ? String(pr.costTier) : 'auto';
+    syncBillingFormUi();
+    Array.prototype.forEach.call(document.querySelectorAll('#fPresetRow .ov-grp-preset'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-preset') === pid);
+    });
+    var ph = document.getElementById('fPresetHint');
+    if (ph && pr.hint) ph.textContent = pr.hint;
+    doHaptic('tick');
+  }
+  function pickEditGroupPreset(val) {
+    var el = document.getElementById('fCustomGroup');
+    if (el) el.value = val || '';
+  }
   function openAdd() {
     editingId = null;
-    document.getElementById('editTitle').textContent = '添加中转站';
+    formPresetKind = 'paid_relay';
+    document.getElementById('editTitle').textContent = '添加站点';
     document.getElementById('fName').value = '';
     document.getElementById('fUrl').value = '';
     var rmAdd = document.getElementById('fRemark'); if (rmAdd) rmAdd.value = '';
-    var ckDisAdd = document.getElementById('fCkDisabled'); if (ckDisAdd) ckDisAdd.checked = false;
+    var cgAdd = document.getElementById('fCustomGroup'); if (cgAdd) cgAdd.value = '';
+    var bmAdd = document.getElementById('fBillingMode'); if (bmAdd) bmAdd.value = 'prepaid';
+    var auAdd = document.getElementById('fAssetUnit'); if (auAdd) auAdd.value = 'AUTO';
+    var ctAdd = document.getElementById('fCostTier'); if (ctAdd) ctAdd.value = '2';
+    var lbAdd = document.getElementById('fLowBalThresh'); if (lbAdd) lbAdd.value = '';
+    var csAdd = document.getElementById('fCustomSym'); if (csAdd) csAdd.value = '';
+    var seAdd = document.getElementById('fSubExpireAt'); if (seAdd) seAdd.value = '';
+    var nkAdd = document.getElementById('fNoKeyReq'); if (nkAdd) nkAdd.checked = false;
+    var ckDisAdd = document.getElementById('fCkDisabled'); if (ckDisAdd) ckDisAdd.checked = true;
+    var pwAdd = document.getElementById('fPresetWrap'); if (pwAdd) pwAdd.style.display = '';
+    Array.prototype.forEach.call(document.querySelectorAll('#fPresetRow .ov-grp-preset'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-preset') === 'paid_relay');
+    });
+    syncBillingFormUi();
     document.getElementById('fCkPage').value = '';
     var kpAdd = document.getElementById('fKeyPage'); if (kpAdd) kpAdd.value = '';
     document.getElementById('fBase').value = '';
@@ -790,7 +975,25 @@ function handleNativeBack() {
     document.getElementById('editTitle').textContent = '编辑站点' + _ae;
     document.getElementById('fName').value = st.name;
     document.getElementById('fUrl').value = st.webUrl || st.siteUrl;
+    formPresetKind = st.providerKind || detectProviderKind(st) || '';
+    var pwEd = document.getElementById('fPresetWrap'); if (pwEd) pwEd.style.display = 'none';
     var rmEd = document.getElementById('fRemark'); if (rmEd) rmEd.value = st.remark || '';
+    var cgEd = document.getElementById('fCustomGroup'); if (cgEd) cgEd.value = st.customGroup || '';
+    var bmEd = document.getElementById('fBillingMode'); if (bmEd) bmEd.value = billingModeOf(st);
+    var auEd = document.getElementById('fAssetUnit');
+    if (auEd) {
+      var curUnit = st.dispType === 'POINTS' || st.dispType === 'TOKENS' || st.dispType === 'REQUESTS' || st.dispType === 'CUSTOM'
+        ? st.dispType : (st.nativeCurrency || (st.dispType === 'CNY' || st.dispType === 'EUR' ? st.dispType : 'AUTO'));
+      auEd.value = curUnit || 'AUTO';
+    }
+    var ctEd = document.getElementById('fCostTier');
+    if (ctEd) ctEd.value = (st.costTier === 0 || st.costTier === 1 || st.costTier === 2) ? String(st.costTier) : 'auto';
+    var lbEd = document.getElementById('fLowBalThresh');
+    if (lbEd) lbEd.value = (st.lowBalThreshold != null && Number(st.lowBalThreshold) > 0) ? String(st.lowBalThreshold) : '';
+    var csEd = document.getElementById('fCustomSym'); if (csEd) csEd.value = st.customSymbol || '';
+    var seEd = document.getElementById('fSubExpireAt'); if (seEd) seEd.value = st.subExpireAt || '';
+    var nkEd = document.getElementById('fNoKeyReq'); if (nkEd) nkEd.checked = !!st.noKeyRequired;
+    syncBillingFormUi();
     var ckDisEd = document.getElementById('fCkDisabled'); if (ckDisEd) ckDisEd.checked = isCheckinDisabled(st);
     document.getElementById('fCkPage').value = st.ckPage
       ? (/^https?:\/\//i.test(st.ckPage) ? st.ckPage : siteOrigin(st) + st.ckPage) : '';
@@ -921,6 +1124,41 @@ function handleNativeBack() {
       var rmInEl = document.getElementById('fRemark');
       var rmIn = rmInEl ? normalizeRemark(rmInEl.value) : '';
       if (rmIn) st.remark = rmIn; else delete st.remark;
+      var cgInEl = document.getElementById('fCustomGroup');
+      var cgIn = cgInEl ? normalizeCustomGroup(cgInEl.value) : '';
+      if (cgIn) st.customGroup = cgIn; else delete st.customGroup;
+      var bmInEl = document.getElementById('fBillingMode');
+      st.billingMode = bmInEl ? (bmInEl.value || 'prepaid') : 'prepaid';
+      var auInEl = document.getElementById('fAssetUnit');
+      var auIn = auInEl ? auInEl.value : 'AUTO';
+      if (auIn === 'POINTS' || auIn === 'TOKENS' || auIn === 'REQUESTS' || auIn === 'CUSTOM') {
+        st.dispType = auIn;
+        delete st.nativeCurrency;
+        if (auIn === 'CUSTOM') {
+          var csInEl = document.getElementById('fCustomSym');
+          st.customSymbol = csInEl ? String(csInEl.value || '').trim().slice(0, 6) : '';
+        }
+      } else if (auIn && auIn !== 'AUTO') {
+        st.nativeCurrency = auIn;
+        st.dispType = auIn;
+      } else {
+        if (st.dispType === 'REQUESTS') delete st.dispType;
+        if (!detectProviderKind(st)) delete st.nativeCurrency;
+      }
+      var ctInEl = document.getElementById('fCostTier');
+      var ctInV = ctInEl ? ctInEl.value : 'auto';
+      if (ctInV === '0' || ctInV === '1' || ctInV === '2') st.costTier = parseInt(ctInV, 10);
+      else delete st.costTier;
+      var lbInEl = document.getElementById('fLowBalThresh');
+      var lbInV = lbInEl ? parseFloat(lbInEl.value) : 0;
+      if (isFinite(lbInV) && lbInV > 0) st.lowBalThreshold = Number(lbInV.toFixed(2));
+      else delete st.lowBalThreshold;
+      var seInEl = document.getElementById('fSubExpireAt');
+      var seIn = (seInEl && st.billingMode === 'subscription') ? String(seInEl.value || '').trim() : '';
+      if (seIn) st.subExpireAt = seIn; else delete st.subExpireAt;
+      var nkInEl = document.getElementById('fNoKeyReq');
+      st.noKeyRequired = !!(nkInEl && nkInEl.checked);
+      if (formPresetKind) st.providerKind = formPresetKind;
       var ckDisInEl = document.getElementById('fCkDisabled');
       var wantCkDis = !!(ckDisInEl && ckDisInEl.checked);
       st.checkinDisabled = wantCkDis;
@@ -959,8 +1197,25 @@ function handleNativeBack() {
         customHeaders: null,
         hasSensitiveHeaders: false,
         remark: (function () { var el = document.getElementById('fRemark'); return el ? (normalizeRemark(el.value) || null) : null; })(),
+        customGroup: (function () { var el = document.getElementById('fCustomGroup'); return el ? (normalizeCustomGroup(el.value) || null) : null; })(),
+        providerKind: formPresetKind || null,
+        billingMode: (document.getElementById('fBillingMode') && document.getElementById('fBillingMode').value) || 'prepaid',
+        costTier: (function () { var el = document.getElementById('fCostTier'); var v = el ? el.value : 'auto'; return (v === '0' || v === '1' || v === '2') ? parseInt(v, 10) : null; })(),
+        lowBalThreshold: (function () { var el = document.getElementById('fLowBalThresh'); var v = el ? parseFloat(el.value) : 0; return (isFinite(v) && v > 0) ? Number(v.toFixed(2)) : null; })(),
+        subExpireAt: (document.getElementById('fSubExpireAt') && document.getElementById('fSubExpireAt').value) || null,
+        noKeyRequired: !!(document.getElementById('fNoKeyReq') && document.getElementById('fNoKeyReq').checked),
         checkinDisabled: !!(document.getElementById('fCkDisabled') && document.getElementById('fCkDisabled').checked)
       };
+      var _auNew = (document.getElementById('fAssetUnit') && document.getElementById('fAssetUnit').value) || 'AUTO';
+      if (_auNew === 'POINTS' || _auNew === 'TOKENS' || _auNew === 'REQUESTS' || _auNew === 'CUSTOM') {
+        st.dispType = _auNew;
+        if (_auNew === 'CUSTOM' && document.getElementById('fCustomSym')) {
+          st.customSymbol = String(document.getElementById('fCustomSym').value || '').trim().slice(0, 6);
+        }
+      } else if (_auNew !== 'AUTO') {
+        st.nativeCurrency = _auNew;
+        st.dispType = _auNew;
+      }
       splitAndStoreStationCustomHeaders(st, formCustomHeaders);
       if (st.checkinDisabled) st.checkin = 'none';
       var ckInN = document.getElementById('fCkPage').value.trim();
@@ -1393,20 +1648,39 @@ function handleNativeBack() {
         '<div style="opacity:.78;margin-top:3px;font-size:12px">请点击下方「登录 / 刷新 GitHub」完成一次登录，之后所有 GitHub 登录站均可自动静默重登。</div>';
     }
   }
+  function renderPwLdStatus(st) {
+    var box = document.getElementById('pwLdStatusBox');
+    if (!box) return;
+    var oa = getOAuthCookieStatus(st);
+    if (oa && oa.linuxdo) {
+      var liveTag = oa.linuxdoLive ? '实时有效 + 加密快照已备份' : '加密快照已备份（重登时自动恢复）';
+      var connTag = oa.linuxdoConnect ? ' · Connect 授权态已缓存' : '';
+      box.innerHTML = '<div style="color:var(--green,#34c759);font-weight:600">✓ Linux.do (L站) 会话已保活</div>' +
+        '<div style="opacity:.78;margin-top:3px;font-size:12px">' + esc(liveTag + connTag) + '</div>';
+    } else {
+      box.innerHTML = '<div style="color:var(--amber,#f59e0b);font-weight:600">⚠ 尚未保存 Linux.do (L站) 会话</div>' +
+        '<div style="opacity:.78;margin-top:3px;font-size:12px">请点击下方「登录 / 刷新 L站」完成一次登录，之后所有 L站 登录的中转站均可自动静默重登。</div>';
+    }
+  }
   function setPwMode(mode) {
-    pwEditingMode = (mode === 'github') ? 'github' : 'password';
+    pwEditingMode = (mode === 'github' || mode === 'linuxdo') ? mode : 'password';
     var ghPane = document.getElementById('pwGhPane');
+    var ldPane = document.getElementById('pwLdPane');
     var pwPane = document.getElementById('pwPwPane');
     var ghBtn = document.getElementById('pwModeGhBtn');
+    var ldBtn = document.getElementById('pwModeLdBtn');
     var pwBtn = document.getElementById('pwModePwBtn');
     var saveBtn = document.getElementById('pwSaveBtn');
     if (ghPane) ghPane.style.display = pwEditingMode === 'github' ? '' : 'none';
+    if (ldPane) ldPane.style.display = pwEditingMode === 'linuxdo' ? '' : 'none';
     if (pwPane) pwPane.style.display = pwEditingMode === 'password' ? '' : 'none';
     if (ghBtn) ghBtn.className = pwEditingMode === 'github' ? 'btn btn-primary' : 'btn btn-ghost';
+    if (ldBtn) ldBtn.className = pwEditingMode === 'linuxdo' ? 'btn btn-primary' : 'btn btn-ghost';
     if (pwBtn) pwBtn.className = pwEditingMode === 'password' ? 'btn btn-primary' : 'btn btn-ghost';
-    if (saveBtn) saveBtn.textContent = pwEditingMode === 'github' ? '设为 GitHub 重登' : '保存密码';
+    if (saveBtn) saveBtn.textContent = pwEditingMode === 'github' ? '设为 GitHub 重登' : (pwEditingMode === 'linuxdo' ? '设为 L站 重登' : '保存密码');
     var st = pwEditingId ? byId(pwEditingId) : null;
     if (pwEditingMode === 'github' && st) renderPwGhStatus(st);
+    if (pwEditingMode === 'linuxdo' && st) renderPwLdStatus(st);
   }
   function openPwEdit(id) {
     var st = byId(id);
@@ -1420,8 +1694,52 @@ function handleNativeBack() {
     var pdr = document.getElementById('pwDelRow'); if (pdr) pdr.style.display = st.hasPw ? '' : 'none';
     var pwh = document.getElementById('pwHint');
     if (pwh) pwh.textContent = st.hasPw ? ('已保存' + (pwAcctName ? (' · 账号 ' + pwAcctName) : '') + '，重填保存即覆盖') : '掉线时自动填表重登';
-    setPwMode(isGithubReloginMode(st) ? 'github' : 'password');
+    setPwMode(typeof oauthReloginModeOf === 'function' ? oauthReloginModeOf(st) : (isGithubReloginMode(st) ? 'github' : 'password'));
     openSheet2('pw');
+  }
+  async function refreshLinuxDoOAuthSession() {
+    var st = pwEditingId ? byId(pwEditingId) : null;
+    if (!st) return;
+    var actA = activeAcctOf(st);
+    var ak = acctKeyOf(st, actA);
+    tipMsg('正在打开 Linux.do 登录页，登录后返回即自动保存会话…');
+    try {
+      await openWebNative('https://linux.do/login', 'login', 'Linux.do (L站) 会话保活', null, ak);
+    } catch (e) {}
+    saveOAuthCookieSnapshot(st);
+    var oa = getOAuthCookieStatus(st);
+    renderPwLdStatus(st);
+    renderAll(st.id);
+    if (oa && oa.linuxdo) {
+      tipMsg('✓ Linux.do (L站) 会话已保存 · 掉线将自动静默重登');
+    } else {
+      tipMsg('未检测到 Linux.do 登录态，请在页面完成登录后关闭窗口', 3200, 'warn');
+    }
+  }
+  async function testLinuxDoReloginNow() {
+    var st = pwEditingId ? byId(pwEditingId) : null;
+    if (!st) return;
+    var btn = document.getElementById('pwLdTestBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
+    try {
+      st.reloginMode = 'linuxdo';
+      delete st.reloginBlock; delete st.reloginBlockText;
+      delete st.reloginBlockDay; delete st.reloginBlockAt;
+      saveStations();
+      var vstT = makeAcctRunner(st, activeAcctOf(st));
+      var r = await autoReloginStation(vstT);
+      commitAcctRunner(vstT, { saveNow: true });
+      renderPwLdStatus(st);
+      renderAll(st.id);
+      if (r && r.ok) {
+        tipMsg('✓ Linux.do (L站) 静默重登测试成功 · 登录态已恢复');
+      } else {
+        var why = (vstT.reloginBlockText && vstT.reloginBlockText.trim()) || (r && r.reason && RELOGIN_REASON_TEXT[r.reason]) || '未通过，请先刷新 L站 会话';
+        tipMsg('测试未通过：' + why, 3600, 'warn');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '测试静默重登'; }
+    }
   }
   async function refreshGithubOAuthSession() {
     var st = pwEditingId ? byId(pwEditingId) : null;
@@ -1478,8 +1796,8 @@ function handleNativeBack() {
   function savePwEdit() {
     var st = pwEditingId ? byId(pwEditingId) : null;
     if (!st) { closePwEdit(); return; }
-    if (pwEditingMode === 'github') {
-      st.reloginMode = 'github';
+    if (pwEditingMode === 'github' || pwEditingMode === 'linuxdo') {
+      st.reloginMode = pwEditingMode;
       saveOAuthCookieSnapshot(st);
       delete st.reloginBlock;
       delete st.reloginBlockText;
@@ -1488,7 +1806,7 @@ function handleNativeBack() {
       saveStations();
       closePwEdit();
       renderAll(st.id);
-      tipMsg('已设为 GitHub OAuth 自动重登');
+      tipMsg(pwEditingMode === 'linuxdo' ? '已设为 Linux.do (L站) 自动重登' : '已设为 GitHub OAuth 自动重登');
       return;
     }
     var u = document.getElementById('pwUser').value.trim();

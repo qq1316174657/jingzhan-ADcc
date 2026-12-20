@@ -32,6 +32,9 @@
       if (!st._modelVerifyMap) st._modelVerifyMap = {};
       if (!st._modelVerifyMap[ak]) st._modelVerifyMap[ak] = {};
       st._modelVerifyMap[ak][model] = { ok: true, ms: ms || 1, stream: true, respModel: model, text: '实测可用', at: now };
+      if (typeof syncConnFromModelProbe === 'function') {
+        syncConnFromModelProbe(st, acct, model, { ok: true, ms: ms || 1, stream: true, respModel: model, at: now }, { noUi: true });
+      }
     } catch (eVm) {}
     saveChatHealthStore();
   }
@@ -123,6 +126,7 @@
     var seenCand = {};
     function pushCand(st, a, m, src, prioBoost) {
       if (!st || !a || !m || isNonChatUtilityModel(m)) return;
+      if (typeof isAcctBanned === 'function' && isAcctBanned(st, a)) return;
       if (needVis && !isVisionCapableModel(m)) return;
       var sig = st.id + '::' + a.id + '::' + m;
       if (visited[sig] || seenCand[sig]) return;
@@ -133,7 +137,8 @@
       if (!callKeysOf(cred).length) return;
       seenCand[sig] = true;
       var diffStationBonus = (st.id !== curSt.id) ? 35 : 0;
-      var tierScore = (hs.provenOk ? 300 : 100) + diffStationBonus + (prioBoost || 0);
+      var sameNameBonus = (curModel && isSameTierModelMatch(curModel, m)) ? 120 : 0;
+      var tierScore = (hs.provenOk ? 300 : 100) + diffStationBonus + sameNameBonus + (prioBoost || 0);
       out.push({ st: st, acct: a, cred: cred, model: m, src: src, sig: sig, provenOk: hs.provenOk, _sortScore: tierScore });
     }
 
@@ -1139,9 +1144,7 @@
     var responsesTextFallback = false, consecPlanCalls = 0, lastToolSig = '', sameToolStreak = 0;
     var watchdogHistory = [];
     var curTarget = { st: st, acct: acctObj || activeAcctOf(st), cred: cred, model: model };
-    var valveN = isContinuous ? Number(chatCfg.contConfirmSteps) : 0;
-    if (isContinuous && (!isFinite(valveN) || valveN < 1)) valveN = 15;
-    if (valveN > 200) valveN = 200;
+    var valveN = 0;
     var loopGen = beginChatRunGen(runCtx);
     var dead = function () { return runStaleOrAborted(runCtx, loopGen); };
     if (startStep <= 1 || runCtx._capReset) {
@@ -1510,6 +1513,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
         attachSnap.forEach(function (af) { attachChars += String(af.content || '').length; });
         var pickedAuto = await selectAutoChatTarget(userText, {
           sess: sess,
+          autoModelName: (sess && sess.autoModelName) || chatCfg.autoModelName || '',
           recentMsgs: Array.isArray(sess.messages) ? sess.messages.slice(-4) : [],
           mode: sessChatMode(sess),
           hasImages: imgSnap.length > 0 || isPhoneControlAsk,
@@ -1527,9 +1531,10 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
           acctId = pickedAuto.best.acctId;
           model = pickedAuto.best.model;
           sess.stId = stId; sess.acctId = acctId; sess.model = model;
+          if (pickedAuto.autoModelName && !sess.autoModelName) sess.autoModelName = pickedAuto.autoModelName;
           runCtx.autoRankedFallbacks = pickedAuto.ranked || [];
           runCtx.autoIntentKey = (pickedAuto.intent && pickedAuto.intent.key) || 'general';
-          autoRouteNotice = '自动选模：' + model + '（' + pickedAuto.reason + '）';
+          autoRouteNotice = '自动路由：' + acctDisplayName(pickedAuto.best.st, pickedAuto.best.acct) + ' · ' + model + '（' + pickedAuto.reason + '）';
           if (sess.id === activeChatId) syncChatTopbar();
         }
       }
@@ -1680,16 +1685,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
         '4. 若当前中转站不支持原生 tool_calls，可输出 <jz_tool name="工具名">JSON参数</jz_tool> 或 ```patch 路径\\n<<<<<<< SEARCH\\n...\\n=======\\n...\\n>>>>>>> REPLACE\\n```。';
     }
 
-    // v4.0.35: 持续模式 + gpt-6.3-astra + 开启优先原生通道 → 先走 OpenAI 官方原生持续推理，不兼容自动回退本地持续模式
-    if (toolMode === 'continuous' && chatCfg.nativePersistent !== false && isNativePersistentModel(model)) {
-      var nativeRes = await tryRunOfficialNativePersistentLoop(st, acct, cred, model, baseSys, apiMessages, assistantMsg, 1, '', sess, rollbackCtx);
-      if (runCtx.aborted) { handoffToLoop = true; return; }
-      if (nativeRes && nativeRes.handled) { handoffToLoop = true; return; }
-      if (nativeRes && nativeRes.fallbackReason) {
-        assistantMsg.healNotice = nativeRes.fallbackReason;
-        scheduleChatRender(true);
-      }
-    }
+    /* Legacy gpt-6.3-astra experimental native persistent branch removed; task mode runs unified loop. */
 
       if (runCtx.aborted) { handoffToLoop = true; return; }
       var stepLimit = toolMode === 'continuous' ? 0 : (toolMode === 'task' ? (chatCfg.maxSteps != null ? Number(chatCfg.maxSteps) : 0) : (isPhoneControlAsk ? 18 : 8));
