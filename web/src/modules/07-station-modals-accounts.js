@@ -664,12 +664,57 @@ function handleNativeBack() {
     }
   }
   var detailMoreOpen = {};
+  var detailUsageOpen = {};
   function toggleDetailMore(id) {
     if (!id) return;
     detailMoreOpen[id] = !detailMoreOpen[id];
     var card = document.getElementById('detailMore');
-    if (card) card.classList.toggle('open', !!detailMoreOpen[id]);
-    doHaptic('tap');
+    if (card) {
+      if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
+        MirrorSpringFold.toggleCard(card, !!detailMoreOpen[id], {
+          openClass: 'open', drawerSel: ':scope > .msf-drawer', innerSel: ':scope > .msf-drawer-inner',
+          chevSel: ':scope > .detail-more-head .det-fold-chev svg', headSel: ':scope > .detail-more-head', staggerSel: '.sess-row'
+        });
+      } else {
+        card.classList.toggle('open', !!detailMoreOpen[id]);
+      }
+    }
+    doHaptic('tick');
+  }
+  function toggleDetailUsage(id) {
+    if (!id) return;
+    detailUsageOpen[id] = !detailUsageOpen[id];
+    var card = document.getElementById('detailUsageCard');
+    if (card) {
+      if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
+        MirrorSpringFold.toggleCard(card, !!detailUsageOpen[id], {
+          openClass: 'open', drawerSel: ':scope > .msf-drawer', innerSel: ':scope > .msf-drawer-inner',
+          chevSel: ':scope > .detail-more-head .det-fold-chev svg', headSel: ':scope > .detail-more-head', staggerSel: '.sess-row, .kv'
+        });
+      } else {
+        card.classList.toggle('open', !!detailUsageOpen[id]);
+      }
+    }
+    doHaptic('tick');
+  }
+  function openDetailRemarkQuick(id, presetTag) {
+    if (!id) return;
+    var needOpen = !detailUsageOpen[id];
+    if (needOpen) {
+      toggleDetailUsage(id);
+    }
+    setTimeout(function () {
+      var card = document.getElementById('detailRemarkCard');
+      var inp = document.getElementById('detRemarkInp');
+      if (card) {
+        try { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+      }
+      if (presetTag && typeof appendStationRemarkTag === 'function') {
+        appendStationRemarkTag(id, presetTag);
+      } else if (inp) {
+        try { inp.focus(); } catch (e) {}
+      }
+    }, needOpen ? 240 : 40);
   }
   var deleteAcctConfirmId = '';
   var deleteAcctConfirmAt = 0;

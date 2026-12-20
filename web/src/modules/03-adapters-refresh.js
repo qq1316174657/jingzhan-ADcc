@@ -374,7 +374,9 @@
     var stC = Number(res.status || 0);
     if (stC && stC !== 200 && stC !== 400 && stC !== 401 && stC !== 403) return false;
     var t = _extractRejectText(res);
-    return /用户.{0,4}(已|被)?(封禁|禁用|拉黑|冻结|注销|停用)|账号.{0,4}(已|被)?(封禁|禁用|冻结|注销|停用)|账户.{0,4}(已|被)?(封禁|禁用|冻结|停用)|封禁理由|user[_ ]?(is[_ ]?)?(banned|disabled|suspended|blocked)|account[_ ]?(is[_ ]?)?(banned|disabled|suspended|blocked)/.test(t);
+    /* Exclude combined login error phrases like "Username or password is incorrect, or user has been banned" */
+    if (/username or password|password is incorrect|invalid credentials|wrong password|用户名或密码|账号或密码|密码错误|密码不正确/.test(t)) return false;
+    return /用户.{0,4}(已|被)?(封禁|禁用|拉黑|冻结|注销|停用)|账号.{0,4}(已|被)?(封禁|禁用|冻结|注销|停用)|账户.{0,4}(已|被)?(封禁|禁用|冻结|停用)|封禁理由|user[_ ]?(is[_ ]?|has[_ ]?been[_ ]?)?(banned|disabled|suspended|blocked)|account[_ ]?(is[_ ]?|has[_ ]?been[_ ]?)?(banned|disabled|suspended|blocked)/.test(t);
   }
   function extractBanReason(resOrText) {
     var raw = '';

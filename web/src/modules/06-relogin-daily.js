@@ -482,6 +482,9 @@
      永远不作为签到证据（签到落戳仍走原证据链） */
   async function recoverStationLoginRun(st, opts) {
     opts = opts || {};
+    if (!opts.force && typeof isAcctBanned === 'function' && isAcctBanned(st)) {
+      return { ok: false, human: true, banned: true, reason: 'banned' };
+    }
     var fam = stationFamily(st);
     if (!opts.skipFastRefresh && fam === 'newapi' && (opts.force || !st.reloginBlock)) {
       var credNa = getCred(st) || {};
@@ -1080,9 +1083,16 @@
         : (autoCkCfg.mode === 'schedule' ? ('每日 ' + autoCkCfg.time + ' 自动签到') : '每日首开自动签到');
     }
     var acc = document.getElementById('autoCkAcc');
-    if (acc) acc.classList.toggle('open', !!autoCkCfg.enabled);
+    if (acc) {
+      if (window.MirrorSpringFold && typeof MirrorSpringFold.setAccOpen === 'function') MirrorSpringFold.setAccOpen(acc, !!autoCkCfg.enabled);
+      else acc.classList.toggle('open', !!autoCkCfg.enabled);
+    }
     var tAcc = document.getElementById('autoCkTimeAcc');
-    if (tAcc) tAcc.classList.toggle('open', !!autoCkCfg.enabled && autoCkCfg.mode === 'schedule');
+    if (tAcc) {
+      var tOpen = !!autoCkCfg.enabled && autoCkCfg.mode === 'schedule';
+      if (window.MirrorSpringFold && typeof MirrorSpringFold.setAccOpen === 'function') MirrorSpringFold.setAccOpen(tAcc, tOpen);
+      else tAcc.classList.toggle('open', tOpen);
+    }
     var bar = document.getElementById('autoCkModeBar');
     if (bar) {
       Array.prototype.forEach.call(bar.querySelectorAll('.auto-mode-btn'), function (b) {
