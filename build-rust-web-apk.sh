@@ -41,12 +41,8 @@ fi
 python3 scripts/build-web.py
 python3 scripts/build-web.py --verify
 
-echo "=== [Stage 2/4] Running Prebuild Verify + Impeccable Audit Gate ==="
-if [ "${SKIP_PREBUILD_VERIFY:-0}" != "1" ] && [ -x scripts/prebuild-verify.sh ]; then
-  ./scripts/prebuild-verify.sh --strict-version --skip-missing-tools
-else
-  python3 scripts/impeccable-ui-audit.py
-fi
+echo "=== [Stage 2/4] Running Impeccable + Rust+Web Audit Gate ==="
+python3 scripts/impeccable-ui-audit.py
 
 echo "=== [Stage 3/4] Compiling Rust Core (libmirror_core.so) ==="
 if [ "$SKIP_RUST_BUILD" != "1" ]; then

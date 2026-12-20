@@ -5,7 +5,9 @@ set -euo pipefail
 # Usage: ./build-native-apk.sh [keystore_path] [key_alias] [output_apk]
 # Signing passwords are read from environment only (never argv):
 #   KEYSTORE_PASS / KEY_PASS   (KEY_ALIAS env also supported)
-# Signing keystore and credentials must be supplied via arguments/environment.
+# With no arguments it uses the bundled signing/release.keystore and its
+# default credentials (maintainer private flow). WARNING: a tree containing
+# signing/ must never be pushed to a public repo.
 
 # Resolve output path against the caller's cwd before cd-ing to the script dir.
 OUT_APK_ARG="${3:-}"
@@ -18,7 +20,7 @@ fi
 
 cd "$(dirname "$0")"
 
-KEYSTORE="${1:-signing/release.keystore}"
+KEYSTORE="${1:-${KEYSTORE_PATH:-signing/release.keystore}}"
 KEY_ALIAS="${2:-${KEY_ALIAS:-}}"
 STORE_PASS="${KEYSTORE_PASS:-}"
 KEY_PASS="${KEY_PASS:-}"
