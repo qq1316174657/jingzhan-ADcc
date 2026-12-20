@@ -1,7 +1,15 @@
 
 /* ================= v4.1.10 · 本地与局域网聚合网关（Rust 原生转发 · auto/ 智能路由） ================= */
-var GW_CFG_LS = 'relayLocalGwCfgV1';
-var GW_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M12 7.5V12m0 0-5.2 4.2M12 12l5.2 4.2"/></svg>';
+var GW_CFG_LS;
+var GW_SVG;
+var gwCfg;
+var gwRuntime;
+var gwKeyRevealed;
+var gwModelViewMode;
+var gwExpandedAutoGroup;
+var _gwRouteSyncT;
+var _gwPollTimer;
+var _gwInited;
 
 function genLocalGwKey() {
   var hex = '';
@@ -20,42 +28,46 @@ function genLocalGwKey() {
   return 'sk-jz-' + hex.slice(0, 24);
 }
 
-var gwCfg = {
-  enabled: false,
-  port: 18080,
-  allowLan: false,
-  apiKey: '',
-  strategy: 'smart',
-  onlyVerified: true,
-  affinity: true,
-  failover: true,
-  crossProtocol: true
-};
-
-var gwRuntime = {
-  running: false,
-  port: 18080,
-  allowLan: false,
-  lanIps: [],
-  autoModels: 0,
-  providerModels: 0,
-  routeCount: 0,
-  totalRequests: 0,
-  okRequests: 0,
-  failoverCount: 0,
-  affinityHits: 0,
-  translatedCount: 0,
-  stationStats: {},
-  logs: []
-};
-
-var gwKeyRevealed = false;
-var gwModelViewMode = 'auto';
-var gwExpandedAutoGroup = '';
-var _gwRouteSyncT = null;
-var _gwPollTimer = null;
-
-(function loadGwCfg() {
+/* Lazy, idempotent initializer so hoisted calls during 10-chat-core-sandbox init NEVER see undefined gwCfg/gwRuntime/GW_SVG */
+function ensureGwInit() {
+  if (_gwInited && gwCfg && gwRuntime) return;
+  _gwInited = true;
+  GW_CFG_LS = 'relayLocalGwCfgV1';
+  GW_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M12 7.5V12m0 0-5.2 4.2M12 12l5.2 4.2"/></svg>';
+  if (!gwCfg || typeof gwCfg !== 'object') {
+    gwCfg = {
+      enabled: false,
+      port: 18080,
+      allowLan: false,
+      apiKey: '',
+      strategy: 'smart',
+      onlyVerified: true,
+      affinity: true,
+      failover: true,
+      crossProtocol: true
+    };
+  }
+  if (!gwRuntime || typeof gwRuntime !== 'object') {
+    gwRuntime = {
+      running: false,
+      port: 18080,
+      allowLan: false,
+      lanIps: [],
+      autoModels: 0,
+      providerModels: 0,
+      routeCount: 0,
+      totalRequests: 0,
+      okRequests: 0,
+      failoverCount: 0,
+      affinityHits: 0,
+      translatedCount: 0,
+      stationStats: {},
+      logs: []
+    };
+  }
+  if (typeof gwKeyRevealed !== 'boolean') gwKeyRevealed = false;
+  if (typeof gwModelViewMode !== 'string') gwModelViewMode = 'auto';
+  if (typeof gwExpandedAutoGroup !== 'string') gwExpandedAutoGroup = '';
   try {
     var raw = localStorage.getItem(GW_CFG_LS);
     if (raw) {
@@ -78,9 +90,12 @@ var _gwPollTimer = null;
     gwCfg.apiKey = genLocalGwKey();
     saveGwCfg();
   }
-})();
+}
+
+ensureGwInit();
 
 function saveGwCfg() {
+  ensureGwInit();
   try { localStorage.setItem(GW_CFG_LS, JSON.stringify(gwCfg)); } catch (eSg) {}
 }
 
@@ -115,11 +130,13 @@ function refreshGwLanIps(showToast) {
 }
 
 function gwLocalBaseUrl() {
+  ensureGwInit();
   var p = (gwRuntime.running && gwRuntime.port) ? gwRuntime.port : gwCfg.port;
   return 'http://127.0.0.1:' + p + '/v1';
 }
 
 function gwLanBaseUrl() {
+  ensureGwInit();
   var p = (gwRuntime.running && gwRuntime.port) ? gwRuntime.port : gwCfg.port;
   var ip = (gwRuntime.lanIps && gwRuntime.lanIps.length) ? gwRuntime.lanIps[0] : '';
   return ip ? ('http://' + ip + ':' + p + '/v1') : '';
@@ -173,6 +190,7 @@ function applyGwStationStatsWriteback(stStatsMap) {
 }
 
 function buildGatewayRoutesPayload() {
+  ensureGwInit();
   var routes = [];
   var fallbackRoutes = [];
   stations.forEach(function (st) {
@@ -326,6 +344,7 @@ function summarizeGwRouteGroups(routes) {
 }
 
 function buildLocalGatewayCard() {
+  ensureGwInit();
   var routes = buildGatewayRoutesPayload();
   var sum = summarizeGwRouteGroups(routes);
   var autoCnt = sum.groupOrder.length;
@@ -381,6 +400,7 @@ function buildLocalGatewayCard() {
 }
 
 function syncGwUiAll() {
+  ensureGwInit();
   var card = document.getElementById('gwToolsCard');
   if (card) {
     var tmp = document.createElement('div');
@@ -400,6 +420,7 @@ function syncGwUiAll() {
 }
 
 function startOrRestartGateway(silent) {
+  ensureGwInit();
   var routes = buildGatewayRoutesPayload();
   if (!hasNativeGateway()) {
     gwRuntime.running = true;
@@ -447,6 +468,7 @@ function startOrRestartGateway(silent) {
 }
 
 function stopGateway(silent) {
+  ensureGwInit();
   if (hasNativeGateway()) {
     callNativeGateway('gateway_stop', {});
   }
@@ -456,6 +478,7 @@ function stopGateway(silent) {
 }
 
 function syncGatewayRoutesNow() {
+  ensureGwInit();
   if (!gwRuntime.running) return;
   var routes = buildGatewayRoutesPayload();
   if (!hasNativeGateway()) {
@@ -481,6 +504,7 @@ function syncGatewayRoutesNow() {
 }
 
 function scheduleGatewayRouteSync() {
+  ensureGwInit();
   if (!gwRuntime.running) return;
   if (_gwRouteSyncT) clearTimeout(_gwRouteSyncT);
   _gwRouteSyncT = setTimeout(function () {
@@ -491,6 +515,7 @@ function scheduleGatewayRouteSync() {
 
 var _gwLastLogSig = '';
 function refreshGwRuntimeStatus(showTip, opts) {
+  ensureGwInit();
   opts = opts || {};
   if (!hasNativeGateway()) {
     if (!opts.logsOnly) syncGwUiAll();
@@ -645,8 +670,24 @@ function setGwModelView(mode) {
 }
 
 function toggleGwAutoGroup(modelName) {
-  gwExpandedAutoGroup = (gwExpandedAutoGroup === modelName) ? '' : modelName;
-  renderGatewayModelsPreview();
+  var prev = gwExpandedAutoGroup;
+  var next = (prev === modelName) ? '' : modelName;
+  gwExpandedAutoGroup = next;
+  var box = document.getElementById('gwModelsPreviewList');
+  if (!box) { renderGatewayModelsPreview(); return; }
+  var wraps = box.querySelectorAll('.gw-mdl-wrap[data-gm]');
+  if (!wraps.length) { renderGatewayModelsPreview(); return; }
+  doHaptic('tick');
+  Array.prototype.forEach.call(wraps, function (w) {
+    var gm = w.getAttribute('data-gm');
+    var shouldOpen = (gm === next);
+    if (w.classList.contains('open') === shouldOpen) return;
+    if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
+      MirrorSpringFold.toggleCard(w, shouldOpen, { openClass: 'open', drawerSel: ':scope > .msf-drawer', innerSel: ':scope > .msf-drawer-inner', chevSel: '.gw-mdl-chev svg', headSel: '.gw-mdl-row' });
+    } else {
+      w.classList.toggle('open', shouldOpen);
+    }
+  });
 }
 
 function clearGwRuntimeLogs() {
@@ -710,24 +751,25 @@ function renderGatewayModelsPreview() {
       var cands = sum.groups[m];
       var isExp = gwExpandedAutoGroup === m;
       var autoId = 'auto/' + m;
-      html += '<div class="gw-mdl-row' + (isExp ? ' open' : '') + '" onclick="toggleGwAutoGroup(\'' + escJs(m) + '\')">' +
-        '<div class="gw-mdl-main"><span class="gw-mdl-id">' + esc(autoId) + '</span></div>' +
-        '<div class="gw-mdl-right">' +
-          '<span class="gw-mdl-meta">' + cands.length + ' 站</span>' +
-          '<button type="button" class="gw-mini-btn" onclick="event.stopPropagation();copyModelName(\'' + escJs(autoId) + '\',\'已复制 ' + escJs(autoId) + '\')">复制</button>' +
+      var sortedCands = cands.slice().sort(function (a, b) {
+        if (gwCfg.strategy === 'cost') return (a.costTier - b.costTier) || (a.latencyMs - b.latencyMs);
+        return 0;
+      });
+      var chain = sortedCands.map(function (c) {
+        var tLbl = typeof costTierBadgeText === 'function' ? ('[' + costTierBadgeText(c.costTier) + '] ') : '';
+        return esc(tLbl + c.stName) + (c.latencyMs > 0 ? (' ' + fmtLatencyMs(c.latencyMs)) : '') + (c.verified ? ' ✓' : '');
+      }).join(' → ');
+      html += '<div class="gw-mdl-wrap' + (isExp ? ' open' : '') + '" data-gm="' + esc(m) + '">' +
+        '<div class="gw-mdl-row" role="button" tabindex="0" aria-expanded="' + (isExp ? 'true' : 'false') + '" onclick="toggleGwAutoGroup(\'' + escJs(m) + '\')">' +
+          '<div class="gw-mdl-main"><span class="gw-mdl-id">' + esc(autoId) + '</span></div>' +
+          '<div class="gw-mdl-right">' +
+            '<span class="gw-mdl-meta">' + cands.length + ' 站</span>' +
+            '<button type="button" class="gw-mini-btn" onclick="event.stopPropagation();copyModelName(\'' + escJs(autoId) + '\',\'已复制 ' + escJs(autoId) + '\')">复制</button>' +
+            '<span class="gw-mdl-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg></span>' +
+          '</div>' +
         '</div>' +
+        '<div class="msf-drawer"><div class="msf-drawer-inner"><div class="gw-mdl-chain">候选链：' + chain + '</div></div></div>' +
       '</div>';
-      if (isExp) {
-        var sortedCands = cands.slice().sort(function (a, b) {
-          if (gwCfg.strategy === 'cost') return (a.costTier - b.costTier) || (a.latencyMs - b.latencyMs);
-          return 0;
-        });
-        var chain = sortedCands.map(function (c) {
-          var tLbl = typeof costTierBadgeText === 'function' ? ('[' + costTierBadgeText(c.costTier) + '] ') : '';
-          return esc(tLbl + c.stName) + (c.latencyMs > 0 ? (' ' + fmtLatencyMs(c.latencyMs)) : '') + (c.verified ? ' ✓' : '');
-        }).join(' → ');
-        html += '<div class="gw-mdl-chain">候选链：' + chain + '</div>';
-      }
     }
     if (sum.groupOrder.length > cap) {
       html += '<div class="gw-more-note">其余 ' + (sum.groupOrder.length - cap) + ' 个 auto/ 模型同样可通过 /v1/models 获取</div>';
@@ -834,6 +876,7 @@ function renderGatewaySheetBody() {
 }
 
 function openGatewaySheet() {
+  ensureGwInit();
   gwKeyRevealed = false;
   _gwLastLogSig = '';
   var echo = document.getElementById('gwSelfTestEcho');

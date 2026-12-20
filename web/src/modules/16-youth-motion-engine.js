@@ -410,6 +410,336 @@
     setTimeout(bootYouthMotion, 0);
   }
 
+
+  /* ================= v4.1.23 MirrorSpringFold · 120Hz 零回流弹簧展开 + 干脆收起 ================= */
+  var MirrorSpringFold = (function () {
+    var SPEED_SCALE = 0.92;
+    var JELLY_K = 300;
+    var JELLY_C = 25;
+    var CLOSE_BASE_MS = 175;
+    var animMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+    var activeFoldCount = 0;
+
+    function beginFoldLock() {
+      activeFoldCount++;
+      if (activeFoldCount === 1 && document.body) {
+        document.body.classList.add('msf-folding');
+      }
+    }
+    function endFoldLock() {
+      if (activeFoldCount > 0) activeFoldCount--;
+      if (activeFoldCount === 0 && document.body) {
+        document.body.classList.remove('msf-folding');
+      }
+    }
+
+    function isInstant() {
+      var doc = document.documentElement;
+      if (doc && doc.classList.contains('fx-simple')) return true;
+      try {
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return true;
+      } catch (e) {}
+      return false;
+    }
+
+    function cancelDrawer(drawer) {
+      if (!drawer || !animMap) return;
+      var st = animMap.get(drawer);
+      if (st) {
+        if (st.raf) cancelAnimationFrame(st.raf);
+        if (st.locked) {
+          st.locked = false;
+          endFoldLock();
+        }
+      }
+      animMap.delete(drawer);
+    }
+
+    function releaseAncestors(el) {
+      var p = el ? el.parentElement : null;
+      while (p && p !== document.body) {
+        if (p.classList && (p.classList.contains('ov-cat-drawer') || p.classList.contains('ma-drawer') || p.classList.contains('msf-drawer') || p.classList.contains('acc-wrap') || p.classList.contains('msf-det-wrap'))) {
+          if (p.style.height && p.style.height !== '0px') {
+            p.style.height = 'auto';
+            p.style.overflow = 'visible';
+          }
+        }
+        p = p.parentElement;
+      }
+    }
+
+    function runDrawer(drawer, inner, chevSvg, open, opts) {
+      opts = opts || {};
+      if (!drawer || !inner) {
+        if (typeof opts.onDone === 'function') opts.onDone(open);
+        return;
+      }
+      cancelDrawer(drawer);
+      var rotDeg = opts.rotateDeg != null ? opts.rotateDeg : 90;
+      var staggerSel = opts.staggerSel || '';
+
+      if (isInstant()) {
+        drawer.style.transition = 'none';
+        drawer.style.display = open ? 'block' : 'none';
+        drawer.style.height = open ? 'auto' : '0px';
+        drawer.style.overflow = open ? 'visible' : 'hidden';
+        drawer.style.contain = '';
+        inner.style.opacity = open ? '1' : '0';
+        inner.style.transform = '';
+        inner.style.willChange = '';
+        if (chevSvg) chevSvg.style.transform = open ? ('rotate(' + rotDeg + 'deg)') : 'rotate(0deg)';
+        releaseAncestors(drawer);
+        if (typeof opts.onDone === 'function') opts.onDone(open);
+        return;
+      }
+
+      releaseAncestors(drawer);
+      var curH = drawer.getBoundingClientRect().height || 0;
+      drawer.style.transition = 'none';
+      drawer.style.display = 'block';
+      drawer.style.overflow = 'hidden';
+
+      /* Read scrollHeight ONCE before rAF loop — ZERO per-frame layout thrashing */
+      var targetH = open ? Math.max(1, inner.scrollHeight) : 0;
+      if (!open && curH <= 0.5) curH = Math.max(1, inner.scrollHeight);
+
+      drawer.style.contain = 'layout style';
+      inner.style.willChange = 'transform, opacity';
+
+      if (open && staggerSel) {
+        var rows = inner.querySelectorAll(staggerSel);
+        var cap = Math.min(rows.length, 5);
+        for (var i = 0; i < cap; i++) {
+          var rw = rows[i];
+          rw.style.transition = 'none';
+          rw.style.opacity = '0';
+          rw.style.transform = 'translate3d(0,8px,0)';
+        }
+        requestAnimationFrame(function () {
+          for (var j = 0; j < cap; j++) {
+            var rj = rows[j];
+            var dl = j * 18;
+            rj.style.transition = 'opacity 160ms ease-out ' + dl + 'ms, transform 200ms cubic-bezier(0.22, 1, 0.36, 1) ' + dl + 'ms';
+            rj.style.opacity = '1';
+            rj.style.transform = 'translate3d(0,0,0)';
+          }
+          setTimeout(function () {
+            for (var k = 0; k < cap; k++) {
+              var rk = rows[k];
+              if (rk) {
+                rk.style.transition = '';
+                rk.style.opacity = '';
+                rk.style.transform = '';
+              }
+            }
+          }, 340);
+        });
+      }
+
+      var state = { raf: 0, locked: true };
+      beginFoldLock();
+      if (animMap) animMap.set(drawer, state);
+
+      function finish(isOpen) {
+        if (state.locked) {
+          state.locked = false;
+          endFoldLock();
+        }
+        drawer.style.contain = '';
+        inner.style.willChange = '';
+        inner.style.transform = '';
+        if (isOpen) {
+          drawer.style.height = 'auto';
+          drawer.style.overflow = 'visible';
+          inner.style.opacity = '1';
+          if (chevSvg) chevSvg.style.transform = 'rotate(' + rotDeg + 'deg)';
+          releaseAncestors(drawer);
+        } else {
+          drawer.style.height = '0px';
+          drawer.style.display = 'none';
+          drawer.style.overflow = 'hidden';
+          inner.style.opacity = '0';
+          if (chevSvg) chevSvg.style.transform = 'rotate(0deg)';
+        }
+        if (animMap) animMap.delete(drawer);
+        if (typeof opts.onDone === 'function') opts.onDone(isOpen);
+      }
+
+      if (!open) {
+        var durMs = CLOSE_BASE_MS;
+        var startTs = performance.now();
+        var startH = curH;
+        var startAngle = rotDeg;
+        var lastPxC = -1;
+        var stepClose = function (now) {
+          var t = Math.min(1, (now - startTs) / durMs);
+          var ease = 1 - Math.pow(1 - t, 3);
+          var px = Math.max(0, Math.round(startH * (1 - ease)));
+          if (px !== lastPxC) {
+            lastPxC = px;
+            drawer.style.height = px + 'px';
+          }
+          inner.style.opacity = Math.max(0, 1 - ease * 1.15).toFixed(2);
+          inner.style.transform = 'translate3d(0,' + (-5 * ease).toFixed(1) + 'px,0)';
+          if (chevSvg) chevSvg.style.transform = 'rotate(' + (startAngle * (1 - ease)).toFixed(1) + 'deg)';
+          if (t < 1) {
+            state.raf = requestAnimationFrame(stepClose);
+          } else {
+            finish(false);
+          }
+        };
+        state.raf = requestAnimationFrame(stepClose);
+        return;
+      }
+
+      var x = curH;
+      var v = Math.max(180, targetH * 1.45);
+      var openStartTs = performance.now();
+      var lastTs = openStartTs;
+      var lastPxO = -1;
+      var rk4Step = function (pos, vel, target, dt) {
+        var a1 = -JELLY_K * (pos - target) - JELLY_C * vel;
+        var v1 = vel;
+        var p2 = pos + 0.5 * v1 * dt;
+        var v2 = vel + 0.5 * a1 * dt;
+        var a2 = -JELLY_K * (p2 - target) - JELLY_C * v2;
+        var p3 = pos + 0.5 * v2 * dt;
+        var v3 = vel + 0.5 * a2 * dt;
+        var a3 = -JELLY_K * (p3 - target) - JELLY_C * v3;
+        var p4 = pos + v3 * dt;
+        var v4 = vel + a3 * dt;
+        var a4 = -JELLY_K * (p4 - target) - JELLY_C * v4;
+        return [
+          pos + (dt / 6) * (v1 + 2 * v2 + 2 * v3 + v4),
+          vel + (dt / 6) * (a1 + 2 * a2 + 2 * a3 + a4)
+        ];
+      };
+      var stepOpen = function (now) {
+        var dt = Math.min(0.028, Math.max(0.004, (now - lastTs) / 1000)) * SPEED_SCALE;
+        lastTs = now;
+        var res = rk4Step(x, v, targetH, dt);
+        x = res[0];
+        v = res[1];
+        var px = Math.max(0, Math.round(Math.min(targetH * 1.03, x)));
+        var prog = targetH > 0 ? (x / targetH) : 1;
+        if (px !== lastPxO) {
+          lastPxO = px;
+          drawer.style.height = px + 'px';
+        }
+        inner.style.opacity = Math.min(1, Math.max(0, prog * 1.35)).toFixed(2);
+        var ty = -8 * Math.max(0, 1 - prog);
+        inner.style.transform = 'translate3d(0,' + ty.toFixed(1) + 'px,0)';
+        if (chevSvg) {
+          var ang = Math.max(0, Math.min(rotDeg * 1.10, prog * rotDeg));
+          chevSvg.style.transform = 'rotate(' + ang.toFixed(1) + 'deg)';
+        }
+        if ((Math.abs(x - targetH) < 0.8 && Math.abs(v) < 12) || (now - openStartTs) > 620) {
+          finish(true);
+          return;
+        }
+        state.raf = requestAnimationFrame(stepOpen);
+      };
+      state.raf = requestAnimationFrame(stepOpen);
+    }
+
+    function toggleCard(card, willOpen, opts) {
+      if (!card) return;
+      opts = opts || {};
+      var openCls = opts.openClass || 'open';
+      var drawer = card.querySelector(opts.drawerSel || ':scope > .msf-drawer, :scope > .ov-cat-drawer, :scope > .ma-drawer');
+      var inner = drawer ? drawer.querySelector(opts.innerSel || ':scope > .msf-drawer-inner, :scope > .ov-cat-drawer-inner, :scope > .ma-drawer-inner') : null;
+      var chev = opts.chevEl || card.querySelector(opts.chevSel || ':scope > .ov-cat-head .ov-cat-chev svg, :scope > .detail-more-head .det-fold-chev svg, :scope > .detail-more-head .chev, :scope > .mini-top .m-exp-btn svg');
+      card.classList.toggle(openCls, !!willOpen);
+      var hd = card.querySelector(opts.headSel || ':scope > .ov-cat-head, :scope > .detail-more-head, :scope > .mini-top .m-exp-btn');
+      if (hd) hd.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      if (drawer && inner) {
+        runDrawer(drawer, inner, chev, !!willOpen, opts);
+      }
+    }
+
+    function setAccOpen(accWrap, willOpen, opts) {
+      if (!accWrap) return;
+      opts = opts || {};
+      var wasOpen = accWrap.classList.contains('open');
+      if (wasOpen === !!willOpen) return;
+      var inner = accWrap.querySelector(':scope > .acc-inner');
+      accWrap.classList.toggle('open', !!willOpen);
+      if (inner) {
+        runDrawer(accWrap, inner, opts.chevEl || null, !!willOpen, opts);
+      }
+    }
+
+    function ensureDetailsWrapped(det) {
+      var wrap = det.querySelector(':scope > .msf-det-wrap');
+      if (wrap) return wrap;
+      var sum = det.querySelector(':scope > summary');
+      if (!sum) return null;
+      wrap = document.createElement('div');
+      wrap.className = 'msf-det-wrap';
+      var inner = document.createElement('div');
+      inner.className = 'msf-det-inner';
+      var node = sum.nextSibling;
+      while (node) {
+        var next = node.nextSibling;
+        inner.appendChild(node);
+        node = next;
+      }
+      wrap.appendChild(inner);
+      det.appendChild(wrap);
+      return wrap;
+    }
+
+    function installGlobalDetailsHook() {
+      if (window.__jzDetailsSpringHooked) return;
+      window.__jzDetailsSpringHooked = true;
+      document.addEventListener('click', function (ev) {
+        if (isInstant()) return;
+        var t = ev.target;
+        var sum = t && t.closest ? t.closest('details > summary') : null;
+        if (!sum) return;
+        var det = sum.parentElement;
+        if (!det || det.tagName !== 'DETAILS') return;
+        if (t !== sum && t.closest && t.closest('button, a, input, label')) return;
+        var wrap = ensureDetailsWrapped(det);
+        if (!wrap) return;
+        var inner = wrap.querySelector(':scope > .msf-det-inner');
+        if (!inner) return;
+        ev.preventDefault();
+        det.setAttribute('data-user-toggle', '1');
+        var willOpen = !det.hasAttribute('open');
+        var chev = sum.querySelector('.adv-chev, .think-chev, .tools-fold-chev, .chat-sources-chev, .det-fold-chev svg');
+        var rotDeg = (chev && (chev.classList.contains('think-chev') || chev.classList.contains('tools-fold-chev') || chev.classList.contains('chat-sources-chev'))) ? 180 : 90;
+        if (typeof doHaptic === 'function') { try { doHaptic('tick'); } catch (eH) {} }
+        if (willOpen) {
+          det.setAttribute('open', '');
+          wrap.style.height = '0px';
+          inner.style.opacity = '0';
+          runDrawer(wrap, inner, chev, true, { rotateDeg: rotDeg });
+        } else {
+          runDrawer(wrap, inner, chev, false, {
+            rotateDeg: rotDeg,
+            onDone: function () { det.removeAttribute('open'); }
+          });
+        }
+      }, true);
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', installGlobalDetailsHook);
+    } else {
+      setTimeout(installGlobalDetailsHook, 0);
+    }
+
+    return {
+      SPEED: SPEED_SCALE,
+      runDrawer: runDrawer,
+      toggleCard: toggleCard,
+      setAccOpen: setAccOpen
+    };
+  })();
+
+  global.MirrorSpringFold = MirrorSpringFold;
+
   global.YouthMotion = {
     heroAuraHtml: heroAuraHtml,
     pulseSegLiquid: pulseSegLiquid,

@@ -1568,3 +1568,1204 @@ html.fx-simple .ov-cat-chev svg {
     transition: none !important;
   }
 }
+
+
+/* ================= v4.1.23 · 液态玻璃胶囊搜索框 + 670524 详情页美学 + 全站 0.5x 果冻弹簧折叠 ================= */
+.ov-search-row {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin: 0.5rem 0 0.25rem;
+}
+.ov-search-bar {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0 0.875rem;
+  margin: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .82);
+  border: 1px solid rgba(15, 23, 42, .08);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, .04), inset 0 1px 0 rgba(255, 255, 255, .88);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: background-color .22s ease, border-color .22s ease, transform .22s cubic-bezier(.22, 1, .36, 1);
+}
+.ov-search-bar::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 2px solid rgba(0, 113, 227, .34);
+  opacity: 0;
+  transform: scale3d(.97, .94, 1);
+  pointer-events: none;
+  transition: opacity .22s ease-out, transform .26s cubic-bezier(.22, 1, .36, 1);
+}
+.ov-search-bar.focused {
+  background: rgba(255, 255, 255, .96);
+  border-color: rgba(0, 113, 227, .42);
+}
+.ov-search-bar.focused::after {
+  opacity: 1;
+  transform: scale3d(1, 1, 1);
+}
+html.dark .ov-search-bar {
+  background: rgba(36, 36, 40, .78);
+  border-color: rgba(255, 255, 255, .10);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, .28), inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+html.dark .ov-search-bar.focused {
+  background: rgba(44, 44, 50, .94);
+  border-color: rgba(41, 151, 255, .52);
+}
+html.dark .ov-search-bar::after {
+  border-color: rgba(41, 151, 255, .36);
+}
+.ov-search-ico {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  color: var(--dim);
+  transition: color .2s ease, transform .24s cubic-bezier(.34, 1.56, .64, 1);
+}
+.ov-search-bar.focused .ov-search-ico {
+  color: var(--blue);
+  transform: scale3d(1.08, 1.08, 1);
+}
+.ov-search-inp {
+  flex: 1;
+  min-width: 0;
+  height: 2.375rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: calc(0.875rem * var(--font-scale, 1));
+  outline: none !important;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.ov-search-inp:focus,
+.ov-search-inp:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.ov-search-inp::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.ov-search-clr {
+  position: relative;
+  flex: none;
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(15, 23, 42, .10);
+  color: var(--sub);
+  font-size: calc(0.6875rem * var(--font-scale, 1));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale3d(.6, .6, 1);
+  pointer-events: none;
+  transition: opacity .18s ease, transform .22s cubic-bezier(.34, 1.56, .64, 1);
+}
+.ov-search-clr.show {
+  opacity: 1;
+  transform: scale3d(1, 1, 1);
+  pointer-events: auto;
+}
+html.dark .ov-search-clr {
+  background: rgba(255, 255, 255, .16);
+  color: var(--ink);
+}
+.ov-search-cancel {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-family: inherit;
+  font-size: calc(0.875rem * var(--font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  padding: 0;
+  margin-left: 0;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  cursor: pointer;
+  transform: translate3d(8px, 0, 0);
+  transition: opacity .18s ease-out, transform .24s cubic-bezier(.22, 1, .36, 1);
+}
+.ov-search-row.focused .ov-search-cancel {
+  max-width: 3.5rem;
+  margin-left: 0.625rem;
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+}
+body.ov-searching #liquidTabbar {
+  opacity: 0 !important;
+  transform: translate3d(-50%, 1.75rem, 0) scale3d(.92, .92, 1) !important;
+  pointer-events: none !important;
+}
+
+/* 统一 0.5x 果冻弹簧抽屉基础容器 */
+.ov-cat-drawer,
+.ma-drawer,
+.msf-drawer {
+  display: none;
+  height: 0;
+  overflow: hidden;
+}
+.ov-cat-card.open > .ov-cat-drawer,
+.mini-multi.expanded > .ma-drawer,
+.detail-more-card.open > .msf-drawer,
+.gw-mdl-wrap.open > .msf-drawer,
+.ledger-acct-wrap.open > .msf-drawer {
+  display: block;
+  height: auto;
+  overflow: visible;
+}
+.ov-cat-drawer-inner,
+.ma-drawer-inner,
+.msf-drawer-inner {
+  transform-origin: top center;
+}
+.msf-det-wrap {
+  overflow: hidden;
+}
+.msf-det-inner {
+  transform-origin: top center;
+}
+.gw-mdl-wrap {
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+.gw-mdl-chev,
+.ledger-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--dim);
+  flex: none;
+}
+.gw-mdl-chev svg,
+.ledger-chev svg {
+  width: 0.8125rem;
+  height: 0.8125rem;
+  transform: rotate(0deg);
+}
+.gw-mdl-wrap.open .gw-mdl-chev svg,
+.ledger-acct-wrap.open .ledger-chev svg {
+  transform: rotate(90deg);
+}
+
+/* 中转站详情页 · v4.1.23 极简呼吸感苹果风对齐 */
+html:not(.dark) #detailHost {
+  background: radial-gradient(ellipse 95% 42% at 50% 0%, rgba(219, 236, 255, .62) 0%, rgba(242, 245, 250, .96) 54%, var(--bg) 100%);
+}
+html.dark #detailHost {
+  background: radial-gradient(ellipse 90% 38% at 50% 0%, rgba(10, 132, 255, .14) 0%, rgba(18, 19, 24, .98) 52%, var(--bg) 100%);
+}
+.detail-topbar.det-v23-topbar {
+  background: transparent;
+  border-bottom-color: transparent;
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+}
+.detail-topbar.det-v23-topbar .nav-btn.back {
+  color: var(--blue);
+  font-weight: 600;
+  font-size: calc(0.9375rem * var(--font-scale, 1));
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding-left: 0.25rem;
+}
+.detail-topbar.det-v23-topbar .nav-btn.det-op-btn {
+  color: var(--blue);
+  font-weight: 600;
+  font-size: calc(0.9375rem * var(--font-scale, 1));
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0.375rem 0.5rem;
+  min-width: 2.75rem;
+}
+.detail-topbar.det-v23-topbar .site-name {
+  font-size: calc(1rem * var(--font-scale, 1));
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.det-v23-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding-top: 0.375rem;
+}
+.card.hero-card.det-v23-hero {
+  border-radius: 1.375rem;
+  padding: 1.125rem 1.25rem 1.125rem;
+  margin: 0;
+  background: rgba(255, 255, 255, .92);
+  border: 1px solid rgba(15, 23, 42, .06);
+  box-shadow: 0 8px 26px rgba(15, 23, 42, .055), inset 0 1px 0 rgba(255, 255, 255, .95);
+}
+html.dark .card.hero-card.det-v23-hero {
+  background: rgba(28, 28, 32, .88);
+  border-color: rgba(255, 255, 255, .09);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255, 255, 255, .06);
+}
+.det-v23-hero-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  margin-bottom: 0.375rem;
+}
+.det-v23-hero .balance-label.lab {
+  font-size: calc(0.8125rem * var(--font-scale, 1));
+  font-weight: 500;
+  color: var(--sub);
+  margin: 0;
+}
+.det-hero-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  padding: 0.25rem 0.6875rem;
+  border-radius: 999px;
+  font-size: calc(0.75rem * var(--font-scale, 1));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-sub);
+  color: var(--sub);
+  white-space: nowrap;
+}
+.det-hero-pill .det-pill-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.det-hero-pill.ok {
+  background: rgba(52, 199, 89, .14);
+  color: #169c46;
+}
+html.dark .det-hero-pill.ok {
+  background: rgba(48, 209, 88, .18);
+  color: #30d158;
+}
+.det-hero-pill.warn {
+  background: rgba(255, 159, 10, .14);
+  color: #b86800;
+}
+html.dark .det-hero-pill.warn {
+  background: rgba(255, 159, 10, .20);
+  color: #ffb340;
+}
+.det-hero-pill.err {
+  background: rgba(255, 69, 58, .14);
+  color: #d70015;
+}
+html.dark .det-hero-pill.err {
+  background: rgba(255, 69, 58, .20);
+  color: #ff6961;
+}
+.det-v23-bal .balance {
+  font-size: calc(2.375rem * var(--font-scale, 1));
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.12;
+  color: var(--ink);
+  margin: 0.125rem 0 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.det-v23-bal .balance.sm {
+  font-size: calc(1.625rem * var(--font-scale, 1));
+}
+.det-v23-bal .balance .dec,
+.det-v23-bal .balance .bal-dec {
+  font-size: 0.68em;
+  font-weight: 600;
+  color: var(--sub);
+}
+.det-hero-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.det-hero-tag {
+  border: 0;
+  border-radius: 999px;
+  padding: 0.25rem 0.625rem;
+  min-height: 1.625rem;
+  font-family: inherit;
+  font-size: calc(0.75rem * var(--font-scale, 1));
+  font-weight: 650;
+  cursor: pointer;
+  transition: transform .14s ease, opacity .14s ease;
+}
+.det-hero-tag:active {
+  transform: scale3d(.94, .94, 1);
+}
+.det-hero-tag.blue {
+  background: rgba(0, 113, 227, .10);
+  color: var(--blue);
+}
+html.dark .det-hero-tag.blue {
+  background: rgba(10, 132, 255, .18);
+  color: #4ea8ff;
+}
+.det-hero-tag.green {
+  background: rgba(52, 199, 89, .14);
+  color: #169c46;
+}
+html.dark .det-hero-tag.green {
+  background: rgba(48, 209, 88, .18);
+  color: #30d158;
+}
+.det-hero-url {
+  border: 0;
+  border-radius: 999px;
+  padding: 0.25rem 0.6875rem;
+  min-height: 1.625rem;
+  max-width: 100%;
+  background: rgba(15, 23, 42, .055);
+  color: var(--sub);
+  font-family: var(--mono);
+  font-size: calc(0.75rem * var(--font-scale, 1));
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: transform .14s ease, opacity .14s ease;
+}
+.det-hero-url:active {
+  transform: scale3d(.96, .96, 1);
+  opacity: .75;
+}
+html.dark .det-hero-url {
+  background: rgba(255, 255, 255, .08);
+  color: var(--sub);
+}
+
+.d-card.cfg-card.det-v23-cfg {
+  border-radius: 1.25rem;
+  margin: 0;
+  background: rgba(255, 255, 255, .92);
+  border: 1px solid rgba(15, 23, 42, .06);
+  box-shadow: 0 6px 22px rgba(15, 23, 42, .045), inset 0 1px 0 rgba(255, 255, 255, .94);
+  overflow: hidden;
+}
+html.dark .d-card.cfg-card.det-v23-cfg {
+  background: rgba(28, 28, 32, .88);
+  border-color: rgba(255, 255, 255, .09);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .34);
+}
+.det-v23-cfg .sess-row {
+  min-height: 3.375rem;
+  padding: 0.75rem 1.125rem;
+}
+.det-v23-cfg .sess-row .k {
+  font-size: calc(0.9375rem * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--ink);
+}
+.det-key-mono {
+  font-family: var(--mono);
+  font-size: calc(0.8438rem * var(--font-scale, 1));
+  color: var(--sub);
+}
+.det-mdl-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2188rem 0.625rem;
+  border-radius: 999px;
+  font-size: calc(0.75rem * var(--font-scale, 1));
+  font-weight: 700;
+  white-space: nowrap;
+}
+.det-mdl-pill.ok {
+  background: rgba(52, 199, 89, .14);
+  color: #169c46;
+}
+html.dark .det-mdl-pill.ok {
+  background: rgba(48, 209, 88, .18);
+  color: #30d158;
+}
+.det-mdl-pill.warn {
+  background: rgba(255, 159, 10, .15);
+  color: #b86800;
+}
+html.dark .det-mdl-pill.warn {
+  background: rgba(255, 159, 10, .20);
+  color: #ffb340;
+}
+
+.detail-more-card.det-v23-fold {
+  border-radius: 1.25rem;
+  margin: 0;
+  background: rgba(255, 255, 255, .92);
+  border: 1px solid rgba(15, 23, 42, .06);
+  box-shadow: 0 6px 22px rgba(15, 23, 42, .045), inset 0 1px 0 rgba(255, 255, 255, .94);
+  overflow: hidden;
+}
+html.dark .detail-more-card.det-v23-fold {
+  background: rgba(28, 28, 32, .88);
+  border-color: rgba(255, 255, 255, .09);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .34);
+}
+.det-v23-fold > .detail-more-head {
+  width: 100%;
+  min-height: 3.75rem;
+  padding: 0.875rem 1.125rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.det-fold-left {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.det-v23-fold > .detail-more-head .k {
+  font-size: calc(0.9688rem * var(--font-scale, 1));
+  font-weight: 700;
+  color: var(--ink);
+  flex: none;
+  white-space: nowrap;
+}
+.det-fold-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2188rem 0.625rem;
+  border-radius: 999px;
+  font-size: calc(0.75rem * var(--font-scale, 1));
+  font-weight: 600;
+  background: rgba(15, 23, 42, .055);
+  color: var(--sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
+}
+html.dark .det-fold-chip {
+  background: rgba(255, 255, 255, .08);
+  color: var(--sub);
+}
+.det-fold-chip.blue {
+  background: rgba(0, 113, 227, .10);
+  color: var(--blue);
+}
+html.dark .det-fold-chip.blue {
+  background: rgba(10, 132, 255, .18);
+  color: #4ea8ff;
+}
+.det-fold-chip.warn {
+  background: rgba(255, 159, 10, .15);
+  color: #b86800;
+}
+html.dark .det-fold-chip.warn {
+  background: rgba(255, 159, 10, .20);
+  color: #ffb340;
+}
+.det-fold-chev {
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, .055);
+  color: var(--sub);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: background-color .18s ease, color .18s ease;
+}
+html.dark .det-fold-chev {
+  background: rgba(255, 255, 255, .09);
+  color: var(--sub);
+}
+.det-fold-chev svg {
+  width: 0.9375rem;
+  height: 0.9375rem;
+  transform: rotate(0deg);
+}
+.det-v23-fold.open > .detail-more-head .det-fold-chev {
+  background: rgba(0, 113, 227, .12);
+  color: var(--blue);
+}
+html.dark .det-v23-fold.open > .detail-more-head .det-fold-chev {
+  background: rgba(10, 132, 255, .22);
+  color: #4ea8ff;
+}
+.det-v23-fold.open > .detail-more-head .det-fold-chev svg {
+  transform: rotate(90deg);
+}
+.det-v23-fold .detail-more-body {
+  display: block !important;
+  border-top: 1px solid var(--hair2);
+}
+.det-usage-inner {
+  padding: 0.625rem 0 0.25rem;
+}
+.det-usage-prop {
+  padding: 0 1rem 0.5rem;
+}
+.det-usage-inner .grid2 {
+  padding: 0 0.75rem 0.5rem;
+}
+.det-usage-ro .sess-row {
+  padding-left: 1rem;
+  padding-right: 1rem;
+}
+.det-remark-card.det-remark-inline {
+  margin: 0.5rem 0.875rem 0.625rem;
+  border-radius: 0.875rem;
+  background: var(--bg-sub);
+  border: 1px solid var(--hair2);
+  box-shadow: none;
+}
+html.fx-simple .ov-search-bar,
+html.fx-simple .ov-search-bar::after,
+html.fx-simple .ov-search-cancel,
+html.fx-simple .det-fold-chev,
+html.fx-simple .msf-drawer-inner,
+html.fx-simple .msf-det-inner {
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ov-search-bar,
+  .ov-search-bar::after,
+  .ov-search-cancel,
+  .det-fold-chev,
+  .msf-drawer-inner,
+  .msf-det-inner {
+    transition: none !important;
+  }
+}
+/* ==========================================================================
+   v4.1.23 全站逐页防遮挡 + 柔光浅蓝视觉统一 + 自定义备注标签 + 120Hz 动效优化
+   ========================================================================== */
+
+/* ---------- 0. 动效防掉帧：折叠期暂停背景光斑与大面积实时模糊 ---------- */
+body.msf-folding .ym-mesh-blob {
+  animation-play-state: paused !important;
+}
+body.msf-folding .detail-dock,
+body.msf-folding .detail-topbar,
+body.msf-folding .liquid-tabbar,
+body.msf-folding #ovTopbar.scrolled,
+body.msf-folding #toolsTopbar.scrolled {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: rgba(255, 255, 255, .94) !important;
+}
+html.dark body.msf-folding .detail-dock,
+html.dark body.msf-folding .detail-topbar,
+html.dark body.msf-folding .liquid-tabbar,
+html.dark body.msf-folding #ovTopbar.scrolled,
+html.dark body.msf-folding #toolsTopbar.scrolled {
+  background: rgba(22, 24, 30, .94) !important;
+}
+.ov-search-bar {
+  background: rgba(255, 255, 255, .92);
+}
+html.dark .ov-search-bar {
+  background: rgba(36, 36, 40, .88);
+}
+
+/* ---------- 1. 全站逐页消除大块刺眼深蓝：统一为和谐柔光浅蓝体系 ---------- */
+:root {
+  --soft-blue-bg: #e7f2ff;
+  --soft-blue-bg: color-mix(in srgb, var(--blue) 12%, #ffffff);
+  --soft-blue-border: rgba(0, 113, 227, .22);
+  --soft-blue-border: color-mix(in srgb, var(--blue) 22%, transparent);
+  --soft-blue-ink: #0062c7;
+  --soft-blue-ink: color-mix(in srgb, var(--blue) 92%, #0b2545);
+  --soft-blue-shadow: inset 0 1px 0 rgba(255, 255, 255, .88), 0 1px 3px rgba(0, 113, 227, .10);
+}
+html.dark {
+  --soft-blue-bg: rgba(10, 132, 255, .20);
+  --soft-blue-bg: color-mix(in srgb, var(--blue) 22%, #111827);
+  --soft-blue-border: rgba(10, 132, 255, .34);
+  --soft-blue-border: color-mix(in srgb, var(--blue) 34%, transparent);
+  --soft-blue-ink: #7dc4ff;
+  --soft-blue-ink: color-mix(in srgb, var(--blue) 52%, #ffffff);
+  --soft-blue-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), 0 2px 6px rgba(0, 0, 0, .28);
+}
+
+/* 覆盖全站所有页面主操作大蓝块：总览 / 整理 / 详情底栏 / AI工作台 / 运维工具 / 全部弹窗与抽屉 */
+.dock-btn.primary,
+.btn-primary,
+.mo-btn.primary,
+.tb-pill.accent,
+.tb-pill.ov-manage.on,
+.mg-act-save,
+.chat-send-btn:not(.stop),
+.chat-agent-btn.primary,
+.md-code-copy.run,
+.conn-tab.on {
+  background: var(--soft-blue-bg) !important;
+  background-image: none !important;
+  border: 1px solid var(--soft-blue-border) !important;
+  color: var(--soft-blue-ink) !important;
+  box-shadow: var(--soft-blue-shadow) !important;
+  text-shadow: none !important;
+}
+html.dark .dock-btn.primary,
+html.dark .btn-primary,
+html.dark .mo-btn.primary,
+html.dark .tb-pill.accent,
+html.dark .tb-pill.ov-manage.on,
+html.dark .mg-act-save,
+html.dark .chat-send-btn:not(.stop),
+html.dark .chat-agent-btn.primary,
+html.dark .md-code-copy.run,
+html.dark .conn-tab.on {
+  background: var(--soft-blue-bg) !important;
+  background-image: none !important;
+  border: 1px solid var(--soft-blue-border) !important;
+  color: var(--soft-blue-ink) !important;
+  box-shadow: var(--soft-blue-shadow) !important;
+  text-shadow: none !important;
+}
+/* 底部主按钮加载转圈适配浅蓝底色 */
+.dock-btn.primary .mini-spin.dock-spin {
+  border-color: rgba(0, 113, 227, .24) !important;
+  border-top-color: currentColor !important;
+}
+html.dark .dock-btn.primary .mini-spin.dock-spin {
+  border-color: rgba(125, 196, 255, .28) !important;
+  border-top-color: currentColor !important;
+}
+
+/* AI 助手页：用户气泡改通透柔光浅蓝，去掉刺眼深蓝块，文字清晰易读 */
+.chat-msg.user .chat-bubble {
+  background: var(--soft-blue-bg) !important;
+  background-image: none !important;
+  border: 1px solid var(--soft-blue-border) !important;
+  color: var(--ink) !important;
+  box-shadow: 0 2px 10px rgba(0, 113, 227, .08) !important;
+}
+html.dark .chat-msg.user .chat-bubble {
+  background: var(--soft-blue-bg) !important;
+  background-image: none !important;
+  border: 1px solid var(--soft-blue-border) !important;
+  color: #eef6ff !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .32) !important;
+}
+/* AI 助手空态徽章、PK 徽章柔化 */
+.chat-empty-badge.ym-mascot-live {
+  background: linear-gradient(135deg, var(--soft-blue-bg), rgba(45, 212, 191, .18)) !important;
+  border: 1px solid var(--soft-blue-border) !important;
+  color: var(--soft-blue-ink) !important;
+}
+.ym-mvp-badge {
+  background: var(--soft-blue-bg) !important;
+  border: 1px solid var(--soft-blue-border) !important;
+  color: var(--soft-blue-ink) !important;
+}
+
+/* 外观与安全抽屉：分段滑块（主题/色彩/动效/应用锁）统一柔光浅蓝，去掉大块深蓝 */
+.theme-seg .pill-seg-thumb,
+.pill-seg-thumb {
+  background: var(--soft-blue-bg) !important;
+  background-image: none !important;
+  border: 1px solid var(--soft-blue-border) !important;
+  box-shadow: var(--soft-blue-shadow) !important;
+}
+.theme-btn.on {
+  color: var(--soft-blue-ink) !important;
+  font-weight: 700 !important;
+  text-shadow: none !important;
+}
+html.dark .theme-btn.on {
+  color: var(--soft-blue-ink) !important;
+  text-shadow: none !important;
+}
+/* 签到开启按钮保留清爽柔绿，去除重蓝阴影 */
+.ck-on-btn {
+  background-image: none !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .65), 0 1px 3px rgba(21, 128, 61, .10) !important;
+}
+
+/* 省电简洁模式同步柔光浅蓝 */
+html.fx-simple .dock-btn.primary,
+html.fx-simple .btn-primary,
+html.fx-simple .mo-btn.primary,
+html.fx-simple .chat-send-btn:not(.stop),
+html.fx-simple .chat-msg.user .chat-bubble {
+  box-shadow: none !important;
+}
+
+/* ---------- 2. 第 1 页：站点总览页（#pagesRoot / #overviewWrap / 分类与多账号展开） ---------- */
+#overviewWrap {
+  padding-bottom: calc(8.75rem + var(--safe-b)) !important;
+}
+#overviewWrap > *,
+.mini-list > *,
+.ov-cat-drawer-inner > *,
+.mini.mini-multi > .mini-head,
+.mini.mini-multi > .ma-drawer {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+.ov-cat-card,
+.doc-list-group {
+  height: auto;
+  max-height: none;
+}
+
+/* ---------- 3. 第 2 页：站点详情页（#detailHost / .det-v23-wrap） ---------- */
+#detailHost .wrap,
+#detailHost .wrap.det-v23-wrap {
+  padding-top: calc(4.125rem + var(--safe-t)) !important;
+  padding-bottom: calc(9.5rem + var(--safe-b)) !important;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.det-v23-wrap > *,
+#detailHost .wrap > * {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+  height: auto;
+}
+#detailAcctWrap,
+#detailHero,
+#detailBanner,
+#detailCfg,
+#detailMore,
+#detailUsageCard,
+#detailNotes,
+.det-v23-cfg .sess-row,
+.det-v23-fold > .detail-more-head,
+.det-v23-fold > .msf-drawer {
+  flex-shrink: 0 !important;
+}
+.det-v23-hero,
+.det-v23-cfg,
+.det-v23-fold {
+  height: auto !important;
+  max-height: none !important;
+}
+.det-v23-fold.open > .msf-drawer {
+  display: block;
+  height: auto;
+  overflow: visible;
+}
+
+/* 接口密钥 4 枚按钮：全部统一为底部同款纯净白按钮（去掉复制密钥丑蓝色块） */
+.det-v23-cfg .sess-row.key-copy-row {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 0.5rem !important;
+  min-height: 0 !important;
+  padding: 0.375rem 0.9375rem 0.9375rem !important;
+  border-top: none !important;
+}
+.det-v23-cfg .key-copy-btn,
+.det-v23-cfg .key-copy-btn.primary {
+  position: relative;
+  height: 2.5rem !important;
+  min-height: 2.5rem;
+  padding: 0 0.75rem !important;
+  border-radius: 0.875rem !important;
+  background: rgba(255, 255, 255, .94) !important;
+  background-image: none !important;
+  border: 1px solid rgba(24, 26, 42, .085) !important;
+  color: var(--ink) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 1), 0 1px 3px rgba(24, 26, 42, .055) !important;
+  font-family: inherit;
+  font-size: calc(0.8125rem * var(--font-scale, 1)) !important;
+  font-weight: 600 !important;
+  line-height: 1.2 !important;
+  letter-spacing: -0.005em;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem !important;
+  white-space: nowrap !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  cursor: pointer;
+  transition: transform 240ms var(--spring-snappy, cubic-bezier(0.22, 1, 0.36, 1)), background-color 140ms ease, opacity 140ms ease !important;
+}
+html.dark .det-v23-cfg .key-copy-btn,
+html.dark .det-v23-cfg .key-copy-btn.primary {
+  background: rgba(28, 36, 54, .90) !important;
+  background-image: none !important;
+  border: 1px solid rgba(255, 255, 255, .12) !important;
+  color: var(--ink) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 1px 4px rgba(0, 0, 0, .28) !important;
+}
+.det-v23-cfg .key-copy-btn::after {
+  content: "";
+  position: absolute;
+  inset: -0.1875rem -0.125rem;
+  border-radius: 0.9375rem;
+}
+.det-v23-cfg .key-copy-btn svg {
+  width: 0.875rem !important;
+  height: 0.875rem !important;
+  flex: none;
+  opacity: 0.88;
+}
+.det-v23-cfg .key-copy-btn:active {
+  transform: translate3d(0, 1.5px, 0) scale(0.965) !important;
+}
+html.fx-simple .det-v23-cfg .key-copy-btn,
+html.fx-simple .det-v23-cfg .key-copy-btn.primary {
+  background: var(--bg-sub) !important;
+  border: 1px solid var(--hair) !important;
+  box-shadow: none !important;
+}
+
+/* ---------- 4. 站点备注自定义标签（自动换行零截断 + 增删管理） ---------- */
+.det-remark-card .det-remark-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.det-remark-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  flex: none;
+}
+.det-remark-op {
+  position: relative;
+  height: 1.5rem;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--hair);
+  background: var(--card);
+  color: var(--sub);
+  font-family: inherit;
+  font-size: calc(0.6875rem * var(--chrome-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.det-remark-op::after {
+  content: "";
+  position: absolute;
+  inset: -0.375rem -0.125rem;
+}
+.det-remark-op.on {
+  background: var(--soft-blue-bg);
+  border-color: var(--soft-blue-border);
+  color: var(--soft-blue-ink);
+}
+.det-remark-card .det-remark-tags {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center;
+  gap: 0.375rem !important;
+  overflow: visible !important;
+  padding: 2px 0 !important;
+  touch-action: manipulation;
+}
+.det-remark-chip-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0 0.1875rem 0 0.5rem;
+  height: 1.625rem;
+  border-radius: 999px;
+  background: var(--soft-blue-bg);
+  border: 1px solid var(--soft-blue-border);
+}
+.det-remark-chip-wrap .det-remark-chip.editing {
+  height: auto;
+  padding: 0 0.1875rem 0 0;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--soft-blue-ink);
+}
+.det-remark-chip-wrap .det-remark-chip.editing::after {
+  display: none;
+}
+.det-remark-del {
+  position: relative;
+  width: 1.1875rem;
+  height: 1.1875rem;
+  border-radius: 50%;
+  border: 0;
+  background: var(--red-bg);
+  color: var(--red);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+}
+.det-remark-del::after {
+  content: "";
+  position: absolute;
+  inset: -0.375rem;
+}
+.det-remark-empty {
+  font-size: calc(0.7188rem * var(--font-scale, 1));
+  color: var(--dim);
+  padding: 0.125rem 0;
+}
+.det-remark-add-row {
+  display: none;
+  align-items: center;
+  gap: 0.375rem;
+}
+.det-remark-add-row.show {
+  display: flex;
+}
+.det-remark-add-inp {
+  flex: 1;
+  min-width: 0;
+  height: 2.125rem;
+  padding: 0 0.625rem;
+  border-radius: 0.625rem;
+  border: 1px solid var(--hair);
+  background: var(--card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: calc(0.8125rem * var(--font-scale, 1));
+  outline: none;
+}
+.det-remark-add-inp:focus {
+  border-color: var(--blue);
+}
+.det-remark-add-btn {
+  flex: none;
+  height: 2.125rem;
+  padding: 0 0.75rem;
+  border-radius: 0.625rem;
+  background: var(--soft-blue-bg);
+  border: 1px solid var(--soft-blue-border);
+  color: var(--soft-blue-ink);
+  font-family: inherit;
+  font-size: calc(0.75rem * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+.det-remark-add-cancel {
+  flex: none;
+  height: 2.125rem;
+  padding: 0 0.625rem;
+  border-radius: 0.625rem;
+  background: var(--bg-sub);
+  border: 1px solid var(--hair);
+  color: var(--sub);
+  font-family: inherit;
+  font-size: calc(0.75rem * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+.det-remark-card .det-remark-chip:not(.editing) {
+  background: var(--soft-blue-bg) !important;
+  border: 1px solid var(--soft-blue-border) !important;
+  color: var(--soft-blue-ink) !important;
+  box-shadow: none !important;
+}
+
+/* ---------- 5. 第 3 页：站点管理 / 原地整理模式（#manageHost / .mg-row-wrap） ---------- */
+#manageHost .wrap {
+  padding-bottom: calc(9rem + var(--safe-b)) !important;
+}
+#manageHost .wrap > *,
+.mg-row-wrap,
+.mg-row,
+.mg-edit-box,
+.mg-edit-box > * {
+  flex-shrink: 0 !important;
+}
+.mg-edit-foot {
+  flex-wrap: wrap;
+  row-gap: 0.4375rem;
+}
+
+/* ---------- 6. 第 4 页：AI 助手工作台（#chatView） ---------- */
+#chatView > .chat-topbar,
+#chatView > .chat-resume-bar,
+#chatView > .chat-git-bar,
+#chatView > .chat-plan-box,
+#chatView > .chat-agent-strip,
+#chatView > .chat-draw-bar,
+#chatView > .chat-pk-bar,
+#chatView > .chat-composer-wrap {
+  flex: 0 0 auto;
+  flex-shrink: 0 !important;
+}
+.chat-messages {
+  padding-bottom: 1.75rem !important;
+}
+.chat-messages > *,
+.chat-plan-list > *,
+.chat-web-list > *,
+.chat-tools-fold-body > *,
+.chat-msg > * {
+  flex-shrink: 0 !important;
+}
+.chat-composer-wrap {
+  padding-bottom: calc(5.65rem * var(--chrome-font-scale, 1) + var(--safe-b));
+}
+body.chat-typing .chat-composer-wrap {
+  padding-bottom: calc(0.5rem + var(--safe-b));
+}
+.chat-up-pop {
+  max-height: min(56dvh, 24rem);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ---------- 7. 第 5 页：运维工具页与本地网关（#toolsView / #toolsBody / .gw-*） ---------- */
+#toolsBody {
+  padding-bottom: calc(8.75rem + var(--safe-b)) !important;
+}
+#toolsBody > *,
+.tool-group > *,
+.gw-card-body > *,
+.gw-mdl-card > *,
+.gw-log-card > * {
+  flex-shrink: 0 !important;
+}
+.tool-tile {
+  padding: 0.75rem 2.125rem 0.75rem 0.75rem !important;
+}
+.tool-tile .tool-name {
+  padding-right: 1.875rem;
+  line-height: 1.3;
+}
+.tool-tile .tool-badge {
+  top: 0.4375rem;
+  right: 1.625rem;
+  max-width: 3.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gw-mdl-wrap.open > .msf-drawer {
+  display: block;
+  height: auto;
+  overflow: visible;
+}
+
+/* ---------- 8. 第 6 页：全部底部抽屉（.sheet2 / #renameSheet 等 17 个抽屉） ---------- */
+.sheet2 > :not(.sheet-body):not(.pop-body):not(.mo-list),
+#renameSheet > :not(.sheet-body):not(.pop-body):not(.mo-list) {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+}
+.sheet2 > .sheet-body,
+.sheet2 > .pop-body,
+#renameSheet > .sheet-body,
+#renameSheet > .pop-body {
+  flex: 1 1 auto;
+  min-height: 0 !important;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 1.5rem !important;
+}
+.sheet2 > .sheet-body:last-child,
+.sheet2 > .pop-body:last-child {
+  padding-bottom: calc(1.75rem + var(--safe-b)) !important;
+}
+.sheet-body > *,
+.pop-body > * {
+  flex-shrink: 0;
+}
+#confirmSheet .pop-body {
+  overflow-y: auto !important;
+  max-height: 58dvh;
+}
+
+/* ---------- 9. 第 7 页：全部居中弹窗（.pop-root / .pop-card 等 17 个弹窗） ---------- */
+.pop-card > :not(.pop-body):not(.mo-list) {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+}
+.pop-card > .pop-body,
+.pop-card > .mo-list {
+  flex: 1 1 auto;
+  min-height: 0 !important;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 1.5rem !important;
+}
+.pop-card > .pop-body:last-child,
+.pop-card > .mo-list:last-child {
+  padding-bottom: calc(1.625rem + var(--safe-b)) !important;
+}
+.mo-list > *,
+.ck-list > *,
+#chatMemList > *,
+#chatPromptsList > *,
+#chatWsLocalList > * {
+  flex-shrink: 0 !important;
+}
+#chatPasteBox {
+  flex-shrink: 0 !important;
+}
+
+/* ---------- 10. 第 8 页：全屏浮层（预览沙盒 / 高清看图 / 手绘画板） ---------- */
+#chatPreviewOverlay > .prev-bar,
+#chatPreviewOverlay > .prev-console,
+#chatImgViewer > .imgv-bar,
+#chatImgViewer > .imgv-foot,
+#chatSketchOverlay > .sketch-bar,
+#chatSketchOverlay > .sketch-tools {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+}
+#chatPreviewFrame,
+#chatImgViewer > .imgv-stage,
+#chatSketchOverlay > .sketch-stage {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+}
+.prev-console {
+  padding-bottom: var(--safe-b);
+}
+/* ---------- 11. 详情页「用量与状态」内自定义请求头与常用预设选择器 ---------- */
+.det-hdr-preset-panel { display: none; flex-direction: column; gap: 0.375rem; margin: 0.125rem 0 0.25rem; }
+.det-hdr-preset-panel.show { display: flex; }
+.det-hdr-preset-item { width: 100%; text-align: left; padding: 0.5rem 0.6875rem; border-radius: 0.75rem; border: 1px solid var(--hair); background: var(--card); color: var(--ink); font-family: inherit; cursor: pointer; display: flex; flex-direction: column; gap: 0.1875rem; transition: transform .16s ease, background-color .14s ease; }
+.det-hdr-preset-item:active { transform: scale(0.98); background: var(--soft-blue-bg); }
+.det-hdr-preset-top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.det-hdr-preset-name { font-size: calc(0.7813rem * var(--font-scale, 1)); font-weight: 700; color: var(--soft-blue-ink); }
+.det-hdr-preset-desc { font-size: calc(0.6875rem * var(--font-scale, 1)); color: var(--sub); }
+.det-hdr-preset-kv { font-size: calc(0.6875rem * var(--font-scale, 1)); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.det-hdr-inp { width: 100%; min-height: 4.25rem; padding: 0.5rem 0.6875rem; border-radius: 0.6875rem; border: 1px solid var(--hair); background: var(--card); color: var(--ink); font-size: calc(0.75rem * var(--font-scale, 1)); line-height: 1.45; resize: vertical; outline: none; }
+.det-hdr-inp:focus { border-color: var(--blue); }
+html.dark .det-hdr-preset-item, html.dark .det-hdr-inp { background: rgba(255, 255, 255, .05); border-color: rgba(255, 255, 255, .10); }
