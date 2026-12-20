@@ -894,7 +894,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             putMetaValue(db, "migrated_from_ls_at", nowStr);
             putMetaValue(db, "storage_mode", "sqlite_only");
-            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.11"));
+            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.12"));
             putMetaValue(db, "verify_counts", verifyObj.toString());
             putMetaValue(db, "verify_checksums", sumObj.toString());
 
@@ -1469,47 +1469,6 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         }
     }
 
-    public synchronized String getKvString(String key) {
-        if (key == null || key.trim().isEmpty()) return null;
-        Cursor c = null;
-        try {
-            SQLiteDatabase db = openDbForRead();
-            c = db.rawQuery("SELECT value FROM kv_settings WHERE key = ?", new String[]{key.trim()});
-            if (c != null && c.moveToFirst() && !c.isNull(0)) {
-                return c.getString(0);
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            if (c != null) try { c.close(); } catch (Exception ignored) {}
-        }
-        return null;
-    }
-
-    public synchronized boolean putKvString(String key, String value) {
-        if (key == null || key.trim().isEmpty() || readOnlyDowngrade) return false;
-        String k = key.trim();
-        try {
-            SQLiteDatabase db = openDbForWrite();
-            JSONObject kv = new JSONObject();
-            if (value == null) kv.put(k, JSONObject.NULL);
-            else kv.put(k, value);
-            db.beginTransaction();
-            try {
-                upsertKvInTx(db, kv);
-                db.setTransactionSuccessful();
-                return true;
-            } finally {
-                db.endTransaction();
-            }
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    public synchronized boolean deleteKvString(String key) {
-        return putKvString(key, null);
-    }
-
     private JSONObject handleSyncTelemetry(JSONObject p) throws Exception {
         SQLiteDatabase db = openDbForWrite();
         db.beginTransaction();
@@ -1714,11 +1673,8 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         String aid = ra.optString("id", "default");
                         JSONObject ma = new JSONObject();
                         ma.put("id", aid);
-                        boolean aBanned = "banned".equalsIgnoreCase(ra.optString("acctStatus", ""))
-                                || "banned".equalsIgnoreCase(ra.optString("reloginBlock", ""));
                         ma.put("label", ra.optString("label", "主号"));
                         ma.put("usageDisabled", ra.optBoolean("usageDisabled", false));
-                        ma.put("banned", aBanned);
                         ma.put("credKey", "default".equals(aid) ? ("cred_" + stIdStr) : ("cred_" + stIdStr + "__" + aid));
                         ma.put("acctKey", "default".equals(aid) ? stIdStr : (stIdStr + "__" + aid));
                         ma.put("state", ra.optString("state", "idle"));
