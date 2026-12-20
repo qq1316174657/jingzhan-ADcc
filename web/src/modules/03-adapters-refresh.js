@@ -129,7 +129,10 @@
               if (typeof syncAcctWebStorage === 'function') await syncAcctWebStorage(st, cred, { skipLock: true });
               return await runAct();
             })
-          : await runAct();
+          : await (async function () {
+              if (typeof syncAcctWebStorage === 'function') await syncAcctWebStorage(st, cred, { skipLock: true });
+              return await runAct();
+            })();
         if (rAct && rAct.needLogin) return { needLogin: true };
         if (rAct && rAct.ok && rAct.value != null && isFinite(Number(rAct.value))) {
           return {
@@ -211,6 +214,10 @@
       var domR0 = await tryReadRenderedDomBalance(probeU);
       if (domR0 && domR0.ok && (domR0.value > 0 || !zeroFallback)) {
         st.genStyle = 'webdom';
+        cred.sessionOk = true;
+        cred.webHasCookie = true;
+        if (!cred.sessionAt) cred.sessionAt = Date.now();
+        setCred(st, cred);
         applyDetectedUnit(domR0.unit);
         if (domR0.checkedIn && !skipCkMark) markCheckinDone(st);
         return {
@@ -228,17 +235,23 @@
         sess: null, cumMissing: true
       };
     }
-    if (strongNeedLogin) throw strongNeedLogin;
+    /* v4.1.16：自研站/通用 SPA 猜接口撞 401 不再直接短路误杀，先走离屏渲染页验活读积分；
+       只有渲染页本身明确跳回登录页（domR.needLogin）或离屏页也无有效读数时才回抛 401 */
     var allowWebOnly = !(opts && opts.noWebOnlyFallback)
       && st.adapterResolved !== 'newapi' && st.adapterResolved !== 'sub2' && st.adapterResolved !== 'voapi'
-      && (st.genStyle === 'webdom' || st.genStyle === 'webonly' || !(st.live && st.live.balance != null));
-    var hasProof = allowWebOnly && !!(cred && (cred.webToken || cred.webHasCookie || cred.webUserId || cred.webUserRaw || hasNativeOriginCookies(st)));
+      && (st.genStyle === 'webdom' || st.genStyle === 'webonly' || !(st.live && st.live.balance != null) || !!strongNeedLogin);
+    var hasLsSnap = (typeof hasNativeAcctLsSnapshot === 'function') ? hasNativeAcctLsSnapshot(st) : false;
+    var hasProof = allowWebOnly && !!(cred && (cred.webToken || cred.webHasCookie || cred.webUserId || cred.webUserRaw || cred.sessionAt || hasNativeOriginCookies(st) || hasLsSnap));
     if (hasProof) {
       /* 优先在原生离屏 WebView 渲染 SPA 页面并提取真实余额（无需 API 密钥） */
       var domR = await tryReadRenderedDomBalance(probeU);
-      if (domR && domR.needLogin) throw loginFail(probeU, { status: 401 });
+      if (domR && domR.needLogin) throw (strongNeedLogin || loginFail(probeU, { status: 401 }));
       if (domR && domR.ok) {
         st.genStyle = 'webdom';
+        cred.sessionOk = true;
+        cred.webHasCookie = true;
+        if (!cred.sessionAt) cred.sessionAt = Date.now();
+        setCred(st, cred);
         applyDetectedUnit(domR.unit);
         if (domR.checkedIn && !skipCkMark) markCheckinDone(st);
         return {
@@ -246,6 +259,7 @@
           sess: null, cumMissing: true
         };
       }
+      if (strongNeedLogin) throw strongNeedLogin;
       var pr = await fetcher(probeU, { headers: headers, timeoutMs: 8000 });
       if (pr && !wafShielded(pr) && (pr.status === 401 || pr.status === 403)) {
         throw loginFail('/', pr);
@@ -263,6 +277,7 @@
         };
       }
     }
+    if (strongNeedLogin) throw strongNeedLogin;
     throw loginFail('/auth/status', { status: 404 });
   }
   async function ckGenericWeb(st, cred, before, opts) {
@@ -343,22 +358,50 @@
      message）命中 invalid key/token、key/token disabled/revoked
      类语义（含中文令牌禁用/无效）。404/路径错/网络失败/形状不合/
      无语义的裸 401 一律不是钥死证据，只记未验证、不落被拒 */
-  function keyRejectSemantics(res) {
-    if (!res || (res.status !== 401 && res.status !== 403)) return false;
+  function _extractRejectText(res) {
     var t = '';
-    var j = parseJsonSafe(res.text || '');
+    var j = parseJsonSafe((res && res.text) || '');
     if (j) {
       var e = (j.error && typeof j.error === 'object') ? j.error : null;
       t = [e && e.code, e && e.type, e && e.message,
            j.code, j.message, j.msg].filter(Boolean).join(' ');
     }
-    if (!t) t = String(res.text || '').slice(0, 300);
-    t = t.toLowerCase();
-    return /invalid[_ ]?(api[_ ]?)?key|invalid[_ ]?token|api[_ ]?key[_ ]?(is[_ ]?)?(disabled|revoked|invalid)|token[_ ]?(is[_ ]?)?(disabled|revoked|invalid)|api_key_(disabled|revoked)|令牌.{0,6}(禁用|无效|失效)|密钥.{0,4}(无效|禁用)/.test(t);
+    if (!t) t = String((res && res.text) || '').slice(0, 300);
+    return t.toLowerCase();
+  }
+  function accountBannedSemantics(res) {
+    if (!res) return false;
+    var stC = Number(res.status || 0);
+    if (stC && stC !== 200 && stC !== 400 && stC !== 401 && stC !== 403) return false;
+    var t = _extractRejectText(res);
+    return /用户.{0,4}(已|被)?(封禁|禁用|拉黑|冻结|注销|停用)|账号.{0,4}(已|被)?(封禁|禁用|冻结|注销|停用)|账户.{0,4}(已|被)?(封禁|禁用|冻结|停用)|封禁理由|user[_ ]?(is[_ ]?)?(banned|disabled|suspended|blocked)|account[_ ]?(is[_ ]?)?(banned|disabled|suspended|blocked)/.test(t);
+  }
+  function extractBanReason(resOrText) {
+    var raw = '';
+    if (typeof resOrText === 'string') {
+      raw = resOrText;
+    } else if (resOrText && typeof resOrText === 'object') {
+      var j = parseJsonSafe(resOrText.text || '');
+      if (j) {
+        var e = (j.error && typeof j.error === 'object') ? j.error : null;
+        raw = String((e && e.message) || j.ban_reason || j.banReason || j.message || j.msg || '');
+      }
+      if (!raw) raw = String(resOrText.text || '').slice(0, 240);
+    }
+    raw = String(raw || '').replace(/\s+/g, ' ').trim();
+    var m = raw.match(/(?:封禁理由|封禁原因|禁用原因|原因|reason)\s*[:：]\s*([^\n。!！；;]{2,80})/i);
+    if (m && m[1]) return m[1].trim();
+    raw = raw.replace(/^不通\s*·\s*账号已被封禁\s*[:：·]?\s*/, '').trim();
+    return raw.slice(0, 90);
+  }
+  function keyRejectSemantics(res) {
+    if (!res || (res.status !== 401 && res.status !== 403)) return false;
+    var t = _extractRejectText(res);
+    return /invalid[_ ]?(api[_ ]?)?key|invalid[_ ]?token|incorrect[_ ]?api[_ ]?key|unauthorized[_ ]?token|api[_ ]?key[_ ]?(is[_ ]?)?(disabled|revoked|invalid|expired)|token[_ ]?(is[_ ]?)?(disabled|revoked|invalid|expired|not[_ ]?found)|api_key_(disabled|revoked|invalid)|无效的?(api)?(令牌|密钥|token|key)|非法的?(令牌|密钥)|令牌.{0,8}(被?禁用|无效|已?失效|已?过期|不存在|已?撤销|已?删除)|密钥.{0,6}(无效|被?禁用|已?失效|已?过期|不存在)/.test(t);
   }
   async function fetchModels(st, cred, probe) {
     var base = effApiBase(st);
-    var keys = callKeysOf(cred);
+    var keys = callKeysOf(cred, st);
     if (!keys.length) return null;
     var meta = keyMetaOf(cred);
     var metaDirty = false;
@@ -384,15 +427,22 @@
         if (uaCands.indexOf(UA_POOL[ui]) < 0) uaCands.push(UA_POOL[ui]);
       }
     }
-    for (var ki = 0; ki < keys.length; ki++) {
+    var mergedIds = [], mergedSeen = {};
+    var maxKeyTries = Math.min(keys.length, 4);
+    for (var ki = 0; ki < maxKeyTries; ki++) {
       var mUid = (stationFamily(st) === 'newapi') ? (cred.userId || cred.webUserId || '') : '';
       var customUaM = stationCustomUserAgent(st);
       var initUa = customUaM || st.probeUa || 'OpenAI/JS 4.77.0';
+      var _noKeyM = isNoKeySentinel(keys[ki]);
       var mHeaders = Object.assign(
-        { 'Authorization': 'Bearer ' + keys[ki], 'Accept': 'application/json' },
+        _noKeyM ? { 'Accept': 'application/json' } : { 'Authorization': 'Bearer ' + keys[ki], 'Accept': 'application/json' },
         buildClientIdentityHeaders(initUa, initUa.indexOf('claude-cli') === 0 ? 'messages' : 'chat', { uid: mUid, veloera: !!st.veloera, stId: st && st.id })
       );
       var res = await keyFetch(st, base + '/models', { headers: mHeaders, timeoutMs: 10000 });
+      if (_noKeyM && (!res || !res.ok)) {
+        var rTags = await keyFetch(st, siteOrigin(st) + '/api/tags', { headers: { 'Accept': 'application/json' }, timeoutMs: 8000 });
+        if (rTags && rTags.ok && rTags.text) res = rTags;
+      }
       if (isDnsError(res)) {
         if (probe) probe.echo = '域名无法解析';
         flushMeta();
@@ -438,8 +488,14 @@
             if (res.viaWeb) nm.via = 'models+web';
             meta[ki] = nm;
             metaDirty = true;
-            flushMeta();
-            if (ids.length) return ids;
+            if (ids.length) {
+              for (var idi = 0; idi < ids.length; idi++) {
+                var mid = String(ids[idi] || '').trim().replace(/^models\//i, '');
+                if (mid && !mergedSeen[mid]) { mergedSeen[mid] = true; mergedIds.push(mid); }
+              }
+              if (maxKeyTries === 1) { flushMeta(); return mergedIds; }
+              continue;
+            }
             if (probe && !probe.echo) probe.echo = '密钥模型列表为空';
             continue;
           }
@@ -458,11 +514,12 @@
         continue;
       }
       if (probe) probe.echo = modelsEchoOf(res);
+      if (mergedIds.length) { flushMeta(); return mergedIds; }
       flushMeta();
       return null;
     }
     flushMeta();
-    return null;
+    return mergedIds.length ? mergedIds : null;
   }
 
 
@@ -470,20 +527,82 @@
   var modelsPulling = {};
   var modelsBatch = { running: false, per: {} };
   var MODEL_MAP_META_KEYS = {
-    items: 1, models: 1, data: 1, list: 1, total: 1, count: 1, page: 1, page_size: 1,
-    success: 1, ok: 1, code: 1, message: 1, msg: 1, error: 1,
-    group_ratio: 1, usable_group: 1, auto_groups: 1, vendors: 1, supported_endpoint: 1,
-    quota_per_unit: 1, usd_exchange_rate: 1, status: 1, timestamp: 1,
-    pool_id: 1, pool_name: 1, channel_id: 1, owner: 1, object: 1, created: 1, permission: 1, group: 1, groups: 1
+    items: 1, models: 1, data: 1, list: 1, total: 1, count: 1, page: 1, page_size: 1, limit: 1, offset: 1,
+    cursor: 1, next_cursor: 1, prev_cursor: 1, has_more: 1,
+    success: 1, ok: 1, code: 1, message: 1, msg: 1, error: 1, error_code: 1, err_code: 1, errno: 1, ret: 1,
+    group_ratio: 1, usable_group: 1, auto_groups: 1, auto_group: 1, default_group: 1, user_group: 1, group_name: 1,
+    vendors: 1, supported_endpoint: 1, quota_per_unit: 1, usd_exchange_rate: 1, status: 1, timestamp: 1,
+    pool_id: 1, pool_name: 1, pool: 1, pools: 1, channel_id: 1, channel: 1, channels: 1, provider: 1, providers: 1,
+    owner: 1, object: 1, created: 1, created_at: 1, updated_at: 1, expires_at: 1, permission: 1, group: 1, groups: 1,
+    enabled: 1, disabled: 1, available: 1, ratio: 1, model_ratio: 1, completion_ratio: 1, pricing: 1, price: 1,
+    type: 1, currency: 1, version: 1, meta: 1, metadata: 1, config: 1, settings: 1, info: 1, stats: 1, summary: 1,
+    result: 1, results: 1, response: 1, flag: 1, flags: 1, debug: 1, trace_id: 1, request_id: 1, req_id: 1,
+    id: 1, uid: 1, user_id: 1, token: 1, tokens: 1, key: 1, keys: 1, quota: 1, balance: 1, used: 1, remaining: 1
   };
-  function extractModelIdsFromJson(j) {
+  function extractUserGroupFromCred(cred) {
+    if (!cred || !cred.webUserRaw) return '';
+    try {
+      var u = typeof cred.webUserRaw === 'string' ? JSON.parse(cred.webUserRaw) : cred.webUserRaw;
+      if (u && typeof u.group === 'string' && u.group.trim()) return u.group.trim();
+      if (u && u.data && typeof u.data.group === 'string' && u.data.group.trim()) return u.data.group.trim();
+    } catch (eUg) {}
+    return '';
+  }
+  function extractModelIdsFromJson(j, opts) {
     if (!j) return [];
+    opts = opts || {};
     var seen = {}, out = [];
+    var allowedGroups = {};
+    var hasGroupConstraint = false;
+    function collectUG(ug) {
+      if (!ug) return;
+      if (Array.isArray(ug)) {
+        for (var i = 0; i < ug.length; i++) {
+          var s = String(ug[i] || '').trim();
+          if (s) { allowedGroups[s] = true; hasGroupConstraint = true; }
+        }
+      } else if (typeof ug === 'object') {
+        Object.keys(ug).forEach(function (k) {
+          var kt = String(k || '').trim();
+          if (kt) { allowedGroups[kt] = true; hasGroupConstraint = true; }
+        });
+      }
+    }
+    if (j && typeof j === 'object') {
+      collectUG(j.usable_group);
+      if (j.data && typeof j.data === 'object' && !Array.isArray(j.data)) collectUG(j.data.usable_group);
+    }
+    if (opts.userGroup && String(opts.userGroup).trim()) {
+      allowedGroups = {};
+      allowedGroups[String(opts.userGroup).trim()] = true;
+      hasGroupConstraint = true;
+    } else if (opts.publicDefaultOnly && hasGroupConstraint && allowedGroups['default'] && Object.keys(allowedGroups).length > 1) {
+      allowedGroups = { 'default': true };
+    }
+    function isAllowedByGroups(obj) {
+      if (!obj || typeof obj !== 'object') return true;
+      if (obj.available === false || obj.enabled === false) return false;
+      var eg = Array.isArray(obj.enable_groups) ? obj.enable_groups : (Array.isArray(obj.groups) ? obj.groups : null);
+      if (eg) {
+        if (!eg.length) return false;
+        if (hasGroupConstraint) {
+          var matched = false;
+          for (var gi = 0; gi < eg.length; gi++) {
+            var gn = String(eg[gi] || '').trim();
+            if (gn && allowedGroups[gn]) { matched = true; break; }
+          }
+          if (!matched) return false;
+        }
+      }
+      return true;
+    }
     function addOne(v) {
       if (typeof v !== 'string') return;
-      var s = v.trim();
+      var s = v.trim().replace(/^models\//i, '');
       if (!s || s.length > 140 || /\s{2,}|<html/i.test(s)) return;
+      var low = s.toLowerCase();
       if (/^(true|false|null|undefined|ok|success|error|\d+)$/i.test(s)) return;
+      if (MODEL_MAP_META_KEYS[low]) return;
       if (!seen[s]) { seen[s] = true; out.push(s); }
     }
     function walkArr(arr) {
@@ -492,6 +611,7 @@
         var it = arr[i];
         if (typeof it === 'string') addOne(it);
         else if (it && typeof it === 'object') {
+          if (!isAllowedByGroups(it)) continue;
           addOne(it.id || it.model_name || it.model || it.name);
         }
       }
@@ -501,18 +621,19 @@
       var ks = Object.keys(obj);
       for (var i = 0; i < ks.length; i++) {
         var k = ks[i];
-        if (MODEL_MAP_META_KEYS[k]) continue;
+        if (MODEL_MAP_META_KEYS[k.toLowerCase()]) continue;
         var v = obj[k];
         if (Array.isArray(v)) {
           walkArr(v);
         } else if (v && typeof v === 'object') {
+          if (!isAllowedByGroups(v)) continue;
           if (Array.isArray(v.models)) walkArr(v.models);
           else if (typeof v.model_name === 'string') addOne(v.model_name);
           else if (typeof v.id === 'string' && v.id.length <= 120) addOne(v.id);
           else if (k.length >= 2 && k.length <= 120 && /[a-zA-Z]/.test(k) && !/\s/.test(k)) {
             addOne(k);
           }
-        } else if ((typeof v === 'number' || typeof v === 'boolean') && k.length >= 2 && k.length <= 120 && /[a-zA-Z]/.test(k) && !/\s/.test(k)) {
+        } else if ((typeof v === 'number' || typeof v === 'boolean') && k.length >= 2 && k.length <= 120 && /[a-zA-Z]/.test(k) && !/\s/.test(k) && /[-/.0-9]/.test(k)) {
           addOne(k);
         }
       }
@@ -535,6 +656,37 @@
     }
     return out;
   }
+  function modelDisplayRank(m, st, vMap) {
+    var s = String(m || '');
+    var low = s.toLowerCase();
+    var isSel = !!(st && st.testModel === s);
+    if (isSel) return { tier: 0, ms: 0 };
+    var vr = vMap ? vMap[s] : null;
+    if (vr && vr.ok === true) return { tier: 1, ms: Number(vr.ms) || 99999 };
+    if (vr && vr.ok === false && !vr.skipped) return { tier: 5, ms: 99999 };
+    if (/^(?:gpt-3\.5|text-davinci|text-curie|text-babbage|text-ada|davinci|babbage|curie|ada|whisper|tts-|dall-e-2|text-embedding|text-moderation|omni-moderation)/i.test(low) || /embedding|rerank|moderation|transcribe/i.test(low)) {
+      return { tier: 4, ms: 99999 };
+    }
+    if (/(?:claude-(?:opus|sonnet|haiku)?-?(?:4|3[.\-_][57])|claude-(?:4|3\.7|3\.5)|gpt-(?:5|4\.1|4o)|^o[134](?:-|$)|codex|gemini-(?:3|2\.5|2\.0)|deepseek-(?:r1|v3|chat|reasoner)|qwen[-_]?3|qwen2\.5|qwq|grok[-_]?(?:3|4)|kimi|glm[-_]?4|doubao|minimax|sora|veo|flux)/i.test(low)) {
+      return { tier: 2, ms: 99999 };
+    }
+    return { tier: 3, ms: 99999 };
+  }
+  function sortModelsForDisplayAndProbe(models, st, acct) {
+    if (!Array.isArray(models) || models.length <= 1) return Array.isArray(models) ? models.slice() : [];
+    var ak = st ? acctKeyOf(st, acct || activeAcctOf(st)) : '';
+    var vMap = (st && st._modelVerifyMap && ak && st._modelVerifyMap[ak]) || null;
+    var wrapped = models.map(function (m, idx) {
+      var rk = modelDisplayRank(m, st, vMap);
+      return { m: m, idx: idx, tier: rk.tier, ms: rk.ms };
+    });
+    wrapped.sort(function (a, b) {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.tier === 1 && a.ms !== b.ms) return a.ms - b.ms;
+      return a.idx - b.idx;
+    });
+    return wrapped.map(function (w) { return w.m; });
+  }
   function fmtModelFailEcho(echo, hasKey, hasSess) {
     var e = String(echo || '').trim();
     if (!e) return (hasKey || hasSess) ? '目录为空或接口不兼容' : '需填密钥或登录';
@@ -552,6 +704,10 @@
     if (hasKey) {
       var byKey = await fetchModels(st, cred, probe);
       if (byKey && byKey.length) return { ok: true, models: byKey, source: 'key', complete: !probe.truncated, echo: '' };
+      /* 源保护：已有密钥授权目录时，/v1/models 临时失败绝不回退全站公开表覆盖原目录 */
+      if (st && st.modelsSource === 'key' && Array.isArray(st.models) && st.models.length) {
+        return { ok: false, keptKeyCatalog: true, models: null, source: 'key', echo: '密钥接口暂不可达 · 已保留原授权目录' };
+      }
     }
     var org = siteOrigin(st);
     var apiOrg = originOf(st.apiHost || st.siteUrl || '');
@@ -559,6 +715,7 @@
     var baseOrg = originOf(base);
     var fam = stationFamily(st);
     var hasSess = !!(cred.sessionOk || cred.webToken || cred.webAccessToken || (cred.token && cred.userId));
+    var userGroup = extractUserGroupFromCred(cred);
     var candList = [];
     var sessDeadEarly = false;
     if (hasSess) {
@@ -568,6 +725,7 @@
           if ((await refreshNewApiSession(st, cred, org, sFetcher)) === 'unauthorized') sessDeadEarly = true;
         } catch (eR) {}
         cred = getCred(st) || cred;
+        if (!userGroup) userGroup = extractUserGroupFromCred(cred);
       }
       var sh = {};
       if (cred.webToken) sh['Authorization'] = 'Bearer ' + cred.webToken;
@@ -579,26 +737,27 @@
         if (apiOrg) candList.push({ url: apiOrg + '/api/v1/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
         if (baseOrg && baseOrg !== apiOrg) candList.push({ url: baseOrg + '/api/v1/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
         if (org) candList.push({ url: org + '/api/v1/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
-        if (org) candList.push({ url: org + '/api/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
         if (org) candList.push({ url: org + '/api/pricing', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
-      } else if (fam === 'voapi') {
         if (org) candList.push({ url: org + '/api/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
+      } else if (fam === 'voapi') {
         if (org) candList.push({ url: org + '/api/user/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
         if (org) candList.push({ url: org + '/api/pricing', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
+        if (org) candList.push({ url: org + '/api/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
       } else {
+        /* 优先级：用户可用模型 -> 可用模型表 -> 分组过滤价格表 -> 系统模板 /api/models（最后兜底） */
         if (org) candList.push({ url: org + '/api/user/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
         if (org) candList.push({ url: org + '/api/available_model', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
-        if (org) candList.push({ url: org + '/api/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
         if (org) candList.push({ url: org + '/api/pricing', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
+        if (org) candList.push({ url: org + '/api/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
         if (apiOrg && apiOrg !== org) candList.push({ url: apiOrg + '/api/models', fetcher: sFetcher, headers: sh, src: 'session', timeoutMs: 14000 });
       }
     }
     var pubFetcher = function (u, o) { return keyFetch(st, u, o); };
     if (org) {
-      candList.push({ url: org + '/api/pricing', fetcher: pubFetcher, headers: {}, src: 'public', timeoutMs: 11000 });
       candList.push({ url: org + '/api/available_model', fetcher: pubFetcher, headers: {}, src: 'public', timeoutMs: 11000 });
-      candList.push({ url: org + '/api/models', fetcher: pubFetcher, headers: {}, src: 'public', timeoutMs: 11000 });
+      candList.push({ url: org + '/api/pricing', fetcher: pubFetcher, headers: {}, src: 'public', timeoutMs: 11000 });
       candList.push({ url: org + '/api/v1/models', fetcher: pubFetcher, headers: {}, src: 'public', timeoutMs: 11000 });
+      candList.push({ url: org + '/api/models', fetcher: pubFetcher, headers: {}, src: 'public', timeoutMs: 11000 });
     }
     if (apiOrg && apiOrg !== org) {
       candList.push({ url: apiOrg + '/api/v1/models', fetcher: pubFetcher, headers: {}, src: 'public', timeoutMs: 11000 });
@@ -625,7 +784,10 @@
         if (r && r.ok && r.text) {
           var j = parseJsonSafe(r.text);
           if (j && j.success === false) continue;
-          var ids = extractModelIdsFromJson(j);
+          var ids = extractModelIdsFromJson(j, { userGroup: userGroup, publicDefaultOnly: item.src === 'public' && !userGroup });
+          if (!ids.length && item.src === 'public' && !userGroup) {
+            ids = extractModelIdsFromJson(j, {});
+          }
           if (ids.length) return { ok: true, models: ids, source: item.src, complete: !r.truncated, echo: '' };
         } else if (r && r.error && /timeout/i.test(r.error)) {
           lastEcho = 'timeout';
@@ -650,7 +812,9 @@
       st.deletedModels.forEach(function (x) { delSet[x] = true; });
       newModels = newModels.filter(function (m) { return !delSet[m]; });
     }
-    st.models = newModels; out.updated = true;
+    st.models = newModels;
+    if (opts.source) st.modelsSource = opts.source;
+    out.updated = true;
     /* v4.0.83 目录更新即清已不存在/非参与类型的旧测通记录（runner 的父站一并清） */
     try { pruneStaleModelRecords({ stId: (st._parentSt || st).id, persist: false, catalogOverride: { stId: (st._parentSt || st).id, acctId: st._acctId || st.activeAcctId || 'default', models: newModels } }); } catch (ePr3) {}
     if (opts.complete !== false) {
@@ -674,7 +838,7 @@
     try {
       res = await fetchModelsSmart(st, getCred(st) || {});
       if (byId(id)) {
-        if (res.ok && res.models && res.models.length) { catRes = applyStationModelsCatalog(st, res.models, { complete: res.complete !== false }); saveStations(); }
+        if (res.ok && res.models && res.models.length) { catRes = applyStationModelsCatalog(st, res.models, { complete: res.complete !== false, source: res.source }); saveStations(); }
         else { catRes = applyStationModelsCatalog(st, null, { failed: true }); if (catRes.pendingVerify) saveStations(); }
       }
     } finally { delete modelsPulling[id]; }
@@ -703,7 +867,7 @@
     try { r = await fetchModelsSmart(st, getCred(st) || {}); }
     catch (e) { r = { ok: false, models: null, source: '', echo: '网络异常' }; }
     if (r.ok && r.models && r.models.length && byId(st.id)) {
-      var catR = applyStationModelsCatalog(st, r.models, { complete: r.complete !== false }); saveStations();
+      var catR = applyStationModelsCatalog(st, r.models, { complete: r.complete !== false, source: r.source }); saveStations();
       var srcTx = r.source === 'key' ? '密钥' : (r.source === 'session' ? '登录态' : '公开');
       modelsBatch.per[st.id] = { phase: 'done', ok: true, count: r.models.length, text: r.models.length + ' 个（' + srcTx + '）' + (catR.removedTestModel ? ' · 已清失效自选' : '') };
       tipMsg(st.name + ' · 拉取成功（' + r.models.length + ' 个）' + (catR.removedTestModel ? (' · 已移除下线自选模型 ' + catR.removedTestModel) : ''));
@@ -763,10 +927,12 @@
       ? (doingName ? ('正在拉取：' + doingName + '（' + doneN + '/' + totalN + '）') : ('已处理 ' + doneN + ' / ' + totalN))
       : ('全部完成 · 成功 ' + okStN + '/' + totalN + ' 家 · 共 ' + totalM + ' 个模型');
     if (pf) {
-      pf.style.transform = 'scaleX(' + (modelsBatch.running ? Math.max(0.06, ratio) : ratio) + ')';
+      var _mbTf = 'scaleX(' + (modelsBatch.running ? Math.max(0.06, ratio) : ratio) + ')';
+      var _mbChg = pf.style.transform !== _mbTf;
+      if (_mbChg) pf.style.transform = _mbTf;
       pf.classList.toggle('active', !!modelsBatch.running);
       pf.classList.toggle('done', !modelsBatch.running && ratio >= 1);
-      pulseBarTrack(pf);
+      if (_mbChg) pulseBarTrack(pf);
     }
     var msb = document.getElementById('mbFootStopBtn');
     var mrb = document.getElementById('mbFootReBtn');
@@ -803,7 +969,7 @@
     if (isAnyModalOpen()) return;
     if (refreshing) { tipMsg('正在刷新中 · 稍等再拉取模型'); return; }
     if (ckBatch.running) { tipMsg('正在签到中 · 稍等再拉取模型'); return; }
-    if (connBatch.running || anyConnSingleRunning()) { tipMsg('正在检测连通 · 稍等再拉取模型'); return; }
+    if (connBatch.running) { tipMsg('正在批量检测连通 · 稍等再拉取模型'); return; }
     if (keyBatch.running) { tipMsg('正在获取密钥 · 稍等再拉取模型'); return; }
     if (reloginBatch.running) { tipMsg('正在重登恢复中 · 稍等再拉取模型'); return; }
     if (anyCkSingleRunning() || anyRefreshOneRunning()) { tipMsg('单站任务进行中 · 稍等再拉取模型'); return; }
@@ -834,12 +1000,26 @@
           break;
         }
         if (r.ok && r.models && r.models.length && byId(st.id)) {
-          var catB = applyStationModelsCatalog(st, r.models, { complete: r.complete !== false }); okStN++; totalM += r.models.length;
+          var catB = applyStationModelsCatalog(st, r.models, { complete: r.complete !== false, source: r.source }); okStN++; totalM += r.models.length;
           var srcTx = r.source === 'key' ? '密钥' : (r.source === 'session' ? '登录态' : '公开');
           modelsBatch.per[st.id] = { phase: 'done', ok: true, count: r.models.length, text: r.models.length + ' 个（' + srcTx + '）' + (catB.removedTestModel ? ' · 已清失效自选' : '') };
         } else {
           if (byId(st.id)) applyStationModelsCatalog(st, null, { failed: true });
-          modelsBatch.per[st.id] = { phase: 'done', ok: false, count: 0, text: '未拉到 · ' + (r.echo || '需填密钥或登录') };
+          modelsBatch.per[st.id] = { phase: 'done', ok: false, count: 0, text: (r && r.keptKeyCatalog) ? r.echo : ('未拉到 · ' + (r.echo || '需填密钥或登录')) };
+        }
+        /* 多账号站顺带更新非停用子号的模型目录 */
+        var subAccts = ensureAccounts(st).filter(function (sa) {
+          return sa && sa.id !== st.activeAcctId && !(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, sa));
+        });
+        for (var sai = 0; sai < subAccts.length && !ctl.stopped && byId(st.id); sai++) {
+          var vstSub = makeAcctRunner(st, subAccts[sai]);
+          try {
+            var rSub = await ctl.race(fetchModelsSmart(vstSub, getCred(vstSub) || {}));
+            if (rSub && rSub !== BATCH_ABORTED && rSub.ok && rSub.models && rSub.models.length) {
+              applyStationModelsCatalog(vstSub, rSub.models, { complete: rSub.complete !== false, source: rSub.source });
+              commitAcctRunner(vstSub, { onlyFields: ['models', 'modelsSource', 'testModel', 'testModelStale', 'testModelPendingVerify'], noSave: true });
+            }
+          } catch (eSubM) {}
         }
         renderModelsBatchList();
       }
@@ -1405,6 +1585,13 @@
   }
   async function keyFetch(st, url, opts) {
     var effOpts = opts ? Object.assign({}, opts) : {};
+    if (effOpts.headers && typeof effOpts.headers === 'object') {
+      var cleanH = Object.assign({}, effOpts.headers);
+      ['Authorization', 'authorization', 'x-api-key', 'x-goog-api-key'].forEach(function (hk) {
+        if (cleanH[hk] && String(cleanH[hk]).indexOf(NO_KEY_SENTINEL) >= 0) delete cleanH[hk];
+      });
+      effOpts.headers = cleanH;
+    }
     if (st && (st.customHeaders || st.hasSensitiveHeaders)) {
       effOpts.headers = applyStationCustomHeaders(st, effOpts.headers || {});
     }
@@ -1594,7 +1781,94 @@
   }
   /* 单钥通道验钥（家族序）：New API 家先通道一、落空再通道三；
      Sub2 家走通道二；VoAPI 家无钥通道（维持模型/探针口径） */
+  async function keyChannelOpenRouter(st, key) {
+    var org = siteOrigin(st) || 'https://openrouter.ai';
+    var hd = { 'Authorization': 'Bearer ' + key, 'Accept': 'application/json' };
+    var r = await keyFetch(st, org + '/api/v1/credits', { headers: hd, timeoutMs: 7000 });
+    if (r && r.status === 401) return { verdict: 'rejected', via: 'openrouter-credits' };
+    if (r && r.ok && r.text) {
+      var j = parseJsonSafe(r.text);
+      var d = (j && j.data && typeof j.data === 'object') ? j.data : j;
+      if (d && isFinite(Number(d.total_credits))) {
+        var tot = Number(d.total_credits) || 0;
+        var used = isFinite(Number(d.total_usage)) ? Number(d.total_usage) : 0;
+        return { verdict: 'ok', via: 'openrouter-credits', nativeCurrency: 'USD', wallet: Math.max(0, tot - used), totalCost: used };
+      }
+    }
+    var r2 = await keyFetch(st, org + '/api/v1/key', { headers: hd, timeoutMs: 7000 });
+    if (r2 && r2.status === 401) return { verdict: 'rejected', via: 'openrouter-key' };
+    if (r2 && r2.ok && r2.text) {
+      var j2 = parseJsonSafe(r2.text);
+      var d2 = (j2 && j2.data && typeof j2.data === 'object') ? j2.data : j2;
+      if (d2 && typeof d2 === 'object') {
+        var rem = isFinite(Number(d2.limit_remaining)) ? Number(d2.limit_remaining) : null;
+        var usg = isFinite(Number(d2.usage)) ? Number(d2.usage) : null;
+        return { verdict: 'ok', via: 'openrouter-key', nativeCurrency: 'USD', wallet: rem, totalCost: usg };
+      }
+    }
+    return { verdict: 'none' };
+  }
+  async function keyChannelDeepSeek(st, key) {
+    var org = siteOrigin(st) || 'https://api.deepseek.com';
+    var r = await keyFetch(st, org + '/user/balance', { headers: { 'Authorization': 'Bearer ' + key, 'Accept': 'application/json' }, timeoutMs: 7000 });
+    if (r && r.status === 401) return { verdict: 'rejected', via: 'deepseek-balance' };
+    if (r && r.ok && r.text) {
+      var j = parseJsonSafe(r.text);
+      var infos = (j && Array.isArray(j.balance_infos)) ? j.balance_infos : [];
+      if (infos.length) {
+        var pick = infos.filter(function (x) { return x && String(x.currency || '').toUpperCase() === 'CNY'; })[0] || infos[0];
+        var cur = String(pick.currency || 'CNY').toUpperCase();
+        var tot = parseFloat(pick.total_balance);
+        var granted = parseFloat(pick.granted_balance);
+        var topped = parseFloat(pick.topped_up_balance);
+        return { verdict: 'ok', via: 'deepseek-balance', nativeCurrency: cur, wallet: isFinite(tot) ? tot : null, grantedBal: isFinite(granted) ? granted : null, toppedUpBal: isFinite(topped) ? topped : null };
+      }
+    }
+    return { verdict: 'none' };
+  }
+  async function keyChannelSiliconFlow(st, key) {
+    var org = siteOrigin(st) || 'https://api.siliconflow.cn';
+    var r = await keyFetch(st, org + '/v1/user/info', { headers: { 'Authorization': 'Bearer ' + key, 'Accept': 'application/json' }, timeoutMs: 7000 });
+    if (r && r.status === 401) return { verdict: 'rejected', via: 'siliconflow-info' };
+    if (r && r.ok && r.text) {
+      var j = parseJsonSafe(r.text);
+      var d = (j && j.data && typeof j.data === 'object') ? j.data : j;
+      if (d && (d.totalBalance != null || d.balance != null || d.chargeBalance != null)) {
+        var tot = parseFloat(d.totalBalance);
+        var gift = parseFloat(d.balance);
+        var chg = parseFloat(d.chargeBalance);
+        if (!isFinite(tot) && (isFinite(gift) || isFinite(chg))) tot = (isFinite(gift) ? gift : 0) + (isFinite(chg) ? chg : 0);
+        var cur = org.indexOf('.com') >= 0 ? 'USD' : 'CNY';
+        return { verdict: 'ok', via: 'siliconflow-info', nativeCurrency: cur, wallet: isFinite(tot) ? tot : null, grantedBal: isFinite(gift) ? gift : null, toppedUpBal: isFinite(chg) ? chg : null };
+      }
+    }
+    return { verdict: 'none' };
+  }
+  async function keyChannelMoonshot(st, key) {
+    var org = siteOrigin(st) || 'https://api.moonshot.cn';
+    var r = await keyFetch(st, org + '/v1/users/me/balance', { headers: { 'Authorization': 'Bearer ' + key, 'Accept': 'application/json' }, timeoutMs: 7000 });
+    if (r && r.status === 401) return { verdict: 'rejected', via: 'moonshot-balance' };
+    if (r && r.ok && r.text) {
+      var j = parseJsonSafe(r.text);
+      var d = (j && j.data && typeof j.data === 'object') ? j.data : j;
+      if (d && d.available_balance != null) {
+        var avail = parseFloat(d.available_balance);
+        var vouch = parseFloat(d.voucher_balance);
+        var cash = parseFloat(d.cash_balance);
+        var cur = org.indexOf('.ai') >= 0 ? 'USD' : 'CNY';
+        return { verdict: 'ok', via: 'moonshot-balance', nativeCurrency: cur, wallet: isFinite(avail) ? avail : null, grantedBal: isFinite(vouch) ? vouch : null, toppedUpBal: isFinite(cash) ? cash : null };
+      }
+    }
+    return { verdict: 'none' };
+  }
   async function keyChannelVerify(st, key) {
+    if (isNoKeySentinel(key) || stationNoKeyAllowed(st)) return { verdict: 'none' };
+    var pk = detectProviderKind(st);
+    if (pk === 'openrouter') return await keyChannelOpenRouter(st, key);
+    if (pk === 'deepseek') return await keyChannelDeepSeek(st, key);
+    if (pk === 'siliconflow') return await keyChannelSiliconFlow(st, key);
+    if (pk === 'moonshot') return await keyChannelMoonshot(st, key);
+    if (pk === 'direct_api') return { verdict: 'none' };
     var fam = stationFamily(st);
     if (fam === 'sub2') return await keyChannelSub2(st, key);
     if (fam === 'voapi') return { verdict: 'none' };
@@ -2028,13 +2302,62 @@
        下次登录再跑）。 */
   var chainRunning = {};
   window.__chainState = { running: chainRunning };
+  /* v4.1.15：New API / Veloera 登录后自动申请并保存「系统访问令牌」(GET /api/user/token)，
+     参照 all-api-hub 思路实现免 Cookie 长效保活；已有令牌绝不重复生成（避免轮换顶掉），
+     不支持或已退役旧令牌的站点自动记 sysTokenUnsupported 静默跳过 */
+  async function autoFetchNewApiSystemToken(st) {
+    if (!st || !st.webLogin) return false;
+    var fam = stationFamily(st);
+    if (fam !== 'newapi' && st.type !== 'newapi') return false;
+    var cred = getCred(st) || {};
+    if (cred.token || cred.sysTokenUnsupported) return false;
+    var uid = cred.userId || cred.webUserId;
+    if (!uid) return false;
+    var lastTry = Number(cred.sysTokenTriedAt) || 0;
+    if (lastTry && Date.now() - lastTry < 6 * 3600 * 1000) return false;
+    cred.sysTokenTriedAt = Date.now();
+    setCred(st, cred);
+    try {
+      var base = siteOrigin(st);
+      var fetcher = stationFetcher(st);
+      var headers = {};
+      attachNewApiUser(headers, st, uid);
+      if (cred.webAccessToken) headers['Authorization'] = 'Bearer ' + cred.webAccessToken;
+      var res = await fetcher(base + '/api/user/token', { method: 'GET', headers: headers, timeoutMs: 7000 });
+      if (!res) return false;
+      var rawT = String(res.text || '');
+      if (res.status === 404 || res.status === 405 || /ACCESS_TOKEN_LEGACY_RETIRED|disabled|not supported|不支持/i.test(rawT)) {
+        var cUns = getCred(st) || {};
+        cUns.sysTokenUnsupported = true;
+        setCred(st, cUns);
+        return false;
+      }
+      if (!res.ok) return false;
+      var j = parseJsonSafe(rawT);
+      var tok = (j && j.success !== false && typeof j.data === 'string') ? j.data.trim() : '';
+      if (tok.length >= 16 && tok.length <= 256 && !/\s/.test(tok)) {
+        var cOk = getCred(st) || {};
+        if (!cOk.token) {
+          cOk.token = tok;
+          cOk.tokenAuto = true;
+          if (!cOk.userId) cOk.userId = String(uid);
+          delete cOk.sysTokenUnsupported;
+          setCred(st, cOk);
+          pushLocalDiag('token', st.name, 200, '已自动绑定系统访问令牌，后续免 Cookie 长效保活', 'INFO');
+          return true;
+        }
+      }
+    } catch (eSysTok) {}
+    return false;
+  }
+
   async function runPostLoginChain(st) {
     if (!st || chainRunning[acctKeyOf(st)]) return;
     var ak = acctKeyOf(st);
     var stId = st.id;
     var acctId = (st._acctRef && st._acctRef.id) || (activeAcctOf(st) && activeAcctOf(st).id) || 'default';
     var cred0 = getCred(st) || {};
-    if (!cred0.sessionOk && !cred0.webToken) return;
+    if (!hasSessionCred(cred0)) return;
     var meta0 = keyMetaOf(cred0);
     var complete = keysOf(cred0).length > 0 &&
       meta0.some(function (m) { return m && m.state === 'ok'; }) &&
@@ -2078,6 +2401,7 @@
       runner = makeAcctRunner(curSt, curAc);
       if (hadAppCleanup) runner.appCleanupPending = hadAppCleanup;
       await refreshStation(runner);
+      try { await autoFetchNewApiSystemToken(runner); } catch (eAtP) {}
       var cred1 = getCred(runner) || {};
       var meta1 = keyMetaOf(cred1);
       var doneNow = keysOf(cred1).length > 0 &&
@@ -2211,10 +2535,12 @@ function renderKeysList() {
     ? (doingK ? ('正在获取：' + doingK.fullName + '（' + doneN + '/' + totalN + '）') : ('已处理 ' + doneN + ' / ' + totalN))
     : ('获取完成 · 共 ' + totalN + ' 项');
   if (pf) {
-    pf.style.transform = 'scaleX(' + (keyBatch.running ? Math.max(0.06, ratio) : ratio) + ')';
+    var _kbTf = 'scaleX(' + (keyBatch.running ? Math.max(0.06, ratio) : ratio) + ')';
+    var _kbChg = pf.style.transform !== _kbTf;
+    if (_kbChg) pf.style.transform = _kbTf;
     pf.classList.toggle('active', !!keyBatch.running);
     pf.classList.toggle('done', !keyBatch.running && ratio >= 1);
-    pulseBarTrack(pf);
+    if (_kbChg) pulseBarTrack(pf);
   }
   var ksb = document.getElementById('keysFootStopBtn');
   var krb = document.getElementById('keysFootReBtn');
@@ -2251,7 +2577,7 @@ function renderKeysList() {
     if (isAnyModalOpen()) return;
     if (refreshing) { tipMsg('正在刷新中 · 稍等再获取'); return; }
     if (ckBatch.running) { tipMsg('正在签到中 · 稍等再获取'); return; }
-    if (connBatch.running || anyConnSingleRunning()) { tipMsg('正在检测中 · 稍等再获取'); return; }
+    if (connBatch.running) { tipMsg('正在批量检测中 · 稍等再获取'); return; }
     if (modelsBatch.running) { tipMsg('正在拉取模型 · 稍等再获取'); return; }
     if (reloginBatch.running) { tipMsg('正在重登恢复 · 稍等再获取'); return; }
     if (anyCkSingleRunning() || anyRefreshOneRunning()) { tipMsg('单站任务进行中 · 稍等再获取'); return; }
@@ -2359,6 +2685,7 @@ function renderKeysList() {
         }
         return live;
       } catch (e) {
+        if (e && e.accountBanned) throw e;
         if (isDnsError(e)) throw e;
         /* v4.0.87：已知家族撞 WAF 盾且离屏页读已试过一次，不再逐家族
            重复烧盾，直接报接口异常 */
@@ -2404,7 +2731,7 @@ function renderKeysList() {
     }
     var _acctUsageOff = typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, st._acctRef || activeAcctOf(st));
     /* v3.9.19 并行提速：有 API Key、未停用且非快刷时，/v1/models 走纯 Key 通道，提前并行发车省去一整轮 RTT */
-    var earlyModelsP = (!fastMode && !_acctUsageOff && callKeysOf(cred).length)
+    var earlyModelsP = (!fastMode && !_acctUsageOff && callKeysOf(cred, st).length)
       ? fetchModels(st, cred).catch(function () { return null; })
       : null;
     /* v2.2.1：双路错误分开记，详情页分开显示，不许后一路覆盖前一路的原因 */
@@ -2412,8 +2739,10 @@ function renderKeysList() {
     st.sessionError = null;
     var sessionNeedLogin = false;
     var dnsAborted = false;
-    /* 1) New API 令牌（可选增强，填了优先） */
-    if (st.type === 'newapi' && cred.token && cred.userId) {
+    /* 1) New API / Veloera 系统访问令牌（手动填写或登录后自动绑定，免 Cookie 长期保活） */
+    var tokUid0 = cred.userId || cred.webUserId;
+    var canUseSysTok = !!(cred.token && tokUid0 && (st.type === 'newapi' || stationFamily(st) === 'newapi'));
+    if (canUseSysTok) {
       attempted = true;
       try {
         st.live = await fetchNewApi(st, cred, false, opts);
@@ -2425,22 +2754,39 @@ function renderKeysList() {
         okData = true;
         st.lastFail = null;
         st.lastOkTransport = 'token';
+        syncAcctLoginState(st, 'valid', { skipCred: true, via: '访问令牌', text: cred.tokenAuto ? '系统访问令牌长效保活' : '访问令牌有效' });
       } catch (e) {
-        st.tokenError = (e && e.message) || '读取失败';
-        st.lastFail = (e && e.info) || (e && e.message) || null;
-        st.state = 'error';
+        if (e && e.accountBanned) {
+          syncAcctLoginState(st, 'banned', { skipCred: true, reason: e.banReason || '账号已被封禁' });
+        } else {
+          var eTokSt = Number((e && (e.httpStatus || e.status)) || 0);
+          var eTokTxt = String((e && (e.rawText || e.info || e.message)) || '');
+          var isTokRetired = !!(e && e.legacyRetired) || /ACCESS_TOKEN_LEGACY_RETIRED/i.test(eTokTxt);
+          if (cred.tokenAuto && (isTokRetired || eTokSt === 401 || eTokSt === 403)) {
+            delete cred.token;
+            delete cred.tokenAuto;
+            if (isTokRetired) cred.sysTokenUnsupported = true;
+            setCred(st, cred);
+            pushLocalDiag('token', st.name, eTokSt || 401, isTokRetired ? '站点已退役旧版访问令牌，自动回退会话刷新' : '自动访问令牌失效，自动回退会话刷新', 'INFO');
+          }
+          st.tokenError = (e && e.message) || '读取失败';
+          if (!st.webLogin) {
+            st.lastFail = (e && e.info) || (e && e.message) || null;
+            st.state = 'error';
+          }
+        }
       }
     }
     /* 2) Web 登录会话（全站通用；归属未定的站自动判型，见 fetchSessionAuto） */
     /* v4.0.90：密钥/令牌直连账号（从未登录过）不走会话路，
        不许把状态打成 needlogin 挡模型调用；登录过的站照旧 */
-    var directOnly = callKeysOf(cred).length && !cred.sessionAt && !cred.sessionOk && !cred.webToken;
+    var directOnly = callKeysOf(cred).length && !cred.sessionAt && !hasSessionCred(cred);
     if (!okData && st.webLogin && !directOnly) {
       var hasSub2Ref = stationFamily(st) === 'sub2' && !st.sub2NoRefresh && !!cred.webRefresh;
       var hasSavedCookieMat = !!(cred.webHasCookie || cred.sessionAt);
       var lastDropProbeAt = Number(st._lastDroppedCookieProbeAt) || 0;
       var allowPeriodicCookieProbe = hasSavedCookieMat && (Date.now() - lastDropProbeAt > 10 * 60 * 1000);
-      var skipDropped = !!(opts && opts.skipDroppedSession && !cred.sessionOk && !cred.webToken && !hasSub2Ref && !probeHitsByStation[acctKeyOf(st)] && !allowPeriodicCookieProbe);
+      var skipDropped = !!(opts && opts.skipDroppedSession && !cred.sessionOk && !cred.webToken && !cred.webAccessToken && !hasSub2Ref && !probeHitsByStation[acctKeyOf(st)] && !allowPeriodicCookieProbe);
       if (!skipDropped && allowPeriodicCookieProbe) {
         st._lastDroppedCookieProbeAt = Date.now();
         if (!hasSameOriginPeer(st) && typeof switchNativeAcctSession === 'function') switchNativeAcctSession(st);
@@ -2483,10 +2829,13 @@ function renderKeysList() {
             maybeAutoFetchKeys(st);
           }
         } catch (e) {
-          if (e && e.needLogin) {
+          if (e && e.accountBanned) {
+            syncAcctLoginState(st, 'banned', { skipCred: true, reason: e.banReason || '账号已被封禁' });
+            pushLocalDiag('refresh', st.name, 403, '检测到账号已被封禁：' + (e.banReason || ''), 'WARN');
+          } else if (e && e.needLogin) {
             var c3 = getCred(st) || {};
             var curSessionAt = Number(c3.sessionAt) || 0;
-            if (curSessionAt > startSessionAt && (c3.sessionOk || c3.webToken)) {
+            if (curSessionAt > startSessionAt && hasSessionCred(c3)) {
               /* 并发保护：本次旧刷新请求发出后该账号已重新登录成功，直接丢弃过期 needlogin 且不污染 lastFail */
               return 'skip';
             }
@@ -2523,13 +2872,19 @@ function renderKeysList() {
        不能拿开头捕获的旧对象去拉（旧对象写回会复活坏令牌，见 fetchModels 注） */
     var cred3 = getCred(st) || {};
     var forceBal = !!(opts && opts.forceBalance);
-    if (!dnsAborted && !_acctUsageOff && callKeysOf(cred3).length && (!(fastMode && okData) || (forceBal && !(st.live && st.live.balance != null)))) {
+    if (!dnsAborted && !_acctUsageOff && callKeysOf(cred3, st).length && (!(fastMode && okData) || (forceBal && !(st.live && st.live.balance != null)))) {
       if (!forceBal) {
         var models = earlyModelsP ? await earlyModelsP : await fetchModels(st, cred3);
         if (isAborted()) return 'skip';
-        if (models && models.length) applyStationModelsCatalog(st, models, { complete: true });
+        if (models && models.length) applyStationModelsCatalog(st, models, { complete: true, source: 'key' });
         if (!attempted) { attempted = true; okData = !!(models && models.length); st.state = okData ? 'ok' : 'error'; }
         else if (models && models.length && !sessionNeedLogin) { okData = true; st.state = 'ok'; }
+        var _bmRef = billingModeOf(st);
+        if (okData && (_bmRef === 'payg' || _bmRef === 'unmetered')) {
+          if (!st.live) st.live = { balance: null, totalCost: null, requests: null, todayCost: null, sess: null, cumMissing: true };
+          st.live.unmetered = true;
+          st.live.updatedAt = Date.now();
+        }
       }
       /* v2.5.2 钥通道落账：验钥结论已并进 keyMeta（applyKeyChannels
          内部处理）；余额两口径在这里落 live——钱包只在 live 缺钱
@@ -2554,10 +2909,16 @@ function renderKeysList() {
             st.live = { balance: null, totalCost: null, requests: null,
                         todayCost: null, sess: null, cumMissing: true };
           }
-          if (st.live.balance == null && kc.wallet != null) {
+          if (kc.nativeCurrency) {
+            st.nativeCurrency = kc.nativeCurrency;
+            if (st._parentSt && st._parentSt !== st) st._parentSt.nativeCurrency = kc.nativeCurrency;
+          }
+          if (kc.wallet != null && (st.live.balance == null || kc.nativeCurrency)) {
             st.live.balance = kc.wallet;
             applyBalanceDeltaCheckinRecognition(st, kc.wallet, opts);
           }
+          if (kc.grantedBal != null) st.live.grantedBal = kc.grantedBal;
+          if (kc.toppedUpBal != null) st.live.toppedUpBal = kc.toppedUpBal;
           if (st.live.todayCost == null && st.live.totalCost == null) {
             if (kc.todayCost != null) st.live.todayCost = kc.todayCost;
             if (kc.totalCost != null) st.live.totalCost = kc.totalCost;
@@ -2586,25 +2947,28 @@ function renderKeysList() {
        currency 字段），不发这枪 */
     if (statusP) { try { await Promise.race([statusP, sleepMs(2500)]); } catch (e) {} }
     if (isAborted()) return 'skip';
+    if (okData && st.live && st.live.todayCost != null && isFinite(Number(st.live.todayCost)) && Number(st.live.todayCost) > 0.0001) {
+      if (typeof syncServerTodayCostToSpendLedger === 'function') {
+        try { syncServerTodayCostToSpendLedger(st, Number(st.live.todayCost)); } catch (eSp) {}
+      }
+    }
     if (okData && st.live && st.live.balance != null) {
       var cW = getCred(st) || {};
       noteDailyBalanceWitness(st, st.live.balance, { fromAuthenticatedRefresh: !!(st.webLogin && (cW.sessionOk || cW.webToken || cW.webAccessToken)), skipCheckinMark: !!(opts && opts.skipCheckinMark) });
     }
     st.hasCred = computeHasCred(st);
     if (!st._isRunner) saveStations();
-    /* v2.3.8：手动兜底后动态跟随——任何一路回读（普通刷新、签到页/
-       登录窗返回后的回读）捕捉到今日已签，当日自动签到小结同步重算，
-       不留过时的「需本人」点名（函数体在 v2.3.8 段，声明提升可达） */
     recomputeDailySummary();
     if (!attempted) return 'skip';
     if (okData) return 'ok';
     return st.state === 'needlogin' ? 'needlogin' : 'error';
   }
   function acctRefreshable(st, a) {
+    if (typeof isAcctBanned === 'function' && isAcctBanned(st, a)) return false;
     var c = getCredFor(st, a);
-    return !!(((st.type === 'newapi' && c && c.token)) ||
-               (c && callKeysOf(c).length) ||
-               (st.webLogin && c && (c.sessionOk || c.webToken || c.webRefresh || c.webHasCookie || c.sessionAt)));
+    return !!((((st.type === 'newapi' || stationFamily(st) === 'newapi') && c && c.token && (c.userId || c.webUserId))) ||
+               (c && callKeysOf(c, st).length) ||
+               (st.webLogin && c && (c.sessionOk || c.webToken || c.webAccessToken || c.webRefresh || c.webHasCookie || c.sessionAt)));
   }
   function refreshTargets() {
     return stations.filter(function (st) {
@@ -2617,7 +2981,7 @@ function renderKeysList() {
     if (shouldStop() || !st || !byId(st.id)) return 'skip';
     syncActiveToAccount(st); var accts = ensureAccounts(st);
     if (accts.length <= 1) {
-      var a0 = accts[0]; if (!a0) return 'skip';
+      var a0 = accts[0]; if (!a0 || !acctRefreshable(st, a0)) { if (onAcctDone && a0) onAcctDone(st, a0, 'skip'); return 'skip'; }
       if (isAcctCheckinBusy(st, a0)) { if (onAcctDone) onAcctDone(st, a0, 'skip'); return 'skip'; }
       var gen0 = (Number(a0._refGen) || 0) + 1; a0._refGen = gen0;
       var vst0 = makeAcctRunner(st, a0), r0 = 'error';
@@ -2651,8 +3015,8 @@ function renderKeysList() {
     if (isAcctCheckinBusy(st, actA)) { tipMsg('当前账号正在签到中 · 稍等再刷新'); return; }
     var vst = makeAcctRunner(st, actA);
     var cred = getCred(vst) || {};
-    var canToken = vst.type === 'newapi' && cred.token && cred.userId;
-    if (!canToken && !keysOf(cred).length && !vst.webLogin) {
+    var canToken = (vst.type === 'newapi' || stationFamily(vst) === 'newapi') && cred.token && (cred.userId || cred.webUserId);
+    if (!canToken && !callKeysOf(cred, vst).length && !vst.webLogin) {
       tipMsg('尚未接入 · 请在「编辑站点」填凭据或开启网页登录');
       return;
     }
@@ -2662,7 +3026,7 @@ function renderKeysList() {
     refreshOnes[ak] = true;
     var r = 'error';
     try {
-      if (vst.webLogin && !canToken && !keysOf(cred).length && !cred.sessionOk && !cred.webToken) {
+      if (vst.webLogin && !canToken && !keysOf(cred).length && !hasSessionCred(cred)) {
         var rv0 = await kickAutoRelogin(true, { stId: st.id, acctId: actA.id });
         if (rv0.indexOf(ak) < 0) {
           vst.state = 'needlogin';
@@ -2739,7 +3103,7 @@ function renderKeysList() {
         vst.adapterResolved = null;
         if (vst.genStyle === 'webonly') vst.genStyle = null;
       }
-      var hasTokAuth = (vst.type === 'newapi' && cred.token && cred.userId);
+      var hasTokAuth = ((vst.type === 'newapi' || stationFamily(vst) === 'newapi') && cred.token && (cred.userId || cred.webUserId));
       var hasWebAuth = !!(vst.webLogin && (cred.sessionOk || cred.webToken || cred.webRefresh || cred.webAccessToken || hasNativeOriginCookies(vst)));
       if (!hasTokAuth && !hasWebAuth) {
         vst.state = vst.webLogin ? 'needlogin' : vst.state;
@@ -2765,24 +3129,26 @@ function renderKeysList() {
           if (liveNow && liveNow.balance != null && !liveNow.balanceStale) {
             applyBalanceDeltaCheckinRecognition(vst, liveNow.balance, { skipCheckinMark: true });
           }
-          vst.state = 'ok';
-          vst.lastFail = null;
-          vst.sessionError = null;
-          vst.reloginBlock = null;
           var viaLbl = hasTokAuth ? '访问令牌' : ((vst._sessionVia === 'webview' || vst._sessionVia === 'probe') ? '网页会话' : '会话直连');
           vst.lastOkTransport = hasTokAuth ? 'token' : (viaLbl === '网页会话' ? 'webview' : 'session');
           var cOk = getCred(vst) || {};
           if (!cOk.sessionOk && vst.webLogin) { cOk.sessionOk = true; cOk.sessionAt = Date.now(); setCred(vst, cOk); }
           var balHint = (vst.live && vst.live.balance != null) ? (' · 余额 ' + fmtMoney(vst, vst.live.balance)) : '';
-          vst.loginCheck = { state: 'valid', at: Date.now(), via: viaLbl, text: '登录态有效' + balHint };
-          commitAcctRunner(vst);
+          syncAcctLoginState(vst, 'valid', { skipCred: true, via: viaLbl, text: '登录态有效' + balHint });
+          commitAcctRunner(vst, { saveNow: true });
           tip = '✓ ' + disp + ' · 登录态有效（' + viaLbl + '）' + balHint;
           tipType = 'ok';
         } catch (e) {
           var errMsg = String((e && (e.info || e.message)) || e || '');
           var stCode = (e && e.status) || 0;
           var isWafErr = /cloudflare|人机|盾|html|403.*<!|503.*<!/i.test(errMsg) || (e && e.waf);
-          if (e && e.needLogin) {
+          if (e && e.accountBanned) {
+            var bRsnChk = e.banReason || errMsg || '账号已被封禁';
+            syncAcctLoginState(vst, 'banned', { skipCred: true, reason: bRsnChk });
+            commitAcctRunner(vst, { saveNow: true });
+            tip = '⛔ ' + disp + ' · 账号已被封禁：' + bRsnChk;
+            tipType = 'err';
+          } else if (e && e.needLogin) {
             vst.state = 'needlogin';
             vst.sessionError = '登录已失效，请重新登录';
             vst.lastFail = errMsg || '401/403 登录已失效';
@@ -2910,6 +3276,7 @@ function renderKeysList() {
        刷新也失败时并进 lastFail，用户截图即可判读（v2.2.4）。 */
   function applyWebLoginResult(st, cred, res, opts) {
     var deferState = !!(opts && opts.deferState);
+    if (!deferState && typeof clearNewApiRefreshCooldown === 'function') clearNewApiRefreshCooldown(st);
     if (typeof res.token === 'string' && res.token.length >= 10) cred.webToken = res.token;
     /* v2.3.1：回传的用户对象原文此前从没被解析过——AgentRouter 的 OAuth
        用户对象带 checked_in 字段（v2.2.4 bundle 取证），解析回写今日已签
@@ -3079,7 +3446,7 @@ function renderKeysList() {
     var hasPeer = hasSameOriginPeer(st);
     var wantClearOAuth = !!(opts.clearOAuth || (actA && actA._pendingClearOAuth));
     if (actA && actA._pendingClearOAuth) { delete actA._pendingClearOAuth; saveStations(); }
-    var needClean = !!(opts.clean || hasPeer || !(credPre.sessionOk || credPre.webToken));
+    var needClean = !!(opts.clean || hasPeer || !hasSessionCred(credPre));
     var loginOutcome = await withOriginWebLock(siteOrigin(st), async function () {
       if (needClean) {
         tipMsg(wantClearOAuth ? '正在清除站点与第三方登录态…' : '正在清除旧登录态…');
@@ -3090,6 +3457,12 @@ function renderKeysList() {
       var res = await openWebNative(stationLoginUrl(st), 'login', acctDisplayName(st, actA) + ' · 登录', null, acctKeyOf(st, actA));
       if (res && res.browser) return { status: 'browser' };
       if (!byId(id)) return { status: 'gone' };
+      if (res && res.accountBanned) {
+        var vstB = makeAcctRunner(st, actA);
+        syncAcctLoginState(vstB, 'banned', { skipCred: true, reason: res.banReason || '账号已被封禁' });
+        commitAcctRunner(vstB);
+        return { status: 'banned', banReason: res.banReason || '账号已被封禁' };
+      }
       if (!(res && res.ok)) return { status: 'cancel' };
       var vstL = makeAcctRunner(st, actA);
       var oldCredSnap = getCred(vstL) || {};
@@ -3110,16 +3483,25 @@ function renderKeysList() {
         return { status: 'dup', dupWho: dupWho, lastFail: vstL.lastFail };
       }
       applyWebLoginResult(vstL, cred, res);
+      if (res && (res.oauthProvider === 'linuxdo' || res.oauthProvider === 'github')) {
+        if (vstL.reloginMode !== 'password' || !vstL.hasPw) vstL.reloginMode = res.oauthProvider;
+      }
       setCred(vstL, cred);
       saveNativeAcctSession(vstL);
       saveOAuthCookieSnapshot(vstL);
-      saveNativeAcctLsSnapshot(vstL, cred);
+      saveNativeAcctLsSnapshot(vstL, cred, (res && res.probe && res.probe.lsSnap) ? res.probe.lsSnap : null);
       vstL.note = null;
       clearStaleCkBatchEntry(vstL);
       vstL.state = 'loading';
       commitAcctRunner(vstL);
       return { status: 'ok', vstL: vstL };
     });
+    if (loginOutcome && loginOutcome.status === 'banned') {
+      syncStationBgUi(id);
+      doHaptic('warn');
+      tipMsg('⛔ ' + st.name + ' 账号已被封禁：' + (loginOutcome.banReason || '请联系站点管理员'), 4500);
+      return 'fail';
+    }
     if (!loginOutcome || loginOutcome.status === 'gone' || loginOutcome.status === 'cancel') return 'fail';
     if (loginOutcome.status === 'browser') {
       tipMsg('预览模式：在打开的页面登录后，回来点「刷新」');
@@ -3137,14 +3519,16 @@ function renderKeysList() {
       syncStationBgUi(id);
       tipMsg('登录完成 · 正在读取');
       var r = await refreshStation(vstL);
-      if (r === 'ok' && typeof touchAutoRefOk === 'function') touchAutoRefOk();
-      if (r === 'ok' && vstL.reloginBlock) {
-        delete vstL.reloginBlock; delete vstL.reloginBlockText;
-        delete vstL.reloginBlockDay; delete vstL.reloginBlockAt;
+      if (r === 'ok') {
+        if (typeof touchAutoRefOk === 'function') touchAutoRefOk();
+        try { await autoFetchNewApiSystemToken(vstL); } catch (eSysL) {}
+      }
+      if (r === 'ok') {
+        syncAcctLoginState(vstL, 'valid', { skipCred: true });
       }
       if (r !== 'ok') mergeProbeDiag(vstL);
       if (!byId(id)) return 'fail';
-      commitAcctRunner(vstL);
+      commitAcctRunner(vstL, { saveNow: true });
       runPostLoginChain(vstL);
       syncStationBgUi(id);
       doHaptic(r === 'ok' ? 'success' : 'warn');
@@ -3183,7 +3567,7 @@ function renderKeysList() {
     var beforeB = readBalWithBaseline(st);
     var lr = await doLogin(id);
     var cred = getCred(st) || {};
-    var got = (lr !== 'fail') && (cred.sessionOk || cred.webToken);
+    var got = (lr !== 'fail') && hasSessionCred(cred);
     delete ckIntent[ckLockKey];
     if (!got) return;
     var curActL = activeAcctOf(st);
@@ -3403,6 +3787,10 @@ function renderKeysList() {
       else delete st.ckBtnText;
       if (cleanAnchor) st.ckBtnAnchor = cleanAnchor;
       else delete st.ckBtnAnchor;
+      if (res.ckAnchor && res.ckAnchor.needVisible) {
+        st.ckNeedVisible = true;
+        delete st.ckApi;
+      }
       var cleanSteps = normalizeCkSteps(res.ckSteps);
       if (cleanSteps.length) st.ckSteps = cleanSteps;
       else delete st.ckSteps;
@@ -3420,7 +3808,7 @@ function renderKeysList() {
       if (cleanStepsOnly.length) st.ckSteps = cleanStepsOnly;
       else delete st.ckSteps;
     }
-    saveStations();
+    saveStations('now');
     return true;
   }
   function describeTaughtCk(st, res) {
@@ -3432,7 +3820,8 @@ function renderKeysList() {
     if (res.ckApi && res.ckApi.url) {
       return '已自动学会本站签到' + (res.ckBtnText ? ('「' + String(res.ckBtnText).slice(0, 12) + '」') : '') + ' · 下次直连快签';
     }
-    if (res.ckBtnText) return '已选中签到按钮「' + String(res.ckBtnText).slice(0, 16) + '」' + stTag + ancTag;
+    var visTag = (res.ckAnchor && res.ckAnchor.needVisible) ? ' · 已自动开启安全验证签到' : '';
+    if (res.ckBtnText) return '已绑定签到按钮「' + String(res.ckBtnText).slice(0, 16) + '」' + stTag + ancTag + visTag;
     if (res.ckBtnSelector) return '已选中签到按钮（' + String(res.ckBtnSelector).slice(0, 22) + '）' + stTag + ancTag;
     if (anc && anc.kw) return '已绑定模糊关键词「' + anc.kw.slice(0, 16) + '」' + stTag + ancTag;
     if (res.ckUrl) return '已记住签到页 ' + (st && st.ckPage ? st.ckPage : '');

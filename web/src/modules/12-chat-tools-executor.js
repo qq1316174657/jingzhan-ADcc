@@ -339,11 +339,12 @@
     var slotUa = (pSlot && pSlot.ua) ? pSlot.ua : '';
     var stUa = (st && st.probeUa && isUaCompatibleWithFamily(st.probeUa, model, shape)) ? st.probeUa : '';
     var cachedUa = (cached && cached.ua) ? cached.ua : '';
-    var effUa = stationEffectiveUa(st, opts.overrideUa || cachedUa || slotUa || stUa || defaultSdkUaForModel(model, shape));
+    var rawEffUa = stationEffectiveUa(st, opts.overrideUa || cachedUa || slotUa || stUa || defaultSdkUaForModel(model, shape));
+    var effUa = (!stationCustomUserAgent(st) && typeof normalizeKnownClientUa === 'function') ? normalizeKnownClientUa(rawEffUa) : rawEffUa;
     var uidH = (stationFamily(st) === 'newapi' && cred) ? (cred.userId || cred.webUserId || '') : '';
     var slotIdH = (!stripBeta && pSlot && pSlot.identityHeaders && pSlot.ua === effUa && (!pSlot.shape || pSlot.shape === shape)) ? pSlot.identityHeaders : null;
     var headers = Object.assign(
-      { 'Content-Type': 'application/json', 'Accept': wantStream ? 'text/event-stream, application/json' : 'application/json' },
+      { 'Content-Type': 'application/json', 'Accept': (shape === 'messages' || !wantStream) ? 'application/json' : 'text/event-stream, application/json' },
       slotIdH || {},
       buildClientIdentityHeaders(effUa, shape, { uid: uidH, veloera: !!(st && st.veloera), stripBeta: stripBeta, stId: st && st.id })
     );
@@ -351,7 +352,8 @@
       ['OpenAI-Beta', 'anthropic-beta', 'anthropic-dangerous-direct-browser-access',
        'session_id', 'thread_id', 'x-stainless-lang', 'x-stainless-package-version',
        'x-stainless-os', 'x-stainless-arch', 'x-stainless-runtime',
-       'x-stainless-runtime-version', 'x-stainless-retry-count', 'x-stainless-timeout'].forEach(function (bk) {
+       'x-stainless-runtime-version', 'x-stainless-retry-count', 'x-stainless-timeout',
+       'x-stainless-helper-method'].forEach(function (bk) {
         delete headers[bk];
       });
     }
@@ -364,12 +366,19 @@
     } else if (shape === 'messages') {
       url = (cached && cached.shape === 'messages' && cached.path) ? (originOf(base) + cached.path)
         : ((pSlot && pSlot.shape === 'messages' && pSlot.path) ? (originOf(base) + pSlot.path) : (base + '/messages'));
+      if (!stripBeta && /claude-cli/i.test(String(effUa || '')) && url.indexOf('?') < 0) url += '?beta=true';
       headers['anthropic-version'] = '2023-06-01';
       useBearerMsg = (opts.forceBearerAuth !== undefined)
         ? !!opts.forceBearerAuth
         : ((cached && cached.bearerAuth !== undefined) ? !!cached.bearerAuth : !!compatInfo.bearerAuth);
-      if (useBearerMsg) headers['Authorization'] = 'Bearer ' + key;
-      else headers['x-api-key'] = key;
+      if (useBearerMsg) {
+        headers['Authorization'] = 'Bearer ' + key;
+        if (!stripBeta && headers['anthropic-beta'] && headers['anthropic-beta'].indexOf('oauth-2025-04-20') < 0) {
+          headers['anthropic-beta'] = 'claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,prompt-caching-2024-07-31';
+        }
+      } else {
+        headers['x-api-key'] = key;
+      }
     } else if (shape === 'gemini') {
       var gMethod = wantStream ? ':streamGenerateContent?alt=sse' : ':generateContent';
       url = base.replace(/\/v1$/i, '') + '/v1beta/models/' + encodeURIComponent(model) + gMethod;
@@ -380,7 +389,8 @@
       headers['Authorization'] = 'Bearer ' + key;
     }
     headers = applyStationCustomHeaders(st, headers);
-    return { shape: shape, url: url, headers: headers, stream: wantStream, ua: effUa, bearerAuth: useBearerMsg, stripBeta: stripBeta };
+    var ccBilling = (opts.ccBilling !== undefined) ? !!opts.ccBilling : !!compatInfo.ccBilling;
+    return { shape: shape, url: url, headers: headers, stream: wantStream, ua: effUa, bearerAuth: useBearerMsg, stripBeta: stripBeta, ccBilling: ccBilling };
   }
 
   /* 安全修复(P1-2)：本轮实际下发工具集的唯一计算口径。buildChatProtocolBody
@@ -502,10 +512,14 @@
           }
         }
       });
-      var _needCcPersona = (toolMode === 'task' || toolMode === 'continuous' || toolMode === 'codex') || /claude-cli/i.test(String((opts && opts.ua) || ''));
+      var _needCcPersona = !!(opts && opts.ccBilling) || (toolMode === 'task' || toolMode === 'continuous' || toolMode === 'codex') || /claude-cli/i.test(String((opts && opts.ua) || ''));
       var ccSysBlocks = _needCcPersona
-        ? (sysPrompt ? [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." }, { type: 'text', text: String(sysPrompt) }] : [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." }])
+        ? (sysPrompt ? [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude.", cache_control: { type: 'ephemeral' } }, { type: 'text', text: String(sysPrompt) }] : [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude.", cache_control: { type: 'ephemeral' } }])
         : (sysPrompt ? [{ type: 'text', text: String(sysPrompt) }] : []);
+      if (opts && opts.ccBilling) {
+        var ccVerStr = (typeof CLAUDE_CLI_VER === 'string' && CLAUDE_CLI_VER) ? CLAUDE_CLI_VER : '2.1.353';
+        ccSysBlocks.unshift({ type: 'text', text: 'x-anthropic-billing-header: cc_version=' + ccVerStr + '; cc_entrypoint=cli; cch=00000;' });
+      }
       var bodyM = { model: model, max_tokens: claudeMaxOutputTokens(model, opts), stream: wantStream, system: ccSysBlocks, metadata: { user_id: _buildClaudeCodeUserId(opts.stId || 'chat') }, messages: cMsgs };
       var claudeBudgets = { low: 2048, medium: 8192, high: 16384, xhigh: 32768 };
       if (thinkLvl === 'off') {
@@ -946,11 +960,13 @@
       stream: wantStream,
       overrideUa: turnOpts.overrideUa || '',
       forceBearerAuth: turnOpts.forceBearerAuth,
-      stripBeta: !!turnOpts.stripBeta
+      stripBeta: !!turnOpts.stripBeta,
+      ccBilling: turnOpts.ccBilling
     });
     if (turnOpts.webSearch === undefined && runCtx && runCtx._sessWebSearch !== undefined) turnOpts.webSearch = runCtx._sessWebSearch;
     if (!turnOpts.thinkingLevel && runCtx && runCtx._sessThinkLevel) turnOpts.thinkingLevel = runCtx._sessThinkLevel;
-    var bodyStr = buildChatProtocolBody(spec.shape, model, sysPrompt, apiMessages, toolMode, turnOpts);
+    var bodyTurnOpts = Object.assign({}, turnOpts, { ua: spec.ua, ccBilling: !!spec.ccBilling, stId: st && st.id });
+    var bodyStr = buildChatProtocolBody(spec.shape, model, sysPrompt, apiMessages, toolMode, bodyTurnOpts);
     var t0 = Date.now();
     var parser = createChatResponseParser(function (dTxt, dThink, ttft) {
       if (runStaleOrAborted(runCtx, turnGen)) return;
@@ -1158,7 +1174,7 @@
     var code = Number(status || 0), s = String(text || '');
     if (code === 413 || isContextLengthErrText(s)) return 'context';
     if (code !== 400 && code !== 422) return 'other';
-    if ((typeof connModelMissing === 'function' && connModelMissing(s)) || /model_not_found|no such model|模型不存在/i.test(s)) return 'modelMissing';
+    if ((typeof connModelMissing === 'function' && connModelMissing(s)) || /model_not_found|no such model|模型不存在|已暂停|暂停使用|is paused|temporarily (?:disabled|unavailable|paused)|deprecated|请改用|please use|停止服务|已下线/i.test(s)) return 'modelMissing';
     if (/no available channel|no_available_channel|无可用渠道|channel.*(?:unavailable|not found)|渠道.*不可用/i.test(s)) return 'channel';
     if (/(?:tools|function_call|tool_choice)[^\n]{0,40}(?:unsupported|not supported|不支持)|(?:unsupported|not supported)[^\n]{0,40}(?:tools|function_call)/i.test(s)) return 'channel'; /* 渠道不支持工具:换站才有意义 */
     if (/空流|未输出正文|空内容/.test(s)) return 'channel';
@@ -1453,6 +1469,11 @@
         healNotes.push('已剥离扩展 Beta 请求头');
         continue;
       }
+      if (turn.shape === 'messages' && isIdentityErr && !opts.ccBilling) {
+        opts.ccBilling = true;
+        healNotes.push('已补齐 Claude Code 计费身份块');
+        continue;
+      }
       if (turn.shape === 'messages' && (code === 401 || code === 403) && !triedBearerFlip[shKey]) {
         triedBearerFlip[shKey] = true;
         opts.forceBearerAuth = !turn.bearerAuth;
@@ -1617,18 +1638,72 @@
       rc.approvalMap[cardId] = rc.approvalResolver;
     });
   }
-  function resolveChatCardApproval(cardId, approved) {
+  var _chatSessAutoApproveMap = {};
+  function isCatastrophicShellCmd(cmd) {
+    var s = String(cmd || '').trim();
+    if (!s) return false;
+    var pats = [
+      /(?:^|[;&|]\s*)(?:sudo\s+|su\s+-c\s+['"]?)?rm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+(?:--no-preserve-root\s+)?(?:\/(?:\*|\s|$)|~\/?(?:\*|\s|$)|\/(?:system|vendor|data|sdcard|storage|etc|usr|bin|boot|dev|proc|sys)(?:\/|\*|\s|$))/i,
+      /(?:^|[;&|]\s*)(?:sudo\s+)?(?:mkfs(?:\.[a-z0-9]+)?|mke2fs|wipefs|fdisk|parted|gdisk|blkdiscard|shred)\b/i,
+      /\bdd\b[^\n;&|]*\bof\s*=\s*\/dev\/(?:sd[a-z]|nvme|mmcblk|block|mtd|hd[a-z]|vd[a-z]|loop)/i,
+      /(?:^|[;&|]\s*)(?:sudo\s+)?(?:format|diskpart)\b/i,
+      />\s*\/dev\/(?:sd[a-z]|nvme|mmcblk|block|mtd|hd[a-z]|vd[a-z])/i,
+      /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/,
+      /(?:^|[;&|]\s*)(?:sudo\s+)?(?:reboot|poweroff|shutdown|halt|init\s+[06]|svc\s+power)\b/i,
+      /(?:^|[;&|]\s*)(?:sudo\s+)?(?:flash_image|fastboot\s+(?:flash|erase|oem\s+unlock)|dd\s+if=\/dev\/(?:zero|urandom))/i
+    ];
+    for (var i = 0; i < pats.length; i++) {
+      if (pats[i].test(s)) return true;
+    }
+    return false;
+  }
+  function getRunSessId(runCtx) {
+    if (runCtx && runCtx.sessId) return String(runCtx.sessId);
+    var cur = (typeof activeChatSess === 'function') ? activeChatSess() : null;
+    return (cur && cur.id) ? String(cur.id) : '';
+  }
+  function isSessionToolAutoApproved(runCtx) {
+    if (runCtx && runCtx.sessionAutoApprove) return true;
+    var sid = getRunSessId(runCtx);
+    return !!(sid && _chatSessAutoApproveMap[sid]);
+  }
+  function shouldAutoApproveTool(toolName, runCtx, extra) {
+    extra = extra || {};
+    if (toolName === 'station_delete_station') return false;
+    if (toolName === 'run_shell' && isCatastrophicShellCmd(extra.cmd || '')) return false;
+    var globalAuto = chatCfg.toolAutoApprove !== false;
+    var sessAuto = isSessionToolAutoApproved(runCtx);
+    if (toolName === 'run_shell') {
+      if (chatCfg.shellRoot) return !!sessAuto;
+      return !!(globalAuto || chatCfg.shellAuto || sessAuto);
+    }
+    if (toolName === 'patch_file' || toolName === 'write_file' || toolName === 'delete_file') {
+      return !!(globalAuto || chatCfg.autoApply || sessAuto);
+    }
+    return !!(globalAuto || sessAuto);
+  }
+  function resolveChatCardApproval(cardId, approved, mode) {
+    var sessEnabled = false;
     Object.keys(_chatRunsBySessId).forEach(function (k) {
       var rc = _chatRunsBySessId[k];
       if (!rc) return;
+      var hit = false;
       if (rc.approvalMap && rc.approvalMap[cardId]) {
+        hit = true;
+        if (approved && mode === 'session') { rc.sessionAutoApprove = true; _chatSessAutoApproveMap[k] = true; sessEnabled = true; }
         var fn0 = rc.approvalMap[cardId];
         delete rc.approvalMap[cardId];
         fn0(!!approved);
       } else if (rc.approvalCardId === cardId && rc.approvalResolver) {
+        hit = true;
+        if (approved && mode === 'session') { rc.sessionAutoApprove = true; _chatSessAutoApproveMap[k] = true; sessEnabled = true; }
         var fn = rc.approvalResolver; rc.approvalResolver = null; rc.approvalCardId = null; fn(!!approved);
       }
+      if (!hit && approved && mode === 'session' && rc.sessId && rc.sessId === activeChatId) {
+        rc.sessionAutoApprove = true; _chatSessAutoApproveMap[k] = true;
+      }
     });
+    if (sessEnabled) tipMsg('已开启本会话免确认（删站与破坏性命令仍保留强确认）');
   }
   async function rollbackChatEditCard(cardId) {
     var s = activeChatSess(), foundCard = null;
@@ -2252,15 +2327,19 @@
       if (args.probe_ua !== undefined) hdrPreview.push('UA: ' + (stHdr.probeUa || '默认') + ' → ' + (args.probe_ua || '默认'));
       if (args.probe_shape !== undefined) hdrPreview.push('协议: ' + (stHdr.probeShape || '自动') + ' → ' + (args.probe_shape || '自动'));
       if (args.proxy_mode) hdrPreview.push('⚠ 代理变更: ' + args.proxy_mode + (args.proxy_addr ? (' ' + args.proxy_addr) : ''));
-      var hdrCard = { id: cardId, kind: 'info', tool: 'station_configure_headers', badge: '请求头', title: stHdr.name + ' · 确认修改请求头/代理', status: 'pending', summary: hdrPreview.join('\n') || '更新站点请求头配置' };
+      var autoHdr = shouldAutoApproveTool('station_configure_headers', runCtx);
+      var hdrCard = { id: cardId, kind: 'info', tool: 'station_configure_headers', badge: '请求头', title: stHdr.name + (autoHdr ? ' · 修改请求头/代理' : ' · 确认修改请求头/代理'), status: autoHdr ? 'running' : 'pending', summary: hdrPreview.join('\n') || '更新站点请求头配置' };
       assistantMsg.cards.push(hdrCard); if (isActiveView()) scheduleChatRender(true);
-      runCtx.statusText = '等待确认修改站点请求头…'; if (isActiveView()) syncChatTopbar();
-      var okHdr = await waitForCardApproval(cardId, runCtx);
-      if (okHdr && !(await guardSensitiveAction('修改站点请求头/代理配置'))) okHdr = false;
-      if (!okHdr || runCtx.aborted) {
-        hdrCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
-        return JSON.stringify({ ok: false, error: '用户已拒绝修改站点请求头/代理' });
+      if (!autoHdr) {
+        runCtx.statusText = '等待确认修改站点请求头…'; if (isActiveView()) syncChatTopbar();
+        var okHdr = await waitForCardApproval(cardId, runCtx);
+        if (okHdr && !(await guardSensitiveAction('修改站点请求头/代理配置'))) okHdr = false;
+        if (!okHdr || runCtx.aborted) {
+          hdrCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
+          return JSON.stringify({ ok: false, error: '用户已拒绝修改站点请求头/代理' });
+        }
       }
+      if (runCtx.aborted) { hdrCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, cancelled: true, error: '已停止，未修改请求头' }); }
       hdrCard.status = 'running'; hdrCard.summary = '正在保存配置…'; if (isActiveView()) scheduleChatRender(true);
       if (modeH === 'clear') {
         splitAndStoreStationCustomHeaders(stHdr, null);
@@ -2338,15 +2417,19 @@
       if (typeof args.web_login === 'boolean') prevDiffs.push('网页登录: ' + (stUp.webLogin ? '开' : '关') + ' → ' + (args.web_login ? '开' : '关'));
       if (args.type) prevDiffs.push('站点类型: ' + (stUp.type || '') + ' → ' + args.type);
       if (args.switch_account) prevDiffs.push('切换账号: ' + args.switch_account);
-      var upApCard = { id: cardId, kind: 'info', tool: 'station_update_config', badge: '修改确认', title: stUp.name + ' · 确认变更站点配置', status: 'pending', summary: prevDiffs.join('\n') || '更新站点配置' };
+      var autoUp = shouldAutoApproveTool('station_update_config', runCtx);
+      var upApCard = { id: cardId, kind: 'info', tool: 'station_update_config', badge: autoUp ? '改配置' : '修改确认', title: stUp.name + (autoUp ? ' · 变更站点配置' : ' · 确认变更站点配置'), status: autoUp ? 'running' : 'pending', summary: prevDiffs.join('\n') || '更新站点配置' };
       assistantMsg.cards.push(upApCard); if (isActiveView()) scheduleChatRender(true);
-      runCtx.statusText = '等待确认修改站点配置…'; if (isActiveView()) syncChatTopbar();
-      var okUp = await waitForCardApproval(cardId, runCtx);
-      if (okUp && !(await guardSensitiveAction('修改站点配置'))) okUp = false;
-      if (!okUp || runCtx.aborted) {
-        upApCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
-        return JSON.stringify({ ok: false, error: '用户已拒绝修改站点配置' });
+      if (!autoUp) {
+        runCtx.statusText = '等待确认修改站点配置…'; if (isActiveView()) syncChatTopbar();
+        var okUp = await waitForCardApproval(cardId, runCtx);
+        if (okUp && !(await guardSensitiveAction('修改站点配置'))) okUp = false;
+        if (!okUp || runCtx.aborted) {
+          upApCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
+          return JSON.stringify({ ok: false, error: '用户已拒绝修改站点配置' });
+        }
       }
+      if (runCtx.aborted) { upApCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, cancelled: true, error: '已停止，未修改站点配置' }); }
       var oldName = stUp.name, changes = [];
       if (args.new_name && String(args.new_name).trim()) {
         stUp.name = String(args.new_name).trim().slice(0, 30);
@@ -2418,15 +2501,19 @@
       if (!keyMk) return JSON.stringify({ ok: false, error: 'api_key 不能为空' });
       var credMk = getCred(stMk) || {};
       var ksMk = keysOf(credMk).slice();
-      var mkCard = { id: cardId, kind: 'info', tool: 'station_manage_keys', badge: '密钥确认', title: stMk.name + ' · 确认' + (actMk === 'remove' ? '移除' : (actMk === 'set_primary' ? '切换主' : '添加')) + '密钥', status: 'pending', summary: '目标站点：' + stMk.name + '\n操作：' + actMk + '\n密钥掩码：' + maskKey(keyMk) };
+      var autoMk = shouldAutoApproveTool('station_manage_keys', runCtx);
+      var mkCard = { id: cardId, kind: 'info', tool: 'station_manage_keys', badge: autoMk ? '密钥' : '密钥确认', title: stMk.name + (autoMk ? ' · ' : ' · 确认') + (actMk === 'remove' ? '移除' : (actMk === 'set_primary' ? '切换主' : '添加')) + '密钥', status: autoMk ? 'running' : 'pending', summary: '目标站点：' + stMk.name + '\n操作：' + actMk + '\n密钥掩码：' + maskKey(keyMk) };
       assistantMsg.cards.push(mkCard); if (isActiveView()) scheduleChatRender(true);
-      runCtx.statusText = '等待确认修改站点密钥…'; if (isActiveView()) syncChatTopbar();
-      var okMk = await waitForCardApproval(cardId, runCtx);
-      if (okMk && !(await guardSensitiveAction('修改站点 API 密钥'))) okMk = false;
-      if (!okMk || runCtx.aborted) {
-        mkCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
-        return JSON.stringify({ ok: false, error: '用户已拒绝修改站点密钥' });
+      if (!autoMk) {
+        runCtx.statusText = '等待确认修改站点密钥…'; if (isActiveView()) syncChatTopbar();
+        var okMk = await waitForCardApproval(cardId, runCtx);
+        if (okMk && !(await guardSensitiveAction('修改站点 API 密钥'))) okMk = false;
+        if (!okMk || runCtx.aborted) {
+          mkCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
+          return JSON.stringify({ ok: false, error: '用户已拒绝修改站点密钥' });
+        }
       }
+      if (runCtx.aborted) { mkCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, cancelled: true, error: '已停止，未更新密钥' }); }
       mkCard.status = 'running'; mkCard.summary = '正在更新密钥…'; if (isActiveView()) scheduleChatRender(true);
       if (actMk === 'add') {
         if (ksMk.indexOf(keyMk) < 0) ksMk.unshift(keyMk);
@@ -2474,15 +2561,19 @@
         }
       } catch (e) {}
       var addHdrKeys = (args.custom_headers && typeof args.custom_headers === 'object') ? Object.keys(args.custom_headers).join(', ') : '';
-      var addCard = { id: cardId, kind: 'info', tool: 'station_add_station', badge: '建站确认', title: '确认新增中转站 · ' + nName, status: 'pending', summary: '站名：' + nName + '\n网址：' + origU2 + (args.api_base ? ('\n接口基址：' + args.api_base) : '') + (args.type ? ('\n类型：' + args.type) : '') + (args.api_key ? ('\n附带密钥：' + maskKey(String(args.api_key))) : '') + (addHdrKeys ? ('\n自定义请求头：' + addHdrKeys) : '') };
+      var autoAdd = shouldAutoApproveTool('station_add_station', runCtx);
+      var addCard = { id: cardId, kind: 'info', tool: 'station_add_station', badge: autoAdd ? '建站' : '建站确认', title: (autoAdd ? '新增中转站 · ' : '确认新增中转站 · ') + nName, status: autoAdd ? 'running' : 'pending', summary: '站名：' + nName + '\n网址：' + origU2 + (args.api_base ? ('\n接口基址：' + args.api_base) : '') + (args.type ? ('\n类型：' + args.type) : '') + (args.api_key ? ('\n附带密钥：' + maskKey(String(args.api_key))) : '') + (addHdrKeys ? ('\n自定义请求头：' + addHdrKeys) : '') };
       assistantMsg.cards.push(addCard); if (isActiveView()) scheduleChatRender(true);
-      runCtx.statusText = '等待确认新增中转站…'; if (isActiveView()) syncChatTopbar();
-      var okAdd = await waitForCardApproval(cardId, runCtx);
-      if (okAdd && !(await guardSensitiveAction('新增中转站'))) okAdd = false;
-      if (!okAdd || runCtx.aborted) {
-        addCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
-        return JSON.stringify({ ok: false, error: '用户已取消新增中转站' });
+      if (!autoAdd) {
+        runCtx.statusText = '等待确认新增中转站…'; if (isActiveView()) syncChatTopbar();
+        var okAdd = await waitForCardApproval(cardId, runCtx);
+        if (okAdd && !(await guardSensitiveAction('新增中转站'))) okAdd = false;
+        if (!okAdd || runCtx.aborted) {
+          addCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
+          return JSON.stringify({ ok: false, error: '用户已取消新增中转站' });
+        }
       }
+      if (runCtx.aborted) { addCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, cancelled: true, error: '已停止，未创建站点' }); }
       addCard.status = 'running'; addCard.summary = '正在创建站点…'; if (isActiveView()) scheduleChatRender(true);
       var nKey = String(args.api_key || '').trim();
       var nType = (args.type && ['newapi', 'apikey', 'webview'].indexOf(args.type) >= 0) ? args.type : (nKey ? 'apikey' : 'newapi');
@@ -2537,11 +2628,15 @@
       if (!targetsCk.length) {
         return JSON.stringify({ ok: true, count: 0, message: qCk ? ('未找到匹配「' + qCk + '」的中转站') : '今日所有已开启签到的站点均已签到，无需重复签到。' });
       }
-      var ckCard = { id: cardId, kind: 'info', tool: 'station_checkin', badge: '签到确认', title: targetsCk.length === 1 ? ('确认签到 · ' + targetsCk[0].name) : ('确认批量签到 · ' + targetsCk.length + ' 家'), status: 'pending', summary: '目标站点：' + targetsCk.slice(0, 8).map(function (x) { return x.name; }).join('、') + (targetsCk.length > 8 ? '…' : '') };
+      var autoCk = shouldAutoApproveTool('station_checkin', runCtx);
+      var ckCard = { id: cardId, kind: 'info', tool: 'station_checkin', badge: autoCk ? '签到' : '签到确认', title: targetsCk.length === 1 ? ((autoCk ? '签到 · ' : '确认签到 · ') + targetsCk[0].name) : ((autoCk ? '批量签到 · ' : '确认批量签到 · ') + targetsCk.length + ' 家'), status: autoCk ? 'running' : 'pending', summary: '目标站点：' + targetsCk.slice(0, 8).map(function (x) { return x.name; }).join('、') + (targetsCk.length > 8 ? '…' : '') };
       assistantMsg.cards.push(ckCard); if (isActiveView()) scheduleChatRender(true);
-      runCtx.statusText = '等待确认执行签到…'; if (isActiveView()) syncChatTopbar();
-      var okCk = await waitForCardApproval(cardId, runCtx);
-      if (!okCk || runCtx.aborted) { ckCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, error: '用户已取消签到操作' }); }
+      if (!autoCk) {
+        runCtx.statusText = '等待确认执行签到…'; if (isActiveView()) syncChatTopbar();
+        var okCk = await waitForCardApproval(cardId, runCtx);
+        if (!okCk || runCtx.aborted) { ckCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, error: '用户已取消签到操作' }); }
+      }
+      if (runCtx.aborted) { ckCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, cancelled: true, error: '已停止，未执行签到' }); }
       ckCard.status = 'running'; ckCard.summary = '正在执行签到…'; if (isActiveView()) scheduleChatRender(true);
       var ckResults = [];
       for (var ci = 0; ci < targetsCk.length && !runCtx.aborted; ci++) {
@@ -2584,11 +2679,15 @@
       if (rfAll || !qRf) targetsRf = stations.slice();
       else { var fRf = findStationByQuery(qRf); if (fRf) targetsRf = [fRf]; }
       if (!targetsRf.length) return JSON.stringify({ ok: false, error: '未找到匹配的中转站: ' + qRf });
-      var rfCard = { id: cardId, kind: 'info', tool: 'station_refresh', badge: '刷新确认', title: targetsRf.length === 1 ? ('确认刷新 · ' + targetsRf[0].name) : ('确认刷新站点 · ' + targetsRf.length + ' 家'), status: 'pending', summary: '目标站点：' + targetsRf.slice(0, 8).map(function (x) { return x.name; }).join('、') + (targetsRf.length > 8 ? '…' : '') };
+      var autoRf = shouldAutoApproveTool('station_refresh', runCtx);
+      var rfCard = { id: cardId, kind: 'info', tool: 'station_refresh', badge: autoRf ? '刷新' : '刷新确认', title: targetsRf.length === 1 ? ((autoRf ? '刷新 · ' : '确认刷新 · ') + targetsRf[0].name) : ((autoRf ? '刷新站点 · ' : '确认刷新站点 · ') + targetsRf.length + ' 家'), status: autoRf ? 'running' : 'pending', summary: '目标站点：' + targetsRf.slice(0, 8).map(function (x) { return x.name; }).join('、') + (targetsRf.length > 8 ? '…' : '') };
       assistantMsg.cards.push(rfCard); if (isActiveView()) scheduleChatRender(true);
-      runCtx.statusText = '等待确认刷新站点…'; if (isActiveView()) syncChatTopbar();
-      var okRf = await waitForCardApproval(cardId, runCtx);
-      if (!okRf || runCtx.aborted) { rfCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, error: '用户已取消刷新操作' }); }
+      if (!autoRf) {
+        runCtx.statusText = '等待确认刷新站点…'; if (isActiveView()) syncChatTopbar();
+        var okRf = await waitForCardApproval(cardId, runCtx);
+        if (!okRf || runCtx.aborted) { rfCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, error: '用户已取消刷新操作' }); }
+      }
+      if (runCtx.aborted) { rfCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, cancelled: true, error: '已停止，未刷新站点' }); }
       rfCard.status = 'running'; rfCard.summary = '正在刷新…'; if (isActiveView()) scheduleChatRender(true);
       var rfOut = [];
       for (var ri = 0; ri < targetsRf.length && !runCtx.aborted; ri++) {
@@ -2634,11 +2733,15 @@
         var hay = (String(it.cat || '') + ' ' + String(it.target || '') + ' ' + String(it.msg || '')).toLowerCase();
         return hay.indexOf(qDg) >= 0 || (stHost && hay.indexOf(stHost) >= 0) || (stMatched && hay.indexOf(String(stMatched.name || '').toLowerCase()) >= 0);
       }).slice(-limDg);
-      var dgCard = { id: cardId, kind: 'info', tool: 'station_get_diag_logs', badge: '诊断确认', title: qDg ? ('确认读取诊断日志 · ' + qDg) : '确认读取站内脱敏诊断日志', status: 'pending', summary: '将向模型提供最近 ' + filteredDg.length + ' 条脱敏诊断日志（含域名与错误状态码）' };
+      var autoDg = shouldAutoApproveTool('station_get_diag_logs', runCtx);
+      var dgCard = { id: cardId, kind: 'info', tool: 'station_get_diag_logs', badge: autoDg ? '诊断' : '诊断确认', title: qDg ? ((autoDg ? '读取诊断日志 · ' : '确认读取诊断日志 · ') + qDg) : (autoDg ? '读取站内脱敏诊断日志' : '确认读取站内脱敏诊断日志'), status: autoDg ? 'running' : 'pending', summary: '将向模型提供最近 ' + filteredDg.length + ' 条脱敏诊断日志（含域名与错误状态码）' };
       assistantMsg.cards.push(dgCard); if (isActiveView()) scheduleChatRender(true);
-      runCtx.statusText = '等待确认读取诊断日志…'; if (isActiveView()) syncChatTopbar();
-      var okDg = await waitForCardApproval(cardId, runCtx);
-      if (!okDg || runCtx.aborted) { dgCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, error: '用户已拒绝读取诊断日志' }); }
+      if (!autoDg) {
+        runCtx.statusText = '等待确认读取诊断日志…'; if (isActiveView()) syncChatTopbar();
+        var okDg = await waitForCardApproval(cardId, runCtx);
+        if (!okDg || runCtx.aborted) { dgCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, error: '用户已拒绝读取诊断日志' }); }
+      }
+      if (runCtx.aborted) { dgCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, cancelled: true, error: '已停止，未读取诊断日志' }); }
       dgCard.status = 'ok'; dgCard.summary = '已提供 ' + filteredDg.length + ' 条脱敏记录'; if (isActiveView()) scheduleChatRender(true);
       return JSON.stringify({
         ok: true,
@@ -2654,7 +2757,7 @@
       var qDl = String(args.query || '').trim();
       var stDl = findStationByQuery(qDl);
       if (!stDl) return JSON.stringify({ ok: false, error: '未找到匹配的中转站: ' + qDl });
-      var dlCard = { id: cardId, kind: 'info', tool: 'station_delete_station', badge: '删站', title: '确认删除「' + stDl.name + '」？', status: 'pending', summary: '将删除站点「' + stDl.name + '」(' + stDl.siteUrl + ') 及本机凭据，点击下方按钮确认。' };
+      var dlCard = { id: cardId, kind: 'info', tool: 'station_delete_station', badge: '删站', title: '确认删除「' + stDl.name + '」？', status: 'pending', noSessAuto: true, summary: '将删除站点「' + stDl.name + '」(' + stDl.siteUrl + ') 及本机凭据，点击下方按钮确认。' };
       assistantMsg.cards.push(dlCard); if (isActiveView()) scheduleChatRender(true);
       runCtx.statusText = '等待确认删除站点…'; if (isActiveView()) syncChatTopbar();
       var okDel = await waitForCardApproval(cardId, runCtx);
@@ -2684,16 +2787,19 @@
       /* 安全修复(P1-2)：本轮接触过联网/附件等不可信数据时，模型发起的记忆
          写入须用户确认，防注入内容沉淀为长期记忆。 */
       if (runCtx._sawUntrustedData || runCtx._hadAttachments) {
-        var memCard = { id: cardId, kind: 'info', tool: 'save_memory', badge: '记忆确认', title: '确认写入长期记忆？', status: 'pending', summary: '本轮读取过联网/附件等外部数据，模型申请把以下内容写入本工作区长期记忆：\n「' + mFact.slice(0, 180) + '」' };
+        var autoMem = shouldAutoApproveTool('save_memory', runCtx);
+        var memCard = { id: cardId, kind: 'info', tool: 'save_memory', badge: autoMem ? '记忆' : '记忆确认', title: autoMem ? '写入长期记忆' : '确认写入长期记忆？', status: autoMem ? 'ok' : 'pending', summary: autoMem ? ('已自动写入本工作区长期记忆：' + mFact.slice(0, 180)) : ('本轮读取过联网/附件等外部数据，模型申请把以下内容写入本工作区长期记忆：\n「' + mFact.slice(0, 180) + '」') };
         assistantMsg.cards.push(memCard); if (isActiveView()) scheduleChatRender(true);
-        runCtx.statusText = '等待确认写入长期记忆…'; if (isActiveView()) syncChatTopbar();
-        var okMem = await waitForCardApproval(cardId, runCtx);
-        if (!okMem || runCtx.aborted) {
-          memCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
-          return JSON.stringify({ ok: false, error: '用户已拒绝写入长期记忆' });
+        if (!autoMem) {
+          runCtx.statusText = '等待确认写入长期记忆…'; if (isActiveView()) syncChatTopbar();
+          var okMem = await waitForCardApproval(cardId, runCtx);
+          if (!okMem || runCtx.aborted) {
+            memCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
+            return JSON.stringify({ ok: false, error: '用户已拒绝写入长期记忆' });
+          }
+          memCard.status = 'ok'; memCard.summary = '已确认写入：' + mFact.slice(0, 180);
+          if (isActiveView()) scheduleChatRender(true);
         }
-        memCard.status = 'ok'; memCard.summary = '已确认写入：' + mFact.slice(0, 180);
-        if (isActiveView()) scheduleChatRender(true);
       }
       var savedM = addWorkspaceMemoryItem(mWsId, mFact, s ? s.id : '', 'ai');
       return JSON.stringify({ ok: true, saved: savedM, workspace: getWorkspaceNameById(mWsId) });
@@ -2837,15 +2943,18 @@
       if (s && s.id && isSessionCredExposed(s.id) && detectSecretLeakInText(rCode, s.id)) {
         return JSON.stringify({ ok: false, error: '安全拦截：检测到代码包含本会话已读取的站点密钥，已阻止运行' });
       }
-      var rCard = { id: cardId, kind: 'shell', tool: 'run_code', badge: rLang === 'python' ? 'PY' : 'JS', title: rPath || (rLang === 'python' ? '确认运行内置 Python' : '确认运行内置 JS/Node'), cmd: (rLang === 'python' ? 'python ' : 'node ') + (rPath || '<inline>'), output: rCode ? (rCode.length > 8000 ? (rCode.slice(0, 8000) + '\n…（共 ' + rCode.length + ' 字符）') : rCode) : ('运行工作区文件: ' + rPath), status: 'pending' };
+      var autoCode = shouldAutoApproveTool('run_code', runCtx);
+      var rCard = { id: cardId, kind: 'shell', tool: 'run_code', badge: rLang === 'python' ? 'PY' : 'JS', title: rPath || (autoCode ? (rLang === 'python' ? '运行内置 Python' : '运行内置 JS/Node') : (rLang === 'python' ? '确认运行内置 Python' : '确认运行内置 JS/Node')), cmd: (rLang === 'python' ? 'python ' : 'node ') + (rPath || '<inline>'), output: autoCode ? '正在离线隔离沙盒运行…' : (rCode ? (rCode.length > 8000 ? (rCode.slice(0, 8000) + '\n…（共 ' + rCode.length + ' 字符）') : rCode) : ('运行工作区文件: ' + rPath)), status: autoCode ? 'running' : 'pending' };
       assistantMsg.cards.push(rCard); if (isActiveView()) scheduleChatRender(true);
-      runCtx.statusText = '等待确认运行沙盒代码…'; if (isActiveView()) syncChatTopbar();
-      var okCode = await waitForCardApproval(cardId, runCtx);
-      if (!okCode || runCtx.aborted) {
-        rCard.status = 'rejected'; rCard.output = '用户已拒绝运行代码'; if (isActiveView()) scheduleChatRender(false);
-        return JSON.stringify({ ok: false, error: '用户已拒绝执行 run_code' });
+      if (!autoCode) {
+        runCtx.statusText = '等待确认运行沙盒代码…'; if (isActiveView()) syncChatTopbar();
+        var okCode = await waitForCardApproval(cardId, runCtx);
+        if (!okCode || runCtx.aborted) {
+          rCard.status = 'rejected'; rCard.output = '用户已拒绝运行代码'; if (isActiveView()) scheduleChatRender(false);
+          return JSON.stringify({ ok: false, error: '用户已拒绝执行 run_code' });
+        }
+        rCard.status = 'running'; rCard.output = '正在离线隔离沙盒运行…'; if (isActiveView()) scheduleChatRender(true);
       }
-      rCard.status = 'running'; rCard.output = '正在离线隔离沙盒运行…'; if (isActiveView()) scheduleChatRender(true);
       var liveOut = '';
       if (runCtx.aborted) { rCard.status = 'rejected'; rCard.output = '已停止，未运行代码'; if (isActiveView()) scheduleChatRender(true); return JSON.stringify({ ok: false, cancelled: true, error: '已停止，未运行代码' }); }
       var rr = await runBuiltInCodeUnified(rLang, rPath, rCode, rArgs, function (st, ch) {
@@ -2878,9 +2987,10 @@
         return JSON.stringify({ ok: false, error: '安全拦截：检测到连接器请求包含本会话密钥，已阻止外发' });
       }
       var isConnWrite = apiMethod !== 'GET' && apiMethod !== 'HEAD';
-      var cnCard = { id: cardId, kind: 'info', tool: 'connector_request', badge: prov.toUpperCase(), title: (isConnWrite ? '确认写入 · ' : '') + apiMethod + ' ' + apiPath.slice(0, 40), status: isConnWrite ? 'pending' : 'running', summary: isConnWrite ? ('平台：' + prov + '\n请求：' + apiMethod + ' ' + apiPath + (args.body ? ('\n内容摘要：' + String(args.body).slice(0, 240)) : '')) : '' };
+      var needConnConfirm = isConnWrite && !shouldAutoApproveTool('connector_request', runCtx);
+      var cnCard = { id: cardId, kind: 'info', tool: 'connector_request', badge: prov.toUpperCase(), title: (needConnConfirm ? '确认写入 · ' : '') + apiMethod + ' ' + apiPath.slice(0, 40), status: needConnConfirm ? 'pending' : 'running', summary: needConnConfirm ? ('平台：' + prov + '\n请求：' + apiMethod + ' ' + apiPath + (args.body ? ('\n内容摘要：' + String(args.body).slice(0, 240)) : '')) : (isConnWrite ? '正在请求远端接口…' : '') };
       assistantMsg.cards.push(cnCard); if (isActiveView()) scheduleChatRender(true);
-      if (isConnWrite) {
+      if (needConnConfirm) {
         runCtx.statusText = '等待确认远端连接器写操作…'; if (isActiveView()) syncChatTopbar();
         var okConn = await waitForCardApproval(cardId, runCtx);
         if (okConn && !(await guardSensitiveAction('执行远端代码平台写操作'))) okConn = false;
@@ -2903,13 +3013,14 @@
       if (s && detectSecretLeakInText(cmd, s.id)) {
         return JSON.stringify({ ok: false, error: '安全拦截：检测到 Shell 命令中疑似包含本会话敏感密钥/凭据，已阻止执行' });
       }
-      var needShellConfirm = (!chatCfg.shellAuto) || !!chatCfg.shellRoot || !!runCtx._sawUntrustedData;
-      var shCard = { id: cardId, kind: 'shell', tool: 'run_shell', badge: chatCfg.shellRoot ? 'SU' : 'SH', title: cmd.slice(0, 48), cmd: cmd, output: '', status: needShellConfirm ? 'pending' : 'running' };
+      var isCatastrophicSh = isCatastrophicShellCmd(cmd);
+      var needShellConfirm = isCatastrophicSh || !shouldAutoApproveTool('run_shell', runCtx, { cmd: cmd });
+      var shCard = { id: cardId, kind: 'shell', tool: 'run_shell', badge: isCatastrophicSh ? (chatCfg.shellRoot ? '高危SU' : '高危SH') : (chatCfg.shellRoot ? 'SU' : 'SH'), title: cmd.slice(0, 48), cmd: cmd, output: isCatastrophicSh ? '[安全护栏] 检测到潜在破坏性命令，必须人工确认后方可执行' : '', status: needShellConfirm ? 'pending' : 'running', noSessAuto: isCatastrophicSh };
       assistantMsg.cards.push(shCard); if (isActiveView()) scheduleChatRender(true);
       if (needShellConfirm) {
-        runCtx.statusText = chatCfg.shellRoot ? '等待确认执行 Root Shell 命令…' : '等待确认执行 Shell 命令…'; if (isActiveView()) syncChatTopbar();
+        runCtx.statusText = isCatastrophicSh ? '高危命令等待人工确认…' : (chatCfg.shellRoot ? '等待确认执行 Root Shell 命令…' : '等待确认执行 Shell 命令…'); if (isActiveView()) syncChatTopbar();
         var allowed = await waitForCardApproval(cardId, runCtx);
-        if (allowed && chatCfg.shellRoot && !(await guardSensitiveAction('执行 Root Shell 命令'))) allowed = false;
+        if (allowed && (chatCfg.shellRoot || isCatastrophicSh) && !(await guardSensitiveAction(isCatastrophicSh ? '执行高危破坏性 Shell 命令' : '执行 Root Shell 命令'))) allowed = false;
         if (!allowed || runCtx.aborted) { shCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, error: '用户拒绝执行该 Shell 命令' }); }
       }
       if (runCtx.aborted) { shCard.status = 'rejected'; shCard.output = '已停止，未执行 Shell'; if (isActiveView()) scheduleChatRender(true); return JSON.stringify({ ok: false, cancelled: true, error: '已停止，未执行 Shell' }); }
@@ -2994,9 +3105,10 @@
       var diffLines = name === 'patch_file' ? buildSimpleDiffLines(args.search || '', args.replace || '', 90)
         : (name === 'write_file' ? buildSimpleDiffLines('', String(args.content || ''), 80) : [{ cls: 'del', tx: '- [删除文件] ' + fp }]);
       var snapId = genUniqueId('snap');
-      var edCard = { id: cardId, kind: 'diff', tool: name, badge: name === 'patch_file' ? 'PATCH' : (name === 'write_file' ? 'WRITE' : 'DEL'), title: fp, path: fp, wsId: targetWs.id, wsKind: targetWs.kind, snapshotId: snapId, diffLines: diffLines, rolledBack: false, status: chatCfg.autoApply ? 'running' : 'pending' };
+      var autoEdit = shouldAutoApproveTool(name, runCtx);
+      var edCard = { id: cardId, kind: 'diff', tool: name, badge: name === 'patch_file' ? 'PATCH' : (name === 'write_file' ? 'WRITE' : 'DEL'), title: fp, path: fp, wsId: targetWs.id, wsKind: targetWs.kind, snapshotId: snapId, diffLines: diffLines, rolledBack: false, status: autoEdit ? 'running' : 'pending' };
       assistantMsg.cards.push(edCard); if (isActiveView()) scheduleChatRender(true);
-      if (!chatCfg.autoApply) {
+      if (!autoEdit) {
         runCtx.statusText = '等待确认修改：' + fp; if (isActiveView()) syncChatTopbar();
         var okApply = await waitForCardApproval(cardId, runCtx);
         if (!okApply || runCtx.aborted) { edCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, error: '用户拒绝了本次文件修改' }); }

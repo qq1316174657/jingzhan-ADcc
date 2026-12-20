@@ -461,15 +461,8 @@ public final class MirrorNativeKit {
     private static volatile SecretKey cachedSwKey = null;
     private static final SecureRandom SW_GCM_RNG = new SecureRandom();
 
-    private static void resetVaultKey() {
+    private static void invalidateVaultKeyCache() {
         cachedVaultKey = null;
-        try {
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
-            if (ks.containsAlias(VAULT_KEY_ALIAS)) {
-                ks.deleteEntry(VAULT_KEY_ALIAS);
-            }
-        } catch (Throwable ignored) {}
     }
 
     private static SecretKey vaultKey() throws Exception {
@@ -488,7 +481,7 @@ public final class MirrorNativeKit {
                         return cachedVaultKey;
                     }
                 }
-                try { ks.deleteEntry(VAULT_KEY_ALIAS); } catch (Throwable ignored) {}
+                throw new IllegalStateException("Keystore entry temporarily unavailable");
             }
             KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
             kg.init(new KeyGenParameterSpec.Builder(
@@ -563,11 +556,8 @@ public final class MirrorNativeKit {
                         return out;
                     } catch (Exception e) {
                         lastKsErr = e;
-                        if (attempt == 0) {
-                            resetVaultKey();
-                        } else {
-                            cachedVaultKey = null;
-                        }
+                        invalidateVaultKeyCache();
+                        if (attempt > 0) break;
                     }
                 }
                 vaultKeystoreSkipUntilMs = System.currentTimeMillis() + 2L * 60L * 1000L;
@@ -703,7 +693,8 @@ public final class MirrorNativeKit {
         if (ctx == null || key == null || plain == null) return false;
         synchronized (VAULT_LOCK) {
             String aad = "vault:" + key;
-            if (!shouldSkipKeystore()) {
+            boolean preferStableSw = key.startsWith("pw:");
+            if (!preferStableSw && !shouldSkipKeystore()) {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     try {
                         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
@@ -716,10 +707,8 @@ public final class MirrorNativeKit {
                                 .edit().putString(key, stored).apply();
                         return true;
                     } catch (Exception e) {
-                        if (attempt == 0) {
-                            resetVaultKey();
-                        } else {
-                            cachedVaultKey = null;
+                        invalidateVaultKeyCache();
+                        if (attempt > 0) {
                             vaultKeystoreSkipUntilMs = System.currentTimeMillis() + 2L * 60L * 1000L;
                             appendDiagLogEx(ctx, "WARN", "vault", key, 0, "Keystore 写入异常，降级应用私有 AES-GCM: " + formatThrowableBrief(e), false);
                         }
@@ -946,15 +935,15 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.1.10";
+        return "4.1.11";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.1.10");
-            o.put("versionCode", 4110);
-            o.put("apiLevel", 4110);
+            o.put("versionName", "4.1.11");
+            o.put("versionCode", 4111);
+            o.put("apiLevel", 4111);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -2637,17 +2626,21 @@ public final class MirrorNativeKit {
                     if (ckDone) totalDone++;
                     else stAnyCkTodo = true;
                 }
+                boolean usageOff = a.optBoolean("usageDisabled", false);
                 String acctWarnTag = "", acctWarnLvl = "err";
                 String metaConnState = a.optString("connState", "");
                 if ("needlogin".equals(state)) { acctWarnTag = "掉线"; acctWarnLvl = "warn"; }
-                else if ("fail".equals(metaConnState)) { acctWarnTag = "不通"; acctWarnLvl = "err"; }
-                else if ("existent".equals(metaConnState)) { acctWarnTag = "探针"; acctWarnLvl = "warn"; }
-                else if ("nokey".equals(metaConnState)) { acctWarnTag = "无钥"; acctWarnLvl = "warn"; }
+                else if (!usageOff && "fail".equals(metaConnState)) { acctWarnTag = "不通"; acctWarnLvl = "err"; }
+                else if (!usageOff && "existent".equals(metaConnState)) { acctWarnTag = "探针"; acctWarnLvl = "warn"; }
+                else if (!usageOff && "nokey".equals(metaConnState)) { acctWarnTag = "无钥"; acctWarnLvl = "warn"; }
                 else if ("error".equals(state)) { acctWarnTag = "异常"; acctWarnLvl = "err"; }
                 if (acctWarnTag.length() > 0 && (!stHasWarn || ("warn".equals(stWarnLvl) && "err".equals(acctWarnLvl)))) {
                     stHasWarn = true; stWarnTag = acctWarnTag; stWarnLvl = acctWarnLvl;
                 }
-                if (isPrimaryAcct) { stPrimaryBal = curBal; stPrimaryPicked = true; }
+                if (curBal != null) {
+                    stPrimaryBal = (stPrimaryBal == null ? 0.0 : stPrimaryBal) + curBal;
+                    stPrimaryPicked = true;
+                }
             }
             if (stConn) connectedN++;
             if (stHasWarn) warnStN++;
@@ -2786,6 +2779,11 @@ public final class MirrorNativeKit {
                         if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
                         JSONObject a = accts.optJSONObject(j);
                         if (a == null) continue;
+                        if (a.optBoolean("banned", false)
+                                || "banned".equalsIgnoreCase(a.optString("acctStatus", ""))
+                                || "banned".equalsIgnoreCase(a.optString("reloginBlock", ""))) {
+                            continue;
+                        }
                         try {
                             boolean acctMutated = false;
                             String aid = a.optString("id", "default");
@@ -2802,7 +2800,8 @@ public final class MirrorNativeKit {
                             boolean hasKey = pickPrimaryKeyBg(cred).length() > 0;
                             boolean hasAuth = cred != null && (cred.optBoolean("sessionOk", false)
                                     || cred.optString("webToken", "").length() > 0
-                                    || (cred.optString("token", "").length() > 0 && cred.optString("userId", "").length() > 0));
+                                    || cred.optString("webAccessToken", "").length() > 0
+                                    || (cred.optString("token", "").length() > 0 && (cred.optString("userId", "").length() > 0 || cred.optString("webUserId", "").length() > 0)));
                             Double beforeBal = a.has("balance") && !a.isNull("balance") ? a.optDouble("balance") : null;
                             Double curBal = beforeBal;
                             if (hasAuth || hasKey || beforeBal != null) stConn = true;
@@ -2927,12 +2926,32 @@ public final class MirrorNativeKit {
                                 if (ckDone) totalDone++;
                                 else stAnyCkTodo = true;
                             }
+                            double effLowTh = st.optDouble("lowBalThreshold", 0.0);
+                            if (Double.isNaN(effLowTh) || Double.isInfinite(effLowTh) || effLowTh <= 0.0) effLowTh = lowThresh;
                             if (curBal != null && curBal >= 0 && !isPts && !isTok) {
                                 if (!isVoCny) totalUsd += curBal; // CNY 不折美元、不进 USD 合计
-                                if (lowThresh > 0 && curBal < lowThresh) {
+                                if (effLowTh > 0 && curBal < effLowTh) {
                                     lowBalN++;
                                     if (alertNames.length() > 0) alertNames.append("、");
                                     alertNames.append(dispName).append("(").append(formatWidgetVal(st, curBal)).append(")");
+                                }
+                            }
+                            if (j == 0 && "subscription".equalsIgnoreCase(st.optString("billingMode", ""))) {
+                                String subExpStr = st.optString("subExpireAt", "").trim();
+                                if (subExpStr.length() >= 10) {
+                                    try {
+                                        java.text.SimpleDateFormat sdfExp = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+                                        java.util.Date expD = sdfExp.parse(subExpStr.substring(0, 10));
+                                        if (expD != null) {
+                                            long daysLeft = (long) Math.ceil((expD.getTime() - System.currentTimeMillis()) / 86400000.0);
+                                            st.put("subDaysLeft", daysLeft);
+                                            if (daysLeft <= 3) {
+                                                lowBalN++;
+                                                if (alertNames.length() > 0) alertNames.append("、");
+                                                alertNames.append(dispName).append(daysLeft <= 0 ? "(套餐已到期)" : ("(套餐剩" + daysLeft + "天)"));
+                                            }
+                                        }
+                                    } catch (Exception ignoredExp) {}
                                 }
                             }
 
