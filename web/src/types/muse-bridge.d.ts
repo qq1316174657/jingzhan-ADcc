@@ -180,8 +180,19 @@ export interface MuseBridgeApi {
   invokeRust(cmd: string, payloadJson: string): string;
   dbInvokeSync(cmd: string, payloadJson: string): string;
   dbInvokeAsync(cmd: string, payloadJson: string, callbackId: string): void;
+  dbGetKv?(key: string): string;
+  dbPutKv?(key: string, value: string): boolean;
+  dbDeleteKv?(key: string): boolean;
   rustParseStationSnapshot(family: string, rawBody: string, quotaPerUnit: number): string;
   rustParseCheckinResponse(family: string, httpStatus: number, rawBody: string): string;
+  webLoginEx(url: string, oauthPref: string, callbackId: string): void;
+  webLoginEx2?(url: string, oauthPref: string, acctKey: string, callbackId: string): void;
+  gatewayInvoke(cmd: string, payloadJson: string): string;
+  gatewayGetLanIps(): string;
+  wsSaveArchive(wsId: string, archiveJson: string): string;
+  wsLoadArchive(wsId: string): string;
+  wsExportArchive(filename: string, archiveJson: string, callbackId: string): void;
+  wsPickArchive(callbackId: string): void;
 }
 
 declare global {
@@ -189,6 +200,8 @@ declare global {
     MuseBridge?: MuseBridgeApi;
     AndroidBridge?: { showTip(msg: string): void };
     getRustEngineInfo?: () => Record<string, unknown> | null;
+    __museDbResult?: (callbackId: string, payload: unknown) => void;
+    __museDbCallbacks?: Record<string, (payload: unknown) => void>;
   }
 }
 export {};

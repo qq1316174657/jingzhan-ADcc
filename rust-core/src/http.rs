@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -34,6 +35,12 @@ static ACTIVE_HTTP: Lazy<DashMap<String, ActiveHttp>> = Lazy::new(DashMap::new);
 static HTTP_EPOCH: AtomicU64 = AtomicU64::new(0);
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 static CLIENT_POOL: Lazy<DashMap<String, Client>> = Lazy::new(DashMap::new);
+static DNS_CACHE: Lazy<DashMap<String, (Instant, Vec<SocketAddr>)>> = Lazy::new(DashMap::new);
+const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
+
+pub fn clear_dns_cache() {
+    DNS_CACHE.clear();
+}
 
 pub fn next_req_id(prefix: &str) -> String {
     let seq = REQ_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -49,19 +56,27 @@ impl Resolve for SafeDnsResolver {
         let host = name.as_str().to_string();
         let allow_private = self.allow_private;
         Box::pin(async move {
+            let cache_key = format!("{}|priv={}", host.to_ascii_lowercase(), if allow_private { 1 } else { 0 });
+            if let Some(ent) = DNS_CACHE.get(&cache_key) {
+                if ent.0.elapsed() < DNS_CACHE_TTL && !ent.1.is_empty() {
+                    let cached = ent.1.clone();
+                    return Ok(Box::new(cached.into_iter()) as Addrs);
+                }
+            }
+            let host_for_block = host.clone();
             let addrs = tokio::task::spawn_blocking(move || -> Result<Vec<SocketAddr>, std::io::Error> {
-                if !allow_private && is_disallowed_host_literal(&host) {
+                if !allow_private && is_disallowed_host_literal(&host_for_block) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
-                        format!("安全拦截：禁止访问本机、私网或保留地址 ({})", host),
+                        format!("安全拦截：禁止访问本机、私网或保留地址 ({})", host_for_block),
                     ));
                 }
                 let mut out = Vec::new();
-                for addr in (host.as_str(), 0).to_socket_addrs()? {
+                for addr in (host_for_block.as_str(), 0).to_socket_addrs()? {
                     if !allow_private && is_disallowed_ip(addr.ip()) {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
-                            format!("安全拦截：目标域名解析到本机/私网/保留地址 ({})", host),
+                            format!("安全拦截：目标域名解析到本机/私网/保留地址 ({})", host_for_block),
                         ));
                     }
                     out.push(addr);
@@ -69,7 +84,7 @@ impl Resolve for SafeDnsResolver {
                 if out.is_empty() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::NotFound,
-                        format!("DNS_FAIL: Unable to resolve host \"{}\"", host),
+                        format!("DNS_FAIL: Unable to resolve host \"{}\"", host_for_block),
                     ));
                 }
                 Ok(out)
@@ -77,6 +92,10 @@ impl Resolve for SafeDnsResolver {
             .await
             .map_err(|e| Box::new(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())) as Box<dyn std::error::Error + Send + Sync>)?
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+            if DNS_CACHE.len() > 256 {
+                DNS_CACHE.retain(|_, (ts, _)| ts.elapsed() < DNS_CACHE_TTL);
+            }
+            DNS_CACHE.insert(cache_key, (Instant::now(), addrs.clone()));
             Ok(Box::new(addrs.into_iter()) as Addrs)
         })
     }
@@ -166,10 +185,11 @@ pub fn get_or_build_client(proxy_spec: &str, allow_private: bool) -> Result<Clie
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(SafeDnsResolver { allow_private }))
-        .pool_max_idle_per_host(8)
-        .pool_idle_timeout(Duration::from_secs(45))
+        .pool_max_idle_per_host(24)
+        .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(15));
+        .tcp_nodelay(true)
+        .connect_timeout(Duration::from_secs(12));
     if clean_proxy.eq_ignore_ascii_case("direct") || clean_proxy.is_empty() {
         builder = builder.no_proxy();
     } else {
@@ -203,10 +223,35 @@ pub fn cancel_http_batch(batch_id: &str) {
 }
 
 pub fn cancel_http_req(req_id: &str) {
-    if req_id.is_empty() { return; }
-    if let Some((_, mut entry)) = ACTIVE_HTTP.remove(req_id) {
+    let want = req_id.trim();
+    if want.is_empty() { return; }
+    if let Some((_, mut entry)) = ACTIVE_HTTP.remove(want) {
         if let Some(tx) = entry.cancel_tx.take() { let _ = tx.send(()); }
     }
+    let prefix = format!("{}#", want);
+    let matched: Vec<String> = ACTIVE_HTTP.iter().filter(|e| e.key().starts_with(&prefix)).map(|e| e.key().clone()).collect();
+    for k in matched {
+        if let Some((_, mut entry)) = ACTIVE_HTTP.remove(&k) {
+            if let Some(tx) = entry.cancel_tx.take() { let _ = tx.send(()); }
+        }
+    }
+}
+
+fn make_download_temp_path(dest_path: &str, token: u64) -> PathBuf {
+    let dest = Path::new(dest_path);
+    let fname = dest.file_name().and_then(|s| s.to_str()).unwrap_or("download");
+    let tmp_name = format!(".{}.jzdl-{}.tmp", fname, token);
+    match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    }
+}
+
+fn atomic_replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    if std::fs::rename(tmp, dest).is_ok() { return Ok(()); }
+    std::fs::copy(tmp, dest)?;
+    let _ = std::fs::remove_file(tmp);
+    Ok(())
 }
 
 fn remove_active_http_if_token(key: &str, token: u64) {
@@ -483,10 +528,11 @@ pub async fn execute_download_to_file(req: DownloadToFileRequest) -> String {
     let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
     let reg_key = if req.req_id.trim().is_empty() { format!("dl-{}", token) } else { format!("{}#{}", req.req_id.trim(), token) };
     ACTIVE_HTTP.insert(reg_key.clone(), ActiveHttp { token, batch_id: String::new(), cancel_tx: Some(cancel_tx) });
-    let fut = execute_download_to_file_inner(&req);
+    let tmp_path = make_download_temp_path(&req.dest_path, token);
+    let fut = execute_download_to_file_inner(&req, &tmp_path);
     let out = tokio::select! {
         _ = &mut cancel_rx => {
-            let _ = std::fs::remove_file(&req.dest_path);
+            let _ = std::fs::remove_file(&tmp_path);
             serde_json::json!({"ok": false, "httpStatus": 0, "cancelled": true, "error": "cancelled"}).to_string()
         }
         res = fut => res,
@@ -495,7 +541,7 @@ pub async fn execute_download_to_file(req: DownloadToFileRequest) -> String {
     out
 }
 
-async fn execute_download_to_file_inner(req: &DownloadToFileRequest) -> String {
+async fn execute_download_to_file_inner(req: &DownloadToFileRequest, tmp_path: &Path) -> String {
     let client = match get_or_build_client(&req.proxy_spec, false) {
         Ok(c) => c,
         Err(e) => return serde_json::json!({"ok": false, "httpStatus": 0, "error": e}).to_string(),
@@ -550,7 +596,7 @@ async fn execute_download_to_file_inner(req: &DownloadToFileRequest) -> String {
     let resp = match final_resp { Some(r) => r, None => return serde_json::json!({"ok": false, "httpStatus": 0, "error": "重定向次数过多"}).to_string() };
     let status = resp.status().as_u16();
     let mime = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim().to_string();
-    let mut out_f = match File::create(&req.dest_path) {
+    let mut out_f = match File::create(tmp_path) {
         Ok(f) => f,
         Err(e) => return serde_json::json!({"ok": false, "httpStatus": status, "error": format!("创建下载缓存失败: {}", e)}).to_string(),
     };
@@ -560,26 +606,25 @@ async fn execute_download_to_file_inner(req: &DownloadToFileRequest) -> String {
     loop {
         let next_item = match tokio::time::timeout(idle_timeout, stream.next()).await {
             Ok(it) => it,
-            Err(_) => { drop(out_f); let _ = std::fs::remove_file(&req.dest_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": "下载读取超时"}).to_string(); }
+            Err(_) => { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": "下载读取超时"}).to_string(); }
         };
         match next_item {
             Some(Ok(chunk)) => {
                 total += chunk.len() as u64;
-                if total > max_bytes { drop(out_f); let _ = std::fs::remove_file(&req.dest_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": "下载文件超过安全体积上限"}).to_string(); }
+                if total > max_bytes { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": "下载文件超过安全体积上限"}).to_string(); }
                 hasher.update(&chunk);
-                if let Err(e) = out_f.write_all(&chunk) { drop(out_f); let _ = std::fs::remove_file(&req.dest_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": format!("写入下载文件失败: {}", e)}).to_string(); }
+                if let Err(e) = out_f.write_all(&chunk) { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": format!("写入下载文件失败: {}", e)}).to_string(); }
             }
-            Some(Err(e)) => { drop(out_f); let _ = std::fs::remove_file(&req.dest_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": e.to_string()}).to_string(); }
+            Some(Err(e)) => { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": e.to_string()}).to_string(); }
             None => break,
         }
     }
-    let _ = out_f.flush();
+    if let Err(e) = out_f.flush() { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": format!("刷盘失败: {}", e)}).to_string(); }
+    drop(out_f);
     let actual_sha = hex_lower(&hasher.finalize());
     let exp = req.expected_sha256.trim().to_ascii_lowercase();
-    if !exp.is_empty() && exp != actual_sha {
-        let _ = std::fs::remove_file(&req.dest_path);
-        return serde_json::json!({"ok": false, "httpStatus": status, "error": "SHA-256 校验不匹配"}).to_string();
-    }
+    if !exp.is_empty() && exp != actual_sha { let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": "SHA-256 校验不匹配"}).to_string(); }
+    if let Err(e) = atomic_replace_file(tmp_path, Path::new(&req.dest_path)) { let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": format!("落盘目标文件失败: {}", e)}).to_string(); }
     serde_json::json!({"ok": true, "httpStatus": status, "finalUrl": cur_url, "mime": mime, "bytes": total, "sha256": actual_sha}).to_string()
 }
 
@@ -632,10 +677,11 @@ where
     let cancelled = Arc::new(AtomicBool::new(false));
     let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
     ACTIVE_APK_DLS.insert(dl_id.clone(), ActiveApkDl { token, cancelled: cancelled.clone(), cancel_tx: Some(cancel_tx) });
-    let fut = execute_apk_download_inner(&req, &cancelled, &emit);
+    let tmp_path = make_download_temp_path(&req.dest_path, token);
+    let fut = execute_apk_download_inner(&req, &tmp_path, &cancelled, &emit);
     let res = tokio::select! {
         _ = &mut cancel_rx => {
-            let _ = std::fs::remove_file(&req.dest_path);
+            let _ = std::fs::remove_file(&tmp_path);
             serde_json::json!({"ok": false, "cancelled": true, "error": "cancelled"}).to_string()
         }
         out = fut => out,
@@ -644,7 +690,7 @@ where
     res
 }
 
-async fn execute_apk_download_inner<F>(req: &ApkDownloadRequest, cancelled: &AtomicBool, emit: &F) -> String
+async fn execute_apk_download_inner<F>(req: &ApkDownloadRequest, tmp_path: &Path, cancelled: &AtomicBool, emit: &F) -> String
 where
     F: Fn(String),
 {
@@ -696,7 +742,7 @@ where
     let resp = match final_resp { Some(r) => r, None => return serde_json::json!({"ok": false, "error": "下载重定向次数过多"}).to_string() };
     let total_len = resp.content_length().unwrap_or(0);
     if total_len > max_bytes { return serde_json::json!({"ok": false, "error": "安装包体积超过安全上限 (64MB)"}).to_string(); }
-    let mut out_f = match File::create(&req.dest_path) {
+    let mut out_f = match File::create(tmp_path) {
         Ok(f) => f,
         Err(e) => return serde_json::json!({"ok": false, "error": format!("无法创建临时安装包: {}", e)}).to_string(),
     };
@@ -707,16 +753,16 @@ where
     let mut stream = resp.bytes_stream();
 
     loop {
-        if cancelled.load(Ordering::SeqCst) { drop(out_f); let _ = std::fs::remove_file(&req.dest_path); return serde_json::json!({"ok": false, "cancelled": true, "error": "cancelled"}).to_string(); }
+        if cancelled.load(Ordering::SeqCst) { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "cancelled": true, "error": "cancelled"}).to_string(); }
         let next_item = match tokio::time::timeout(idle_timeout, stream.next()).await {
             Ok(it) => it,
-            Err(_) => { drop(out_f); let _ = std::fs::remove_file(&req.dest_path); return serde_json::json!({"ok": false, "error": "安装包下载读取超时（45秒无数据）"}).to_string(); }
+            Err(_) => { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "error": "安装包下载读取超时（45秒无数据）"}).to_string(); }
         };
         match next_item {
             Some(Ok(chunk)) => {
                 loaded += chunk.len() as u64;
-                if loaded > max_bytes { drop(out_f); let _ = std::fs::remove_file(&req.dest_path); return serde_json::json!({"ok": false, "error": "安装包体积超过安全上限 (64MB)"}).to_string(); }
-                if let Err(e) = out_f.write_all(&chunk) { drop(out_f); let _ = std::fs::remove_file(&req.dest_path); return serde_json::json!({"ok": false, "error": format!("写入安装包失败: {}", e)}).to_string(); }
+                if loaded > max_bytes { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "error": "安装包体积超过安全上限 (64MB)"}).to_string(); }
+                if let Err(e) = out_f.write_all(&chunk) { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "error": format!("写入安装包失败: {}", e)}).to_string(); }
                 hasher.update(&chunk);
                 if last_emit.elapsed() >= Duration::from_millis(180) {
                     last_emit = Instant::now();
@@ -726,11 +772,13 @@ where
                     emit(serde_json::json!({"phase": "downloading", "loaded": loaded, "total": total_len, "pct": pct, "speedBps": speed_bps}).to_string());
                 }
             }
-            Some(Err(e)) => { drop(out_f); let _ = std::fs::remove_file(&req.dest_path); return serde_json::json!({"ok": false, "error": e.to_string()}).to_string(); }
+            Some(Err(e)) => { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "error": e.to_string()}).to_string(); }
             None => break,
         }
     }
-    let _ = out_f.flush();
+    if let Err(e) = out_f.flush() { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "error": format!("安装包刷盘失败: {}", e)}).to_string(); }
+    drop(out_f);
+    if let Err(e) = atomic_replace_file(tmp_path, Path::new(&req.dest_path)) { let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "error": format!("安装包落盘失败: {}", e)}).to_string(); }
     let actual_sha = hex_lower(&hasher.finalize());
     serde_json::json!({"ok": true, "sha256": actual_sha, "bytes": loaded}).to_string()
 }
@@ -775,5 +823,22 @@ mod tests {
         }));
         assert!(r2.error.contains("凭据"));
         cancel_apk_download("nonexistent-apk-dl");
+    }
+
+    #[test]
+    fn test_cancel_http_req_matches_token_suffixed_download_key() {
+        let (tx, mut rx) = oneshot::channel::<()>();
+        ACTIVE_HTTP.insert("audit-dl#999".to_string(), ActiveHttp { token: 999, batch_id: String::new(), cancel_tx: Some(tx) });
+        cancel_http_req("audit-dl");
+        assert!(rx.try_recv().is_ok());
+        assert!(!ACTIVE_HTTP.contains_key("audit-dl#999"));
+    }
+
+    #[test]
+    fn test_make_download_temp_path_isolated_from_dest() {
+        let dest = "/tmp/existing_target.bin";
+        let tmp = make_download_temp_path(dest, 42);
+        assert_ne!(tmp.to_string_lossy(), dest);
+        assert!(tmp.to_string_lossy().contains(".existing_target.bin.jzdl-42.tmp"));
     }
 }

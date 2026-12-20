@@ -568,7 +568,6 @@
   html:not(.fx-simple) .stamp-pop {
     animation: stampPop 240ms var(--ease-out);
   }
-  html:not(.fx-simple) .ck-st.stamp-pop { display: inline-block; }
 
 
   /* 统一使用顶部 45 点物理弹簧曲线与 --dur-soft */
@@ -1435,12 +1434,16 @@
   .tool-ver-row, .mg-row-wrap, .disp-preview-card {
     contain: layout style;
   }
-  .mini, .mo-item, .diag-row, .model-row {
+  .mini {
+    content-visibility: visible;
+    contain: layout style;
+  }
+  .mo-item, .diag-row, .model-row {
     content-visibility: auto;
     contain-intrinsic-size: auto 4.25rem;
   }
   @supports not (content-visibility: auto) {
-    .mini, .mo-item, .diag-row, .model-row {
+    .mo-item, .diag-row, .model-row {
       contain: layout style paint;
     }
   }

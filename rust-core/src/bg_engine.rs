@@ -80,35 +80,49 @@ fn is_points_station(st: &Value) -> bool {
 
 fn is_tokens_station(st: &Value) -> bool {
     st.get("tokens").and_then(|v| v.as_bool()) == Some(true)
-        || st
-            .get("dispType")
-            .and_then(|v| v.as_str())
-            .map(|s| s.eq_ignore_ascii_case("TOKENS"))
-            .unwrap_or(false)
+        || st.get("dispType").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("TOKENS")).unwrap_or(false)
 }
-
+fn is_requests_station(st: &Value) -> bool {
+    st.get("requestsUnit").and_then(|v| v.as_bool()) == Some(true)
+        || st.get("dispType").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("REQUESTS")).unwrap_or(false)
+}
+fn is_usd_countable_station(st: &Value) -> bool {
+    if is_points_station(st) || is_tokens_station(st) || is_requests_station(st) { return false; }
+    if st.get("voCny").and_then(|v| v.as_bool()) == Some(true) { return false; }
+    let nat = st.get("nativeCurrency").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if !nat.is_empty() && !nat.eq_ignore_ascii_case("USD") { return false; }
+    let dt = st.get("dispType").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if dt.eq_ignore_ascii_case("CUSTOM") || dt.eq_ignore_ascii_case("EUR") || dt.eq_ignore_ascii_case("HKD") || dt.eq_ignore_ascii_case("JPY") || dt.eq_ignore_ascii_case("GBP") { return false; }
+    let bm = st.get("billingMode").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if bm.eq_ignore_ascii_case("payg") || bm.eq_ignore_ascii_case("unmetered") { return false; }
+    true
+}
+fn format_compact_tokens(raw_tok: f64) -> String {
+    let abs = raw_tok.abs();
+    if abs >= 1_000_000_000.0 { format!("{:.1}B tok", raw_tok / 1_000_000_000.0) }
+    else if abs >= 1_000_000.0 { format!("{:.1}M tok", raw_tok / 1_000_000.0) }
+    else if abs >= 10_000.0 { format!("{:.1}K tok", raw_tok / 1_000.0) }
+    else { format!("{} tok", raw_tok.round() as i64) }
+}
 pub(crate) fn format_widget_val(st: &Value, cur_bal: Option<f64>) -> String {
+    let bm = st.get("billingMode").and_then(|v| v.as_str()).unwrap_or("");
     let bal = match cur_bal {
         Some(v) if v.is_finite() => v,
-        _ => return "—".to_string(),
+        _ => {
+            if bm.eq_ignore_ascii_case("unmetered") { return "本地直连".to_string(); }
+            if bm.eq_ignore_ascii_case("payg") { return "按量直连".to_string(); }
+            if bm.eq_ignore_ascii_case("subscription") { return "订阅套餐".to_string(); }
+            return "—".to_string();
+        }
     };
-    if is_points_station(st) {
-        return format!("{} 积分", bal.round() as i64);
-    }
+    if is_points_station(st) { return format!("{} 积分", bal.round() as i64); }
+    if is_requests_station(st) { return format!("{} 次", bal.round() as i64); }
     if is_tokens_station(st) {
-        let qpu = st
-            .get("quotaPerUnit")
-            .and_then(|v| v.as_f64())
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(500_000.0);
-        return format!("{} tok", (bal * qpu).round() as i64);
+        let qpu = st.get("quotaPerUnit").and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(500_000.0);
+        return format_compact_tokens(bal * qpu);
     }
     let sym = st.get("sym").and_then(|v| v.as_str()).unwrap_or("$");
-    let rate = st
-        .get("rate")
-        .and_then(|v| v.as_f64())
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(1.0);
+    let rate = st.get("rate").and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
     format!("{}{:.2}", sym, bal * rate)
 }
 
@@ -137,9 +151,9 @@ pub fn build_widget_snapshot_json(req_json: &str) -> String {
             Some(a) => a,
             None => continue,
         };
-        let is_vo_cny = st.get("voCny").and_then(|v| v.as_bool()) == Some(true);
-        let is_pts = is_points_station(st);
-        let is_tok = is_tokens_station(st);
+        let is_usd_ok = is_usd_countable_station(st);
+        let st_low_th = st.get("lowBalThreshold").and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+        let st_sub_days = st.get("subDaysLeft").and_then(|v| v.as_i64());
         let active_aid = st
             .get("activeAcctId")
             .and_then(|v| v.as_str())
@@ -152,16 +166,14 @@ pub fn build_widget_snapshot_json(req_json: &str) -> String {
 
         let mut st_conn = false;
         let mut st_has_warn = false;
-        let mut st_primary_picked = false;
         let mut st_any_ck_elig = false;
         let mut st_any_ck_todo = false;
         let mut st_warn_tag = String::new();
         let mut st_warn_lvl = "err";
-        let mut st_primary_bal: Option<f64> = None;
+        let mut st_total_bal: Option<f64> = None;
 
-        for (j, a) in accts.iter().enumerate() {
-            let aid = a.get("id").and_then(|v| v.as_str()).unwrap_or("default");
-            let is_primary = aid == active_aid || (!st_primary_picked && j == 0);
+        let _ = active_aid;
+        for a in accts.iter() {
             let cur_bal = a
                 .get("balance")
                 .and_then(|v| v.as_f64())
@@ -171,7 +183,7 @@ pub fn build_widget_snapshot_json(req_json: &str) -> String {
                 st_conn = true;
             }
             if let Some(b) = cur_bal {
-                if b >= 0.0 && !is_pts && !is_tok && !is_vo_cny {
+                if b >= 0.0 && is_usd_ok {
                     total_usd += b;
                 }
             }
@@ -225,12 +237,28 @@ pub fn build_widget_snapshot_json(req_json: &str) -> String {
                 st_warn_tag = acct_warn_tag.to_string();
                 st_warn_lvl = acct_warn_lvl;
             }
-            if is_primary {
-                st_primary_bal = cur_bal;
-                st_primary_picked = true;
+            if let Some(b) = cur_bal {
+                st_total_bal = Some(st_total_bal.unwrap_or(0.0) + b);
             }
         }
 
+        if !st_has_warn {
+            if let Some(dl) = st_sub_days {
+                if dl <= 3 {
+                    st_has_warn = true;
+                    st_warn_tag = if dl <= 0 { "已到期".to_string() } else { format!("剩{}天", dl) };
+                    st_warn_lvl = "warn";
+                }
+            } else if st_low_th > 0.0 {
+                if let Some(tb) = st_total_bal {
+                    if tb < st_low_th {
+                        st_has_warn = true;
+                        st_warn_tag = "低余额".to_string();
+                        st_warn_lvl = "warn";
+                    }
+                }
+            }
+        }
         if st_conn {
             connected_n += 1;
         }
@@ -247,7 +275,7 @@ pub fn build_widget_snapshot_json(req_json: &str) -> String {
         };
         let mut wi = json!({
             "name": st.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-            "val": format_widget_val(st, st_primary_bal),
+            "val": format_widget_val(st, st_total_bal),
             "ok": !st_has_warn,
             "ck": st_ck_badge
         });
@@ -305,14 +333,21 @@ pub fn build_widget_snapshot_json(req_json: &str) -> String {
         format!("正常 {} 家 · 全畅通", ok_st_n)
     };
 
+    let ck_text = if ck_denom > 0 {
+        format!("今日已签 {}/{}", total_done, ck_denom)
+    } else if warn_st_n > 0 {
+        format!("正常 {} · 异常 {}", ok_st_n, warn_st_n)
+    } else {
+        format!("已接 {}/{} 家 · 免签", connected_n, req.stations.len())
+    };
     json!({
         "ok": true,
         "time": format!("更新 {}", req.now_hm),
         "leftK": format!("总余额 · 已接 {}/{} 家", connected_n, req.stations.len()),
         "balOnly": format!("${:.2}", total_usd),
         "totalBal": format!("${:.2} · {}家", total_usd, connected_n),
-        "ckText": format!("今日已签 {}/{}", total_done, ck_denom),
-        "allCkDone": ck_denom > 0 && todo_rem == 0,
+        "ckText": ck_text,
+        "allCkDone": (ck_denom > 0 && todo_rem == 0) || (ck_denom == 0 && warn_st_n == 0),
         "todayIncomeUsd": accum_today_inc_usd,
         "todayIncomeDay": req.today,
         "rightV": right_v,
@@ -883,6 +918,24 @@ mod tests {
         assert_eq!(out["allCkDone"], true);
         assert_eq!(out["todayIncomeUsd"], 0.0);
         assert_eq!(out["rightV"], "正常 1 家 · 全畅通");
+
+        let multi_req = json!({
+            "today": "2026-12-19",
+            "nowHm": "09:10",
+            "stations": [
+                {
+                    "id": "m1", "name": "多号站", "sym": "$", "rate": 1.0,
+                    "accounts": [
+                        {"id": "default", "balance": 100.5, "state": "ok", "checkin": "done", "checkinDay": "2026-12-19"},
+                        {"id": "a2", "balance": 25.25, "state": "ok", "usageDisabled": true, "connState": "fail", "checkin": "done", "checkinDay": "2026-12-19"}
+                    ]
+                }
+            ]
+        })
+        .to_string();
+        let multi_out: Value = serde_json::from_str(&build_widget_snapshot_json(&multi_req)).unwrap();
+        assert_eq!(multi_out["items"][0]["val"], "$125.75");
+        assert_eq!(multi_out["items"][0]["ok"], true);
     }
 
     #[test]

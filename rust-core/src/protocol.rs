@@ -6,7 +6,7 @@ use std::collections::HashSet;
 pub const CODEX_CLI_VERSION: &str = "0.178.0";
 pub const CODEX_CLI_UA: &str = "codex_cli_rs/0.178.0 (Linux 6.6.0; aarch64) xterm-256color";
 pub const CODEX_VSCODE_UA: &str = "codex_vscode/0.178.0 (Linux 6.6.0; aarch64)";
-pub const CLAUDE_CLI_UA: &str = "claude-cli/2.1.337 (external, cli)";
+pub const CLAUDE_CLI_UA: &str = "claude-cli/2.1.353 (external, cli)";
 pub const OPENCODE_UA: &str = "opencode/2.4.1";
 
 #[derive(Deserialize)]
@@ -67,16 +67,19 @@ pub fn build_client_headers_json(req_json: &str) -> String {
         h.insert("x-claude-code-session-id".to_string(), Value::String(sid));
         h.insert("anthropic-version".to_string(), Value::String("2023-06-01".to_string()));
         if !req.strip_beta {
-            h.insert("anthropic-beta".to_string(), Value::String("claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14".to_string()));
+            h.insert("anthropic-beta".to_string(), Value::String("claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,prompt-caching-2024-07-31".to_string()));
             h.insert("anthropic-dangerous-direct-browser-access".to_string(), Value::String("true".to_string()));
             h.insert("x-stainless-lang".to_string(), Value::String("js".to_string()));
-            h.insert("x-stainless-package-version".to_string(), Value::String("0.55.1".to_string()));
+            h.insert("x-stainless-package-version".to_string(), Value::String("1.20.0".to_string()));
             h.insert("x-stainless-os".to_string(), Value::String("Linux".to_string()));
             h.insert("x-stainless-arch".to_string(), Value::String("arm64".to_string()));
             h.insert("x-stainless-runtime".to_string(), Value::String("node".to_string()));
             h.insert("x-stainless-runtime-version".to_string(), Value::String("v22.14.0".to_string()));
             h.insert("x-stainless-retry-count".to_string(), Value::String("0".to_string()));
             h.insert("x-stainless-timeout".to_string(), Value::String("600".to_string()));
+            if req.shape == "messages" {
+                h.insert("x-stainless-helper-method".to_string(), Value::String("stream".to_string()));
+            }
         }
     } else if u.starts_with("opencode") && !u.starts_with("opencode-kilo") {
         h.insert("HTTP-Referer".to_string(), Value::String("https://opencode.ai".to_string()));
@@ -118,11 +121,17 @@ fn is_envelope_error(val: &Value) -> bool {
 }
 
 const META_KEYS: &[&str] = &[
-    "items", "models", "data", "list", "total", "count", "page", "page_size",
-    "success", "ok", "code", "message", "msg", "error",
-    "group_ratio", "usable_group", "auto_groups", "vendors", "supported_endpoint",
-    "quota_per_unit", "usd_exchange_rate", "status", "timestamp",
-    "pool_id", "pool_name", "channel_id", "owner", "object", "created", "permission", "group", "groups",
+    "items", "models", "data", "list", "total", "count", "page", "page_size", "limit", "offset",
+    "cursor", "next_cursor", "prev_cursor", "has_more",
+    "success", "ok", "code", "message", "msg", "error", "error_code", "err_code", "errno", "ret",
+    "group_ratio", "usable_group", "auto_groups", "auto_group", "default_group", "user_group", "group_name",
+    "vendors", "supported_endpoint", "quota_per_unit", "usd_exchange_rate", "status", "timestamp",
+    "pool_id", "pool_name", "pool", "pools", "channel_id", "channel", "channels", "provider", "providers",
+    "owner", "object", "created", "created_at", "updated_at", "expires_at", "permission", "group", "groups",
+    "enabled", "disabled", "available", "ratio", "model_ratio", "completion_ratio", "pricing", "price",
+    "type", "currency", "version", "meta", "metadata", "config", "settings", "info", "stats", "summary",
+    "result", "results", "response", "flag", "flags", "debug", "trace_id", "request_id", "req_id",
+    "id", "uid", "user_id", "token", "tokens", "key", "keys", "quota", "balance", "used", "remaining",
 ];
 
 fn add_model_id(raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
@@ -130,14 +139,53 @@ fn add_model_id(raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
     if s.is_empty() || s.len() > 140 || s.contains("  ") || s.to_ascii_lowercase().contains("<html") { return; }
     let low = s.to_ascii_lowercase();
     if matches!(low.as_str(), "true" | "false" | "null" | "undefined" | "ok" | "success" | "error") { return; }
+    if META_KEYS.contains(&low.as_str()) { return; }
     if s.chars().all(|c| c.is_ascii_digit()) { return; }
     if seen.insert(s.to_string()) { out.push(s.to_string()); }
 }
 
-fn walk_model_array(arr: &[Value], seen: &mut HashSet<String>, out: &mut Vec<String>) {
+fn collect_usable_groups(val: &Value) -> HashSet<String> {
+    let mut allowed: HashSet<String> = HashSet::new();
+    let mut inspect = |ug: &Value| {
+        if let Some(m) = ug.as_object() {
+            for (k, _) in m {
+                let kt = k.trim();
+                if !kt.is_empty() { allowed.insert(kt.to_string()); }
+            }
+        } else if let Some(arr) = ug.as_array() {
+            for v in arr {
+                if let Some(s) = v.as_str() {
+                    let st = s.trim();
+                    if !st.is_empty() { allowed.insert(st.to_string()); }
+                }
+            }
+        }
+    };
+    if let Some(ug) = val.get("usable_group") { inspect(ug); }
+    if let Some(d) = val.get("data") {
+        if let Some(ug) = d.get("usable_group") { inspect(ug); }
+    }
+    allowed
+}
+
+fn item_allowed_by_groups(obj: &Map<String, Value>, allowed: &HashSet<String>) -> bool {
+    if obj.get("available").and_then(|v| v.as_bool()) == Some(false) { return false; }
+    if obj.get("enabled").and_then(|v| v.as_bool()) == Some(false) { return false; }
+    if let Some(eg) = obj.get("enable_groups").and_then(|v| v.as_array()) {
+        if eg.is_empty() { return false; }
+        if !allowed.is_empty() {
+            let hit = eg.iter().filter_map(|v| v.as_str()).any(|g| allowed.contains(g.trim()));
+            if !hit { return false; }
+        }
+    }
+    true
+}
+
+fn walk_model_array(arr: &[Value], allowed: &HashSet<String>, seen: &mut HashSet<String>, out: &mut Vec<String>) {
     for item in arr {
         if let Some(s) = item.as_str() { add_model_id(s, seen, out); }
         else if let Some(obj) = item.as_object() {
+            if !item_allowed_by_groups(obj, allowed) { continue; }
             for k in ["id", "model", "name", "model_name"] {
                 if let Some(s) = obj.get(k).and_then(|v| v.as_str()) { add_model_id(s, seen, out); break; }
             }
@@ -151,36 +199,42 @@ pub fn parse_models_catalog_json(raw_body: &str) -> String {
         Err(e) => return json!({"ok": false, "hasStruct": false, "models": [], "error": format!("JSON 解析失败: {}", e)}).to_string(),
     };
     if is_envelope_error(&val) { return json!({"ok": false, "hasStruct": false, "models": []}).to_string(); }
+    let allowed = collect_usable_groups(&val);
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
     let mut has_struct = false;
     if let Some(arr) = val.as_array() {
         has_struct = true;
-        walk_model_array(arr, &mut seen, &mut out);
+        walk_model_array(arr, &allowed, &mut seen, &mut out);
     } else if let Some(obj) = val.as_object() {
         for key in ["data", "models", "items", "list"] {
             if let Some(sub) = obj.get(key) {
                 if let Some(arr) = sub.as_array() {
                     has_struct = true;
-                    walk_model_array(arr, &mut seen, &mut out);
+                    walk_model_array(arr, &allowed, &mut seen, &mut out);
                 } else if let Some(sub_obj) = sub.as_object() {
                     for sub_key in ["data", "models", "items", "list"] {
                         if let Some(arr2) = sub_obj.get(sub_key).and_then(|v| v.as_array()) {
                             has_struct = true;
-                            walk_model_array(arr2, &mut seen, &mut out);
+                            walk_model_array(arr2, &allowed, &mut seen, &mut out);
                         }
                     }
                     if out.is_empty() {
-                        let has_grouped_arrays = sub_obj.iter().any(|(mk, mv)| !META_KEYS.contains(&mk.as_str()) && mv.is_array());
+                        let has_grouped_arrays = sub_obj.iter().any(|(mk, mv)| !META_KEYS.contains(&mk.to_ascii_lowercase().as_str()) && mv.is_array());
                         if has_grouped_arrays {
                             for (mk, mv) in sub_obj {
-                                if !META_KEYS.contains(&mk.as_str()) {
-                                    if let Some(g_arr) = mv.as_array() { walk_model_array(g_arr, &mut seen, &mut out); }
+                                if !META_KEYS.contains(&mk.to_ascii_lowercase().as_str()) {
+                                    if let Some(g_arr) = mv.as_array() { walk_model_array(g_arr, &allowed, &mut seen, &mut out); }
                                 }
                             }
                         } else {
                             for (mk, mv) in sub_obj {
-                                if !META_KEYS.contains(&mk.as_str()) && (mv.is_object() || mv.is_number() || mv.is_boolean()) {
+                                let mk_low = mk.to_ascii_lowercase();
+                                if META_KEYS.contains(&mk_low.as_str()) { continue; }
+                                if let Some(mobj) = mv.as_object() {
+                                    if !item_allowed_by_groups(mobj, &allowed) { continue; }
+                                    add_model_id(mk, &mut seen, &mut out);
+                                } else if (mv.is_number() || mv.is_boolean()) && (mk.contains('-') || mk.contains('/') || mk.contains('.') || mk.chars().any(|c| c.is_ascii_digit())) {
                                     add_model_id(mk, &mut seen, &mut out);
                                 }
                             }
@@ -332,6 +386,16 @@ mod tests {
         assert_eq!(e200["hasStruct"], false);
         let g: Value = serde_json::from_str(&parse_models_catalog_json(r#"{"data":{"openai":["gpt-4o"]}}"#)).unwrap();
         assert_eq!(g["models"][0], "gpt-4o");
+        let p: Value = serde_json::from_str(&parse_models_catalog_json(
+            r#"{"usable_group":{"default":"默认"},"data":[{"model_name":"claude-sonnet-4","enable_groups":["default"]},{"model_name":"vip-only","enable_groups":["svip"]},{"model_name":"disabled-m","enable_groups":[]}]}"#
+        )).unwrap();
+        assert_eq!(p["count"], 1);
+        assert_eq!(p["models"][0], "claude-sonnet-4");
+        let m: Value = serde_json::from_str(&parse_models_catalog_json(
+            r#"{"data":{"pool_id":12,"has_more":false,"limit":50,"gpt-4o-mini":true}}"#
+        )).unwrap();
+        assert_eq!(m["count"], 1);
+        assert_eq!(m["models"][0], "gpt-4o-mini");
     }
 
     #[test]

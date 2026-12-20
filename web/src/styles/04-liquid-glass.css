@@ -339,7 +339,7 @@
   .sort-pill, .mini-pill, .key-copy-btn:not(.primary),
   .chat-pill-btn, .chat-more-btn, .chat-img-quick-btn, .chat-mode-pill,
   .chat-ctx-chip, .chat-op-btn, .chat-bg-run-pill, .auto-mini-btn,
-  .ck-act, .ck-off-btn, .dock-btn:not(.primary), .tb-pill:not(.accent), .mo-btn:not(.primary) {
+  .ck-act, .ck-off-btn, .dock-btn:not(.primary):not(.warn):not(.done), .tb-pill:not(.accent), .mo-btn:not(.primary) {
     box-shadow: var(--elev-btn) !important;
   }
 
@@ -707,7 +707,7 @@
   }
   html:not(.fx-simple) .tb-pill:not(.accent),
   html:not(.fx-simple) .ck-act,
-  html:not(.fx-simple) .dock-btn:not(.primary),
+  html:not(.fx-simple) .dock-btn:not(.primary):not(.warn):not(.done),
   html:not(.fx-simple) .mo-btn:not(.primary),
   html:not(.fx-simple) .chat-pill-btn:not(.accent),
   html:not(.fx-simple) .sort-pill,

@@ -976,18 +976,39 @@
   .mo-close::after { content: ""; position: absolute; inset: -0.375rem; border-radius: 50%; }
   .mo-list { flex: 1; overflow-y: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; padding: 0.375rem 1.125rem 0.875rem; min-height: 0; }
   .mo-search { padding: 0.625rem 1.125rem 0.25rem; flex: none; }
+  .mo-filter-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.375rem;
+    padding: 0.25rem 1.125rem 0.375rem; flex: none; flex-wrap: wrap;
+  }
+  .mo-filter-chips { display: flex; align-items: center; gap: 0.3125rem; flex-wrap: wrap; }
+  .mo-chip {
+    height: 1.75rem; padding: 0 0.625rem; border-radius: 999px;
+    border: 1px solid var(--hair); background: var(--bg-sub); color: var(--sub);
+    font-family: inherit; font-size: calc(0.7188rem * var(--font-scale, 1)); font-weight: 600; cursor: pointer;
+    white-space: nowrap;
+  }
+  .mo-chip.on { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
+  .mo-chip.danger { color: var(--red); border-color: rgba(215, 0, 21, .22); }
   .mo-item {
     min-height: 3rem; padding: 0.625rem 2px; border-bottom: 1px solid var(--hair2);
-    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: calc(0.8438rem * var(--font-scale, 1));
+    display: flex; flex-direction: column; align-items: stretch; gap: 0.4375rem; font-size: calc(0.8438rem * var(--font-scale, 1));
   }
   .mo-item:last-child { border-bottom: none; }
-  .mo-item .mo-name { font-family: var(--mono); word-break: break-all; cursor: pointer; flex: 1; min-width: 0; }
+  .mo-item .mo-name {
+    font-family: var(--mono); overflow-wrap: anywhere; word-break: normal; line-height: 1.38;
+    cursor: pointer; width: 100%; min-width: 0;
+  }
   .mo-item.mo-sel .mo-name { color: var(--blue); font-weight: 600; }
-  .mo-tag { color: var(--blue); font-weight: 600; }
+  .mo-tag { color: var(--blue); font-weight: 600; white-space: nowrap; display: inline-block; }
   .mo-tag.ok { color: var(--green); }
   .mo-tag.err { color: var(--red); }
   .mo-tag.warn { color: var(--amber); }
-  .mo-ops { display: flex; gap: 0.375rem; flex: none; }
+  .mo-ops { display: flex; gap: 0.375rem; flex: none; justify-content: flex-end; flex-wrap: wrap; }
+  .mo-more-btn {
+    width: 100%; height: 2.375rem; margin-top: 0.375rem; border-radius: 0.625rem;
+    border: 1px solid var(--hair); background: var(--bg-sub); color: var(--blue);
+    font-family: inherit; font-size: calc(0.8125rem * var(--font-scale, 1)); font-weight: 600; cursor: pointer;
+  }
   .mini-act {
     position: relative; height: 2rem; padding: 0 0.625rem; border-radius: 0.5rem;
     border: 1px solid var(--hair); background: var(--bg-sub); color: var(--sub);

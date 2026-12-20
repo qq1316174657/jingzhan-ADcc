@@ -350,6 +350,7 @@ function goPage(i) {
                 wNew.style.transform = '';
                 wNew.style.opacity = '';
               }
+              if (typeof flushDeferredUiSyncs === 'function') flushDeferredUiSyncs();
             }, 340);
           });
         });
@@ -384,6 +385,7 @@ function goPage(i) {
                 animateProgressBarsIn(host);
               }
             }
+            if (typeof flushDeferredUiSyncs === 'function') flushDeferredUiSyncs();
           }, 420);
         });
       });
@@ -410,6 +412,7 @@ function goPage(i) {
     detailSettleTimer = setTimeout(function () {
       document.body.classList.remove('detail-sliding');
       if (current === 0) syncOverviewInPlace();
+      if (typeof flushDeferredUiSyncs === 'function') flushDeferredUiSyncs();
     }, 400);
   }
 }
@@ -424,11 +427,11 @@ function goHome() { if (current !== 0) goPage(0); }
     if (suppressClick) { e.preventDefault(); e.stopPropagation(); suppressClick = false; }
   }, true);
 
-  var PRESS_SEL = '.tool-chev-btn, .meta-chev-btn, .prog-stop-btn, .btn, .mini, .dock-btn, .tb-pill, .sort-pill, .acct-pill, .tool-row, .chip, .ck-act, ' +
+  var PRESS_SEL = '.tool-chev-btn, .meta-chev-btn, .prog-stop-btn, .btn, .mini:not(.mini-multi), .mini-head, .m-exp-btn, .ma-sub-row, .ma-add-btn, .dock-btn, .tb-pill, .sort-pill, .acct-pill, .tool-row, .chip, .ck-act, ' +
     '.mo-close, .model-row, .link-row, .alert-banner, .action-item, .nav-btn, .mini-act, .kkey-del, .kkey-copy, .key-copy-btn, .ledger-box, .ledger-acct-row, ' +
     '.ov-fold-row, .auto-mini-btn, .ckstat-trigger, .doc-meta-cell.clickable, .theme-btn, .tab-item, .seg-btn, .auto-mode-btn, .acct-item, ' +
     '.mini-del-ico, #restoreBtn, .ov-lh-cell, .ov-lh-pulse, .ov-ticker, .mg-edit-btn, .mg-chip-btn, .mg-act-cancel, .mg-act-save, ' +
-    '.disp-preset-btn, .disp-reset-btn, .tool-tile, .tool-pair-card, .tool-ver-row';
+    '.disp-preset-btn, .disp-reset-btn, .tool-tile, .tool-pair-card, .tool-ver-row, .gw-card-head, .gw-card-foot, .gw-card-off-desc, .gw-mini-btn, .gw-seg-btn, .gw-tab-btn, .gw-act-btn, .gw-mdl-row, .ov-cat-head, .ov-mode-btn, .ov-mode-chip, .ov-grp-preset, .ov-lh-pts, .ov-search-clr';
   var pressEl = null, pressX = 0, pressY = 0, pressAt = 0;
   var MIN_PRESS_MS = 105;
   var tabSwiping = false;
@@ -1040,6 +1043,7 @@ function goHome() { if (current !== 0) goPage(0); }
   document.addEventListener('touchstart', function (e) {
     lpCancel();
     if (manageMode || renameOpen || current !== 0 || activeTab !== 'stations' || e.touches.length !== 1) return;
+    if (e.target && e.target.closest && e.target.closest('.m-exp-btn, .ma-add-btn')) return;
     var m = e.target && e.target.closest ? e.target.closest('.mini') : null;
     if (!m) return;
     lpX = e.touches[0].clientX; lpY = e.touches[0].clientY;

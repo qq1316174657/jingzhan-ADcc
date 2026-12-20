@@ -19,7 +19,7 @@
       var direct = parseSafe(MuseBridge.getEngineInfo());
       if (direct && typeof direct === 'object') return direct;
     }
-    return { engine: 'java-fallback', phase: 8, version: '4.1.10' };
+    return { engine: 'java-fallback', phase: 8, version: '4.1.11' };
   }
   function parseCheckinResponse(family, httpStatus, rawBody) {
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
@@ -69,8 +69,9 @@
 
   /* ---------------- SQLite v2 Full Lifecycle Runtime (Step 1 / 2 / 3 / 4) ---------------- */
   var _dbCbSeq = 0;
-  var _dbCbs = {};
+  var _dbCbs = (global.__museDbCallbacks && typeof global.__museDbCallbacks === 'object') ? global.__museDbCallbacks : (global.__museDbCallbacks = {});
   var _dbBootCache = null;
+  var _dbKvCache = {};
   var _dbReady = false;
   var _dbReadOnly = false;
   var _dbStorageMode = 'sqlite_only'; // Pure SQLite mode locked in by default
@@ -84,6 +85,7 @@
     'relayAutoCheckinCfg', 'relayAutoReloginCfg', 'relayAutoRefresh', 'relayBgSched',
     'relayUpdateCfg', 'relayFxMode', 'relayNames', 'relayToolsLeftCard', 'relay_palette_v3',
     'relayDailyCk', 'relayAutoCkCatchup', 'relayNodeLatency', 'relayCkLedgerAggV1',
+    'relaySpendLedgerV1', 'relayLocalGwCfgV1', 'relayOvViewModeV1', 'relayOvCustomGrpV1', 'relayOvGrpCollapsedV1',
     'relayChatCfg_v3', 'relayChatConnectors_v2', 'relayChatWsMeta_v1',
     'relayChatPersistCompat_v1', 'relayChatPrompts_v1', 'relayModelSpeed_v1'
   ];
@@ -96,12 +98,11 @@
     'relayChatWsMem_v1'
   ];
 
+  var _prevDbRes = typeof global.__museDbResult === 'function' ? global.__museDbResult : null;
   global.__museDbResult = function (cbId, payload) {
     var fn = _dbCbs[cbId];
-    if (fn) {
-      delete _dbCbs[cbId];
-      try { fn(payload); } catch (e) {}
-    }
+    if (fn) { delete _dbCbs[cbId]; try { fn(payload); } catch (e) {} return; }
+    if (_prevDbRes) { try { _prevDbRes(cbId, payload); } catch (e2) {} }
   };
 
   function hasDbBridge() {
@@ -152,7 +153,7 @@
   }
 
   function collectLocalStorageSnapshot() {
-    var snap = { appVersion: 'v4.1.10', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    var snap = { appVersion: 'v4.1.11', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
     try {
       var stRaw = localStorage.getItem('relayStations');
       if (stRaw) {
@@ -211,7 +212,10 @@
       origSet.call(this, k, v);
       try {
         if (this === window.localStorage && !_dbHydratingKv && _dbReady && KV_SET[String(k)]) {
-          dbAsync('db.putKv', { key: String(k), value: v == null ? null : String(v) });
+          var ks = String(k);
+          if (v == null) delete _dbKvCache[ks];
+          else _dbKvCache[ks] = String(v);
+          dbAsync('db.putKv', { key: ks, value: v == null ? null : String(v) });
         }
       } catch (eHook) {}
     };
@@ -219,7 +223,9 @@
       origRemove.call(this, k);
       try {
         if (this === window.localStorage && !_dbHydratingKv && _dbReady && KV_SET[String(k)]) {
-          dbAsync('db.putKv', { key: String(k), value: null });
+          var ks2 = String(k);
+          delete _dbKvCache[ks2];
+          dbAsync('db.putKv', { key: ks2, value: null });
         }
       } catch (eHook2) {}
     };
@@ -267,10 +273,16 @@
       if (boot.kv && typeof boot.kv === 'object') {
         _dbHydratingKv = true;
         try {
+          var sqliteAuthoritative = (_dbStorageMode === 'sqlite_only');
           Object.keys(boot.kv).forEach(function (k) {
             try {
-              if (localStorage.getItem(k) === null && boot.kv[k] != null) {
-                localStorage.setItem(k, String(boot.kv[k]));
+              if (boot.kv[k] != null) {
+                var sval = String(boot.kv[k]);
+                _dbKvCache[k] = sval;
+                var forceFromDb = sqliteAuthoritative || k === 'relayDailyCk' || k === 'relayAutoCkCatchup';
+                if (forceFromDb || localStorage.getItem(k) === null) {
+                  localStorage.setItem(k, sval);
+                }
               }
             } catch (eR) {}
           });
@@ -419,12 +431,50 @@
         draft: draftStr == null ? null : String(draftStr)
       });
     },
+    getKvSync: function (key) {
+      if (!key) return null;
+      var k = String(key);
+      if (Object.prototype.hasOwnProperty.call(_dbKvCache, k)) return _dbKvCache[k];
+      if (!hasDbBridge()) return null;
+      if (typeof MuseBridge.dbGetKv === 'function') {
+        try {
+          var direct = MuseBridge.dbGetKv(k);
+          if (typeof direct === 'string' && direct.length > 0) {
+            _dbKvCache[k] = direct;
+            return direct;
+          }
+        } catch (eDirect) {}
+      }
+      var res = dbSync('db.getKv', { key: k });
+      if (res && res.ok && res.found && res.value != null) {
+        var sv = String(res.value);
+        _dbKvCache[k] = sv;
+        return sv;
+      }
+      return null;
+    },
     putKvAsync: function (key, value) {
-      if (!_dbReady || !key) return;
-      dbAsync('db.putKv', { key: String(key), value: value == null ? null : String(value) });
+      if (!key) return;
+      var k = String(key);
+      if (value == null) delete _dbKvCache[k];
+      else _dbKvCache[k] = String(value);
+      if (!_dbReady) return;
+      dbAsync('db.putKv', { key: k, value: value == null ? null : String(value) });
+    },
+    deleteKvAsync: function (key) {
+      if (!key) return;
+      var k = String(key);
+      delete _dbKvCache[k];
+      if (!_dbReady) return;
+      dbAsync('db.putKv', { key: k, value: null });
     },
     putKvBatchAsync: function (kvObj) {
-      if (!_dbReady || !kvObj || typeof kvObj !== 'object') return;
+      if (!kvObj || typeof kvObj !== 'object') return;
+      Object.keys(kvObj).forEach(function (k) {
+        if (kvObj[k] == null) delete _dbKvCache[k];
+        else _dbKvCache[k] = String(kvObj[k]);
+      });
+      if (!_dbReady) return;
       dbAsync('db.putKvBatch', { kv: kvObj });
     },
     listMessagesAsync: function (sessionId, beforeSeq, limit, cb) {
@@ -448,8 +498,12 @@
           aggJson: aggObj ? JSON.stringify(aggObj) : null
         });
       }
-      dbAsync('db.putKvBatch', { kv: collectKvMapFromLocalStorage() });
+      var mergedKv = Object.assign({}, collectKvMapFromLocalStorage(), _dbKvCache);
+      dbAsync('db.putKvBatch', { kv: mergedKv });
       dbAsync('db.checkpoint', {});
+      if (global.__dailyCk && typeof global.__dailyCk.reload === 'function') {
+        try { global.__dailyCk.reload(); } catch (eRel) {}
+      }
     }
   };
 
