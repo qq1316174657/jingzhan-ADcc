@@ -863,7 +863,7 @@
     font-family: inherit; font-size: calc(0.875rem * var(--font-scale, 1)); font-weight: 600; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 0.3125rem;
   }
-  .dock-btn:disabled { opacity: .45; cursor: default; }
+  .dock-btn:disabled, .dock-btn.is-disabled { opacity: .45; cursor: default; }
   .dock-btn.primary { flex: 1.4; background: var(--blue); border-color: transparent; color: var(--on-accent); }
   .dock-btn.done { flex: 1.4; background: var(--livebg); border-color: transparent; color: var(--green); }
   .dock-btn.warn { flex: 1.4; background: #b45309; border-color: transparent; color: #fff; }

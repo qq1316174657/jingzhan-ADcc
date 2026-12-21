@@ -44,7 +44,12 @@ function ensureGwInit() {
       onlyVerified: true,
       affinity: true,
       failover: true,
-      crossProtocol: true
+      crossProtocol: true,
+      autoContinue: false,
+      connectTimeoutSec: 0,
+      firstByteTimeoutSec: 0,
+      idleTimeoutSec: 0,
+      bodyTimeoutSec: 0
     };
   }
   if (!gwRuntime || typeof gwRuntime !== 'object') {
@@ -61,6 +66,8 @@ function ensureGwInit() {
       failoverCount: 0,
       affinityHits: 0,
       translatedCount: 0,
+      breakerOpenCount: 0,
+      learnedCount: 0,
       stationStats: {},
       logs: []
     };
@@ -83,6 +90,12 @@ function ensureGwInit() {
         gwCfg.affinity = o.affinity !== false;
         gwCfg.failover = o.failover !== false;
         gwCfg.crossProtocol = o.crossProtocol !== false;
+        gwCfg.autoContinue = !!o.autoContinue;
+        var _clampTo = function (v) { var n = parseInt(v, 10); return (!isNaN(n) && n > 0 && n <= 3600) ? n : 0; };
+        gwCfg.connectTimeoutSec = _clampTo(o.connectTimeoutSec);
+        gwCfg.firstByteTimeoutSec = _clampTo(o.firstByteTimeoutSec);
+        gwCfg.idleTimeoutSec = _clampTo(o.idleTimeoutSec);
+        gwCfg.bodyTimeoutSec = _clampTo(o.bodyTimeoutSec);
       }
     }
   } catch (eLg) {}
@@ -221,7 +234,7 @@ function buildGatewayRoutesPayload() {
         });
       };
       addDel(a.deletedModels);
-      addDel(st.deletedModels);
+      if (a.id === st.activeAcctId || a.deletedModels === undefined) addDel(st.deletedModels);
       var isDeletedM = function (m) {
         var dl = String(m || '').trim().toLowerCase();
         return !dl || !!deletedLowSet[dl];
@@ -446,6 +459,11 @@ function startOrRestartGateway(silent) {
     failover: !!gwCfg.failover,
     onlyVerified: !!gwCfg.onlyVerified,
     crossProtocol: !!gwCfg.crossProtocol,
+    autoContinue: !!gwCfg.autoContinue,
+    connectTimeoutSec: Number(gwCfg.connectTimeoutSec) || 0,
+    firstByteTimeoutSec: Number(gwCfg.firstByteTimeoutSec) || 0,
+    idleTimeoutSec: Number(gwCfg.idleTimeoutSec) || 0,
+    bodyTimeoutSec: Number(gwCfg.bodyTimeoutSec) || 0,
     routes: routes
   });
   if (res && res.ok) {
@@ -495,6 +513,11 @@ function syncGatewayRoutesNow() {
     failover: !!gwCfg.failover,
     onlyVerified: !!gwCfg.onlyVerified,
     crossProtocol: !!gwCfg.crossProtocol,
+    autoContinue: !!gwCfg.autoContinue,
+    connectTimeoutSec: Number(gwCfg.connectTimeoutSec) || 0,
+    firstByteTimeoutSec: Number(gwCfg.firstByteTimeoutSec) || 0,
+    idleTimeoutSec: Number(gwCfg.idleTimeoutSec) || 0,
+    bodyTimeoutSec: Number(gwCfg.bodyTimeoutSec) || 0,
     routes: routes
   });
   if (res && res.ok) {
@@ -537,6 +560,8 @@ function refreshGwRuntimeStatus(showTip, opts) {
     gwRuntime.failoverCount = Number(st.failoverCount) || 0;
     gwRuntime.affinityHits = Number(st.affinityHits) || 0;
     gwRuntime.translatedCount = Number(st.translatedCount) || 0;
+    gwRuntime.breakerOpenCount = Number(st.breakerOpenCount) || 0;
+    gwRuntime.learnedCount = Number(st.learnedCount) || 0;
     gwRuntime.logs = Array.isArray(st.logs) ? st.logs : [];
     if (st.stationStats && typeof st.stationStats === 'object') applyGwStationStatsWriteback(st.stationStats);
   }
@@ -661,6 +686,33 @@ function onGwToggleAffinity(on) {
   doHaptic('tick');
   if (gwRuntime.running) syncGatewayRoutesNow();
   syncGwUiAll();
+}
+
+function onGwToggleAutoContinue(on) {
+  gwCfg.autoContinue = !!on;
+  saveGwCfg();
+  doHaptic('tick');
+  if (gwRuntime.running) syncGatewayRoutesNow();
+  syncGwUiAll();
+}
+
+function onGwTimeoutsChange() {
+  var rd = function (id) {
+    var el = document.getElementById(id);
+    if (!el) return 0;
+    var n = parseInt(el.value, 10);
+    if (isNaN(n) || n <= 0) { el.value = '0'; return 0; }
+    if (n > 3600) { el.value = '3600'; return 3600; }
+    return n;
+  };
+  gwCfg.connectTimeoutSec = rd('gwOptToConnect');
+  gwCfg.firstByteTimeoutSec = rd('gwOptToFirst');
+  gwCfg.idleTimeoutSec = rd('gwOptToIdle');
+  gwCfg.bodyTimeoutSec = rd('gwOptToBody');
+  saveGwCfg();
+  if (gwRuntime.running) syncGatewayRoutesNow();
+  syncGwUiAll();
+  tipMsg('超时策略已保存并生效');
 }
 
 function setGwModelView(mode) {
@@ -802,7 +854,9 @@ function renderGatewayLogs() {
   if (statEl) {
     statEl.textContent = gwRuntime.totalRequests + ' 请求 · ' + gwRuntime.okRequests + ' 成功' +
       (gwRuntime.failoverCount ? (' · ' + gwRuntime.failoverCount + ' 切站') : '') +
-      (gwRuntime.translatedCount ? (' · ' + gwRuntime.translatedCount + ' 互译') : '');
+      (gwRuntime.translatedCount ? (' · ' + gwRuntime.translatedCount + ' 互译') : '') +
+      (gwRuntime.breakerOpenCount ? (' · ' + gwRuntime.breakerOpenCount + ' 熔断') : '') +
+      (gwRuntime.learnedCount ? (' · ' + gwRuntime.learnedCount + ' 端点缓存') : '');
   }
   var box = document.getElementById('gwLogsList');
   if (!box) return;
@@ -873,6 +927,16 @@ function renderGatewaySheetBody() {
   if (cbOk) cbOk.checked = !!gwCfg.onlyVerified;
   var cbAf = document.getElementById('gwOptAffinity');
   if (cbAf) cbAf.checked = !!gwCfg.affinity;
+  var cbAc = document.getElementById('gwOptAutoCont');
+  if (cbAc) cbAc.checked = !!gwCfg.autoContinue;
+  var setToInp = function (id, val) {
+    var el = document.getElementById(id);
+    if (el && document.activeElement !== el) el.value = String(Number(val) || 0);
+  };
+  setToInp('gwOptToConnect', gwCfg.connectTimeoutSec);
+  setToInp('gwOptToFirst', gwCfg.firstByteTimeoutSec);
+  setToInp('gwOptToIdle', gwCfg.idleTimeoutSec);
+  setToInp('gwOptToBody', gwCfg.bodyTimeoutSec);
   Array.prototype.forEach.call(document.querySelectorAll('#gwModelViewSeg .gw-tab-btn'), function (b) {
     b.classList.toggle('on', b.getAttribute('data-mv') === gwModelViewMode);
   });

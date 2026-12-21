@@ -577,7 +577,9 @@
       if (mst) {
         var mac = acctByIdExact(mst, chatCfg.drawModel.acctId || 'default') || activeAcctOf(mst);
         var mcr = getCredFor(mst, mac) || {};
-        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(mst, mac)) && callKeysOf(mcr, mst).length) {
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(mst, mac))
+            && !(typeof isAcctBanned === 'function' && isAcctBanned(mst, mac))
+            && callKeysOf(mcr, mst).length) {
           var k0 = mst.id + '::' + (mac ? mac.id : 'default');
           seen[k0] = true;
           cands.push({ st: mst, acct: mac, cred: mcr, model: targetModel, score: 999, manual: true });
@@ -587,14 +589,16 @@
     if (targetModel && chatCfg.autoSwitch !== false && Array.isArray(stations)) {
       var tLow = targetModel.toLowerCase();
       stations.forEach(function (st) {
-        if (!st || !Array.isArray(st.models) || !st.models.length) return;
-        var matchedM = null;
-        for (var mi = 0; mi < st.models.length; mi++) {
-          if (String(st.models[mi] || '').toLowerCase() === tLow) { matchedM = st.models[mi]; break; }
-        }
-        if (!matchedM) return;
+        if (!st) return;
         ensureAccounts(st).forEach(function (ac) {
           if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, ac)) return;
+          if (typeof isAcctBanned === 'function' && isAcctBanned(st, ac)) return;
+          var acModels = (Array.isArray(ac.models) && ac.models.length) ? ac.models : (Array.isArray(st.models) ? st.models : []);
+          var matchedM = null;
+          for (var mi = 0; mi < acModels.length; mi++) {
+            if (String(acModels[mi] || '').toLowerCase() === tLow) { matchedM = acModels[mi]; break; }
+          }
+          if (!matchedM) return;
           var kk = st.id + '::' + ac.id;
           if (seen[kk]) return;
           var cr = getCredFor(st, ac) || {};
@@ -1393,7 +1397,7 @@
       var stA = byId(sess.stId);
       if (stA) {
         var acA = acctByIdExact(stA, sess.acctId || 'default') || activeAcctOf(stA), crA = getCredFor(stA, acA) || {};
-        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stA, acA)) && callKeysOf(crA, stA).length) tA = { st: stA, acct: acA, cred: crA, model: sess.model };
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stA, acA)) && !(typeof isAcctBanned === 'function' && isAcctBanned(stA, acA)) && callKeysOf(crA, stA).length) tA = { st: stA, acct: acA, cred: crA, model: sess.model };
       }
     }
     if (!tA && pool.length) tA = pool[0];
@@ -1402,7 +1406,7 @@
       var stB = byId(_pkTgtB.stId);
       if (stB) {
         var acB = acctByIdExact(stB, _pkTgtB.acctId || 'default') || activeAcctOf(stB), crB = getCredFor(stB, acB) || {};
-        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stB, acB)) && callKeysOf(crB, stB).length) tB = { st: stB, acct: acB, cred: crB, model: _pkTgtB.model };
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stB, acB)) && !(typeof isAcctBanned === 'function' && isAcctBanned(stB, acB)) && callKeysOf(crB, stB).length) tB = { st: stB, acct: acB, cred: crB, model: _pkTgtB.model };
       }
     }
     if (!tB) {
@@ -1431,6 +1435,8 @@
     if (!side || !side.stId || !side.model) return null;
     var st = byId(side.stId); if (!st) return null;
     var acct = acctByIdExact(st, side.acctId || 'default') || activeAcctOf(st);
+    if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, acct)) return null;
+    if (typeof isAcctBanned === 'function' && isAcctBanned(st, acct)) return null;
     var cred = getCredFor(st, acct) || {};
     if (!callKeysOf(cred, st).length) return null;
     return { st: st, acct: acct, cred: cred, model: side.model };
@@ -1438,7 +1444,6 @@
   async function runPkSideOnce(sess, pkMsg, userText, apiMessages, target, side, subRc, parentGen, opts) {
     opts = opts || {};
     var runCtx = getSessionRunState(sess.id);
-    if (drawRb) runCtx._activeRollbackCtx = drawRb;
     var isActiveView = function () { return sess.id === activeChatId; };
     var subGen = beginChatRunGen(subRc);
     var dead = function () { return runStaleOrAborted(subRc, subGen) || !isRunGenCurrent(runCtx, parentGen) || runCtx.aborted; };
