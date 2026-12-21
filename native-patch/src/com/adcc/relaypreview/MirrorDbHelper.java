@@ -896,7 +896,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             putMetaValue(db, "migrated_from_ls_at", nowStr);
             putMetaValue(db, "storage_mode", "sqlite_only");
-            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.13"));
+            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.14"));
             putMetaValue(db, "verify_counts", verifyObj.toString());
             putMetaValue(db, "verify_checksums", sumObj.toString());
 
@@ -1454,6 +1454,24 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             db.endTransaction();
         }
         return new JSONObject().put("ok", true);
+    }
+
+    public String getKvRaw(String key) {
+        if (key == null || key.length() == 0) return null;
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = openDbForRead();
+            c = db.rawQuery("SELECT value FROM kv_settings WHERE key = ?", new String[]{key});
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                return c.getString(0);
+            }
+        } catch (Throwable t) {
+            MirrorNativeKit.appendDiagLogEx(appCtx, "WARN", "sqlite", "getKvRaw", 0,
+                    MirrorNativeKit.formatThrowableBrief(t), false);
+        } finally {
+            if (c != null) try { c.close(); } catch (Exception ignored) {}
+        }
+        return null;
     }
 
     private JSONObject handleGetKv(JSONObject p) throws Exception {

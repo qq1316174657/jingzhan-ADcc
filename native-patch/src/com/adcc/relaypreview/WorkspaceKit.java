@@ -74,6 +74,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
@@ -129,6 +135,36 @@ public final class WorkspaceKit {
     private static final ThreadPoolExecutor CANCEL_EXEC = new ThreadPoolExecutor(
             1, 4, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<Runnable>(64),
             new ThreadPoolExecutor.DiscardOldestPolicy());
+    private static final ThreadPoolExecutor PHONE_TASK_POOL = new ThreadPoolExecutor(
+            0, 8, 30L, TimeUnit.SECONDS, new SynchronousQueue<Runnable>(),
+            new ThreadFactory() {
+                private final AtomicLong seq = new AtomicLong(1L);
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "jz-phone-task-" + seq.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                }
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+    private static final ThreadPoolExecutor PHONE_STREAM_POOL = new ThreadPoolExecutor(
+            0, 16, 30L, TimeUnit.SECONDS, new SynchronousQueue<Runnable>(),
+            new ThreadFactory() {
+                private final AtomicLong seq = new AtomicLong(1L);
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "jz-phone-io-" + seq.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                }
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+    private static final ScheduledExecutorService PHONE_WATCHDOG = Executors.newSingleThreadScheduledExecutor(
+            new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "jz-phone-wd");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
     static {
         CANCEL_EXEC.allowCoreThreadTimeOut(true);
     }
@@ -4888,7 +4924,7 @@ public final class WorkspaceKit {
             final ByteArrayOutputStream errBos = new ByteArrayOutputStream();
             final InputStream isOut = proc.getInputStream();
             final InputStream isErr = proc.getErrorStream();
-            Thread tOut = new Thread(new Runnable() {
+            Future<?> fOut = PHONE_STREAM_POOL.submit(new Runnable() {
                 @Override public void run() {
                     try {
                         byte[] buf = new byte[16384];
@@ -4901,7 +4937,7 @@ public final class WorkspaceKit {
                     } catch (Exception ignored) {} finally { try { isOut.close(); } catch (Exception ignored) {} }
                 }
             });
-            Thread tErr = new Thread(new Runnable() {
+            Future<?> fErr = PHONE_STREAM_POOL.submit(new Runnable() {
                 @Override public void run() {
                     try {
                         byte[] buf = new byte[2048];
@@ -4914,23 +4950,17 @@ public final class WorkspaceKit {
                     } catch (Exception ignored) {} finally { try { isErr.close(); } catch (Exception ignored) {} }
                 }
             });
-            Thread watchdog = new Thread(new Runnable() {
+            ScheduledFuture<?> wdFuture = PHONE_WATCHDOG.schedule(new Runnable() {
                 @Override public void run() {
-                    try {
-                        Thread.sleep(Math.max(1200, timeoutMs));
-                        timedOut.set(true);
-                        destroyProcess(fProc);
-                    } catch (InterruptedException ignored) {}
+                    timedOut.set(true);
+                    destroyProcess(fProc);
                 }
-            });
-            tOut.start();
-            tErr.start();
-            watchdog.start();
+            }, Math.max(1200, timeoutMs), TimeUnit.MILLISECONDS);
             int code = -1;
             try { code = proc.waitFor(); } catch (InterruptedException ignored) {}
-            watchdog.interrupt();
-            try { tOut.join(1200); } catch (InterruptedException ignored) {}
-            try { tErr.join(1200); } catch (InterruptedException ignored) {}
+            wdFuture.cancel(false);
+            try { fOut.get(1200, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+            try { fErr.get(1200, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
             if (requirePhoneEnabled && !PHONE_CTRL_ENABLED.get()) {
                 throw new Exception("Root 控屏已关闭，已立即中止操作");
             }
@@ -5207,20 +5237,20 @@ public final class WorkspaceKit {
             }
             ensurePhoneEnabledOrThrow();
             final File privUiDump = new File(ctx.getApplicationContext().getCacheDir(), "jz_ui_" + System.nanoTime() + ".xml");
-            final String privUiPath = privUiDump.getAbsolutePath().replace("'", "");
+            final String quotedUiPath = shellSingleQuote(privUiDump.getAbsolutePath());
             // Run screencap -p, dumpsys focus, and uiautomator dump IN PARALLEL for 2x-3x speed!
             final RootCmdRes[] capRef = new RootCmdRes[1];
             final Exception[] capErr = new Exception[1];
             final String[] focusRef = new String[]{""};
             final JSONArray[] uiRef = new JSONArray[]{new JSONArray()};
 
-            Thread tCap = new Thread(new Runnable() {
+            Future<?> fCap = PHONE_TASK_POOL.submit(new Runnable() {
                 @Override public void run() {
                     try { capRef[0] = execRootBytes("screencap -p", 7000, true); }
                     catch (Exception e) { capErr[0] = e; }
                 }
             });
-            Thread tMeta = new Thread(new Runnable() {
+            Future<?> fMeta = PHONE_TASK_POOL.submit(new Runnable() {
                 @Override public void run() {
                     try {
                         focusRef[0] = execRootText("dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 1", 2000, true).trim();
@@ -5228,16 +5258,14 @@ public final class WorkspaceKit {
                     if (withUiTree && PHONE_CTRL_ENABLED.get()) {
                         try {
                             // Tight 2.6s timeout so animated screens never block for 9 seconds
-                            String xml = execRootText("umask 077; uiautomator dump '" + privUiPath + "' >/dev/null 2>&1 && cat '" + privUiPath + "'; rm -f '" + privUiPath + "'", 2600, true);
+                            String xml = execRootText("umask 077; uiautomator dump " + quotedUiPath + " >/dev/null 2>&1 && cat " + quotedUiPath + "; rm -f " + quotedUiPath, 2600, true);
                             uiRef[0] = parseUiAutomatorXmlNodes(xml);
                         } catch (Exception ignoredUi) {}
                     }
                 }
             });
-            tCap.start();
-            tMeta.start();
-            tCap.join(7500);
-            tMeta.join(2800);
+            try { fCap.get(7500, TimeUnit.MILLISECONDS); } catch (Exception ignored) { fCap.cancel(true); }
+            try { fMeta.get(2800, TimeUnit.MILLISECONDS); } catch (Exception ignored) { fMeta.cancel(true); }
 
             ensurePhoneEnabledOrThrow();
             if (capErr[0] != null) throw capErr[0];

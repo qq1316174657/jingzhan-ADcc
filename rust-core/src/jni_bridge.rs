@@ -325,17 +325,20 @@ pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_nativeStreamSta
         let started = spawn_http_stream(req, move |sid, payload| {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 if let Ok(mut guard) = jvm.attach_current_thread() {
-                    if let (Ok(jsid), Ok(jpay)) = (guard.new_string(sid), guard.new_string(&payload)) {
-                        let sid_obj: &JObject = &jsid;
-                        let pay_obj: &JObject = &jpay;
-                        let _ = guard.call_method(
-                            global_cb.as_obj(),
-                            "onEvent",
-                            "(Ljava/lang/String;Ljava/lang/String;)V",
-                            &[JValue::Object(sid_obj), JValue::Object(pay_obj)],
-                        );
-                        if guard.exception_check().unwrap_or(false) { let _ = guard.exception_clear(); }
-                    }
+                    let _ = guard.with_local_frame(8, |env| -> jni::errors::Result<()> {
+                        if let (Ok(jsid), Ok(jpay)) = (env.new_string(sid), env.new_string(&payload)) {
+                            let sid_obj: &JObject = &jsid;
+                            let pay_obj: &JObject = &jpay;
+                            let _ = env.call_method(
+                                global_cb.as_obj(),
+                                "onEvent",
+                                "(Ljava/lang/String;Ljava/lang/String;)V",
+                                &[JValue::Object(sid_obj), JValue::Object(pay_obj)],
+                            );
+                            if env.exception_check().unwrap_or(false) { let _ = env.exception_clear(); }
+                        }
+                        Ok(())
+                    });
                 }
             }));
         });

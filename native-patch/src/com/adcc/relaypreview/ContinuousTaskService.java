@@ -54,7 +54,46 @@ public class ContinuousTaskService extends Service {
     private static volatile int svcState = STATE_STOPPED;
     private static volatile boolean pendingStop = false;
     private static volatile boolean appInForeground = true;
+    private static volatile boolean gatewayKeepAlive = false;
+    private static volatile boolean chatTaskActive = false;
+    private static volatile String gatewayNotifDetail = "本地聚合网关保活中";
     private static volatile ContinuousTaskService activeInstance = null;
+
+    public static boolean isGatewayKeepAliveActive() {
+        return gatewayKeepAlive;
+    }
+
+    public static void setGatewayKeepAlive(Context ctx, boolean active, String detail) {
+        synchronized (STATE_LOCK) {
+            gatewayKeepAlive = active;
+            if (detail != null && detail.length() > 0) {
+                gatewayNotifDetail = detail;
+            }
+        }
+        if (ctx == null) return;
+        if (active) {
+            String d = (detail != null && detail.length() > 0) ? detail : gatewayNotifDetail;
+            if (!chatTaskActive) {
+                startOrUpdate(ctx, "镜站本地聚合网关运行中", d, 0, false);
+            }
+        } else if (!chatTaskActive) {
+            stopServiceSafe(ctx);
+        }
+    }
+
+    public static void setChatTaskActive(Context ctx, boolean active, String title, String detail, int step, boolean paused) {
+        synchronized (STATE_LOCK) {
+            chatTaskActive = active;
+        }
+        if (ctx == null) return;
+        if (active) {
+            startOrUpdate(ctx, title, detail, step, paused);
+        } else if (gatewayKeepAlive) {
+            startOrUpdate(ctx, "镜站本地聚合网关运行中", gatewayNotifDetail, 0, false);
+        } else {
+            stopServiceSafe(ctx);
+        }
+    }
     // R-17: monotonic generation; start intents carry it, stop bumps it, so a
     // queued START intent can never resurrect a service the user stopped.
     private static final AtomicInteger generation = new AtomicInteger(0);
@@ -229,6 +268,15 @@ public class ContinuousTaskService extends Service {
         }
         if (ACTION_NOTIF_STOP.equals(act)) {
             if (MirrorNativeKit.verifyInternalBroadcast(this, intent, ACTION_NOTIF_STOP)) {
+                boolean hadGw;
+                synchronized (STATE_LOCK) {
+                    hadGw = gatewayKeepAlive;
+                    gatewayKeepAlive = false;
+                    chatTaskActive = false;
+                }
+                if (hadGw) {
+                    try { RustCoreBridge.invoke("gateway_stop", "{}"); } catch (Throwable ignoredGwStop) {}
+                }
                 dispatchAction("stop");
                 stopSelfSafely();
             }
@@ -370,14 +418,17 @@ public class ContinuousTaskService extends Service {
         return nb.build();
     }
 
+    private void startForegroundCompat(Notification n) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(NOTIF_ID, n);
+        }
+    }
+
     private boolean startOrUpdateForeground() {
         try {
-            Notification n = buildNotification();
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-            } else {
-                startForeground(NOTIF_ID, n);
-            }
+            startForegroundCompat(buildNotification());
             return true;
         } catch (Throwable e) {
             MirrorNativeKit.appendDiagLogEx(this, "WARN", "cont-svc", "fg", 0,
@@ -392,7 +443,7 @@ public class ContinuousTaskService extends Service {
                 nb.setSmallIcon(R.drawable.ic_stat_mirror)
                         .setContentTitle(curTitle)
                         .setOngoing(true);
-                startForeground(NOTIF_ID, nb.build());
+                startForegroundCompat(nb.build());
                 return true;
             } catch (Throwable e2) {
                 MirrorNativeKit.appendDiagLogEx(this, "WARN", "cont-svc", "fg-minimal", 0,
@@ -440,6 +491,21 @@ public class ContinuousTaskService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
+        if (gatewayKeepAlive) {
+            // Gateway runs in Rust core independently of UI WebView; keep foreground service alive.
+            synchronized (STATE_LOCK) {
+                chatTaskActive = false;
+            }
+            MirrorNativeKit.appendDiagLogEx(this, "INFO", "cont-svc", "task-removed-gw-keep", 0,
+                    "App 卡片被划掉，但本地聚合网关运行中，继续保持前台保活", false);
+            curTitle = "镜站本地聚合网关运行中";
+            curDetail = gatewayNotifDetail;
+            curStep = 0;
+            curPaused = false;
+            startOrUpdateForeground();
+            super.onTaskRemoved(rootIntent);
+            return;
+        }
         // R-15: swiped away from recents = task UI/JS is gone; do not keep an
         // orphan foreground service claiming the task is still running.
         MirrorNativeKit.appendDiagLogEx(this, "INFO", "cont-svc", "task-removed", 0,
@@ -470,13 +536,23 @@ public class ContinuousTaskService extends Service {
     private void handleFgsTimeout(int startId, int fgsType) {
         MirrorNativeKit.appendDiagLogEx(this, "WARN", "cont-svc", "fgs-timeout", 0,
                 "startId=" + startId + " fgsType=" + fgsType, false);
+        boolean hadGw;
+        synchronized (STATE_LOCK) {
+            hadGw = gatewayKeepAlive;
+            gatewayKeepAlive = false;
+            chatTaskActive = false;
+        }
+        if (hadGw) {
+            try { RustCoreBridge.invoke("gateway_stop", "{}"); } catch (Throwable ignoredGwTo) {}
+        }
         generation.incrementAndGet();
         pendingStop = true;
         dispatchAction("stop");
         try {
             MirrorNativeKit.postNotification(this, MirrorNativeKit.CHANNEL_ALERT, 5202,
-                    "镜站 · 持续任务已暂停",
-                    "系统前台服务时限已到，持续任务保活已停止，回到镜站可重新启动");
+                    hadGw ? "镜站 · 本地网关保活已达系统时限" : "镜站 · 持续任务已暂停",
+                    hadGw ? "系统前台服务时限已到，本地聚合网关已安全停止，回到镜站可一键重启"
+                          : "系统前台服务时限已到，持续任务保活已停止，回到镜站可重新启动");
         } catch (Throwable ignored) {}
         stopSelfSafely();
     }

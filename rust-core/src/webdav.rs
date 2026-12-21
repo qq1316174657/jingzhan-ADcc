@@ -96,6 +96,10 @@ async fn send_dav_with_redirects(
                     let next = parsed.join(&loc).map_err(|e| format!("重定向地址无效: {}", e))?.to_string();
                     if !is_http_or_https_url(&next) { return Err("已拦截非法重定向协议".to_string()); }
                     if is_https_downgrade(&cur_url, &next) { return Err("安全拦截：WebDAV 禁止 HTTPS 降级重定向至 HTTP".to_string()); }
+                    let next_same = !orig_origin.is_empty() && orig_origin == origin_of_url(&next);
+                    if !next_same && (body.is_some() || !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS)) {
+                        return Err(format!("安全拦截：WebDAV 禁止跨源重定向写入或转发备份体 ({})", origin_of_url(&next)));
+                    }
                     cur_url = next;
                     continue;
                 }

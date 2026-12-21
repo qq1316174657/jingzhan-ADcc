@@ -197,8 +197,10 @@ pub fn build_widget_snapshot_json(req_json: &str) -> String {
             } else {
                 req.today.clone()
             };
+            let a_banned = a.get("banned").and_then(|v| v.as_bool()) == Some(true);
             let w_ck_state = a.get("checkin").and_then(|v| v.as_str()).unwrap_or("");
-            let ck_elig = !st_ck_disabled
+            let ck_elig = !a_banned
+                && !st_ck_disabled
                 && w_ck_state != "none"
                 && (w_ck_state == "todo" || w_ck_state == "done");
             let ck_day = a.get("checkinDay").and_then(|v| v.as_str()).unwrap_or("");
@@ -216,7 +218,9 @@ pub fn build_widget_snapshot_json(req_json: &str) -> String {
 
             let usage_off = a.get("usageDisabled").and_then(|v| v.as_bool()) == Some(true);
             let meta_conn_state = a.get("connState").and_then(|v| v.as_str()).unwrap_or("");
-            let (acct_warn_tag, acct_warn_lvl) = if state == "needlogin" {
+            let (acct_warn_tag, acct_warn_lvl) = if a_banned {
+                ("封禁", "err")
+            } else if state == "needlogin" {
                 ("掉线", "warn")
             } else if !usage_off && meta_conn_state == "fail" {
                 ("不通", "err")

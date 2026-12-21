@@ -935,15 +935,15 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.1.13";
+        return "4.1.14";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.1.13");
-            o.put("versionCode", 4113);
-            o.put("apiLevel", 4113);
+            o.put("versionName", "4.1.14");
+            o.put("versionCode", 4114);
+            o.put("apiLevel", 4114);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -2172,8 +2172,19 @@ public final class MirrorNativeKit {
             req.put("isPoints", isPointsStation(st));
             req.put("isTokens", isTokensStation(st));
             req.put("isVoCny", st.optBoolean("voCny", false));
+            boolean acctUsageOff = st.optBoolean("usageDisabled", false);
+            JSONArray _bgAccts = st.optJSONArray("accounts");
+            if (_bgAccts != null && acctKey != null && acctKey.length() > 0) {
+                for (int _ai = 0; _ai < _bgAccts.length(); _ai++) {
+                    JSONObject _ao = _bgAccts.optJSONObject(_ai);
+                    if (_ao != null && acctKey.equals(_ao.optString("acctKey", ""))) {
+                        acctUsageOff = _ao.optBoolean("usageDisabled", false);
+                        break;
+                    }
+                }
+            }
             req.put("doRefresh", doRefresh);
-            req.put("doProbeKey", doProbeKey && !st.optBoolean("usageDisabled", false));
+            req.put("doProbeKey", doProbeKey && !acctUsageOff);
             req.put("doCheckin", doCheckin);
             req.put("proxySpec", RustCoreBridge.resolveProxySpec(ctx, siteUrl));
             req.put("defaultUa", getWebUa(ctx));
@@ -2633,8 +2644,9 @@ public final class MirrorNativeKit {
                 }
                 long wClockOff = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", 0L)) : clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L));
                 String wToday = stationDayAt(System.currentTimeMillis(), wClockOff);
+                boolean aBannedW = a.optBoolean("banned", false);
                 String wCkState = a.optString("checkin", "");
-                boolean ckEligible = !stCkDisabled && !"none".equals(wCkState) && ("todo".equals(wCkState) || "done".equals(wCkState));
+                boolean ckEligible = !aBannedW && !stCkDisabled && !"none".equals(wCkState) && ("todo".equals(wCkState) || "done".equals(wCkState));
                 boolean ckDone = ckEligible && "done".equals(wCkState) && wToday.equals(a.optString("checkinDay", ""));
                 if (ckEligible) {
                     totalElig++;
@@ -2645,7 +2657,8 @@ public final class MirrorNativeKit {
                 boolean usageOff = a.optBoolean("usageDisabled", false);
                 String acctWarnTag = "", acctWarnLvl = "err";
                 String metaConnState = a.optString("connState", "");
-                if ("needlogin".equals(state)) { acctWarnTag = "掉线"; acctWarnLvl = "warn"; }
+                if (aBannedW) { acctWarnTag = "封禁"; acctWarnLvl = "err"; }
+                else if ("needlogin".equals(state)) { acctWarnTag = "掉线"; acctWarnLvl = "warn"; }
                 else if (!usageOff && "fail".equals(metaConnState)) { acctWarnTag = "不通"; acctWarnLvl = "err"; }
                 else if (!usageOff && "existent".equals(metaConnState)) { acctWarnTag = "探针"; acctWarnLvl = "warn"; }
                 else if (!usageOff && "nokey".equals(metaConnState)) { acctWarnTag = "无钥"; acctWarnLvl = "warn"; }
@@ -2816,12 +2829,13 @@ public final class MirrorNativeKit {
                             Double curBal = beforeBal;
                             if (hasAuth || hasKey || beforeBal != null) stConn = true;
 
+                            boolean aBanned = a.optBoolean("banned", false);
                             boolean isExpired = false;
                             boolean isWaf = false;
                             boolean isNetErr = false;
                             boolean refSucceeded = false;
 
-                            if (doRefresh && hasAuth) {
+                            if (doRefresh && hasAuth && !aBanned) {
                                 BgBalResult br = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
                                 if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
                                 if (br.hasClockOffset) { stClockOffMs = br.clockOffsetMs; st.put("srvClockOffsetMs", stClockOffMs); }
@@ -2867,7 +2881,7 @@ public final class MirrorNativeKit {
 
                             String apiProbe = "skip";
                             boolean aUsageDisabled = a.optBoolean("usageDisabled", false);
-                            if (doRefresh && hasKey && !aUsageDisabled && (!hasCs || csOk || csBgOnly)) {
+                            if (doRefresh && hasKey && !aBanned && !aUsageDisabled && (!hasCs || csOk || csBgOnly)) {
                                 apiProbe = probeApiKeyBg(ctx, st, cred);
                                 if ("ok".equals(apiProbe) && csBgOnly && !csOk) {
                                     a.put("connState", "ok");
@@ -2880,7 +2894,7 @@ public final class MirrorNativeKit {
                             long acctClockOffMs = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", stClockOffMs)) : stClockOffMs;
                             String stToday = stationDayAt(System.currentTimeMillis(), acctClockOffMs);
                             String aCkState = a.optString("checkin", "");
-                            boolean ckEligible = !stCkDisabled && !"none".equals(aCkState) && ("todo".equals(aCkState) || "done".equals(aCkState));
+                            boolean ckEligible = !aBanned && !stCkDisabled && !"none".equals(aCkState) && ("todo".equals(aCkState) || "done".equals(aCkState));
                             boolean ckDone = ckEligible && "done".equals(aCkState) && stToday.equals(a.optString("checkinDay", ""));
                             if (ckEligible) { totalElig++; stAnyCkElig = true; }
                             String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0, deltaCny = 0.0;
@@ -2968,19 +2982,25 @@ public final class MirrorNativeKit {
                             String acctWarnTag = "";
                             String acctWarnLvl = "err";
                             String prevState = a.optString("state", "");
-                            if (isExpired || (!hasAuth && "needlogin".equals(prevState))) {
+                            if (aBanned) {
+                                acctWarnTag = "封禁";
+                                acctWarnLvl = "err";
+                            } else if (isExpired || (!hasAuth && "needlogin".equals(prevState))) {
                                 acctWarnTag = "掉线";
                                 acctWarnLvl = "warn";
-                            } else if (hasCs && !csOk) {
+                            } else if (!aUsageDisabled && hasCs && !csOk) {
                                 if (csNoKey) { acctWarnTag = "无钥"; acctWarnLvl = "warn"; }
                                 else if (csExistent) { acctWarnTag = "探针"; acctWarnLvl = "warn"; }
                                 else { acctWarnTag = "不通"; acctWarnLvl = "err"; }
-                            } else if (!hasCs && ("fail".equals(metaConnState) || "existent".equals(metaConnState) || "nokey".equals(metaConnState))) {
+                            } else if (!aUsageDisabled && !hasCs && ("fail".equals(metaConnState) || "existent".equals(metaConnState) || "nokey".equals(metaConnState))) {
                                 if ("nokey".equals(metaConnState)) { acctWarnTag = "无钥"; acctWarnLvl = "warn"; }
                                 else if ("existent".equals(metaConnState)) { acctWarnTag = "探针"; acctWarnLvl = "warn"; }
                                 else { acctWarnTag = "不通"; acctWarnLvl = "err"; }
-                            } else if ("fail".equals(apiProbe) || "net_err".equals(apiProbe) || isNetErr) {
+                            } else if (!aUsageDisabled && ("fail".equals(apiProbe) || "net_err".equals(apiProbe))) {
                                 acctWarnTag = "不通";
+                                acctWarnLvl = "err";
+                            } else if (isNetErr) {
+                                acctWarnTag = "异常";
                                 acctWarnLvl = "err";
                             } else if (isWaf) {
                                 acctWarnTag = "盾拦";
@@ -2998,8 +3018,8 @@ public final class MirrorNativeKit {
                                 }
                             }
 
-                            if (isPrimaryAcct) {
-                                stPrimaryBal = curBal;
+                            if (curBal != null) {
+                                stPrimaryBal = (stPrimaryBal == null ? 0.0 : stPrimaryBal) + curBal;
                                 stPrimaryPicked = true;
                             }
 
