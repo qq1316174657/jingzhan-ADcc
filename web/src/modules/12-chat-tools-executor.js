@@ -30,7 +30,7 @@
     { type: 'function', function: { name: 'read_file', description: 'Read a 1-based line range of a file in the workspace.', parameters: { type: 'object', properties: { path: { type: 'string' }, start_line: { type: 'integer' }, end_line: { type: 'integer' } }, required: ['path'] } } },
     { type: 'function', function: { name: 'patch_file', description: 'Apply an exact SEARCH/REPLACE edit to an existing file.', parameters: { type: 'object', properties: { path: { type: 'string' }, search: { type: 'string' }, replace: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['path', 'search', 'replace'] } } },
     { type: 'function', function: { name: 'write_file', description: 'Create or overwrite a file in the workspace (e.g. main.py, app.js, snake.html).', parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } } },
-    { type: 'function', function: { name: 'delete_file', description: 'Delete a file from the workspace.', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } },
+    { type: 'function', function: { name: 'delete_file', description: 'Delete one file (path) or multiple files in one batch (paths array) from the workspace.', parameters: { type: 'object', properties: { path: { type: 'string' }, paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of file paths to delete in one call' } } } } },
     { type: 'function', function: { name: 'connector_request', description: 'Call a connected platform API (github/gitee/gitlab/gitea/custom).', parameters: { type: 'object', properties: { provider: { type: 'string', enum: ['github', 'gitee', 'gitlab', 'gitea', 'custom'] }, path: { type: 'string' }, method: { type: 'string', enum: ['GET', 'POST', 'PATCH', 'PUT'] }, body: { type: 'string' } }, required: ['provider', 'path'] } } },
     { type: 'function', function: { name: 'run_shell', description: 'Run a native shell command (only when enabled in settings).', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } } }
   ];
@@ -593,6 +593,9 @@
         if (/^(o1|o3)/.test(mLow) && effVal === 'xhigh') effVal = 'high';
         if (/^(o1|o3)/.test(mLow) && effVal === 'none') effVal = 'low';
         bodyR.reasoning = { effort: effVal };
+        if (effVal !== 'none' && !opts.stripReasoningSummary) bodyR.reasoning.summary = 'auto';
+      } else if (!opts.stripReasoningSummary && isReasoningLikeModel(model)) {
+        bodyR.reasoning = { summary: 'auto' };
       }
       if (activeTools.length) bodyR.tools = activeTools.map(function (t) { return { type: 'function', name: t.function.name, description: t.function.description, parameters: t.function.parameters }; });
       return JSON.stringify(bodyR);
@@ -647,6 +650,9 @@
         var gb = gBudgets[thinkLvl];
         if (gb === 0 && /2\.5-pro|gemini-3/.test(mLow)) gb = 1024;
         genCfg.thinkingConfig = { thinkingBudget: gb };
+        if (gb > 0 && !opts.stripIncludeThoughts) genCfg.thinkingConfig.includeThoughts = true;
+      } else if (!opts.stripIncludeThoughts && /2\.5|gemini-3|thinking/.test(mLow)) {
+        genCfg.thinkingConfig = { includeThoughts: true };
       }
       var bodyG = { contents: gContents, systemInstruction: { parts: [{ text: sysPrompt }] }, generationConfig: genCfg };
       if (activeTools.length) bodyG.tools = [{ functionDeclarations: activeTools.map(function (t) { return { name: t.function.name, description: t.function.description, parameters: t.function.parameters }; }) }];
@@ -773,7 +779,7 @@
       if (j.usage) captureUsage(j.usage);
       if (j.response && j.response.usage) captureUsage(j.response.usage);
       if (j.message && j.message.usage) captureUsage(j.message.usage);
-      if (j.usageMetadata) captureUsage({ prompt_tokens: j.usageMetadata.promptTokenCount || 0, completion_tokens: j.usageMetadata.candidatesTokenCount || 0, total_tokens: j.usageMetadata.totalTokenCount || 0 });
+      if (j.usageMetadata) captureUsage({ prompt_tokens: j.usageMetadata.promptTokenCount || 0, completion_tokens: j.usageMetadata.candidatesTokenCount || 0, total_tokens: j.usageMetadata.totalTokenCount || 0, reasoning_tokens: j.usageMetadata.thoughtsTokenCount || 0 });
       if (j.finish_reason) noteFinish(j.finish_reason);
       if (j.stop_reason) noteFinish(j.stop_reason);
       if (j.finishReason) noteFinish(j.finishReason);
@@ -851,10 +857,13 @@
         if (typeof j.arguments === 'string' && j.arguments.length) toolMap[rk3].args = j.arguments; return;
       }
       if (jt === 'response.output_item.done' && j.item) {
-        if (j.item.type === 'reasoning' && !thinkAcc) {
+        if (j.item.type === 'reasoning') {
           var rParts = Array.isArray(j.item.summary) ? j.item.summary : (Array.isArray(j.item.content) ? j.item.content : []);
           var rSum = rParts.map(function (x) { return (x && (x.text || x.summary)) || ''; }).filter(Boolean).join('\n');
-          if (rSum) { thinkAcc += rSum; emitProgress(); }
+          if (rSum && (!thinkAcc || (rSum.length > thinkAcc.length + 12 && thinkAcc.indexOf(rSum.slice(0, 24)) < 0))) {
+            thinkAcc = thinkAcc ? (thinkAcc + '\n' + rSum) : rSum;
+            emitProgress();
+          }
         } else if (j.item.type === 'function_call') registerResponsesFnItem(j.item, j.output_index);
         else if (j.item.type === 'message' && !hadDeltaText && Array.isArray(j.item.content)) {
           var itemTxt = '';
@@ -1274,6 +1283,8 @@
       stripTemp: !!cached.noTemp || !!extraOpts.stripTemp,
       stripStreamOpts: !!cached.noStreamOpts,
       stripThinking: !!cached.noThinking,
+      stripReasoningSummary: !!cached.noReasoningSummary,
+      stripIncludeThoughts: !!cached.noIncludeThoughts,
       stripBeta: !!cached.stripBeta,
       overrideUa: cached.ua || '',
       forceBearerAuth: cached.bearerAuth,
@@ -1396,7 +1407,9 @@
             stripBeta: !!opts.stripBeta,
             noTemp: opts.stripTemp,
             noStreamOpts: opts.stripStreamOpts,
-            noThinking: opts.stripThinking,
+            noThinking: !!(opts.stripThinking && (!opts._origThinkLvl || opts._origThinkLvl === 'medium' || opts._origThinkLvl === 'low')),
+            noReasoningSummary: !!opts.stripReasoningSummary,
+            noIncludeThoughts: !!opts.stripIncludeThoughts,
             nonStream: !opts.stream
           });
           if (learnedUa && (opts.overrideUa || opts.forceBearerAuth !== undefined || opts.stripBeta)) {
@@ -1506,8 +1519,20 @@
       if (!opts.stripStreamOpts && /stream_options|include_usage/.test(errLow)) {
         opts.stripStreamOpts = true; continue;
       }
+      if (!opts.stripReasoningSummary && turn.shape === 'responses' && /summary|reasoning\.summary|unsupported.*summary|unknown.*summary/.test(errLow)) {
+        opts.stripReasoningSummary = true; healNotes.push('渠道不支持推理摘要字段，已保留思考档位重试'); continue;
+      }
+      if (!opts.stripIncludeThoughts && turn.shape === 'gemini' && /includethoughts|include_thoughts|thinkingconfig/.test(errLow)) {
+        opts.stripIncludeThoughts = true; healNotes.push('渠道不支持思考透出字段，已保留思考预算重试'); continue;
+      }
       if (!opts.stripThinking && opts.thinkingLevel && opts.thinkingLevel !== 'auto' && /reasoning_effort|reasoning|enable_thinking|thinking_budget|budget_tokens|thinkingconfig|thinking|effort/.test(errLow)) {
-        opts.stripThinking = true; healNotes.push('渠道不支持思考深度，已自动剥离思考参数'); continue;
+        if (!opts._origThinkLvl) opts._origThinkLvl = opts.thinkingLevel;
+        if (opts.thinkingLevel === 'xhigh') {
+          opts.thinkingLevel = 'high'; healNotes.push('渠道不支持超高思考，已自动平滑降档至高思考'); continue;
+        } else if (opts.thinkingLevel === 'high') {
+          opts.thinkingLevel = 'medium'; healNotes.push('渠道不支持高思考，已自动平滑降档至中等思考'); continue;
+        }
+        opts.stripThinking = true; healNotes.push('渠道不支持思考深度参数，已自动剥离重试'); continue;
       }
       if (!opts.stripThinkingBlocks && /thinking|signature|reasoning_content/.test(errLow) && /invalid|unsupported|unknown|not allowed|must|required|400/.test(errLow)) {
         opts.stripThinkingBlocks = true; healNotes.push('渠道不接受思考块回传，已剥离思考块重试'); continue;
@@ -1549,6 +1574,9 @@
         opts.stripStreamOpts = true; continue;
       }
       if (!opts.stripThinking && opts.thinkingLevel && opts.thinkingLevel !== 'auto' && /reasoning_effort|enable_thinking|thinking_budget|budget_tokens|thinkingconfig|thinking/.test(errLow)) {
+        if (!opts._origThinkLvl) opts._origThinkLvl = opts.thinkingLevel;
+        if (opts.thinkingLevel === 'xhigh') { opts.thinkingLevel = 'high'; healNotes.push('思考已降档至高'); continue; }
+        if (opts.thinkingLevel === 'high') { opts.thinkingLevel = 'medium'; healNotes.push('思考已降档至中'); continue; }
         opts.stripThinking = true; healNotes.push('渠道不支持思考深度，已自动剥离'); continue;
       }
       if (!opts.stripTemp && /temperature|top_p|unsupported parameter|unknown parameter/.test(errLow)) {
@@ -2101,7 +2129,7 @@
       return JSON.stringify({ ok: false, blocked: true, error: '安全拦截：工具 ' + String(name || '') + ' 未在本轮下发，已拒绝执行' });
     }
     var curSessMode = (s && s.mode) || (s && s.agentMode === false ? 'chat' : 'task');
-    if (curSessMode === 'chat' && !STATION_TOOL_NAMES[name] && name !== 'save_memory' && name !== 'web_search' && name !== 'fetch_url' && name !== 'image_search' && name !== 'generate_image') {
+    if (curSessMode === 'chat' && !STATION_TOOL_NAMES[name] && !(chatCfg.phoneControlEnable && PHONE_TOOL_NAMES[name]) && name !== 'save_memory' && name !== 'web_search' && name !== 'fetch_url' && name !== 'image_search' && name !== 'generate_image') {
       return JSON.stringify({ ok: false, error: '安全拦截：当前为纯对话模式，已拒绝高权限工具 ' + name });
     }
     if ((name === 'web_search' || name === 'fetch_url' || name === 'image_search') && !sessWebSearch(s)) {
@@ -3100,6 +3128,38 @@
       return rdJson.slice(0, 24000);
     }
 
+    if (name === 'delete_file' && Array.isArray(args.paths) && args.paths.length) {
+      var batchPaths = args.paths.map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+      if (!batchPaths.length) return JSON.stringify({ ok: false, error: '未提供待删除的文件路径' });
+      var bSnapId = genUniqueId('snap');
+      var autoDelB = shouldAutoApproveTool('delete_file', runCtx);
+      var bCard = { id: cardId, kind: 'diff', tool: 'delete_file', badge: 'DEL', title: '批量删除 ' + batchPaths.length + ' 个文件', path: batchPaths[0], wsId: targetWs.id, wsKind: targetWs.kind, snapshotId: bSnapId, diffLines: batchPaths.slice(0, 60).map(function (p0) { return { cls: 'del', tx: '- [删除] ' + p0 }; }), rolledBack: false, status: autoDelB ? 'running' : 'pending' };
+      assistantMsg.cards.push(bCard); if (isActiveView()) scheduleChatRender(true);
+      if (!autoDelB) {
+        runCtx.statusText = '等待确认批量删除 ' + batchPaths.length + ' 个文件'; if (isActiveView()) syncChatTopbar();
+        var okDelB = await waitForCardApproval(cardId, runCtx);
+        if (!okDelB || runCtx.aborted) { bCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false); return JSON.stringify({ ok: false, error: '用户拒绝了本次批量删除' }); }
+      }
+      bCard.status = 'running'; if (isActiveView()) scheduleChatRender(true);
+      var delOk = [], delErr = [];
+      for (var bi = 0; bi < batchPaths.length && !runCtx.aborted; bi++) {
+        var bp = batchPaths[bi];
+        if (!bp || bp === '__proto__' || bp === 'constructor' || bp === 'prototype') { delErr.push({ path: bp, error: '非法路径' }); continue; }
+        var br0;
+        if (targetWs.kind === 'git') {
+          gitStateFor(targetWs).staged[bp] = { deleted: true, content: '' };
+          br0 = { ok: true, path: bp };
+        } else {
+          br0 = await callWsNative('wsDeleteFile', [targetWs.id, bp, genUniqueId('snap')], runCtx);
+        }
+        if (br0 && br0.ok) { delOk.push(bp); runCtx.editedFiles[bp] = true; }
+        else delErr.push({ path: bp, error: (br0 && br0.error) || '删除失败' });
+      }
+      bCard.status = delErr.length === 0 ? 'ok' : (delOk.length > 0 ? 'ok' : 'err');
+      if (delOk.length && isActiveView()) { refreshChatFilesList(true); syncChatTopbar(); }
+      if (isActiveView()) scheduleChatRender(true);
+      return JSON.stringify({ ok: delErr.length === 0, deletedCount: delOk.length, deleted: delOk, failedCount: delErr.length, failed: delErr });
+    }
     if (name === 'patch_file' || name === 'write_file' || name === 'delete_file') {
       var fp = String(args.path || '');
       var diffLines = name === 'patch_file' ? buildSimpleDiffLines(args.search || '', args.replace || '', 90)

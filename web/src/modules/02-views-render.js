@@ -178,11 +178,15 @@ function buildOverview() {
         return '<div class="ov-cat-card' + (openG ? ' open' : '') + '" data-gkey="' + esc(g.key) + '">' +
           '<div class="ov-cat-head" role="button" tabindex="0" aria-expanded="' + (openG ? 'true' : 'false') + '" onclick="toggleOvGroupCard(\'' + escJs(g.key) + '\')">' +
             '<div class="ov-cat-left">' +
-              '<span class="ov-cat-dot' + (g.warnN > 0 ? ' warn' : ' ok') + '"></span>' +
-              '<span class="ov-cat-name">' + esc(g.label) + '</span>' +
-              tagCustom +
-              '<span class="ov-cat-cnt">' + g.items.length + ' 站</span>' +
-              pillG +
+              '<div class="ov-cat-title-row">' +
+                '<span class="ov-cat-dot' + (g.warnN > 0 ? ' warn' : ' ok') + '"></span>' +
+                '<span class="ov-cat-name">' + esc(g.label) + '</span>' +
+                tagCustom +
+              '</div>' +
+              '<div class="ov-cat-meta-row">' +
+                '<span class="ov-cat-cnt">' + g.items.length + ' 站</span>' +
+                pillG +
+              '</div>' +
             '</div>' +
             '<div class="ov-cat-right">' +
               '<div class="ov-cat-bal-wrap"><span class="ov-cat-bal">' + esc(primaryBalStr) + '</span>' + extraAssetSub + '</div>' +
@@ -272,32 +276,16 @@ function buildOverview() {
   var ckAllDisabled = totalN > 0 && ckEnabledStN === 0;
   var ckDen = ckEligibleN || ckEnabledStN;
   var ckRatio = (!ckAllDisabled && ckDen) ? Math.min(1, doneCkN / ckDen) : 0;
-  var thirdTitle = '', thirdValHtml = '', thirdBarCls = '', thirdBarRatio = 0, thirdClick = '';
-  if (warnN > 0) {
-    thirdTitle = '异常状态';
-    thirdValHtml = '<div class="ov-lh-cv err" id="ovThirdVal">' + warnN + '<span class="ov-lh-cden"> 站需处理</span></div>';
-    thirdBarCls = ' err';
-    thirdBarRatio = totalN ? Math.min(1, warnN / totalN) : 1;
-    thirdClick = 'setFilter(\'warn\')';
-  } else if (ov.hasTodayCost) {
-    thirdTitle = '今日消耗';
-    thirdValHtml = '<div class="ov-lh-cv" id="ovThirdVal" data-count="' + ov.todayCost.toFixed(2) + '" data-dec="2" data-prefix="$">' + fmtNumHtml(ov.todayCost, 2, '$', '') + '</div>';
-    thirdBarCls = '';
-    thirdBarRatio = ov.realUsd > 0 ? Math.min(1, Math.max(0.08, ov.todayCost / (ov.realUsd + ov.todayCost))) : 0.25;
-    thirdClick = 'openSpendLedger(\'today\')';
-  } else if (cm.avgMs) {
-    thirdTitle = '平均延迟';
-    thirdValHtml = '<div class="ov-lh-cv ok" id="ovThirdVal">' + esc(fmtLatencyMs(cm.avgMs)) + '</div>';
-    thirdBarCls = ' ok';
-    thirdBarRatio = Math.max(0.15, Math.min(1, 1 - (cm.avgMs / 3000)));
-    thirdClick = 'switchTab(\'tools\')';
-  } else {
-    thirdTitle = '账号规模';
-    thirdValHtml = '<div class="ov-lh-cv" id="ovThirdVal">' + totalAccts + '<span class="ov-lh-cden"> 账号</span></div>';
-    thirdBarCls = '';
-    thirdBarRatio = totalN ? Math.min(1, conn / totalN) : 0;
-    thirdClick = 'refreshAll()';
-  }
+  var spendAggOv = (typeof aggregateSpendMetrics === 'function') ? aggregateSpendMetrics() : null;
+  var todaySpendVal = Math.max(Number(ov.todayCost) || 0, Number(spendAggOv && spendAggOv.todayUsd) || 0);
+  var thirdTitle = '今日消耗';
+  var thirdValHtml = '<div class="ov-lh-cv" id="ovThirdVal" data-count="' + todaySpendVal.toFixed(2) + '" data-dec="2" data-prefix="$">' + fmtNumHtml(todaySpendVal, 2, '$', '') + '</div>';
+  var thirdBarCls = '';
+  var spendBaseRef = Math.max(10, Number(ov.todayCkUsd) || 0, todaySpendVal * 1.35);
+  var thirdBarRatio = todaySpendVal > 0.0001
+    ? Math.min(1, Math.max(0.16, 0.16 + 0.84 * Math.sqrt(Math.min(1, todaySpendVal / spendBaseRef))))
+    : 0.10;
+  var thirdClick = 'openSpendLedger(\'today\')';
 
   var tkBadge = '动态', tkBadgeCls = '', tkText = '', tkActTxt = '', tkAct = 'refresh';
   if (refreshing || ovRefreshProg.active) {
@@ -348,13 +336,15 @@ function buildOverview() {
         ((window.YouthMotion && typeof window.YouthMotion.heroAuraHtml === 'function') ? window.YouthMotion.heroAuraHtml(true) : '') +
         '<div class="ov-lh-content" id="ovLiveHeroBody">' +
         '<div class="ov-lh-top">' +
-          '<div class="ov-lh-bal-wrap">' +
+          '<div class="ov-lh-head-row">' +
             '<div class="ov-lh-label"><span>' + (hasRealBal ? '全站可用余额' : '全站总余额') + '</span>' + (!hasRealBal && ov.demoBalCnt ? '<span class="ov-lh-demo-tag">示例</span>' : '') + '</div>' +
+            '<button type="button" class="ov-lh-pulse' + pulseCls + '" id="ovLivePulseBtn" onclick="onOvTickerTap(\'' + pulseAct + '\')">' +
+              '<span class="ov-lh-dot' + ((refreshing || conn > 0 || todoAcctN > 0) ? ' live' : '') + '"></span><span>' + esc(pulseTxt) + '</span>' +
+            '</button>' +
+          '</div>' +
+          '<div class="ov-lh-bal-wrap">' +
             '<div class="ov-lh-bal-row">' + balMainHtml + ptsBadgeHtml + '</div>' +
           '</div>' +
-          '<button type="button" class="ov-lh-pulse' + pulseCls + '" id="ovLivePulseBtn" onclick="onOvTickerTap(\'' + pulseAct + '\')">' +
-            '<span class="ov-lh-dot' + ((refreshing || conn > 0 || todoAcctN > 0) ? ' live' : '') + '"></span><span>' + esc(pulseTxt) + '</span>' +
-          '</button>' +
         '</div>' +
         '<div class="ov-lh-grid">' +
           '<button type="button" class="ov-lh-cell" onclick="setFilter(\'ok\')">' +
@@ -389,11 +379,7 @@ function buildOverview() {
               SORT_TIME_SVG + '<span>按时间' + (sortState.by === 'time' ? (sortState.dir < 0 ? ' ↓' : ' ↑') : '') + '</span></button>' +
             '<span class="ov-manage-tip">共 ' + stations.length + ' 站</span>' +
           '</div>'
-        : '<button type="button" class="ov-ticker' + ((refreshing || ovRefreshProg.active) ? ' ym-sync-hidden' : '') + '" id="ovActionTicker" onclick="onOvTickerTap(\'' + tkAct + '\')">' +
-            '<span class="ov-ticker-left"><span class="ov-ticker-badge' + tkBadgeCls + '">' + esc(tkBadge) + '</span><span class="ov-ticker-tx">' + esc(tkText) + '</span></span>' +
-            '<span class="ov-ticker-act">' + esc(tkActTxt) + '</span>' +
-          '</button>' +
-          '<div class="filter-bar">' +
+        : '<div class="filter-bar">' +
             '<div class="seg-wrap" id="segWrap"><div class="seg-thumb" id="segThumb"></div>' +
               '<button class="seg-btn' + (stationFilter === 'all' ? ' on' : '') + '" data-f="all" onclick="setFilter(\'all\')">全部 ' + stations.length + '</button>' +
               '<button class="seg-btn' + (stationFilter === 'ok' ? ' on' : '') + '" data-f="ok" onclick="setFilter(\'ok\')">正常 ' + stations.filter(stationIsOk).length + '</button>' +
@@ -511,6 +497,22 @@ var spendLedger = { entries: [], serverSnap: {} };
 var spendLedgerBranch = 'today';
 var spendLedgerChartDays = 7;
 var spendLedgerExpandedKey = null;
+function sanitizeSpendLedger() {
+  if (!spendLedger || !Array.isArray(spendLedger.entries)) return false;
+  var srvKeys = {};
+  var snap = (spendLedger.serverSnap && typeof spendLedger.serverSnap === 'object') ? spendLedger.serverSnap : {};
+  Object.keys(snap).forEach(function (k) { if (Number(snap[k]) > 0.0001) srvKeys[k] = true; });
+  spendLedger.entries.forEach(function (it) {
+    if (it && it.source === 'server' && it.acctKey && it.day) srvKeys[it.acctKey + '|' + it.day] = true;
+  });
+  var beforeLen = spendLedger.entries.length;
+  spendLedger.entries = spendLedger.entries.filter(function (it) {
+    if (!it || !it.day || !(Number(it.amount) > 0.0001)) return false;
+    if (it.source !== 'server' && it.acctKey && srvKeys[it.acctKey + '|' + it.day]) return false;
+    return true;
+  });
+  return spendLedger.entries.length !== beforeLen;
+}
 (function loadSpendLedger() {
   try {
     var raw = localStorage.getItem(SPEND_LEDGER_LS);
@@ -519,6 +521,7 @@ var spendLedgerExpandedKey = null;
       if (p && typeof p === 'object') {
         spendLedger.entries = Array.isArray(p.entries) ? p.entries : [];
         spendLedger.serverSnap = (p.serverSnap && typeof p.serverSnap === 'object') ? p.serverSnap : {};
+        if (sanitizeSpendLedger()) saveSpendLedger();
       }
     }
   } catch (eSl) {}
@@ -529,6 +532,11 @@ function saveSpendLedger() {
     localStorage.setItem(SPEND_LEDGER_LS, JSON.stringify(spendLedger));
   } catch (eSs) {}
 }
+function fmtSpendAmt(sym, val) {
+  var n = Number(val) || 0;
+  var dec = (n > 0 && n < 0.01) ? (n < 0.001 ? 4 : 3) : 2;
+  return (sym || '$') + fmtNum(n, dec, '', '');
+}
 function recordSpendLedgerEntry(st, amount, opts) {
   if (!st || !(amount > 0.0001) || !isFinite(Number(amount))) return;
   opts = opts || {};
@@ -536,14 +544,19 @@ function recordSpendLedgerEntry(st, amount, opts) {
   var ak = acctKeyOf(st, st._acctRef || activeAcctOf(st));
   var c = dispCur(st);
   var curKey = c.tokens ? 'TOKENS' : (c.points ? 'POINTS' : (c.requests ? 'REQUESTS' : (c.key || 'USD')));
-  /* 若本站已有服务端今日扣费记录，忽略同源余额差值重复记账 */
-  if (opts.source === 'delta' && spendLedger.serverSnap[ak + '|' + day] > 0) return;
+  var sk = ak + '|' + day;
+  /* 若本站已有服务端今日扣费数据（含本轮刚拉到的 st.live.todayCost），严格禁止再记同日余额差，彻底杜绝双倍重复计算 */
+  if (opts.source === 'delta') {
+    if (spendLedger.serverSnap[sk] > 0.0001) return;
+    if (st.live && st.live.todayCost != null && isFinite(Number(st.live.todayCost)) && Number(st.live.todayCost) > 0.0001) return;
+  }
+  var disp = (curKey === 'USD' || curKey === 'CNY') ? fmtSpendAmt(c.sym || '$', amount) : (fmtMoney(st, amount) || ('$' + Number(amount).toFixed(2)));
   spendLedger.entries.push({
     day: day, ts: Date.now(), stId: (st._parentSt || st).id || st.id, acctKey: ak,
     stName: acctDisplayName(st._parentSt || st, st._acctRef || activeAcctOf(st)),
     amount: Number(Number(amount).toFixed(6)),
     currency: curKey, sym: c.sym || '$',
-    dispText: fmtMoney(st, amount) || ('$' + Number(amount).toFixed(2)),
+    dispText: disp,
     source: opts.source || 'delta'
   });
   saveSpendLedger();
@@ -553,12 +566,26 @@ function syncServerTodayCostToSpendLedger(st, serverTodayCost) {
   var day = typeof stationTodayStr === 'function' ? stationTodayStr(st) : todayStr();
   var ak = acctKeyOf(st, st._acctRef || activeAcctOf(st));
   var sk = ak + '|' + day;
+  /* 服务端今日扣费是当日权威总和：先清除同账号当日所有临时「余额差」记录，避免先记余额差后记服务端导致双算 */
+  var purgedDelta = false;
+  if (Array.isArray(spendLedger.entries) && spendLedger.entries.length) {
+    var nextEnt = spendLedger.entries.filter(function (it) {
+      if (it && it.source !== 'server' && it.acctKey === ak && it.day === day) {
+        purgedDelta = true;
+        return false;
+      }
+      return true;
+    });
+    if (purgedDelta) spendLedger.entries = nextEnt;
+  }
   var prev = Number(spendLedger.serverSnap[sk]) || 0;
   var cur = Number(serverTodayCost);
   if (cur > prev + 0.0005) {
     var diff = Number((cur - prev).toFixed(6));
     spendLedger.serverSnap[sk] = cur;
     recordSpendLedgerEntry(st, diff, { source: 'server', day: day });
+  } else if (purgedDelta) {
+    saveSpendLedger();
   }
 }
 function aggregateSpendMetrics() {
@@ -586,17 +613,123 @@ function aggregateSpendMetrics() {
   });
   return { todayUsd: todayUsd, monthUsd: monthUsd, totalUsd: totalUsd, todayCny: todayCny, monthCny: monthCny, totalCny: totalCny, todayCnt: todayCnt, monthCnt: monthCnt, totalCnt: totalCnt, byDayUsd: byDayUsd };
 }
+var _spendLedgerChartActiveIdx = -1;
+var _spendLedgerChartCache = null;
+function updateSpendLedgerChartStatsDisplay() {
+  var statsEl = document.getElementById('spendLedgerChartStats');
+  var c = _spendLedgerChartCache;
+  if (!statsEl || !c) return;
+  if (_spendLedgerChartActiveIdx >= 0 && _spendLedgerChartActiveIdx < c.days.length) {
+    var pick = c.days[_spendLedgerChartActiveIdx];
+    var valStr = pick.val > 0.0001 ? ('$' + fmtNum(pick.val, 2, '', '')) : '$0.00';
+    statsEl.innerHTML = '<span>' + esc(pick.day) + ' · 当日消耗 <b>' + esc(valStr) + '</b></span>' +
+      '<span style="color:var(--dim);font-weight:500">（再点柱体恢复总览）</span>';
+    if (typeof popUpdatedNum === 'function') popUpdatedNum(statsEl);
+    return;
+  }
+  statsEl.innerHTML = '<span>区间合计 <b>$' + esc(fmtNum(c.sumWin, 2, '', '')) + '</b></span>' +
+    (c.maxV > 0.0001 ? ('<span>· 单日峰值 <b>$' + esc(fmtNum(c.maxV, 2, '', '')) + '</b></span>') : '');
+}
+function onSpendLedgerBarTap(idx) {
+  var svgWrap = document.getElementById('spendLedgerChartSvg');
+  if (!svgWrap || !_spendLedgerChartCache) return;
+  _spendLedgerChartActiveIdx = (_spendLedgerChartActiveIdx === idx) ? -1 : idx;
+  doHaptic('tick');
+  var cols = svgWrap.querySelectorAll('.ledger-bar-col');
+  for (var i = 0; i < cols.length; i++) {
+    cols[i].classList.toggle('is-active', i === _spendLedgerChartActiveIdx);
+  }
+  updateSpendLedgerChartStatsDisplay();
+}
+function renderSpendLedgerTrendChart(animateBars, spOpt) {
+  var chartBox = document.getElementById('spendLedgerChartBox');
+  var chartTit = document.getElementById('spendLedgerChartTitle');
+  var chartSvg = document.getElementById('spendLedgerChartSvg');
+  if (!chartBox || !chartSvg) return;
+  var sp = spOpt || aggregateSpendMetrics();
+  var b7 = document.getElementById('spendChartBtn7'), b30 = document.getElementById('spendChartBtn30');
+  if (b7) b7.classList.toggle('on', spendLedgerChartDays === 7);
+  if (b30) b30.classList.toggle('on', spendLedgerChartDays === 30);
+
+  var n = spendLedgerChartDays === 30 ? 30 : 7;
+  var days = [];
+  var nowD = new Date();
+  var maxV = 0, sumWin = 0;
+  for (var di = n - 1; di >= 0; di--) {
+    var dt = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() - di);
+    var ds = fmtLocalDate(dt);
+    var v = Number(sp.byDayUsd[ds]) || 0;
+    if (v > maxV) maxV = v;
+    sumWin += v;
+    days.push({ day: ds, short: (dt.getMonth() + 1) + '/' + dt.getDate(), val: v });
+  }
+  if (!(maxV > 0.0001)) {
+    chartBox.style.display = 'none';
+    _spendLedgerChartCache = null;
+    return;
+  }
+  chartBox.style.display = '';
+  _spendLedgerChartCache = { days: days, sumWin: sumWin, maxV: maxV };
+  if (_spendLedgerChartActiveIdx >= days.length) _spendLedgerChartActiveIdx = -1;
+  if (chartTit) chartTit.textContent = '近 ' + n + ' 天美元消耗趋势';
+  updateSpendLedgerChartStatsDisplay();
+  var statsEl0 = document.getElementById('spendLedgerChartStats');
+  if (animateBars && statsEl0 && typeof popUpdatedNum === 'function') popUpdatedNum(statsEl0);
+
+  var W = 320, H = 104, padT = 22, padB = 18, padX = 6;
+  var chartH = H - padT - padB;
+  var step = (W - padX * 2) / n;
+  var barW = Math.max(4, Math.min(24, step * 0.62));
+  var doAnim = !!animateBars && !reduceMotion.matches && fxMode !== 'simple';
+  var dlyStep = n === 7 ? 36 : 12;
+  var colsHtml = '';
+  days.forEach(function (item, idx) {
+    var cx = padX + step * idx + step / 2;
+    var x = cx - barW / 2;
+    var bh = maxV > 0 ? Math.max(item.val > 0 ? 4 : 2, (item.val / maxV) * chartH) : 2;
+    var y = padT + chartH - bh;
+    var isTodayCol = (idx === n - 1 && item.val > 0);
+    var fill = item.val > 0 ? (idx === n - 1 ? 'var(--amber)' : 'var(--blue)') : 'var(--track)';
+    var cls = 'ledger-bar-col' + (doAnim ? ' anim-in' : '') + (isTodayCol ? ' is-today is-spend-today' : '') + (idx === _spendLedgerChartActiveIdx ? ' is-active' : '');
+    var hitX = (padX + step * idx).toFixed(1);
+    var hitW = step.toFixed(1);
+    var barPart = '<rect class="ledger-bar-rect" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2.5" fill="' + fill + '" opacity="' + (item.val > 0 ? '0.92' : '0.55') + '"/>';
+    var lblPart = '';
+    if (n === 7 || idx === 0 || idx === Math.floor(n / 2) || idx === n - 1) {
+      lblPart += '<text class="ledger-bar-lbl" x="' + cx.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="8.5" fill="var(--dim)" font-family="var(--mono)">' + esc(item.short) + '</text>';
+    }
+    if (n === 7 && item.val > 0.0001) {
+      var valDisp = item.val >= 100 ? ('$' + Math.round(item.val)) : ('$' + item.val.toFixed(item.val >= 10 ? 0 : 1));
+      lblPart += '<text class="ledger-bar-val" x="' + cx.toFixed(1) + '" y="' + Math.max(13, y - 4).toFixed(1) + '" text-anchor="middle" font-size="8" fill="var(--sub)" font-family="var(--mono)">' + esc(valDisp) + '</text>';
+    }
+    var hitPart = '<rect x="' + hitX + '" y="0" width="' + hitW + '" height="' + H + '" fill="transparent"/>';
+    colsHtml += '<g class="' + cls + '" style="--bar-dly:' + (idx * dlyStep) + 'ms" onclick="onSpendLedgerBarTap(' + idx + ')">' +
+      barPart + lblPart + hitPart + '</g>';
+  });
+  chartSvg.innerHTML = '<svg class="ledger-svg-wrap" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
+    '<line x1="' + padX + '" y1="' + (padT + chartH) + '" x2="' + (W - padX) + '" y2="' + (padT + chartH) + '" stroke="var(--hair)" stroke-width="1"/>' +
+    colsHtml + '</svg>';
+  if (doAnim) {
+    clearTimeout(chartSvg._animCleanT);
+    chartSvg._animCleanT = setTimeout(function () {
+      if (!chartSvg.isConnected) return;
+      var animCols = chartSvg.querySelectorAll('.ledger-bar-col.anim-in');
+      for (var k = 0; k < animCols.length; k++) animCols[k].classList.remove('anim-in');
+    }, n * dlyStep + 560);
+  }
+}
 function setSpendLedgerBranch(b) {
   if (b !== 'today' && b !== 'month' && b !== 'total') return;
   spendLedgerBranch = b;
   spendLedgerExpandedKey = null;
   doHaptic('tick');
-  renderSpendLedger();
+  renderSpendLedger({ animateList: true });
 }
 function setSpendLedgerChartDays(n) {
   spendLedgerChartDays = (n === 30) ? 30 : 7;
+  _spendLedgerChartActiveIdx = -1;
   doHaptic('tick');
-  renderSpendLedger();
+  renderSpendLedgerTrendChart(true);
 }
 function toggleSpendLedgerAcct(key) {
   var next = (spendLedgerExpandedKey === key) ? null : key;
@@ -616,14 +749,12 @@ function toggleSpendLedgerAcct(key) {
     }
   });
 }
-function renderSpendLedger() {
+function renderSpendLedger(opts) {
+  opts = opts || {};
   var sumEl = document.getElementById('spendLedgerSummary');
-  var chartBox = document.getElementById('spendLedgerChartBox');
-  var chartTit = document.getElementById('spendLedgerChartTitle');
-  var chartSt = document.getElementById('spendLedgerChartStats');
-  var chartSvg = document.getElementById('spendLedgerChartSvg');
   var listEl = document.getElementById('spendLedgerList');
   var subEl = document.getElementById('spendLedgerSub');
+  var footEl = document.getElementById('spendLedgerFoot');
   if (!sumEl || !listEl) return;
   var sp = aggregateSpendMetrics();
   function fmtSpAmt(usd, cny) {
@@ -632,50 +763,22 @@ function renderSpendLedger() {
     return '$0.00';
   }
   sumEl.innerHTML =
-    '<div class="ledger-box' + (spendLedgerBranch === 'today' ? ' active' : '') + '" role="button" tabindex="0" onclick="setSpendLedgerBranch(\'today\')">' +
-      '<div class="lk">今日消耗</div><div class="lv">' + esc(fmtSpAmt(sp.todayUsd, sp.todayCny)) + '</div><div class="ls">' + sp.todayCnt + ' 笔</div></div>' +
-    '<div class="ledger-box' + (spendLedgerBranch === 'month' ? ' active' : '') + '" role="button" tabindex="0" onclick="setSpendLedgerBranch(\'month\')">' +
-      '<div class="lk">本月消耗</div><div class="lv">' + esc(fmtSpAmt(sp.monthUsd, sp.monthCny)) + '</div><div class="ls">' + sp.monthCnt + ' 笔</div></div>' +
-    '<div class="ledger-box' + (spendLedgerBranch === 'total' ? ' active' : '') + '" role="button" tabindex="0" onclick="setSpendLedgerBranch(\'total\')">' +
-      '<div class="lk">累计消耗</div><div class="lv">' + esc(fmtSpAmt(sp.totalUsd, sp.totalCny)) + '</div><div class="ls">' + sp.totalCnt + ' 笔</div></div>';
-  if (subEl) subEl.textContent = sp.totalCnt ? ('已记录 ' + sp.totalCnt + ' 笔消耗 · 美元与人民币独立汇总') : '刷新余额变动或服务端今日扣费时自动记账';
+    '<button type="button" class="ledger-box is-spend-today' + (spendLedgerBranch === 'today' ? ' on' : '') + '" onclick="setSpendLedgerBranch(\'today\')" aria-pressed="' + (spendLedgerBranch === 'today' ? 'true' : 'false') + '">' +
+      '<span class="lk"><span>今日消耗</span><span class="lcnt">' + sp.todayCnt + '笔</span></span>' +
+      '<span class="lv warn">' + esc(fmtSpAmt(sp.todayUsd, sp.todayCny)) + '</span>' +
+    '</button>' +
+    '<button type="button" class="ledger-box' + (spendLedgerBranch === 'month' ? ' on' : '') + '" onclick="setSpendLedgerBranch(\'month\')" aria-pressed="' + (spendLedgerBranch === 'month' ? 'true' : 'false') + '">' +
+      '<span class="lk"><span>本月消耗</span><span class="lcnt">' + sp.monthCnt + '笔</span></span>' +
+      '<span class="lv blue">' + esc(fmtSpAmt(sp.monthUsd, sp.monthCny)) + '</span>' +
+    '</button>' +
+    '<button type="button" class="ledger-box' + (spendLedgerBranch === 'total' ? ' on' : '') + '" onclick="setSpendLedgerBranch(\'total\')" aria-pressed="' + (spendLedgerBranch === 'total' ? 'true' : 'false') + '">' +
+      '<span class="lk"><span>累计消耗</span><span class="lcnt">' + sp.totalCnt + '笔</span></span>' +
+      '<span class="lv">' + esc(fmtSpAmt(sp.totalUsd, sp.totalCny)) + '</span>' +
+    '</button>';
 
-  var b7 = document.getElementById('spendChartBtn7'), b30 = document.getElementById('spendChartBtn30');
-  if (b7) b7.classList.toggle('on', spendLedgerChartDays === 7);
-  if (b30) b30.classList.toggle('on', spendLedgerChartDays === 30);
-  if (chartBox && chartSvg) {
-    var daysArr = [];
-    var nowD = new Date();
-    var maxV = 0, sumWin = 0;
-    for (var di = spendLedgerChartDays - 1; di >= 0; di--) {
-      var dt = new Date(nowD.getTime() - di * 86400000);
-      var ds = fmtLocalDate(dt);
-      var v = Number(sp.byDayUsd[ds]) || 0;
-      if (v > maxV) maxV = v;
-      sumWin += v;
-      daysArr.push({ day: ds, lbl: ds.slice(5), val: v });
-    }
-    if (maxV > 0.0001) {
-      chartBox.style.display = '';
-      if (chartTit) chartTit.textContent = '近 ' + spendLedgerChartDays + ' 天美元消耗趋势';
-      if (chartSt) chartSt.textContent = '区间 $' + fmtNum(sumWin, 2, '', '') + ' · 峰值 $' + fmtNum(maxV, 2, '', '');
-      var W = 320, H = 86, padB = 18, padT = 8;
-      var bw = Math.max(4, Math.floor((W - 12) / daysArr.length) - 4);
-      var stepX = (W - 12) / daysArr.length;
-      var bars = daysArr.map(function (d, idx) {
-        var bh = d.val > 0 ? Math.max(4, Math.round((d.val / maxV) * (H - padB - padT))) : 2;
-        var x = Math.round(6 + idx * stepX + (stepX - bw) / 2);
-        var y = H - padB - bh;
-        var fill = d.val > 0 ? 'var(--blue)' : 'var(--hair)';
-        var showLbl = (spendLedgerChartDays === 7) || (idx === 0 || idx === daysArr.length - 1 || idx % 7 === 0);
-        return '<rect x="' + x + '" y="' + y + '" width="' + bw + '" height="' + bh + '" rx="3" fill="' + fill + '"><title>' + esc(d.day + ': $' + d.val.toFixed(2)) + '</title></rect>' +
-          (showLbl ? ('<text x="' + (x + bw / 2) + '" y="' + (H - 3) + '" text-anchor="middle" font-size="9" fill="var(--dim)">' + esc(d.lbl) + '</text>') : '');
-      }).join('');
-      chartSvg.innerHTML = '<svg class="ledger-svg-wrap" viewBox="0 0 ' + W + ' ' + H + '">' + bars + '</svg>';
-    } else {
-      chartBox.style.display = 'none';
-    }
-  }
+  var bTitle = spendLedgerBranch === 'today' ? '今日消耗' : (spendLedgerBranch === 'month' ? '本月消耗' : '累计消耗');
+  renderSpendLedgerTrendChart(!!opts.animateChart, sp);
+  if (footEl) footEl.classList.toggle('show', (spendLedger.entries || []).length > 0);
 
   var today = todayStr(), monthPfx = today.slice(0, 7);
   var filtered = (spendLedger.entries || []).filter(function (it) {
@@ -684,32 +787,48 @@ function renderSpendLedger() {
     if (spendLedgerBranch === 'month') return it.day.indexOf(monthPfx) === 0;
     return true;
   });
-  if (!filtered.length) {
-    listEl.innerHTML = '<div class="gw-empty">当前时段暂无消耗记录</div>';
-    return;
-  }
   var grpM = {}, grpArr = [];
   filtered.slice().reverse().forEach(function (it) {
     var k = (it.acctKey || it.stId || it.stName) + '|' + (it.currency || 'USD');
-    if (!grpM[k]) { grpM[k] = { key: k, stName: it.stName || '站点', currency: it.currency || 'USD', sym: it.sym || '$', sum: 0, items: [] }; grpArr.push(grpM[k]); }
+    if (!grpM[k]) { grpM[k] = { key: k, stName: it.stName || '站点', currency: it.currency || 'USD', sym: it.sym || '$', sum: 0, lastDay: it.day || '', lastTs: it.ts || 0, items: [] }; grpArr.push(grpM[k]); }
     grpM[k].sum += Number(it.amount) || 0;
+    if ((it.ts || 0) > grpM[k].lastTs) { grpM[k].lastTs = it.ts || 0; grpM[k].lastDay = it.day || grpM[k].lastDay; }
     grpM[k].items.push(it);
   });
   grpArr.sort(function (a, b) { return b.sum - a.sum; });
+  if (subEl) {
+    subEl.textContent = filtered.length
+      ? (bTitle + ' · ' + grpArr.length + ' 个账号合计 · 共 ' + filtered.length + ' 笔')
+      : (sp.totalCnt > 0 ? (bTitle + ' · 暂无记录') : '刷新余额变动或服务端今日扣费时自动记账');
+  }
+  if (!sp.totalCnt) {
+    listEl.innerHTML = '<div class="mo-empty">暂无消耗记录<br>刷新余额变动或服务端今日扣费时会自动记入账本</div>';
+    return;
+  }
+  if (!grpArr.length) {
+    listEl.innerHTML = '<div class="mo-empty">' + esc(bTitle) + '暂无记录<br>可点上方切换查看本月或累计各账号总和</div>';
+    return;
+  }
   listEl.innerHTML = grpArr.map(function (g) {
     var isExp = spendLedgerExpandedKey === g.key;
     var totTxt = g.currency === 'POINTS' ? ('−' + Math.round(g.sum) + ' 积分')
       : (g.currency === 'TOKENS' ? ('−' + fmtCompactTokensStr(g.sum))
         : (g.currency === 'REQUESTS' ? ('−' + Math.round(g.sum) + ' 次')
-          : ('−' + g.sym + fmtNum(g.sum, 2, '', ''))));
-    var subHtml = '<div class="msf-drawer"><div class="msf-drawer-inner"><div class="gw-mdl-chain">' + g.items.slice(0, 12).map(function (it) {
-      return esc(it.day + ' ' + fmtTime(it.ts) + ' · ' + (it.dispText || it.amount) + (it.source === 'server' ? ' (服务端)' : ' (余额差)'));
-    }).join('<br>') + '</div></div></div>';
-    return '<div class="ledger-acct-wrap' + (isExp ? ' open' : '') + '" data-sk="' + esc(g.key) + '"><div class="ck-row ledger-acct-row" role="button" tabindex="0" aria-expanded="' + (isExp ? 'true' : 'false') + '" onclick="toggleSpendLedgerAcct(\'' + escJs(g.key) + '\')">' +
-      '<div class="ck-main"><div class="ck-name">' + esc(g.stName) + '</div><div class="ck-sub-line">' + g.items.length + ' 笔 · ' + esc(g.currency) + '</div></div>' +
-      '<span class="ck-right"><span class="ck-st warn">' + esc(totTxt) + '</span><span class="ledger-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg></span></span>' +
-    '</div>' + subHtml + '</div>';
+          : ('−' + fmtSpendAmt(g.sym, g.sum))));
+    var latestStr = (g.lastDay || '') + (g.lastTs ? (' ' + fmtTime(g.lastTs)) : '');
+    var metaStr = (g.items.length > 1 ? (g.items.length + ' 笔合计 · 最近 ' + latestStr) : ('1 笔 · ' + latestStr));
+    var subHtml = '<div class="msf-drawer"><div class="msf-drawer-inner"><div class="ledger-sub-list">' + g.items.slice(0, 15).map(function (it) {
+      var tStr = (it.day || '') + (it.ts ? (' ' + fmtTime(it.ts)) : '') + (it.source === 'server' ? ' · 服务端' : ' · 余额差');
+      var aStr = '−' + ((g.currency === 'USD' || g.currency === 'CNY') ? fmtSpendAmt(g.sym, it.amount) : (it.dispText || fmtSpendAmt(g.sym, it.amount)));
+      return '<div class="ledger-sub-item"><span>' + esc(tStr) + '</span><span class="ls-amt warn">' + esc(aStr) + '</span></div>';
+    }).join('') + '</div></div></div>';
+    return '<div class="ledger-acct-wrap' + (isExp ? ' open' : '') + '" data-sk="' + esc(g.key) + '">' +
+      '<button type="button" class="ledger-acct-row" aria-expanded="' + (isExp ? 'true' : 'false') + '" onclick="toggleSpendLedgerAcct(\'' + escJs(g.key) + '\')">' +
+        '<div class="ck-main"><div class="ck-name">' + esc(g.stName) + '</div><div class="m-status ck-sub-line">' + esc(metaStr) + '</div></div>' +
+        '<div class="ck-right"><span class="ck-st warn mono">' + esc(totTxt) + '</span><span class="ledger-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg></span></div>' +
+      '</button>' + subHtml + '</div>';
   }).join('');
+  if (opts.animateList && listEl && typeof staggerModalRows === 'function') staggerModalRows(listEl, '.ledger-acct-wrap');
 }
 function openSpendLedger(branch) {
   if (branch === 'today' || branch === 'month' || branch === 'total') spendLedgerBranch = branch;
@@ -718,10 +837,17 @@ function openSpendLedger(branch) {
     spendLedgerBranch = sp0.todayCnt > 0 ? 'today' : (sp0.monthCnt > 0 ? 'month' : 'total');
   }
   spendLedgerExpandedKey = null;
+  _spendLedgerChartActiveIdx = -1;
   layerPush('spendLedger');
-  renderSpendLedger();
+  renderSpendLedger({ animateChart: true, animateList: true });
   var ov = document.getElementById('spendLedgerOverlay');
-  if (ov) ov.classList.add('open');
+  if (ov) {
+    ov.classList.add('open');
+    var sumBoxes = ov.querySelectorAll('#spendLedgerSummary .ledger-box .lv');
+    if (typeof popUpdatedNum === 'function') {
+      for (var si = 0; si < sumBoxes.length; si++) popUpdatedNum(sumBoxes[si]);
+    }
+  }
 }
 function closeSpendLedger() {
   var ov = document.getElementById('spendLedgerOverlay');
@@ -2029,8 +2155,35 @@ function buildDetailInner(st) {
   }
   var connSumM = connSummaryFor(st, actA);
   if (st.models && st.models.length) {
-    var mdlPillCls = (connSumM && !connSumM.ok && !connSumM.skipped && !connSumM.staleModel) ? 'det-mdl-pill warn' : 'det-mdl-pill ok';
-    var mdlPillTxt = (connSumM && connSumM.ok) ? (st.models.length + ' 个畅通') : (st.models.length + ' 个可用');
+    var _mAk = acctKeyOf(st, actA);
+    var _vMapM = (st._modelVerifyMap && st._modelVerifyMap[_mAk]) || null;
+    var _mTot = st.models.length, _mOk = 0, _mBad = 0, _mUnt = 0;
+    for (var _mi = 0; _mi < _mTot; _mi++) {
+      var _vrM = _vMapM ? _vMapM[st.models[_mi]] : null;
+      if (_vrM && _vrM.ok === true) _mOk++;
+      else if (_vrM && _vrM.ok === false && !_vrM.skipped) _mBad++;
+      else _mUnt++;
+    }
+    var mdlPillCls = 'det-mdl-pill ok';
+    var mdlPillTxt = _mTot + ' 个可用';
+    if (_mOk > 0 || _mBad > 0) {
+      if (_mOk === _mTot && _mBad === 0 && _mUnt === 0) {
+        mdlPillCls = 'det-mdl-pill ok';
+        mdlPillTxt = _mTot + ' 个全通';
+      } else if (_mBad > 0) {
+        mdlPillCls = 'det-mdl-pill warn';
+        mdlPillTxt = _mOk > 0 ? (_mOk + '/' + _mTot + ' 畅通 · ' + _mBad + ' 异常') : (_mBad + '/' + _mTot + ' 异常');
+      } else {
+        mdlPillCls = 'det-mdl-pill ok';
+        mdlPillTxt = _mOk + '/' + _mTot + ' 畅通 · ' + _mUnt + ' 未测';
+      }
+    } else if (connSumM && !connSumM.ok && !connSumM.skipped && !connSumM.staleModel) {
+      mdlPillCls = 'det-mdl-pill warn';
+      mdlPillTxt = _mTot + ' 个模型 · 探针异常';
+    } else if (connSumM && connSumM.ok) {
+      mdlPillCls = 'det-mdl-pill ok';
+      mdlPillTxt = _mTot + ' 个模型 · 探针通';
+    }
     rowsCfg += '<div class="sess-row model-row" onclick="openModels(\'' + escJs(st.id) + '\')">' +
       '<span class="k">可用模型</span>' +
       '<span class="v"><span class="' + mdlPillCls + '">' + esc(mdlPillTxt) + '</span><span class="chev">›</span></span></div>';
@@ -2446,6 +2599,15 @@ function buildDetailInner(st) {
             '</div>' +
             '<input id="detRemarkInp" class="det-remark-inp" type="text" maxlength="120" value="' + esc(st.remark || '') + '" placeholder="记录赠送 / 充值 / 活动信息，回车或离开自动保存…" aria-label="站点备注" onblur="saveStationRemark(\'' + escJs(st.id) + '\',this.value)" onkeydown="if(event.key===\'Enter\'){event.preventDefault();this.blur();}">' +
           '</div>' +
+        '</div></div></div>' +
+      '</div>' +
+      '<div class="detail-more-card det-v23-fold' + (moreOpen ? ' open' : '') + '" id="detailMore">' +
+        '<button type="button" class="detail-more-head" aria-expanded="' + (moreOpen ? 'true' : 'false') + '" onclick="toggleDetailMore(\'' + escJs(st.id) + '\')">' +
+          '<span class="det-fold-left"><span class="k">更多设置</span><span class="det-fold-chip' + (moreWarn ? ' warn' : '') + '">' + esc(moreSummary) + '</span></span>' +
+          detFoldChevSvg +
+        '</button>' +
+        '<div class="msf-drawer"><div class="msf-drawer-inner"><div class="detail-more-body">' +
+          '<div id="detailMoreRows">' + rowsMore + '</div>' +
           '<div class="det-remark-card det-remark-inline det-hdr-card" id="detailHeadersCard">' +
             '<div class="det-remark-head">' +
               '<span class="det-remark-title">🧩 自定义请求头</span>' +
@@ -2459,13 +2621,6 @@ function buildDetailInner(st) {
             '<textarea id="detCustomHeadersInp" class="det-hdr-inp mono" rows="3" placeholder=\'{"User-Agent":"claude-cli/2.1.353 (external, cli)"}\' aria-label="自定义请求头 JSON" onblur="saveDetailCustomHeaders(\'' + escJs(st.id) + '\',true)">' + esc(typeof formatDetailHeadersJson === 'function' ? formatDetailHeadersJson(st) : '') + '</textarea>' +
           '</div>' +
         '</div></div></div>' +
-      '</div>' +
-      '<div class="detail-more-card det-v23-fold' + (moreOpen ? ' open' : '') + '" id="detailMore">' +
-        '<button type="button" class="detail-more-head" aria-expanded="' + (moreOpen ? 'true' : 'false') + '" onclick="toggleDetailMore(\'' + escJs(st.id) + '\')">' +
-          '<span class="det-fold-left"><span class="k">更多设置</span><span class="det-fold-chip' + (moreWarn ? ' warn' : '') + '">' + esc(moreSummary) + '</span></span>' +
-          detFoldChevSvg +
-        '</button>' +
-        '<div class="msf-drawer"><div class="msf-drawer-inner"><div class="detail-more-body">' + rowsMore + '</div></div></div>' +
       '</div>' +
       '<div id="detailNotes">' + (note ? '<div class="demo-note">' + esc(note) + '</div>' : '') + extraNotes + '</div>' +
     '</div>' +
@@ -3095,8 +3250,13 @@ function syncDetailInPlace(id) {
       if (dmHeadO.className !== dmHeadN.className) dmHeadO.className = dmHeadN.className;
       if (dmHeadO.textContent !== dmHeadN.textContent) dmHeadO.textContent = dmHeadN.textContent;
     }
-    var dmBodyO = dmO.querySelector('.detail-more-body'), dmBodyN = dmN.querySelector('.detail-more-body');
-    if (dmBodyO && dmBodyN && dmBodyO.innerHTML !== dmBodyN.innerHTML) dmBodyO.innerHTML = dmBodyN.innerHTML;
+    var dmRowsO = dmO.querySelector('#detailMoreRows'), dmRowsN = dmN.querySelector('#detailMoreRows');
+    if (dmRowsO && dmRowsN) {
+      if (dmRowsO.innerHTML !== dmRowsN.innerHTML) dmRowsO.innerHTML = dmRowsN.innerHTML;
+    } else {
+      var dmBodyO = dmO.querySelector('.detail-more-body'), dmBodyN = dmN.querySelector('.detail-more-body');
+      if (dmBodyO && dmBodyN && dmBodyO.innerHTML !== dmBodyN.innerHTML) dmBodyO.innerHTML = dmBodyN.innerHTML;
+    }
   }
   /* v4.3.4：原地比对更新 #detailDock 内各按钮，绝不整块重写 innerHTML 避免液态玻璃 backdrop-filter 重建闪白 */
   var dockO = document.getElementById('detailDock'), dockN = tmp.querySelector('#detailDock');

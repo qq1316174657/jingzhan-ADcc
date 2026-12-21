@@ -31,6 +31,8 @@ const COOLDOWN_RATE_LIMIT_MS: u64 = 45 * 1000;
 const COOLDOWN_AUTH_MS: u64 = 90 * 1000;
 const COOLDOWN_QUOTA_MS: u64 = 180 * 1000;
 const COOLDOWN_NET_MS: u64 = 30 * 1000;
+const COOLDOWN_MAX_MS: u64 = 300 * 1000;
+const SSE_CHUNK_IDLE_SECS: u64 = 60;
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -255,21 +257,11 @@ pub struct GatewayStationStat {
     pub last_model: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct RuntimeConfig {
     port: u16, allow_lan: bool, api_key: String, strategy: String,
     affinity: bool, failover: bool, only_verified: bool, cross_protocol: bool,
     routes: Vec<GatewayRouteEntry>,
-}
-
-impl Default for RuntimeConfig {
-    fn default() -> Self {
-        Self {
-            port: 18080, allow_lan: false, api_key: String::new(), strategy: "smart".to_string(),
-            affinity: true, failover: true, only_verified: true, cross_protocol: true,
-            routes: Vec::new(),
-        }
-    }
 }
 
 struct GatewayState {
@@ -297,6 +289,8 @@ impl GatewayState {
 static GW_STATE: Lazy<Arc<RwLock<GatewayState>>> = Lazy::new(|| Arc::new(RwLock::new(GatewayState::new())));
 static GW_CTRL_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 static COOLDOWN_MAP: Lazy<DashMap<String, u64>> = Lazy::new(DashMap::new);
+static STATION_COOLDOWN_MAP: Lazy<DashMap<String, u64>> = Lazy::new(DashMap::new);
+static FAIL_STREAK_MAP: Lazy<DashMap<String, u32>> = Lazy::new(DashMap::new);
 static LATENCY_MAP: Lazy<DashMap<String, u64>> = Lazy::new(DashMap::new);
 static AFFINITY_MAP: Lazy<DashMap<String, (String, u64)>> = Lazy::new(DashMap::new);
 static RR_MAP: Lazy<DashMap<String, AtomicU64>> = Lazy::new(DashMap::new);
@@ -337,10 +331,16 @@ fn sanitize_routes(mut routes: Vec<GatewayRouteEntry>) -> Vec<GatewayRouteEntry>
 }
 
 fn summarize_exposed_models(routes: &[GatewayRouteEntry]) -> (usize, usize) {
-    let mut auto_set: HashSet<String> = HashSet::new();
+    let mut model_route_cnt: HashMap<String, usize> = HashMap::new();
     let mut pair_cnt = 0usize;
-    for r in routes { for m in &r.models { auto_set.insert(m.clone()); pair_cnt += 1; } }
-    (auto_set.len(), pair_cnt)
+    for r in routes {
+        for m in &r.models {
+            *model_route_cnt.entry(m.clone()).or_insert(0) += 1;
+            pair_cnt += 1;
+        }
+    }
+    let auto_cnt = model_route_cnt.values().filter(|&&c| c >= 2).count();
+    (auto_cnt, pair_cnt)
 }
 
 fn record_station_stat(st_id: &str, st_name: &str, model: &str, status: u16, ms: u64, translated: bool, prompt_toks: u64, comp_toks: u64) {
@@ -538,13 +538,17 @@ fn build_models_list_json(cfg: &RuntimeConfig) -> Value {
         let slug = r.effective_slug();
         for m in &r.models {
             let entry = by_model.entry(m.clone()).or_default();
-            if !entry.contains(&r.st_name) { entry.push(r.st_name.clone()); }
+            entry.push(r.st_name.clone());
             let full_id = format!("{}/{}", slug, m);
             if seen_pairs.insert(full_id.clone()) { provider_pairs.push((full_id, r.st_name.clone(), m.clone())); }
         }
     }
-    if !by_model.is_empty() { data.push(json!({"id": "auto", "object": "model", "created": ts, "owned_by": "mirror-auto", "route_type": "smart-auto"})); }
-    for (model_id, providers) in &by_model { data.push(json!({"id": format!("auto/{}", model_id), "object": "model", "created": ts, "owned_by": "mirror-auto", "route_type": "auto-group", "providers": providers})); }
+    if provider_pairs.len() >= 2 { data.push(json!({"id": "auto", "object": "model", "created": ts, "owned_by": "mirror-auto", "route_type": "smart-auto"})); }
+    for (model_id, providers) in &by_model {
+        if providers.len() >= 2 {
+            data.push(json!({"id": format!("auto/{}", model_id), "object": "model", "created": ts, "owned_by": "mirror-auto", "route_type": "auto-group", "providers": providers}));
+        }
+    }
     for (full_id, st_name, _) in provider_pairs { data.push(json!({"id": full_id, "object": "model", "created": ts, "owned_by": st_name, "route_type": "provider"})); }
     json!({ "object": "list", "data": data })
 }
@@ -581,20 +585,24 @@ fn resolve_candidates(cfg: &RuntimeConfig, requested_model: &str, session_fp: &s
                 if better { best_m = Some((m.clone(), ver, fr)); }
             }
             if let Some((m, ver, fr)) = best_m {
-                let ck = format!("{}|{}", r.route_key(), m);
-                let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false);
+                let rk = r.route_key();
+                let ck = format!("{}|{}", rk, m);
+                let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false) || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false);
+                let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
                 let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 });
-                cands.push(ResolvedCandidate { route: r.clone(), actual_model: m, verified: ver, cooled_down: cooled, score_ms: (fr as u64) * 100 + ewma, orig_idx: idx });
+                cands.push(ResolvedCandidate { route: r.clone(), actual_model: m, verified: ver, cooled_down: cooled, score_ms: (fr as u64) * 100 + ewma.saturating_add(fail_pen), orig_idx: idx });
             }
         }
     } else if let Some(stripped) = req_m.strip_prefix("auto/").or_else(|| req_m.strip_prefix("AUTO/")) {
         let inner = stripped.trim();
         for (idx, r) in cfg.routes.iter().enumerate() {
             if let Some(actual) = r.matched_model_name(inner) {
-                let ck = format!("{}|{}", r.route_key(), actual);
-                let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false);
+                let rk = r.route_key();
+                let ck = format!("{}|{}", rk, actual);
+                let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false) || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false);
+                let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
                 let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 });
-                cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms: ewma, orig_idx: idx });
+                cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms: ewma.saturating_add(fail_pen), orig_idx: idx });
             }
         }
     } else {
@@ -609,10 +617,12 @@ fn resolve_candidates(cfg: &RuntimeConfig, requested_model: &str, session_fp: &s
                         matched_explicit = true;
                         if r.is_deleted_model(rest_trim) { continue; }
                         let actual = r.matched_model_name(rest_trim).unwrap_or_else(|| rest_trim.to_string());
-                        let ck = format!("{}|{}", r.route_key(), actual);
-                        let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false);
+                        let rk = r.route_key();
+                        let ck = format!("{}|{}", rk, actual);
+                        let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false) || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false);
+                        let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
                         let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 });
-                        cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms: ewma, orig_idx: idx });
+                        cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms: ewma.saturating_add(fail_pen), orig_idx: idx });
                     }
                 }
             }
@@ -620,10 +630,12 @@ fn resolve_candidates(cfg: &RuntimeConfig, requested_model: &str, session_fp: &s
         if !matched_explicit {
             for (idx, r) in cfg.routes.iter().enumerate() {
                 if let Some(actual) = r.matched_model_name(req_m) {
-                    let ck = format!("{}|{}", r.route_key(), actual);
-                    let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false);
+                    let rk = r.route_key();
+                    let ck = format!("{}|{}", rk, actual);
+                    let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false) || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false);
+                    let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
                     let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 });
-                    cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms: ewma, orig_idx: idx });
+                    cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms: ewma.saturating_add(fail_pen), orig_idx: idx });
                 }
             }
         }
@@ -989,7 +1001,11 @@ async fn emit_openai_json_as_sse(stream: &mut TcpStream, resp_json: &Value, requ
     let _ = write_chunk(stream, b"data: [DONE]\n\n").await;
 }
 
-async fn stream_translate_openai_to_anthropic(stream: &mut TcpStream, resp: reqwest::Response, requested_model: &str) -> (u64, u64) {
+async fn stream_translate_openai_to_anthropic<S, B, E>(stream: &mut TcpStream, first_chunk: &[u8], mut byte_stream: S, requested_model: &str) -> (u64, u64)
+where
+    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
     let msg_id = format!("msg_gw_{}", now_ms());
     let start_ev = format!("event: message_start\ndata: {}\n\n", json!({"type": "message_start", "message": {"id": msg_id, "type": "message", "role": "assistant", "model": requested_model, "content": [], "stop_reason": Value::Null, "stop_sequence": Value::Null, "usage": {"input_tokens": 0, "output_tokens": 0}}}));
     if !write_chunk(stream, start_ev.as_bytes()).await { return (0, 0); }
@@ -1005,10 +1021,16 @@ async fn stream_translate_openai_to_anthropic(stream: &mut TcpStream, resp: reqw
     let mut in_tok = 0u64;
     let mut out_tok = 0u64;
     let mut carry_bytes: Vec<u8> = Vec::new();
-    let mut byte_stream = resp.bytes_stream();
-    while let Some(chunk_res) = byte_stream.next().await {
-        let bytes = match chunk_res { Ok(b) => b, Err(_) => break };
-        carry_bytes.extend_from_slice(&bytes);
+    let mut pending_first: Option<Vec<u8>> = if first_chunk.is_empty() { None } else { Some(first_chunk.to_vec()) };
+    loop {
+        if let Some(fb) = pending_first.take() {
+            carry_bytes.extend_from_slice(&fb);
+        } else {
+            match timeout(Duration::from_secs(SSE_CHUNK_IDLE_SECS), byte_stream.next()).await {
+                Ok(Some(Ok(b))) => carry_bytes.extend_from_slice(b.as_ref()),
+                _ => break,
+            }
+        }
         while let Some(nl) = carry_bytes.iter().position(|&b| b == b'\n') {
             let line_bytes: Vec<u8> = carry_bytes.drain(..=nl).collect();
             let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
@@ -1126,7 +1148,11 @@ async fn stream_translate_openai_to_anthropic(stream: &mut TcpStream, resp: reqw
     (in_tok, out_tok)
 }
 
-async fn stream_translate_anthropic_to_openai(stream: &mut TcpStream, resp: reqwest::Response, requested_model: &str) -> (u64, u64) {
+async fn stream_translate_anthropic_to_openai<S, B, E>(stream: &mut TcpStream, first_chunk: &[u8], mut byte_stream: S, requested_model: &str) -> (u64, u64)
+where
+    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
     let cid = format!("chatcmpl_gw_{}", now_ms());
     let created = now_secs();
     let mut in_tok = 0u64;
@@ -1136,10 +1162,16 @@ async fn stream_translate_anthropic_to_openai(stream: &mut TcpStream, resp: reqw
     let mut tool_idx_map: HashMap<usize, usize> = HashMap::new();
     let mut next_tool_idx = 0usize;
     let mut carry_bytes: Vec<u8> = Vec::new();
-    let mut byte_stream = resp.bytes_stream();
-    while let Some(chunk_res) = byte_stream.next().await {
-        let bytes = match chunk_res { Ok(b) => b, Err(_) => break };
-        carry_bytes.extend_from_slice(&bytes);
+    let mut pending_first: Option<Vec<u8>> = if first_chunk.is_empty() { None } else { Some(first_chunk.to_vec()) };
+    loop {
+        if let Some(fb) = pending_first.take() {
+            carry_bytes.extend_from_slice(&fb);
+        } else {
+            match timeout(Duration::from_secs(SSE_CHUNK_IDLE_SECS), byte_stream.next()).await {
+                Ok(Some(Ok(b))) => carry_bytes.extend_from_slice(b.as_ref()),
+                _ => break,
+            }
+        }
         while let Some(nl) = carry_bytes.iter().position(|&b| b == b'\n') {
             let line_bytes: Vec<u8> = carry_bytes.drain(..=nl).collect();
             let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
@@ -1315,9 +1347,95 @@ fn is_retryable_status(status: u16) -> bool {
     matches!(status, 401 | 402 | 403 | 404 | 405 | 408 | 429 | 500 | 502 | 503 | 504 | 520..=529)
 }
 
+fn is_retryable_error_body(status: u16, body: &[u8]) -> bool {
+    if is_retryable_status(status) { return true; }
+    if status != 400 && status != 422 && !(200..300).contains(&status) { return false; }
+    let low = String::from_utf8_lossy(&body[..body.len().min(1024)]).to_ascii_lowercase();
+    low.contains("no available channel")
+        || low.contains("no_available_channel")
+        || low.contains("model_not_found")
+        || low.contains("model not found")
+        || low.contains("temporarily unavailable")
+        || low.contains("overloaded")
+        || low.contains("rate limit")
+        || low.contains("too many requests")
+        || low.contains("insufficient_quota")
+        || low.contains("quota exceeded")
+        || low.contains("bad gateway")
+        || low.contains("无可用渠道")
+        || low.contains("渠道不可用")
+        || low.contains("余额不足")
+        || low.contains("限流")
+}
+
+fn is_soft_error_json(jv: &Value) -> bool {
+    let has_err = jv.get("error").map(|v| !v.is_null() && v != &Value::Bool(false)).unwrap_or(false);
+    has_err
+        && jv.get("choices").is_none()
+        && jv.get("content").is_none()
+        && jv.get("output").is_none()
+        && jv.get("candidates").is_none()
+}
+
+fn is_first_sse_chunk_error(chunk: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(&chunk[..chunk.len().min(2048)]);
+    let trimmed = s.trim();
+    if trimmed.is_empty() { return false; }
+    if trimmed.starts_with('{') {
+        if let Ok(jv) = serde_json::from_str::<Value>(trimmed) {
+            if is_soft_error_json(&jv) { return true; }
+        }
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.contains("event: error") || low.contains("event:error") { return true; }
+    for line in trimmed.lines() {
+        let lt = line.trim();
+        if let Some(rest) = lt.strip_prefix("data:") {
+            let p = rest.trim();
+            if p.starts_with('{') {
+                if let Ok(jv) = serde_json::from_str::<Value>(p) {
+                    if is_soft_error_json(&jv) { return true; }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn parse_retry_after_ms(headers: &HeaderMap) -> Option<u64> {
+    let raw = headers.get("retry-after")?.to_str().ok()?.trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some((secs.saturating_mul(1000)).clamp(5_000, COOLDOWN_MAX_MS));
+    }
+    None
+}
+
 fn update_ewma_latency(key: &str, sample_ms: u64) {
     let clamped = sample_ms.clamp(20, 30_000);
     LATENCY_MAP.entry(key.to_string()).and_modify(|prev| *prev = (*prev * 7 + clamped * 3) / 10).or_insert(clamped);
+}
+
+fn record_failure_cooldown(route_key: &str, ck: &str, base_ms: u64, retry_after_ms: Option<u64>, station_wide: bool) {
+    let now = now_ms();
+    let streak = {
+        let mut entry = FAIL_STREAK_MAP.entry(ck.to_string()).or_insert(0);
+        *entry = (*entry).saturating_add(1).min(6);
+        *entry
+    };
+    let mult = 1u64 << streak.saturating_sub(1).min(3);
+    let backoff_ms = base_ms.saturating_mul(mult).min(COOLDOWN_MAX_MS);
+    let eff_ms = retry_after_ms.map(|ra| ra.max(backoff_ms)).unwrap_or(backoff_ms);
+    COOLDOWN_MAP.insert(ck.to_string(), now + eff_ms);
+    if station_wide || streak >= 3 {
+        STATION_COOLDOWN_MAP.insert(route_key.to_string(), now + eff_ms.min(COOLDOWN_QUOTA_MS));
+    }
+}
+
+fn record_success_health(route_key: &str, ck: &str, ttft_ms: u64) {
+    COOLDOWN_MAP.remove(ck);
+    FAIL_STREAK_MAP.remove(ck);
+    STATION_COOLDOWN_MAP.remove(route_key);
+    update_ewma_latency(ck, ttft_ms);
 }
 
 async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &ParsedHttpReq, cfg: &RuntimeConfig, client_shape: &str) {
@@ -1347,13 +1465,15 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
     for (idx, cand) in candidates.iter().take(max_tries).enumerate() {
         last_station = cand.route.st_name.clone();
         last_actual = cand.actual_model.clone();
+        let has_backup = cfg.failover && idx + 1 < max_tries;
         let primary_up_shape = decide_upstream_shape(cand, client_shape, cfg.cross_protocol);
         let mut shape_plan: Vec<&'static str> = vec![primary_up_shape];
         if cfg.cross_protocol {
             if client_shape == "messages" && primary_up_shape == "messages" { shape_plan.push("chat"); }
             else if client_shape == "chat" && primary_up_shape == "chat" { shape_plan.push("messages"); }
         }
-        let ck = format!("{}|{}", cand.route.route_key(), cand.actual_model);
+        let rk = cand.route.route_key();
+        let ck = format!("{}|{}", rk, cand.actual_model);
 
         for (sp_i, up_shape) in shape_plan.iter().enumerate() {
             let translated_tag = if *up_shape != client_shape { format!("{}->{}", client_shape, up_shape) } else { String::new() };
@@ -1371,14 +1491,21 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
             };
             let out_bytes = serde_json::to_vec(&out_body).unwrap_or_else(|_| req.body.clone());
             let req_t0 = now_ms();
+            let head_timeout_secs = if want_stream {
+                if has_backup { 22 } else { 60 }
+            } else if has_backup {
+                45
+            } else {
+                120
+            };
             let send_res = timeout(
-                Duration::from_secs(if want_stream { 45 } else { 90 }),
+                Duration::from_secs(head_timeout_secs),
                 client.request(Method::POST, &target_url).headers(hmap).body(out_bytes).send(),
             ).await;
             let resp = match send_res {
                 Ok(Ok(r)) => r,
                 Ok(Err(e)) => {
-                    COOLDOWN_MAP.insert(ck.clone(), now_ms() + COOLDOWN_NET_MS);
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
                     attempt_trail.push(format!("{}(net)", cand.route.st_name));
                     last_err_status = 502;
                     last_err_body = json!({"error": {"message": format!("上游站点 {} 连接失败: {}", cand.route.st_name, e), "type": "upstream_error"}}).to_string().into_bytes();
@@ -1386,7 +1513,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                     break;
                 }
                 Err(_) => {
-                    COOLDOWN_MAP.insert(ck.clone(), now_ms() + COOLDOWN_NET_MS);
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
                     attempt_trail.push(format!("{}(timeout)", cand.route.st_name));
                     last_err_status = 504;
                     last_err_body = json!({"error": {"message": format!("上游站点 {} 首字节响应超时", cand.route.st_name), "type": "timeout_error"}}).to_string().into_bytes();
@@ -1395,33 +1522,169 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                 }
             };
             let status = resp.status().as_u16();
+            let retry_after_ms = parse_retry_after_ms(resp.headers());
             let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json; charset=utf-8").to_string();
             if !(200..300).contains(&status) {
-                let err_bytes = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+                let err_bytes = timeout(Duration::from_secs(10), resp.bytes()).await.ok().and_then(|r| r.ok()).map(|b| b.to_vec()).unwrap_or_default();
                 if sp_i + 1 < shape_plan.len() && (status == 404 || status == 405) {
                     attempt_trail.push(format!("{}({}->{})", cand.route.st_name, status, shape_plan[sp_i + 1]));
                     continue;
                 }
-                if is_retryable_status(status) {
-                    let cd_ms = if status == 402 { COOLDOWN_QUOTA_MS } else if status == 401 || status == 403 { COOLDOWN_AUTH_MS } else { COOLDOWN_RATE_LIMIT_MS };
-                    COOLDOWN_MAP.insert(ck.clone(), now_ms() + cd_ms);
+                if is_retryable_error_body(status, &err_bytes) {
+                    let (cd_ms, st_wide) = if status == 402 { (COOLDOWN_QUOTA_MS, true) }
+                        else if status == 401 || status == 403 { (COOLDOWN_AUTH_MS, true) }
+                        else { (COOLDOWN_RATE_LIMIT_MS, false) };
+                    record_failure_cooldown(&rk, &ck, cd_ms, retry_after_ms, st_wide);
+                    last_err_status = if status == 400 || status == 422 { 502 } else { status };
+                } else {
+                    last_err_status = status;
                 }
                 attempt_trail.push(format!("{}({})", cand.route.st_name, status));
-                last_err_status = status; last_err_ct = ct; last_err_body = err_bytes;
+                last_err_ct = ct; last_err_body = err_bytes;
                 record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, status, now_ms().saturating_sub(req_t0), !translated_tag.is_empty(), 0, 0);
                 break;
             }
+
+            let ct_low = ct.to_ascii_lowercase();
+            let up_is_json = ct_low.contains("application/json") && !ct_low.contains("text/event-stream");
+            let is_sse = want_stream || ct_low.contains("text/event-stream");
+            let is_translated = !translated_tag.is_empty();
+            let failover_used = idx > 0;
+            let used_affinity = affinity_hit && idx == 0;
+
+            if is_sse && !up_is_json {
+                let mut byte_stream = resp.bytes_stream();
+                let first_timeout_secs = if has_backup { 25 } else { 60 };
+                let mut first_chunk: Option<Vec<u8>> = None;
+                let mut first_fail_tag: Option<&'static str> = None;
+                let mut first_err_payload: Vec<u8> = Vec::new();
+                for _ in 0..8 {
+                    match timeout(Duration::from_secs(first_timeout_secs), byte_stream.next()).await {
+                        Ok(Some(Ok(b))) => {
+                            if b.is_empty() { continue; }
+                            if is_first_sse_chunk_error(b.as_ref()) {
+                                first_fail_tag = Some("sse-err");
+                                first_err_payload = b.to_vec();
+                            } else {
+                                first_chunk = Some(b.to_vec());
+                            }
+                            break;
+                        }
+                        Ok(Some(Err(_))) => { first_fail_tag = Some("sse-net"); break; }
+                        Ok(None) => { first_fail_tag = Some("empty-sse"); break; }
+                        Err(_) => { first_fail_tag = Some("ttft-timeout"); break; }
+                    }
+                }
+                if let Some(ftag) = first_fail_tag {
+                    let fcode: u16 = if ftag == "ttft-timeout" { 504 } else { 502 };
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+                    attempt_trail.push(format!("{}({})", cand.route.st_name, ftag));
+                    last_err_status = fcode;
+                    last_err_ct = "application/json; charset=utf-8".to_string();
+                    last_err_body = if !first_err_payload.is_empty() {
+                        first_err_payload
+                    } else {
+                        json!({"error": {"message": format!("上游站点 {} 流式首包异常 ({})", cand.route.st_name, ftag), "type": "upstream_stream_error"}}).to_string().into_bytes()
+                    };
+                    record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, fcode, now_ms().saturating_sub(req_t0), is_translated, 0, 0);
+                    break;
+                }
+                let first_bytes = first_chunk.unwrap_or_default();
+                let ttft_ms = now_ms().saturating_sub(req_t0);
+                record_success_health(&rk, &ck, ttft_ms);
+                if cfg.affinity && !session_fp.is_empty() {
+                    AFFINITY_MAP.insert(session_fp.clone(), (rk.clone(), now_ms() + AFFINITY_TTL_MS));
+                    if AFFINITY_MAP.len() > 256 { let now_c = now_ms(); AFFINITY_MAP.retain(|_, (_, exp)| *exp > now_c); }
+                }
+                attempt_trail.push(if translated_tag.is_empty() { format!("{}(200)", cand.route.st_name) } else { format!("{}(200,{})", cand.route.st_name, translated_tag) });
+                let trail_str = attempt_trail.join(" -> ");
+                {
+                    let st_r = GW_STATE.read().await;
+                    st_r.ok_requests.fetch_add(1, Ordering::Relaxed);
+                    if failover_used { st_r.failover_count.fetch_add(1, Ordering::Relaxed); }
+                    if used_affinity { st_r.affinity_hits.fetch_add(1, Ordering::Relaxed); }
+                    if is_translated { st_r.translated_count.fetch_add(1, Ordering::Relaxed); }
+                }
+                let mut extra = vec![
+                    ("X-Mirror-Route", cand.route.st_name.clone()),
+                    ("X-Mirror-Model", cand.actual_model.clone()),
+                    ("X-Mirror-Requested-Model", requested_model.clone()),
+                    ("X-Mirror-Attempts", trail_str.clone()),
+                    ("X-Mirror-Affinity", if used_affinity { "hit" } else { "miss" }.to_string()),
+                    ("X-Mirror-TTFT-Ms", ttft_ms.to_string()),
+                ];
+                if is_translated { extra.push(("X-Mirror-Translated", translated_tag.clone())); }
+                let mut prompt_toks = 0u64;
+                let mut comp_toks = 0u64;
+                let out_ct = if is_translated { "text/event-stream; charset=utf-8" } else { ct.as_str() };
+                let mut head = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nTransfer-Encoding: chunked\r\nCache-Control: no-cache\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n", status, reason_phrase(status), out_ct);
+                for (k, v) in &extra { head.push_str(k); head.push_str(": "); head.push_str(&v.replace(['\r', '\n'], " ")); head.push_str("\r\n"); }
+                head.push_str("\r\n");
+                if stream.write_all(head.as_bytes()).await.is_ok() {
+                    let _ = stream.flush().await;
+                    if client_shape == "messages" && *up_shape == "chat" {
+                        let (pt, ct2) = stream_translate_openai_to_anthropic(stream, &first_bytes, byte_stream, &requested_model).await;
+                        prompt_toks = pt; comp_toks = ct2;
+                    } else if client_shape == "chat" && *up_shape == "messages" {
+                        let (pt, ct2) = stream_translate_anthropic_to_openai(stream, &first_bytes, byte_stream, &requested_model).await;
+                        prompt_toks = pt; comp_toks = ct2;
+                    } else {
+                        if first_bytes.is_empty() || write_chunk(stream, &first_bytes).await {
+                            while let Ok(Some(chunk_res)) = timeout(Duration::from_secs(SSE_CHUNK_IDLE_SECS), byte_stream.next()).await {
+                                match chunk_res {
+                                    Ok(bytes) if !bytes.is_empty() => { if !write_chunk(stream, &bytes).await { break; } }
+                                    Ok(_) => {}
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                    }
+                    let _ = stream.write_all(b"0\r\n\r\n").await;
+                    let _ = stream.flush().await;
+                }
+                let total_ms = now_ms().saturating_sub(t0);
+                record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, status, total_ms, is_translated, prompt_toks, comp_toks);
+                push_log(GatewayLogItem {
+                    at: now_ms(), path: req.path.clone(), requested_model, actual_model: cand.actual_model.clone(),
+                    station_name: cand.route.st_name.clone(), status, ms: total_ms, attempts: trail_str,
+                    failover_used, affinity_hit: used_affinity, stream: true, translated: translated_tag, client_ip: peer.ip().to_string(),
+                }).await;
+                return;
+            }
+
+            let body_read_timeout = if has_backup { 45 } else { 90 };
+            let resp_bytes_opt = timeout(Duration::from_secs(body_read_timeout), resp.bytes()).await.ok().and_then(|r| r.ok()).map(|b| b.to_vec());
+            let mut resp_bytes = match resp_bytes_opt {
+                Some(b) if !b.is_empty() => b,
+                _ => {
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+                    attempt_trail.push(format!("{}(empty-body)", cand.route.st_name));
+                    last_err_status = 502;
+                    last_err_ct = "application/json; charset=utf-8".to_string();
+                    last_err_body = json!({"error": {"message": format!("上游站点 {} 返回空响应体", cand.route.st_name), "type": "upstream_empty_error"}}).to_string().into_bytes();
+                    record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), is_translated, 0, 0);
+                    break;
+                }
+            };
+            if let Ok(jv_chk) = serde_json::from_slice::<Value>(&resp_bytes) {
+                if is_soft_error_json(&jv_chk) {
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_RATE_LIMIT_MS, retry_after_ms, false);
+                    attempt_trail.push(format!("{}(200-err)", cand.route.st_name));
+                    last_err_status = 502;
+                    last_err_ct = "application/json; charset=utf-8".to_string();
+                    last_err_body = resp_bytes;
+                    record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), is_translated, 0, 0);
+                    break;
+                }
+            }
+
             let elapsed_first = now_ms().saturating_sub(req_t0);
-            COOLDOWN_MAP.remove(&ck);
-            update_ewma_latency(&ck, elapsed_first);
+            record_success_health(&rk, &ck, elapsed_first);
             if cfg.affinity && !session_fp.is_empty() {
-                AFFINITY_MAP.insert(session_fp.clone(), (cand.route.route_key(), now_ms() + AFFINITY_TTL_MS));
+                AFFINITY_MAP.insert(session_fp.clone(), (rk.clone(), now_ms() + AFFINITY_TTL_MS));
                 if AFFINITY_MAP.len() > 256 { let now_c = now_ms(); AFFINITY_MAP.retain(|_, (_, exp)| *exp > now_c); }
             }
             attempt_trail.push(if translated_tag.is_empty() { format!("{}(200)", cand.route.st_name) } else { format!("{}(200,{})", cand.route.st_name, translated_tag) });
-            let failover_used = idx > 0;
-            let used_affinity = affinity_hit && idx == 0;
-            let is_translated = !translated_tag.is_empty();
             let trail_str = attempt_trail.join(" -> ");
             {
                 let st_r = GW_STATE.read().await;
@@ -1436,41 +1699,15 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                 ("X-Mirror-Requested-Model", requested_model.clone()),
                 ("X-Mirror-Attempts", trail_str.clone()),
                 ("X-Mirror-Affinity", if used_affinity { "hit" } else { "miss" }.to_string()),
+                ("X-Mirror-TTFT-Ms", elapsed_first.to_string()),
             ];
             if is_translated { extra.push(("X-Mirror-Translated", translated_tag.clone())); }
             let mut prompt_toks = 0u64;
             let mut comp_toks = 0u64;
-            let ct_low = ct.to_ascii_lowercase();
-            let up_is_json = ct_low.contains("application/json") && !ct_low.contains("text/event-stream");
-            let is_sse = want_stream || ct_low.contains("text/event-stream");
-            if is_sse && !up_is_json {
-                let out_ct = if is_translated { "text/event-stream; charset=utf-8" } else { ct.as_str() };
-                let mut head = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nTransfer-Encoding: chunked\r\nCache-Control: no-cache\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n", status, reason_phrase(status), out_ct);
-                for (k, v) in &extra { head.push_str(k); head.push_str(": "); head.push_str(&v.replace(['\r', '\n'], " ")); head.push_str("\r\n"); }
-                head.push_str("\r\n");
-                if stream.write_all(head.as_bytes()).await.is_ok() {
-                    let _ = stream.flush().await;
-                    if client_shape == "messages" && *up_shape == "chat" {
-                        let (pt, ct2) = stream_translate_openai_to_anthropic(stream, resp, &requested_model).await;
-                        prompt_toks = pt; comp_toks = ct2;
-                    } else if client_shape == "chat" && *up_shape == "messages" {
-                        let (pt, ct2) = stream_translate_anthropic_to_openai(stream, resp, &requested_model).await;
-                        prompt_toks = pt; comp_toks = ct2;
-                    } else {
-                        let mut byte_stream = resp.bytes_stream();
-                        while let Some(chunk_res) = byte_stream.next().await {
-                            match chunk_res { Ok(bytes) if !bytes.is_empty() => { if !write_chunk(stream, &bytes).await { break; } } Ok(_) => {} Err(_) => break }
-                        }
-                    }
-                    let _ = stream.write_all(b"0\r\n\r\n").await;
-                    let _ = stream.flush().await;
-                }
-            } else if is_sse && up_is_json {
-                let resp_bytes = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+
+            if is_sse && up_is_json {
                 if let Ok(jv) = serde_json::from_slice::<Value>(&resp_bytes) {
-                    if jv.get("error").is_some() && jv.get("choices").is_none() && jv.get("content").is_none() {
-                        write_bytes_response(stream, 502, "application/json; charset=utf-8", &extra, &resp_bytes).await;
-                    } else {
+                    if client_shape == "messages" || client_shape == "chat" {
                         let mut head = format!("HTTP/1.1 {} {}\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nCache-Control: no-cache\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n", status, reason_phrase(status));
                         for (k, v) in &extra { head.push_str(k); head.push_str(": "); head.push_str(&v.replace(['\r', '\n'], " ")); head.push_str("\r\n"); }
                         head.push_str("\r\n");
@@ -1486,7 +1723,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                                     prompt_toks = pt; comp_toks = ct2;
                                     emit_anthropic_json_as_sse(stream, &jv).await;
                                 }
-                            } else if client_shape == "chat" {
+                            } else {
                                 if *up_shape == "messages" {
                                     let (tr_v, pt, ct2) = translate_anthropic_resp_to_openai(&jv, &requested_model);
                                     prompt_toks = pt; comp_toks = ct2;
@@ -1496,18 +1733,19 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                                     prompt_toks = pt; comp_toks = ct2;
                                     emit_openai_json_as_sse(stream, &jv, &requested_model).await;
                                 }
-                            } else {
-                                let _ = write_chunk(stream, &resp_bytes).await;
                             }
                             let _ = stream.write_all(b"0\r\n\r\n").await;
                             let _ = stream.flush().await;
                         }
+                    } else {
+                        let (pt, ct2) = extract_usage_tokens(&jv);
+                        prompt_toks = pt; comp_toks = ct2;
+                        write_bytes_response(stream, status, &ct, &extra, &resp_bytes).await;
                     }
                 } else {
                     write_bytes_response(stream, status, &ct, &extra, &resp_bytes).await;
                 }
             } else {
-                let mut resp_bytes = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
                 let mut out_ct = ct.clone();
                 if client_shape == "messages" && *up_shape == "chat" {
                     if let Ok(jv) = serde_json::from_slice::<Value>(&resp_bytes) {
@@ -1566,6 +1804,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
 }
 
 async fn handle_client_conn(mut stream: TcpStream, peer: SocketAddr) {
+    let _ = stream.set_nodelay(true);
     let cfg = { let st = GW_STATE.read().await; st.config.clone() };
     if !cfg.allow_lan && !peer.ip().is_loopback() {
         write_json_error(&mut stream, 403, "forbidden", "当前仅允许本机回环访问，请在镜站开启局域网共享").await;
@@ -1851,5 +2090,19 @@ mod tests {
         assert!(resolve_candidates(&cfg, "auto/gpt-6.3-astra", "").0.is_empty());
         assert!(resolve_candidates(&cfg, "mind/gpt-6.3-astra", "").0.is_empty());
         assert_eq!(resolve_candidates(&cfg, "auto/gpt-6-astra", "").0.len(), 1);
+        let list_single = build_models_list_json(&cfg);
+        let ids_single: Vec<&str> = list_single["data"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
+        assert!(!ids_single.contains(&"auto"));
+        assert!(!ids_single.contains(&"auto/gpt-6-astra"));
+        assert!(ids_single.contains(&"mind/gpt-6-astra"));
+        let mut r2 = cfg.routes[0].clone();
+        r2.st_id = "mind2".to_string(); r2.st_name = "mind2".to_string(); r2.provider_slug = "mind2".to_string();
+        let cfg2 = RuntimeConfig { routes: vec![cfg.routes[0].clone(), r2], ..RuntimeConfig::default() };
+        let list_multi = build_models_list_json(&cfg2);
+        let ids_multi: Vec<&str> = list_multi["data"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
+        assert!(ids_multi.contains(&"auto"));
+        assert!(ids_multi.contains(&"auto/gpt-6-astra"));
+        assert!(is_first_sse_chunk_error(b"data: {\"error\":{\"message\":\"no available channel\"}}\n\n"));
+        assert!(!is_first_sse_chunk_error(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"));
     }
 }
