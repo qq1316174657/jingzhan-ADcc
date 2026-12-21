@@ -4,7 +4,7 @@
   <p><strong>集多中转站管理、本地 Rust 网关与 AI Agent 工作台于一体的 Android 混合架构客户端</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v4.1.13-blue?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Version-v4.1.14-blue?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/Core-Rust%20%2B%20JNI-orange?style=flat-square&logo=rust" alt="Rust Core" />
     <img src="https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android" alt="Android" />
     <img src="https://img.shields.io/badge/Frontend-Vite%20%2B%20TypeScript-646CFF?style=flat-square&logo=vite" alt="Vite" />
