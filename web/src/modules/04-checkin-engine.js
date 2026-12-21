@@ -166,9 +166,9 @@
     if (ovApiUrl) {
       var sameOrgApi = originOf(ovApiUrl) === siteOrigin(st) || (st.apiHost && originOf(ovApiUrl) === originOf(st.apiHost));
       if (!sameOrgApi) {
-        return { ok: false, kind: 'crossorigin', mode: 'api', text: '受阻 · 直调接口跨域，建议同时配置签到页', at: Date.now() };
+        return { ok: true, kind: 'ok', mode: 'api', text: '可正常触发 · 已配跨站自定义 HTTP 签到模板（不发实签请求）', at: Date.now() };
       }
-      return { ok: true, kind: 'ok', mode: 'api', text: '可正常触发 · 已配直调接口（不发 POST）', at: Date.now() };
+      return { ok: true, kind: 'ok', mode: 'api', text: '可正常触发 · 已配直调签到接口（不发实签请求）', at: Date.now() };
     }
     /* 标准 API 家族只读探测，API 不可用时自动干跑页面兜底 */
     try {
@@ -319,6 +319,14 @@
     }
     var apiEl = document.getElementById('ckCfgApi');
     if (apiEl) apiEl.value = (st.ckApi && st.ckApi.url) ? st.ckApi.url : '';
+    var apiMethodEl = document.getElementById('ckCfgApiMethod');
+    if (apiMethodEl) apiMethodEl.value = (st.ckApi && st.ckApi.method && /^(GET|POST|PUT|PATCH)$/i.test(st.ckApi.method)) ? st.ckApi.method.toUpperCase() : 'POST';
+    var apiHdrEl = document.getElementById('ckCfgApiHeaders');
+    if (apiHdrEl) apiHdrEl.value = (st.ckApi && st.ckApi.headers && typeof st.ckApi.headers === 'object' && Object.keys(st.ckApi.headers).length) ? JSON.stringify(st.ckApi.headers) : '';
+    var apiBodyEl = document.getElementById('ckCfgApiBody');
+    if (apiBodyEl) apiBodyEl.value = (st.ckApi && typeof st.ckApi.body === 'string') ? st.ckApi.body : '';
+    var apiOkEl = document.getElementById('ckCfgApiOk');
+    if (apiOkEl) apiOkEl.value = (st.ckApi && typeof st.ckApi.okMatch === 'string') ? st.ckApi.okMatch : '';
     var rlCb = document.getElementById('ckCfgRelogin');
     if (rlCb) rlCb.checked = isReloginCk(st);
     var vsCb = document.getElementById('ckCfgVisit');
@@ -461,7 +469,44 @@
     if (rawApi) {
       if (!/^https?:\/\//i.test(rawApi) && rawApi.charAt(0) !== '/') rawApi = '/' + rawApi;
       var fullApi = /^https?:\/\//i.test(rawApi) ? upHttps(rawApi) : (siteOrigin(st) + rawApi);
-      st.ckApi = { url: fullApi, method: (st.ckApi && st.ckApi.url === fullApi && st.ckApi.method) || 'POST', body: (st.ckApi && st.ckApi.url === fullApi && st.ckApi.body) || '', ct: (st.ckApi && st.ckApi.url === fullApi && st.ckApi.ct) || 'application/json' };
+      var apiMethodEl2 = document.getElementById('ckCfgApiMethod');
+      var mVal = (apiMethodEl2 && /^(GET|POST|PUT|PATCH)$/i.test(apiMethodEl2.value)) ? apiMethodEl2.value.toUpperCase() : 'POST';
+      var apiHdrEl2 = document.getElementById('ckCfgApiHeaders');
+      var rawHdr2 = apiHdrEl2 ? apiHdrEl2.value.trim() : '';
+      var parsedHdr2 = null;
+      if (rawHdr2) {
+        try {
+          var tmpH = JSON.parse(rawHdr2);
+          if (!tmpH || typeof tmpH !== 'object' || Array.isArray(tmpH)) {
+            tipMsg('自定义签到请求头必须是 JSON 对象，例如 {"Authorization":"Bearer ${access_token}"}', 3600, 'warn');
+            return;
+          }
+          parsedHdr2 = {};
+          Object.keys(tmpH).slice(0, 16).forEach(function (hk) {
+            var kClean = String(hk || '').replace(/[\r\n:]/g, '').trim();
+            if (!kClean || /^host$|^content-length$|^transfer-encoding$|^connection$/i.test(kClean)) return;
+            parsedHdr2[kClean] = String(tmpH[hk] == null ? '' : tmpH[hk]).replace(/[\r\n]/g, ' ').slice(0, 512);
+          });
+          if (!Object.keys(parsedHdr2).length) parsedHdr2 = null;
+        } catch (eHdr) {
+          tipMsg('自定义签到请求头 JSON 格式有误，请检查引号与逗号', 3600, 'warn');
+          return;
+        }
+      }
+      var apiBodyEl2 = document.getElementById('ckCfgApiBody');
+      var bodyVal2 = apiBodyEl2 ? String(apiBodyEl2.value || '').trim().slice(0, 2000) : '';
+      var apiOkEl2 = document.getElementById('ckCfgApiOk');
+      var okVal2 = apiOkEl2 ? String(apiOkEl2.value || '').trim().slice(0, 160) : '';
+      var nextApiObj = {
+        url: fullApi,
+        method: mVal,
+        body: bodyVal2,
+        ct: (st.ckApi && st.ckApi.url === fullApi && st.ckApi.ct) || 'application/json',
+        custom: true
+      };
+      if (parsedHdr2) nextApiObj.headers = parsedHdr2;
+      if (okVal2) nextApiObj.okMatch = okVal2;
+      st.ckApi = nextApiObj;
     } else {
       delete st.ckApi;
     }
@@ -1927,6 +1972,9 @@
 
   async function ckSub2(st, cred, before, opts) {
     var force = !!(opts && opts.force);
+    if (cred && cred.webToken && typeof ensureSub2FreshToken === 'function') {
+      try { await ensureSub2FreshToken(st, cred, 180); } catch (eSubCkPre) {}
+    }
     var styles = st.checkinStyle
       ? [st.checkinStyle, st.checkinStyle === 'a' ? 'b' : 'a'] : ['a', 'b'];
     var lastInfo = null;
@@ -2347,6 +2395,7 @@
   var AMT_CONFLICT_RATIO = 2;
   function saveRecordedCkApi(st, req) {
     if (!st || !req || !req.url || !/^https?:\/\//i.test(req.url)) return;
+    if (st.ckApi && st.ckApi.custom) return;
     var rec = {
       url: String(req.url),
       method: String(req.method || 'POST').toUpperCase(),
@@ -2357,35 +2406,94 @@
     if (st._isRunner && st._parentSt) st._parentSt.ckApi = rec;
     saveStations();
   }
+  function buildCkTplVars(st, cred) {
+    var c = cred || {};
+    var ks = callKeysOf(c, st);
+    var tok = String(c.webToken || c.webAccessToken || c.token || '');
+    var uid = String(c.userId || c.webUserId || '');
+    return {
+      access_token: tok,
+      token: tok,
+      user_id: uid,
+      uid: uid,
+      api_key: String((ks && ks[0]) || ''),
+      origin: siteOrigin(st) || ''
+    };
+  }
+  function renderCkTpl(str, vars) {
+    return String(str == null ? '' : str).replace(/\$\{\s*(access_token|token|user_id|uid|api_key|origin)\s*\}/gi, function (_, k) {
+      var kl = String(k || '').toLowerCase();
+      return (vars && vars[kl] != null) ? String(vars[kl]) : '';
+    });
+  }
+  function matchCustomCkOkRule(rule, jsonObj, rawText) {
+    var r = String(rule || '').trim();
+    if (!r) return null;
+    var eqIdx = r.indexOf('=');
+    if (eqIdx > 0 && r.indexOf('|') < 0 && jsonObj && typeof jsonObj === 'object') {
+      var pathParts = r.slice(0, eqIdx).trim().split('.');
+      var wantVal = r.slice(eqIdx + 1).trim().toLowerCase();
+      var cur = jsonObj;
+      for (var pi = 0; pi < pathParts.length; pi++) {
+        if (cur == null || typeof cur !== 'object') { cur = undefined; break; }
+        cur = cur[pathParts[pi]];
+      }
+      return cur !== undefined && String(cur).trim().toLowerCase() === wantVal;
+    }
+    var parts = r.split('|').map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean);
+    if (!parts.length) return null;
+    var hay = String(rawText || '').toLowerCase();
+    return parts.some(function (tok) { return hay.indexOf(tok) >= 0; });
+  }
   async function tryRecordedCkApi(st, cred, before) {
     if (!st || !st.ckApi || !st.ckApi.url) return null;
     try {
-      var u = st.ckApi.url;
+      var isCustomTpl = !!st.ckApi.custom;
+      if (stationFamily(st) === 'sub2' && cred && cred.webToken && typeof ensureSub2FreshToken === 'function') {
+        try { await ensureSub2FreshToken(st, cred, 180); } catch (eSubTpl) {}
+      }
+      var tplVars = buildCkTplVars(st, cred);
+      var u = renderCkTpl(st.ckApi.url, tplVars).trim();
+      if (!/^https?:\/\//i.test(u)) return null;
       var sameOrg = originOf(u) === siteOrigin(st) || (st.apiHost && originOf(u) === originOf(st.apiHost));
-      if (!sameOrg) return null;
-      var fetcher = stationFetcher(st, { skipCheckinMark: true });
-      if (stationFamily(st) === 'newapi' && !cred.webToken) {
-        try { await refreshNewApiSession(st, cred, siteOrigin(st), fetcher); } catch (e0) {}
+      if (!sameOrg && !isCustomTpl) return null;
+      var fetcher = sameOrg
+        ? stationFetcher(st, { skipCheckinMark: true })
+        : function (targetUrl, fOpts) { return bridgeCall('httpFetch', targetUrl, Object.assign({ method: 'GET', timeoutMs: 12000 }, fOpts || {})); };
+      if (sameOrg && stationFamily(st) === 'newapi' && !cred.webToken) {
+        try { await refreshNewApiSession(st, cred, siteOrigin(st), fetcher); tplVars = buildCkTplVars(st, cred); } catch (e0) {}
       }
       var hd = {};
-      if (cred.webToken) hd['Authorization'] = 'Bearer ' + cred.webToken;
-      else if (cred.webAccessToken) hd['Authorization'] = 'Bearer ' + cred.webAccessToken;
-      var uid = cred.userId || cred.webUserId;
-      if (uid && stationFamily(st) === 'newapi') {
-        hd['New-Api-User'] = String(uid);
-        if (st.veloera) hd['Veloera-User'] = String(uid);
+      if (sameOrg) {
+        if (cred.webToken) hd['Authorization'] = 'Bearer ' + cred.webToken;
+        else if (cred.webAccessToken) hd['Authorization'] = 'Bearer ' + cred.webAccessToken;
+        var uid = cred.userId || cred.webUserId;
+        if (uid && stationFamily(st) === 'newapi') {
+          hd['New-Api-User'] = String(uid);
+          if (st.veloera) hd['Veloera-User'] = String(uid);
+        }
       }
-      if (st.ckApi.ct) hd['Content-Type'] = st.ckApi.ct;
-      else if (st.ckApi.body) hd['Content-Type'] = 'application/json';
-      var r = await ckApiFetch(st, fetcher, u, {
-        method: st.ckApi.method || 'POST',
-        headers: hd,
-        body: st.ckApi.body || '',
-        timeoutMs: 12000
-      });
+      if (st.ckApi.headers && typeof st.ckApi.headers === 'object') {
+        Object.keys(st.ckApi.headers).forEach(function (hk) {
+          var kClean = String(hk || '').replace(/[\r\n:]/g, '').trim();
+          if (!kClean || /^host$|^content-length$|^transfer-encoding$|^connection$/i.test(kClean)) return;
+          hd[kClean] = renderCkTpl(st.ckApi.headers[hk], tplVars);
+        });
+      }
+      var effMethod = /^(GET|POST|PUT|PATCH)$/i.test(String(st.ckApi.method || 'POST')) ? String(st.ckApi.method || 'POST').toUpperCase() : 'POST';
+      var effBody = (effMethod === 'GET') ? '' : renderCkTpl(st.ckApi.body || '', tplVars);
+      var hasCt = Object.keys(hd).some(function (k) { return k.toLowerCase() === 'content-type'; });
+      if (!hasCt && effMethod !== 'GET') {
+        if (st.ckApi.ct) hd['Content-Type'] = st.ckApi.ct;
+        else if (effBody) hd['Content-Type'] = 'application/json';
+      }
+      var reqOpts = { method: effMethod, headers: hd, timeoutMs: 12000 };
+      if (effMethod !== 'GET') reqOpts.body = effBody;
+      var r = sameOrg ? await ckApiFetch(st, fetcher, u, reqOpts) : await fetcher(u, reqOpts);
       if (!r || !r.status || wafShielded(r) || r.status === 401 || r.status === 403 || r.status === 404 || r.status >= 500) return null;
       var j = parseJsonSafe(r.text || '');
-      if (!j && r.status !== 409) return null;
+      var customOk = isCustomTpl && st.ckApi.okMatch ? matchCustomCkOkRule(st.ckApi.okMatch, j, r.text || '') : null;
+      if (!j && r.status !== 409 && customOk !== true) return null;
       var msg = (j && (j.message || j.msg || (j.error && j.error.message))) || '';
       var bStr = String(msg || r.text || '').slice(0, 300);
       if (r.status === 409 || /already|claimed|已签|已领|已补满|已满|重复签到|明天再来|明日再来/i.test(bStr)) {
@@ -2393,7 +2501,8 @@
         return { kind: 'already', text: '今日已领（无新进账）' };
       }
       if (!r.ok) return null;
-      if (j && (j.success === false || (typeof j.code === 'number' && j.code !== 0))) return null;
+      if (customOk === false) return null;
+      if (customOk !== true && j && (j.success === false || (typeof j.code === 'number' && j.code !== 0))) return null;
       var v = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
       if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
       if (v.credited) {
@@ -2401,7 +2510,7 @@
         markCheckinDone(st); saveStations();
         return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
       }
-      if (j && (j.success === true || j.code === 0)) {
+      if (customOk === true || (j && (j.success === true || j.code === 0))) {
         markCheckinDone(st); saveStations();
         return { kind: 'done', amtSrc: 'confirmed', text: '签到已确认（余额稍后更新）' };
       }
@@ -2454,7 +2563,7 @@
       if (ckr.chPassed) {
         st.ckNeedVisible = true;
         if (st._parentSt) st._parentSt.ckNeedVisible = true;
-        if (st.ckApi) { delete st.ckApi; if (st._parentSt) delete st._parentSt.ckApi; }
+        if (st.ckApi && !st.ckApi.custom) { delete st.ckApi; if (st._parentSt) delete st._parentSt.ckApi; }
       }
       var rAmt = (ckr.netQuota != null && ckr.netQuota > 0) ? (ckr.netQuota / (st.quotaPerUnit || 500000))
         : ((ckr.netAmt != null && ckr.netAmt > 0) ? ckr.netAmt : null);
@@ -2642,7 +2751,7 @@
       var v = await verifyBalanceCredited(st, before, { wait1: 280, wait2: 1000, wait3: 1800 });
       if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
       if (v.credited) {
-        if (res.chPassed && st.ckApi) { delete st.ckApi; if (st._parentSt) delete st._parentSt.ckApi; }
+        if (res.chPassed && st.ckApi && !st.ckApi.custom) { delete st.ckApi; if (st._parentSt) delete st._parentSt.ckApi; }
         else if (res.netReq && !res.chPassed) saveRecordedCkApi(st, res.netReq);
         recordCkIncome(st, v.delta, 'page');
         markCheckinDone(st); saveStations();
@@ -2654,7 +2763,7 @@
         return { kind: 'already', text: '今日已领（无新进账）' + chTag };
       }
       if (res.netOk || res.successHint) {
-        if (res.chPassed && st.ckApi) { delete st.ckApi; if (st._parentSt) delete st._parentSt.ckApi; }
+        if (res.chPassed && st.ckApi && !st.ckApi.custom) { delete st.ckApi; if (st._parentSt) delete st._parentSt.ckApi; }
         else if (res.netReq && !res.chPassed) saveRecordedCkApi(st, res.netReq);
         var pAmt = (res.netQuota != null && res.netQuota > 0) ? (res.netQuota / (st.quotaPerUnit || 500000))
           : ((res.netAmt != null && res.netAmt > 0) ? res.netAmt : null);
@@ -2779,7 +2888,8 @@
     cred = getCred(st) || {};
     var before = readLiveBal(st);
     var hasUserCustomPage = hasCustomCheckinPage(st);
-    var customPageFirst = !!(hasWebAct() && !isVisitCk(st) && (st.ckApi || hasUserCustomPage || st.ckNeedVisible));
+    var hasCustomCkApi = !!(st.ckApi && st.ckApi.url);
+    var customPageFirst = !!(!isVisitCk(st) && (hasCustomCkApi || (hasWebAct() && (hasUserCustomPage || st.ckNeedVisible))));
     try {
       var ckRes;
       if (customPageFirst) {

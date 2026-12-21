@@ -10,8 +10,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.1.13';
-  var APP_VERSION_CODE = 4113;
+  var APP_VERSION = 'v4.1.14';
+  var APP_VERSION_CODE = 4114;
   function hasSessionCred(cred) {
     return !!(cred && (cred.sessionOk || cred.webToken || cred.webAccessToken));
   }
@@ -877,7 +877,17 @@
     if (!target) return;
     target.usageDisabled = !target.usageDisabled;
     if (target.id === st.activeAcctId) st.usageDisabled = !!target.usageDisabled;
+    if (target.usageDisabled && typeof connSingles !== 'undefined' && connSingles) {
+      var _disAk = acctKeyOf(st, target);
+      if (connSingles[_disAk]) {
+        try { if (connSingles[_disAk].abort) connSingles[_disAk].abort.stop(); } catch (eDisAb) {}
+        if (typeof detailConnProgs !== 'undefined' && detailConnProgs) delete detailConnProgs[_disAk];
+        delete connSingles[_disAk];
+      }
+    }
     saveStations('now');
+    if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
+    if (typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(true);
     if (typeof syncDetailInPlace === 'function') syncDetailInPlace(st.id);
     if (typeof renderAcctSheetList === 'function' && document.getElementById('acctSheet') && document.getElementById('acctSheet').classList.contains('open')) {
       renderAcctSheetList();

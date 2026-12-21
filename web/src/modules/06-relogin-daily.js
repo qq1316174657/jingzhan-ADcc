@@ -294,6 +294,41 @@
   /* F-02 修复：刷新统一漏斗——按站点 origin 串行化（同源
      多账号共享站点 LS 令牌，共用一把锁），所有入口（含
      fetchSub2 普通取数路径）都必须经此，杜绝同 token 双呈递 */
+  function parseJwtExpMs(tok) {
+    try {
+      var s = String(tok || '').trim();
+      var parts = s.split('.');
+      if (parts.length !== 3 || !parts[1]) return null;
+      var b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      var raw = atob(b64);
+      var obj = JSON.parse(raw);
+      if (obj && typeof obj.exp === 'number' && isFinite(obj.exp) && obj.exp > 1e9) {
+        return obj.exp * 1000;
+      }
+    } catch (e) {}
+    return null;
+  }
+  async function ensureSub2FreshToken(st, cred, leadSec) {
+    if (!st || st.sub2NoRefresh || stationFamily(st) !== 'sub2') return false;
+    var c = cred || getCred(st) || {};
+    if (!c.webToken || !c.webRefresh) return false;
+    var expMs = parseJwtExpMs(c.webToken);
+    if (!expMs) return false;
+    var lead = (typeof leadSec === 'number' && leadSec > 0) ? leadSec : 180;
+    if (expMs - Date.now() > lead * 1000) return false;
+    var stRes = 'skip';
+    try { stRes = await trySub2TokenRefreshLocked(st); } catch (e) {}
+    if (stRes === 'ok') {
+      var fresh = getCred(st) || {};
+      if (cred) {
+        if (fresh.webToken) cred.webToken = fresh.webToken;
+        if (fresh.webRefresh) cred.webRefresh = fresh.webRefresh;
+      }
+      return true;
+    }
+    return false;
+  }
   var sub2RefreshInFlight = {};
   function trySub2TokenRefreshLocked(st) {
     var key = siteOrigin(st) || acctKeyOf(st);
@@ -856,16 +891,26 @@
     if (!st) return;
     var acct = (acctId && acctByIdExact(st, acctId)) || activeAcctOf(st);
     var ak = acctKeyOf(st, acct);
+    reloginManualBusy = true;
     reloginBatch.running = true;
     reloginBatch.stop = false;
+    if (!reloginBatch.skippedKeys) reloginBatch.skippedKeys = {};
+    delete reloginBatch.skippedKeys[ak];
+    reloginBatch.phase = 'relogin';
+    reloginBatch.maxRatio = 0.08;
+    reloginBatch.probeTotal = 0;
+    reloginBatch.probeDone = 0;
     reloginBatch.currentKey = ak;
     reloginBatch.itemSub = 0.12;
     reloginBatch.itemStage = '重新连接登录页';
+    (reloginBatch.order || []).forEach(function (it0) { if (it0 && it0.key === ak) it0.preManual = false; });
     reloginBatch.per[ak] = { phase: 'doing' };
     renderReloginList();
     try {
       var vst = makeAcctRunner(st, acct);
-      var r = await recoverStationLogin(vst, { force: true });
+      var skipP = new Promise(function (resolve) { reloginBatch.skipWaiter = resolve; });
+      var r = await Promise.race([recoverStationLogin(vst, { force: true }), skipP]);
+      reloginBatch.skipWaiter = null;
       if (!(r && r.skipped)) commitAcctRunner(vst);
       if (r && r.ok) {
         reloginBatch.per[ak] = { phase: 'done', kind: 'ok', text: '登录已恢复' };
@@ -886,8 +931,10 @@
     } finally {
       reloginBatch.running = false;
       reloginBatch.currentKey = null;
+      reloginBatch.skipWaiter = null;
       reloginBatch.itemSub = 0;
       reloginBatch.itemStage = '';
+      reloginManualBusy = false;
       renderReloginList();
       syncOverviewInPlace(true);
       syncToolsBodyInPlace();
@@ -1277,7 +1324,9 @@
         if (queue.length >= 1) {
           var fastCands = queue.filter(function (it) {
             var f0 = stationFamily(it.st);
-            return (f0 === 'sub2' && !it.st.sub2NoRefresh && !it.isMulti) || (f0 === 'newapi' && (force || !it.st.reloginBlock));
+            var aSubNoRef = (it.acct && it.acct.sub2NoRefresh !== undefined) ? it.acct.sub2NoRefresh : it.st.sub2NoRefresh;
+            var aRelBlk = (it.acct && it.acct.reloginBlock !== undefined) ? it.acct.reloginBlock : it.st.reloginBlock;
+            return (f0 === 'sub2' && !aSubNoRef && !it.isMulti) || (f0 === 'newapi' && (force || !aRelBlk));
           });
           if (fastCands.length) {
             if (interactive) {

@@ -1209,7 +1209,24 @@ async function runLatencyBgTest() {
     tipMsg('暂无可测速节点');
     return;
   }
-  var list = stations.slice();
+  var disabledStN = 0;
+  var list = stations.filter(function (st0) {
+    if (!st0) return false;
+    var acs0 = ensureAccounts(st0);
+    var allOff = acs0.length > 0 && acs0.every(function (a0) {
+      return (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st0, a0))
+        || (typeof isAcctBanned === 'function' && isAcctBanned(st0, a0));
+    });
+    if (allOff) { disabledStN++; return false; }
+    return true;
+  });
+  if (!list.length) {
+    tipMsg('所有站点账号均已停用或封禁，无法执行节点测速');
+    return;
+  }
+  if (disabledStN > 0) {
+    tipMsg('已跳过 ' + disabledStN + ' 个已停用站点（开始测速其余 ' + list.length + ' 个）');
+  }
   var ctl = makeBatchAbort();
   latBatch.running = true;
   latBatch.stop = false;
@@ -1575,7 +1592,11 @@ function buildPersistedConnEntries() {
     if (isMultiA) entries.push({ label: s2.name + ' · ' + accts.length + ' 账号', phase: 'head', st: s2 });
     accts.forEach(function (a) {
       var cs = connSummaryFor(s2, a), aLbl = isMultiA ? (a.label || '主号') : s2.name;
-      if (!cs) entries.push({ label: aLbl, phase: '', ok: false, untested: true, text: '尚未检测', st: s2, acct: a, sub: isMultiA });
+      if (typeof isAcctBanned === 'function' && isAcctBanned(s2, a)) {
+        entries.push({ label: aLbl, phase: 'done', ok: false, skipped: true, disabledSkip: true, text: '该账号已封禁 · 跳过', st: s2, acct: a, sub: isMultiA });
+      } else if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(s2, a)) {
+        entries.push({ label: aLbl, phase: 'done', ok: false, skipped: true, disabledSkip: true, text: '该账号已停用 · 跳过', st: s2, acct: a, sub: isMultiA });
+      } else if (!cs) entries.push({ label: aLbl, phase: '', ok: false, untested: true, text: '尚未检测', st: s2, acct: a, sub: isMultiA });
       else if (cs.staleModel) entries.push({ label: aLbl, phase: '', ok: false, untested: true, staleModel: true, text: cs.text || '目标未测', model: cs.model || null, respModel: cs.respModel || null, st: s2, acct: a, sub: isMultiA });
       else if (cs.noKey) entries.push({ label: aLbl, phase: 'done', ok: false, noKey: true, text: '未检测到密钥', st: s2, acct: a, sub: isMultiA });
       else if (cs.skipped) entries.push({ label: aLbl, phase: 'done', ok: false, skipped: true, text: formatConnRowText(cs), model: cs.model || null, st: s2, acct: a, sub: isMultiA });
@@ -2628,8 +2649,7 @@ function buildDetailInner(st) {
       '<button class="dock-btn btn btn-ghost" onclick="refreshOne(\'' + escJs(st.id) + '\')"' +
         ((st.state === 'loading' || refreshOneRunningFor(st)) ? ' disabled' : '') + '>' +
         ((st.state === 'loading' || refreshOneRunningFor(st)) ? '<i class="mini-spin dock-spin"></i>刷新中…' : '刷新') + '</button>' +
-      '<button class="dock-btn btn ' + (connSingleRunningFor(st) ? 'warn' : 'btn-ghost') + '" onclick="' + (connSingleRunningFor(st) ? 'stopOneConn' : 'testOneConn') + '(\'' + escJs(st.id) + '\')"' +
-        (isUsageOff ? ' disabled' : '') + '>' +
+      '<button class="dock-btn btn ' + (connSingleRunningFor(st) ? 'warn' : 'btn-ghost') + (isUsageOff ? ' is-disabled' : '') + '" onclick="' + (connSingleRunningFor(st) ? 'stopOneConn' : 'testOneConn') + '(\'' + escJs(st.id) + '\')">' +
         (isUsageOff ? '已停用测活' : (connSingleRunningFor(st) ? '<i class="mini-spin dock-spin"></i>停止检测' : '检测连通')) + '</button>' +
       mainBtn +
     '</div>';
@@ -4255,6 +4275,9 @@ function refreshUiSync() {
       if (!cred.webToken && !probeHitsByStation[acctKeyOf(st)]) {
         throw loginFail('GET /api/v1/auth/me', { status: 401 });
       }
+    }
+    if (cred.webToken && typeof ensureSub2FreshToken === 'function') {
+      try { await ensureSub2FreshToken(st, cred, 180); } catch (eSubPre) {}
     }
     if (cred.webToken) headers['Authorization'] = 'Bearer ' + cred.webToken;
     var subProbeFirst = !cred.sessionOk;

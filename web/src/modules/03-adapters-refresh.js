@@ -863,6 +863,19 @@
     if (modelsBatch.running) return;
     var st = byId(id);
     if (!st) return;
+    var actM = activeAcctOf(st);
+    if (typeof isAcctBanned === 'function' && isAcctBanned(st, actM)) {
+      modelsBatch.per[st.id] = { phase: 'done', ok: false, count: 0, text: '已封禁 · 跳过' };
+      renderModelsBatchList();
+      tipMsg(acctDisplayName(st, actM) + ' · 该账号已被封禁，不拉取模型');
+      return;
+    }
+    if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, actM)) {
+      modelsBatch.per[st.id] = { phase: 'done', ok: false, count: 0, text: '已停用 · 跳过' };
+      renderModelsBatchList();
+      tipMsg(acctDisplayName(st, actM) + ' · 该账号已停用，请先启用后再拉取模型');
+      return;
+    }
     modelsBatch.per[st.id] = { phase: 'doing' };
     renderModelsBatchList();
     var r;
@@ -2433,6 +2446,18 @@
     if (!st || autoKeyBusy) return;
     var stId = st.id;
     var actA = activeAcctOf(st);
+    if (typeof isAcctBanned === 'function' && isAcctBanned(st, actA)) {
+      var msgB = document.getElementById('kAutoMsg');
+      if (msgB) msgB.textContent = '该账号已被封禁，不执行自动获取密钥';
+      tipMsg(acctDisplayName(st, actA) + ' · 该账号已被封禁');
+      return;
+    }
+    if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, actA)) {
+      var msgD = document.getElementById('kAutoMsg');
+      if (msgD) msgD.textContent = '该账号已停用，请先启用后再自动获取密钥';
+      tipMsg(acctDisplayName(st, actA) + ' · 该账号已停用，请先启用后再自动获取密钥');
+      return;
+    }
     var runner = makeAcctRunner(st, actA);
     autoKeyBusy = true;
     var btn = document.getElementById('kAutoBtn');
@@ -3785,8 +3810,8 @@ function renderKeysList() {
         st.ckTriedAt = null;
       }
     }
-    if (learnedApi && orgT && originOf(learnedApi.url) === orgT) st.ckApi = learnedApi;
-    else delete st.ckApi;
+    if (learnedApi && orgT && originOf(learnedApi.url) === orgT && !(st.ckApi && st.ckApi.custom)) st.ckApi = learnedApi;
+    else if (!(st.ckApi && st.ckApi.custom)) delete st.ckApi;
     delete st.ckTriggerDiag;
     if (pickedBtn) {
       if (res.ckBtnSelector) st.ckBtnSelector = String(res.ckBtnSelector);
@@ -3797,7 +3822,7 @@ function renderKeysList() {
       else delete st.ckBtnAnchor;
       if (res.ckAnchor && res.ckAnchor.needVisible) {
         st.ckNeedVisible = true;
-        delete st.ckApi;
+        if (!(st.ckApi && st.ckApi.custom)) delete st.ckApi;
       }
       var cleanSteps = normalizeCkSteps(res.ckSteps);
       if (cleanSteps.length) st.ckSteps = cleanSteps;

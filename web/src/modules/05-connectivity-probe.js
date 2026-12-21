@@ -1882,11 +1882,11 @@ function renderConnList() {
   var titleEl = document.getElementById('connTitle'), isAllModelsMode = connBatch.mode === 'allModels';
   if (titleEl) titleEl.textContent = isAllModelsMode ? '全目录逐模型验证' : '检测连通';
   var sub = document.getElementById('connSub'), activeRows = connBatch.entries.filter(function (e) { return e && e.phase !== 'head'; });
-  var testedN = 0, okN = 0, noKeyN = 0, stoppedN = 0, skippedN = 0, wrappedN = 0;
+  var testedN = 0, okN = 0, noKeyN = 0, stoppedN = 0, skippedN = 0, disabledN = 0, wrappedN = 0;
   activeRows.forEach(function (e) {
     if (!e) return;
     if (e.stopped || e.phase === 'stopped') stoppedN++;
-    else if (e.skipped && e.phase === 'done') skippedN++;
+    else if (e.skipped && e.phase === 'done') { skippedN++; if (e.disabledSkip) disabledN++; }
     else if (e.noKey && (e.phase === 'done' || !connBatch.running)) noKeyN++;
     else if (e.phase === 'done' && e.untested) wrappedN++;
     else if (e.phase === 'done') { testedN++; if (e.ok) okN++; }
@@ -1894,16 +1894,19 @@ function renderConnList() {
   var totalN = Math.max(0, (connBatch.running ? (connBatch.total || activeRows.length) : (activeRows.length || connBatch.total || stations.length)) - skippedN);
   var settledN = Math.min(totalN, testedN + wrappedN + noKeyN);
   var wasStopped = !!(connBatch.stop || stoppedN > 0), remUntested = Math.max(0, totalN - settledN);
+  var disSuffix = disabledN ? (' · 停用跳过 ' + disabledN) : '';
   if (sub) {
-    if (connBatch.running) sub.textContent = '已实测 ' + testedN + ' / ' + totalN + (isAllModelsMode ? (' · 畅通 ' + okN) : '') + (wrappedN ? (' · 跳过 ' + wrappedN) : '') + (noKeyN ? (' · 缺配置 ' + noKeyN) : '');
-    else if (wasStopped) sub.textContent = '已停止 · 实测 ' + testedN + '/' + totalN + (wrappedN ? (' · 跳过 ' + wrappedN) : '') + (noKeyN ? (' · 缺配置 ' + noKeyN) : '') + (remUntested ? (' · 未测 ' + remUntested) : '');
-    else if (testedN === 0 && noKeyN > 0) sub.textContent = '未执行检测 · 缺配置 ' + noKeyN + ' 项';
-    else if (testedN === 0 && wrappedN === 0) sub.textContent = '尚未检测';
-    else if (wrappedN > 0 || remUntested > 0 || noKeyN > 0) {
+    if (connBatch.running) sub.textContent = '已实测 ' + testedN + ' / ' + totalN + (isAllModelsMode ? (' · 畅通 ' + okN) : '') + (wrappedN ? (' · 跳过 ' + wrappedN) : '') + (noKeyN ? (' · 缺配置 ' + noKeyN) : '') + disSuffix;
+    else if (wasStopped) sub.textContent = '已停止 · 实测 ' + testedN + '/' + totalN + (wrappedN ? (' · 跳过 ' + wrappedN) : '') + (noKeyN ? (' · 缺配置 ' + noKeyN) : '') + (remUntested ? (' · 未测 ' + remUntested) : '') + disSuffix;
+    else if (totalN === 0 && disabledN > 0) sub.textContent = '未执行检测 · ' + disabledN + ' 个账号已停用';
+    else if (testedN === 0 && noKeyN > 0) sub.textContent = '未执行检测 · 缺配置 ' + noKeyN + ' 项' + disSuffix;
+    else if (testedN === 0 && wrappedN === 0) sub.textContent = '尚未检测' + disSuffix;
+    else if (wrappedN > 0 || remUntested > 0 || noKeyN > 0 || disabledN > 0) {
       var sp = [(isAllModelsMode ? '验证完成 · 实测 ' : '已测 ') + testedN + '/' + totalN];
       if (isAllModelsMode) sp.push('畅通 ' + okN);
       if (wrappedN) sp.push('提前跳过 ' + wrappedN);
       if (noKeyN) sp.push('缺配置 ' + noKeyN);
+      if (disabledN) sp.push('停用跳过 ' + disabledN);
       if (remUntested) sp.push('未测 ' + remUntested);
       sub.textContent = sp.join(' · ');
     }
@@ -1915,14 +1918,16 @@ function renderConnList() {
   if (pp) pp.textContent = Math.round(ratio * 100) + '%';
   if (pl) {
     if (connBatch.running) { var dn = doingEnt ? (doingEnt.targetModel ? (doingEnt.st ? (doingEnt.st.name + ' · ' + doingEnt.targetModel) : doingEnt.label) : (doingEnt.st ? doingEnt.st.name : doingEnt.label)) : ''; pl.textContent = dn ? ('正在检测：' + dn + '（' + settledN + '/' + totalN + '）') : ('已处理 ' + settledN + ' / ' + totalN); }
-    else if (wasStopped) pl.textContent = '已停止 · 实测 ' + testedN + '/' + totalN + (wrappedN ? (' · 提前跳过 ' + wrappedN) : '') + (remUntested ? (' · 剩余未测 ' + remUntested) : '');
-    else if (testedN === 0 && noKeyN > 0) pl.textContent = '未执行检测 · 缺配置 ' + noKeyN + ' / ' + totalN + ' 项';
-    else if (testedN === 0 && wrappedN === 0) pl.textContent = '待检测 · 共 ' + totalN + ' 项';
-    else if (wrappedN > 0 || remUntested > 0 || noKeyN > 0) {
+    else if (wasStopped) pl.textContent = '已停止 · 实测 ' + testedN + '/' + totalN + (wrappedN ? (' · 提前跳过 ' + wrappedN) : '') + (remUntested ? (' · 剩余未测 ' + remUntested) : '') + disSuffix;
+    else if (totalN === 0 && disabledN > 0) pl.textContent = '相关账号已停用 · 跳过 ' + disabledN + ' 项';
+    else if (testedN === 0 && noKeyN > 0) pl.textContent = '未执行检测 · 缺配置 ' + noKeyN + ' / ' + totalN + ' 项' + disSuffix;
+    else if (testedN === 0 && wrappedN === 0) pl.textContent = '待检测 · 共 ' + totalN + ' 项' + disSuffix;
+    else if (wrappedN > 0 || remUntested > 0 || noKeyN > 0 || disabledN > 0) {
       var pp2 = ['验证完成 · 实测 ' + testedN + '/' + totalN];
       if (isAllModelsMode) pp2.push('畅通 ' + okN);
       if (wrappedN) pp2.push('提前跳过 ' + wrappedN);
       if (noKeyN) pp2.push('缺配置 ' + noKeyN);
+      if (disabledN) pp2.push('停用跳过 ' + disabledN);
       if (remUntested) pp2.push('未测 ' + remUntested);
       pl.textContent = pp2.join(' · ');
     }
@@ -2051,8 +2056,12 @@ function renderConnList() {
     var st = byId(id);
     if (!st) return;
     var actA = activeAcctOf(st);
+    if (typeof isAcctBanned === 'function' && isAcctBanned(st, actA)) {
+      tipMsg(acctDisplayName(st, actA) + ' · 该账号已被封禁，不执行连通性检测');
+      return;
+    }
     if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, actA)) {
-      tipMsg('当前账号已停用（仅保留签到），不执行连通性检测');
+      tipMsg(acctDisplayName(st, actA) + ' · 该账号已停用（仅保留签到），不执行连通性检测');
       return;
     }
     var ak = acctKeyOf(st, actA);
@@ -2207,32 +2216,57 @@ function renderConnList() {
     if (window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') { try { MuseBridge.clearDnsCache(); } catch (eDb) {} }
     var cCtl = makeBatchAbort();
     connBatch = { running: true, stop: false, abort: cCtl, mode: 'quick', scopeStationId: null, entries: [], total: 0 };
+    var disabledSkipN = 0, bannedSkipN = 0, runnableN = 0;
     stations.forEach(function (s2) {
       var accts = ensureAccounts(s2);
       var isMultiA = accts.length > 1;
-      if (isMultiA) {
-        connBatch.entries.push({ label: s2.name + ' · ' + accts.length + ' 账号', phase: 'head', st: s2 });
-      }
+      var stRows = [];
       accts.forEach(function (a) {
-        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(s2, a)) return;
+        var aLbl = isMultiA ? (a.label || '主号') : s2.name;
+        if (typeof isAcctBanned === 'function' && isAcctBanned(s2, a)) {
+          bannedSkipN++;
+          stRows.push({ label: aLbl, phase: 'done', ok: false, skipped: true, disabledSkip: true, text: '该账号已封禁 · 跳过', st: s2, acct: a, sub: isMultiA });
+          return;
+        }
+        if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(s2, a)) {
+          disabledSkipN++;
+          stRows.push({ label: aLbl, phase: 'done', ok: false, skipped: true, disabledSkip: true, text: '该账号已停用 · 跳过', st: s2, acct: a, sub: isMultiA });
+          return;
+        }
         if (connSingles[acctKeyOf(s2, a)]) return;
         var ks = callKeysOf(getCredFor(s2, a) || {}, s2);
-        var aLbl = isMultiA ? (a.label || '主号') : s2.name;
+        runnableN++;
         if (!ks.length) {
-          connBatch.entries.push({ label: aLbl, phase: '', noKey: true, st: s2, acct: a, sub: isMultiA });
+          stRows.push({ label: aLbl, phase: '', noKey: true, st: s2, acct: a, sub: isMultiA });
         } else if (ks.length === 1) {
-          connBatch.entries.push({ label: aLbl, phase: '', st: s2, acct: a, keyIdx: 0, sub: isMultiA });
+          stRows.push({ label: aLbl, phase: '', st: s2, acct: a, keyIdx: 0, sub: isMultiA });
         } else {
-          if (!isMultiA) connBatch.entries.push({ label: s2.name, phase: 'head', st: s2 });
+          if (!isMultiA) stRows.push({ label: s2.name, phase: 'head', st: s2 });
           ks.forEach(function (k, ki) {
-            connBatch.entries.push({
+            stRows.push({
               label: (isMultiA ? (aLbl + ' · ') : '') + '钥 …' + keyTail(k),
               phase: '', st: s2, acct: a, keyIdx: ki, sub: true
             });
           });
         }
       });
+      if (stRows.length) {
+        if (isMultiA) connBatch.entries.push({ label: s2.name + ' · ' + accts.length + ' 账号', phase: 'head', st: s2 });
+        stRows.forEach(function (r0) { connBatch.entries.push(r0); });
+      }
     });
+    if (runnableN === 0) {
+      connBatch.running = false; connBatch.abort = null;
+      if (disabledSkipN > 0 || bannedSkipN > 0) {
+        tipMsg('所有账号均已停用或封禁，未执行连通检测');
+      } else {
+        tipMsg('暂无可检测账号');
+      }
+      return;
+    }
+    if (disabledSkipN > 0) {
+      tipMsg('已跳过 ' + disabledSkipN + ' 个已停用账号，不参与连通检测');
+    }
     connBatch.total = connBatch.entries.filter(function (e) {
       return e.phase !== 'head';
     }).length;
@@ -2240,7 +2274,7 @@ function renderConnList() {
     try {
       var connGroups = [], connBySt = {};
       connBatch.entries.forEach(function (ent) {
-        if (!ent || ent.phase === 'head' || !ent.st) return;
+        if (!ent || ent.phase === 'head' || ent.skipped || !ent.st) return;
         var sid = siteOrigin(ent.st) || ent.st.id;
         if (!connBySt[sid]) { connBySt[sid] = []; connGroups.push(connBySt[sid]); }
         connBySt[sid].push(ent);
@@ -2447,6 +2481,31 @@ function renderConnList() {
     if (reloginBatch.running) { tipMsg('正在重登恢复 · 稍等再检测'); return; }
     var targetSts = scopeStationId ? [byId(scopeStationId)].filter(Boolean) : stations.slice();
     if (!targetSts.length) { tipMsg('暂无可验证站点'); return; }
+    if (scopeStationId) {
+      var _scSt = targetSts[0], _scAct = activeAcctOf(_scSt);
+      if (typeof isAcctBanned === 'function' && isAcctBanned(_scSt, _scAct)) {
+        tipMsg(acctDisplayName(_scSt, _scAct) + ' · 该账号已被封禁，不参与逐模型验证');
+        return;
+      }
+      if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(_scSt, _scAct)) {
+        tipMsg(acctDisplayName(_scSt, _scAct) + ' · 该账号已停用，不参与逐模型验证');
+        return;
+      }
+    } else {
+      var _hasAvailAm = false, _disAmPre = 0;
+      targetSts.forEach(function (stP) {
+        ensureAccounts(stP).forEach(function (aP) {
+          if ((typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stP, aP))
+              || (typeof isAcctBanned === 'function' && isAcctBanned(stP, aP))) { _disAmPre++; }
+          else { _hasAvailAm = true; }
+        });
+      });
+      if (!_hasAvailAm) {
+        tipMsg(_disAmPre > 0 ? '所有账号均已停用或封禁，未执行逐模型验证' : '暂无可验证账号');
+        return;
+      }
+      if (_disAmPre > 0) tipMsg('已跳过 ' + _disAmPre + ' 个已停用或封禁账号');
+    }
     var cCtl = makeBatchAbort();
     connBatch = { running: true, stop: false, abort: cCtl, mode: 'allModels', scopeStationId: scopeStationId || null, entries: [], total: 0 };
     openConnOverlay();
@@ -2458,7 +2517,14 @@ function renderConnList() {
         var acctList = scopeStationId ? [activeAcctOf(st0)] : ensureAccounts(st0);
         for (var ai = 0; ai < acctList.length && !cCtl.stopped; ai++) {
           var actA = acctList[ai]; if (!actA) continue;
-          if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st0, actA)) continue;
+          if (typeof isAcctBanned === 'function' && isAcctBanned(st0, actA)) {
+            connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, skipped: true, disabledSkip: true, text: '该账号已封禁 · 跳过', st: st0, acct: actA });
+            continue;
+          }
+          if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st0, actA)) {
+            connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, skipped: true, disabledSkip: true, text: '该账号已停用 · 跳过', st: st0, acct: actA });
+            continue;
+          }
           if (!scopeStationId && connSingles[acctKeyOf(st0, actA)]) continue;
           var cred0 = getCredFor(st0, actA) || {}, ks0 = callKeysOf(cred0, st0);
           if (!ks0.length) { connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, noKey: true, text: '未检测到密钥', st: st0, acct: actA }); continue; }

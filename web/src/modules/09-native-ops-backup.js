@@ -2037,13 +2037,32 @@
     if (!rawApi || typeof rawApi !== 'object' || typeof rawApi.url !== 'string') return null;
     var u = upHttps(rawApi.url.trim());
     var uo = originOf(u);
-    if (!uo || (uo !== org && (!apiHostOrg || uo !== apiHostOrg))) return null;
-    return {
+    if (!uo) return null;
+    var isCustom = !!rawApi.custom;
+    var sameOrg = (uo === org || (apiHostOrg && uo === apiHostOrg));
+    if (!sameOrg) {
+      if (!isCustom) return null;
+      var uHost = hostOf(u);
+      if (!uHost || (typeof isPrivateOrLoopbackHost === 'function' && isPrivateOrLoopbackHost(uHost))) return null;
+    }
+    var out = {
       url: u,
       method: /^(GET|POST|PUT|PATCH)$/i.test(String(rawApi.method || 'POST')) ? String(rawApi.method || 'POST').toUpperCase() : 'POST',
-      body: typeof rawApi.body === 'string' ? rawApi.body.slice(0, 500) : '',
+      body: typeof rawApi.body === 'string' ? rawApi.body.slice(0, 2000) : '',
       ct: typeof rawApi.ct === 'string' ? rawApi.ct.slice(0, 100) : ''
     };
+    if (isCustom) out.custom = true;
+    if (typeof rawApi.okMatch === 'string' && rawApi.okMatch.trim()) out.okMatch = rawApi.okMatch.trim().slice(0, 160);
+    if (rawApi.headers && typeof rawApi.headers === 'object' && !Array.isArray(rawApi.headers)) {
+      var hOut = {};
+      Object.keys(rawApi.headers).slice(0, 16).forEach(function (hk) {
+        var kc = String(hk || '').replace(/[\r\n:]/g, '').trim();
+        if (!kc || /^host$|^content-length$|^transfer-encoding$|^connection$/i.test(kc)) return;
+        hOut[kc] = String(rawApi.headers[hk] == null ? '' : rawApi.headers[hk]).replace(/[\r\n]/g, ' ').slice(0, 512);
+      });
+      if (Object.keys(hOut).length) out.headers = hOut;
+    }
+    return out;
   }
   /* v4.0.92 (P3-4): use unified comprehensive isPrivateOrLoopbackHost defined below */
   function sanitizeImportProxy(p) {

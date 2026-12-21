@@ -468,9 +468,20 @@
           <div class="f-cred-hint" id="ckCfgAnchorHint">可视化定位时自动采集屏幕位置与周围文字锚点</div>
         </div>
         <div class="f-row">
-          <div class="f-label lab">直调签到接口（自动记录 / 可手填）</div>
-          <input id="ckCfgApi" class="f-input" type="url" placeholder="可空，成功后自动记录" autocomplete="off" aria-label="直调签到接口地址">
-          <div class="f-cred-hint" id="ckCfgApiHint">后续签到优先 1 秒直调该接口，失败时自动降级回页面穿透点击</div>
+          <div class="f-label lab">直调签到接口 / 自定义 HTTP 模板（自动记录或手填）</div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <select id="ckCfgApiMethod" class="f-input" style="width:92px;flex:0 0 92px;padding-left:8px;padding-right:6px" aria-label="自定义签到请求方式">
+              <option value="POST">POST</option>
+              <option value="GET">GET</option>
+              <option value="PUT">PUT</option>
+              <option value="PATCH">PATCH</option>
+            </select>
+            <input id="ckCfgApi" class="f-input" style="flex:1;min-width:0" type="url" placeholder="如 /api/user/checkin 或完整外部福利 URL" autocomplete="off" aria-label="直调签到接口地址">
+          </div>
+          <textarea id="ckCfgApiHeaders" class="f-input mono" rows="2" style="margin-top:6px;font-size:12px" placeholder='可选请求头 JSON，如 {"Authorization":"Bearer ${access_token}"}' aria-label="自定义签到请求头 JSON"></textarea>
+          <textarea id="ckCfgApiBody" class="f-input mono" rows="2" style="margin-top:6px;font-size:12px" placeholder='可选请求体，如 {"user_id":"${user_id}"}' aria-label="自定义签到请求体"></textarea>
+          <input id="ckCfgApiOk" class="f-input" style="margin-top:6px" type="text" maxlength="160" placeholder="可选成功判定：如 code=0 或 success|已签到" autocomplete="off" aria-label="自定义签到成功判定规则">
+          <div class="f-cred-hint" id="ckCfgApiHint">支持变量 ${access_token} / ${user_id} / ${api_key} / ${origin}；同源自动带站内会话，跨站仅发送上方显式配置的请求头，失败自动降级回页面签到</div>
         </div>
         <div class="f-row">
           <div class="f-label lab">重登型签到</div>
@@ -1066,10 +1077,46 @@
       <div class="gw-row">
         <div class="gw-row-main">
           <div class="gw-row-title">会话亲和（保缓存）与首字节前无感切站</div>
-          <div class="gw-row-sub">同会话粘滞原站点提升缓存命中；遇 402 / 429 / 5xx 首字节前自动换站</div>
+          <div class="gw-row-sub">同会话粘滞原站点提升缓存命中；遇空流 / 拒答 / 402 / 5xx 首字节前无感换站</div>
         </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptAffinity" checked onchange="onGwToggleAffinity(this.checked)"></label>
+        <label class="ar-sw"><input type="checkbox" id="gwOptAffinity" checked onchange="onGwToggleAffinity(this.checked)" aria-label="开启会话亲和与首字节前无感切站"></label>
       </div>
+      <details class="adv-details" id="gwAdvDetails" style="margin-top:8px">
+        <summary class="adv-summary">
+          <span>稳定性高级策略</span>
+          <span class="adv-sum-right"><span id="gwAdvBadge">四段超时 · 自动续写 · 熔断缓存</span><span class="adv-chev">›</span></span>
+        </summary>
+        <div class="adv-body">
+          <div class="gw-row" style="padding-top:4px">
+            <div class="gw-row-main">
+              <div class="gw-row-title">非流式长输出截断自动续写</div>
+              <div class="gw-row-sub">命中 finish_reason=length 时自动续写拼接（最多 3 轮，内置复读熔断闸）</div>
+            </div>
+            <label class="ar-sw"><input type="checkbox" id="gwOptAutoCont" onchange="onGwToggleAutoContinue(this.checked)" aria-label="开启非流式截断自动续写"></label>
+          </div>
+          <div class="f-row" style="margin-top:8px">
+            <div class="f-label lab">四段超时覆盖（秒，填 0 = 智能自适应，思考模型自动放宽）</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <div>
+                <div class="f-cred-hint" style="margin:0 0 4px">连接超时 (秒)</div>
+                <input id="gwOptToConnect" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=默认" aria-label="网关连接超时秒数" onchange="onGwTimeoutsChange()">
+              </div>
+              <div>
+                <div class="f-cred-hint" style="margin:0 0 4px">首字节 TTFB (秒)</div>
+                <input id="gwOptToFirst" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=默认" aria-label="网关首字节超时秒数" onchange="onGwTimeoutsChange()">
+              </div>
+              <div>
+                <div class="f-cred-hint" style="margin:0 0 4px">流空闲 Stall (秒)</div>
+                <input id="gwOptToIdle" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=45s/90s" aria-label="网关流空闲超时秒数" onchange="onGwTimeoutsChange()">
+              </div>
+              <div>
+                <div class="f-cred-hint" style="margin:0 0 4px">非流式完整体 (秒)</div>
+                <input id="gwOptToBody" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=默认" aria-label="网关非流式响应体超时秒数" onchange="onGwTimeoutsChange()">
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div class="gw-sec-head-row">
@@ -1143,7 +1190,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.1.13</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.1.14</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>

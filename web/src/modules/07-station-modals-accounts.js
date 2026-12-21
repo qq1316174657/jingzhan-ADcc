@@ -9,6 +9,14 @@
 var modelsId = null;
 function setTestModel(id, m) {
   var st = byId(id); if (!st) return; var actA = activeAcctOf(st);
+  if (typeof isAcctBanned === 'function' && isAcctBanned(st, actA)) {
+    tipMsg(acctDisplayName(st, actA) + ' · 该账号已被封禁，无法参与连通测试');
+    return;
+  }
+  if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, actA)) {
+    tipMsg(acctDisplayName(st, actA) + ' · 该账号已停用，请先启用后再设置测试模型');
+    return;
+  }
   st.testModel = (st.testModel === m) ? null : m;
   if (st.testModel) { st.testModelStale = null; st.testModelPendingVerify = false; }
   if (actA) { actA.testModel = st.testModel; actA.testModelStale = st.testModelStale; actA.testModelPendingVerify = st.testModelPendingVerify; actA._selVer = (Number(actA._selVer) || 0) + 1; }
@@ -86,7 +94,10 @@ function purgeFailedModels() {
 }
 function openModels(id) {
   var st = byId(id);
-  if (!st || !st.models || !st.models.length) return;
+  var hasModels = !!(st && Array.isArray(st.models) && st.models.length);
+  var hasDeleted = !!(st && Array.isArray(st.deletedModels) && st.deletedModels.length);
+  if (!st || (!hasModels && !hasDeleted)) return;
+  if (!Array.isArray(st.models)) st.models = [];
   modelsId = id;
   _moFilter = 'all';
   _moShownCap = 80;
@@ -102,7 +113,8 @@ function openModels(id) {
 }
 function renderModelItems() {
   var st = byId(modelsId);
-  if (!st || !st.models) return;
+  if (!st) return;
+  if (!Array.isArray(st.models)) st.models = [];
   document.getElementById('moTitle').textContent = st.name + ' · 模型列表';
   var si = document.getElementById('modelSearch');
   var q = si ? si.value.trim().toLowerCase() : '';
@@ -757,7 +769,9 @@ function handleNativeBack() {
         await syncAcctWebStorage(st, getCred(st) || {}, { skipLock: true, forceSync: true });
       });
     }
-    saveStations();
+    saveStations('now');
+    if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
+    if (typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(true);
     renderAcctSheetList();
     if (!syncDetailInPlace(st.id)) renderAll(st.id);
     syncOverviewInPlace(true);
