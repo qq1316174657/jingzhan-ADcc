@@ -467,20 +467,21 @@ function handleNativeBack() {
     st.activeAcctId = acctId;
     hydrateAccountToStation(st, target);
     doHaptic('tick');
-    /* v4.3.4：先零闪烁原地更新详情页，再异步落盘与同步原生会话，绝不阻塞切号首帧且绝不触发卡片合成层升降级闪屏 */
+    /* 先同步保存旧账号原生 Cookie/LS 快照并切换目标账号会话，避免随后同步进入 doLogin/doCheckin 发生 Cookie 串号覆盖 */
+    try {
+      if (oldCredSw.sessionOk || oldCredSw.webToken) {
+        saveNativeAcctSession(prevAcctSnapshotSt);
+        saveNativeAcctLsSnapshot(prevAcctSnapshotSt, oldCredSw);
+      }
+    } catch (eSv) {}
+    try { switchNativeAcctSession(st); } catch (eSw) {}
+    /* v4.3.4：先零闪烁原地更新详情页，再异步落盘与同步网页存储，绝不阻塞切号首帧且绝不触发卡片合成层升降级闪屏 */
     if (!(opts && opts.silentUi)) {
       if (!syncDetailInPlace(id)) renderAll(id);
     }
     setTimeout(function () {
       withOriginWebLock(siteOrigin(st), async function () {
-        try {
-          if (oldCredSw.sessionOk || oldCredSw.webToken) {
-            saveNativeAcctSession(prevAcctSnapshotSt);
-            saveNativeAcctLsSnapshot(prevAcctSnapshotSt, oldCredSw);
-          }
-        } catch (eSv) {}
         if (st._acctSwGen !== mySwGen) return;
-        switchNativeAcctSession(st);
         await syncAcctWebStorage(st, getCred(st) || {}, { skipLock: true });
       });
       saveStations();
@@ -1354,7 +1355,7 @@ function handleNativeBack() {
     /* 保存后自动拉一次（独立 runner，不强行抢切用户当前浏览页）；v3.9.29 新增站点自动拉取模型列表 */
     var c2 = getCred(st);
     var svId = st.id;
-    var hasRefreshCred = !!(c2 && (callKeysOf(c2).length ||
+    var hasRefreshCred = !!(c2 && (callKeysOf(c2, st).length ||
                (st.webLogin && (c2.sessionOk || c2.webToken))));
     if (hasRefreshCred) {
       var svAcct = activeAcctOf(st);

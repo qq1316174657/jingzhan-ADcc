@@ -136,7 +136,7 @@ PYEOF
       const html = fs.readFileSync(process.argv[1], "utf8");
       const js = fs.readFileSync(process.argv[2], "utf8").replace(/<\/script/gi, "<\\/script");
       if (html.includes("<!-- MIRROR_MOTION_CORE -->")) {
-        fs.writeFileSync(process.argv[1], html.replace("<!-- MIRROR_MOTION_CORE -->", "<script>" + js + "</script>"), "utf8");
+        fs.writeFileSync(process.argv[1], html.replace("<!-- MIRROR_MOTION_CORE -->", () => "<script>" + js + "</script>"), "utf8");
       }
     ' "$WORK_DIR/assets/design-final.html" "assets/motion-core.min.js"
   fi

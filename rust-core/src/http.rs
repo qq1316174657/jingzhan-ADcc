@@ -43,12 +43,14 @@ pub fn next_req_id(prefix: &str) -> String {
 
 struct SafeDnsResolver {
     allow_private: bool,
+    proxy_host: Option<String>,
 }
 
 impl Resolve for SafeDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_string();
-        let allow_private = self.allow_private;
+        let allow_private = self.allow_private
+            || self.proxy_host.as_deref().map(|ph| ph.eq_ignore_ascii_case(&host)).unwrap_or(false);
         Box::pin(async move {
             let addrs = tokio::task::spawn_blocking(move || -> Result<Vec<SocketAddr>, std::io::Error> {
                 if !allow_private && is_disallowed_host_literal(&host) {
@@ -164,13 +166,21 @@ pub fn get_or_build_client(proxy_spec: &str, allow_private: bool) -> Result<Clie
     if let Some(existing) = CLIENT_POOL.get(&cache_key) {
         return Ok(existing.clone());
     }
+    let proxy_host = if clean_proxy.eq_ignore_ascii_case("direct") || clean_proxy.is_empty() {
+        None
+    } else {
+        reqwest::Url::parse(clean_proxy)
+            .ok()
+            .and_then(|u| u.host_str().map(|s| s.trim_matches(|c| c == '[' || c == ']').to_string()))
+    };
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(SafeDnsResolver { allow_private }))
-        .pool_max_idle_per_host(8)
-        .pool_idle_timeout(Duration::from_secs(45))
+        .dns_resolver(Arc::new(SafeDnsResolver { allow_private, proxy_host }))
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(15));
+        .connect_timeout(Duration::from_secs(8));
     if clean_proxy.eq_ignore_ascii_case("direct") || clean_proxy.is_empty() {
         builder = builder.no_proxy();
     } else {
@@ -359,10 +369,16 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
             if let Ok(hv) = HeaderValue::from_str(&req.default_ua) { hmap.insert(HeaderName::from_static("user-agent"), hv); }
         }
         let mut builder = client.request(method, &cur_url).headers(hmap).timeout(Duration::from_millis(eff_timeout));
-        if let Some(ref b) = cur_body {
-            if !b.is_empty() && cur_method != "GET" && cur_method != "HEAD" { builder = builder.body(b.clone()); }
-        } else if cur_method == "POST" {
-            builder = builder.body(String::new());
+        if cur_method != "GET" && cur_method != "HEAD" {
+            if let Some(ref b) = cur_body {
+                if !b.is_empty() {
+                    builder = builder.body(b.clone());
+                } else if cur_method == "POST" {
+                    builder = builder.body(String::new());
+                }
+            } else if cur_method == "POST" {
+                builder = builder.body(String::new());
+            }
         }
         let resp = match builder.send().await {
             Ok(r) => r,

@@ -480,7 +480,8 @@ async fn query_balance_rust(req: &BgAccountSyncReq) -> Value {
     } else {
         site_orig.clone()
     };
-    if site_orig.is_empty() && api_orig.is_empty() {
+    let eff_site_orig = if !site_orig.is_empty() { site_orig.clone() } else { api_orig.clone() };
+    if eff_site_orig.is_empty() && api_orig.is_empty() {
         return json!({"ok": false, "netError": false});
     }
     let fam = if req.family.trim().is_empty() {
@@ -505,12 +506,12 @@ async fn query_balance_rust(req: &BgAccountSyncReq) -> Value {
             return json!({"ok": false, "expired": true, "status": 401});
         }
         hd.insert("Authorization".to_string(), format!("Bearer {}", req.web_token));
-        (format!("{}/api/user/info", site_orig), "voapi")
+        (format!("{}/api/user/info", eff_site_orig), "voapi")
     } else if fam == "generic" {
         if !req.web_token.is_empty() {
             hd.insert("Authorization".to_string(), format!("Bearer {}", req.web_token));
         }
-        (format!("{}/api/user/profile", site_orig), "generic")
+        (format!("{}/api/user/profile", eff_site_orig), "generic")
     } else {
         if !req.api_token.is_empty() && !req.user_id.is_empty() {
             hd.insert("Authorization".to_string(), req.api_token.clone());
@@ -523,7 +524,7 @@ async fn query_balance_rust(req: &BgAccountSyncReq) -> Value {
                 hd.insert("Veloera-User".to_string(), req.user_id.clone());
             }
         }
-        (format!("{}/api/user/self", site_orig), "newapi")
+        (format!("{}/api/user/self", eff_site_orig), "newapi")
     };
 
     let (status, text, date, err) =
@@ -635,7 +636,14 @@ async fn probe_api_key_rust(req: &BgAccountSyncReq) -> String {
                     return "ok".to_string();
                 }
             }
-            return "ok".to_string();
+            if let Ok(jv) = serde_json::from_str::<Value>(&txt) {
+                let has_err = jv.get("error").map(|v| !v.is_null() && v != &Value::Bool(false)).unwrap_or(false)
+                    || jv.get("success").and_then(|v| v.as_bool()) == Some(false);
+                if has_err {
+                    return "fail".to_string();
+                }
+            }
+            continue;
         }
         if st == 401 {
             return "fail".to_string();
@@ -651,7 +659,8 @@ async fn try_checkin_rust(req: &BgAccountSyncReq) -> String {
     } else {
         site_orig.clone()
     };
-    if site_orig.is_empty() && api_orig.is_empty() {
+    let eff_site_orig = if !site_orig.is_empty() { site_orig.clone() } else { api_orig.clone() };
+    if eff_site_orig.is_empty() && api_orig.is_empty() {
         return "manual".to_string();
     }
     let fam = if req.family.trim().is_empty() {
@@ -660,12 +669,12 @@ async fn try_checkin_rust(req: &BgAccountSyncReq) -> String {
         req.family.trim()
     };
     let mut hd = base_auth_headers(req);
-    if !site_orig.is_empty() {
-        hd.entry("Origin".to_string()).or_insert_with(|| site_orig.clone());
-        hd.entry("Referer".to_string()).or_insert_with(|| format!("{}/", site_orig));
+    if !eff_site_orig.is_empty() {
+        hd.entry("Origin".to_string()).or_insert_with(|| eff_site_orig.clone());
+        hd.entry("Referer".to_string()).or_insert_with(|| format!("{}/", eff_site_orig));
     }
 
-    if req.visit_ck && !site_orig.is_empty() {
+    if req.visit_ck && !eff_site_orig.is_empty() {
         let vp = if req.ck_page.trim().is_empty() {
             "/dashboard/overview"
         } else {
@@ -674,7 +683,7 @@ async fn try_checkin_rust(req: &BgAccountSyncReq) -> String {
         let vurl = if is_http_or_https_url(vp) {
             vp.to_string()
         } else {
-            format!("{}/{}", site_orig, vp.trim_start_matches('/'))
+            format!("{}/{}", eff_site_orig, vp.trim_start_matches('/'))
         };
         let (st, txt, _d, err) =
             bg_http_call(&vurl, "GET", hd, None, &req.proxy_spec, &req.default_ua).await;
@@ -690,6 +699,36 @@ async fn try_checkin_rust(req: &BgAccountSyncReq) -> String {
         return "manual".to_string();
     }
 
+    // Inject family auth headers before URL resolution so custom ckApiUrl also receives them
+    if fam == "sub2" {
+        if !req.web_token.is_empty() {
+            hd.entry("Authorization".to_string()).or_insert_with(|| format!("Bearer {}", req.web_token));
+        }
+    } else if fam == "voapi" {
+        if req.web_token.is_empty() && !is_http_or_https_url(&req.ck_api_url) {
+            return "expired".to_string();
+        }
+        if !req.web_token.is_empty() {
+            hd.entry("Authorization".to_string()).or_insert_with(|| format!("Bearer {}", req.web_token));
+        }
+    } else if fam == "generic" {
+        if !req.web_token.is_empty() {
+            hd.entry("Authorization".to_string()).or_insert_with(|| format!("Bearer {}", req.web_token));
+        }
+    } else {
+        if !req.api_token.is_empty() && !req.user_id.is_empty() {
+            hd.entry("Authorization".to_string()).or_insert_with(|| req.api_token.clone());
+        } else if !req.web_access_token.is_empty() {
+            hd.entry("Authorization".to_string()).or_insert_with(|| format!("Bearer {}", req.web_access_token));
+        }
+        if !req.user_id.is_empty() {
+            hd.entry("New-Api-User".to_string()).or_insert_with(|| req.user_id.clone());
+            if req.veloera {
+                hd.entry("Veloera-User".to_string()).or_insert_with(|| req.user_id.clone());
+            }
+        }
+    }
+
     let (url, method, body_opt) = if is_http_or_https_url(&req.ck_api_url) {
         let m = if req.ck_api_method.trim().is_empty() {
             "POST"
@@ -697,37 +736,19 @@ async fn try_checkin_rust(req: &BgAccountSyncReq) -> String {
             req.ck_api_method.trim()
         };
         let b = if req.ck_api_body.is_empty() { None } else { Some(req.ck_api_body.clone()) };
+        if b.is_some() && !hd.keys().any(|k| k.eq_ignore_ascii_case("content-type")) {
+            hd.insert("Content-Type".to_string(), "application/json".to_string());
+        }
         (req.ck_api_url.trim().to_string(), m.to_string(), b)
     } else if fam == "sub2" {
-        if !req.web_token.is_empty() {
-            hd.insert("Authorization".to_string(), format!("Bearer {}", req.web_token));
-        }
         (format!("{}/api/v1/user/checkin", api_orig), "POST".to_string(), None)
     } else if fam == "voapi" {
-        if req.web_token.is_empty() {
-            return "expired".to_string();
-        }
-        hd.insert("Authorization".to_string(), format!("Bearer {}", req.web_token));
-        (format!("{}/api/check_in", site_orig), "POST".to_string(), None)
+        (format!("{}/api/check_in", eff_site_orig), "POST".to_string(), None)
     } else if fam == "generic" && req.gen_style == "chatgpt2api" {
-        if !req.web_token.is_empty() {
-            hd.insert("Authorization".to_string(), format!("Bearer {}", req.web_token));
-        }
-        (format!("{}/api/user/check-in", site_orig), "POST".to_string(), None)
+        (format!("{}/api/user/check-in", eff_site_orig), "POST".to_string(), None)
     } else {
-        if !req.api_token.is_empty() && !req.user_id.is_empty() {
-            hd.insert("Authorization".to_string(), req.api_token.clone());
-        } else if !req.web_access_token.is_empty() {
-            hd.insert("Authorization".to_string(), format!("Bearer {}", req.web_access_token));
-        }
-        if !req.user_id.is_empty() {
-            hd.insert("New-Api-User".to_string(), req.user_id.clone());
-            if req.veloera {
-                hd.insert("Veloera-User".to_string(), req.user_id.clone());
-            }
-        }
         let path = if req.veloera { "/api/user/check_in" } else { "/api/user/checkin" };
-        (format!("{}{}", site_orig, path), "POST".to_string(), None)
+        (format!("{}{}", eff_site_orig, path), "POST".to_string(), None)
     };
 
     let (mut st, mut txt, _d, err) =

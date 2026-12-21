@@ -1922,7 +1922,8 @@
   }
   async function handleRawBackupImport(raw, fileName) {
     if (!(await guardSensitiveAction('导入站点备份配置'))) return;
-    var parsed = safeJsonParseNoProto(raw);
+    var parsed = null;
+    try { parsed = safeJsonParseNoProto(raw); } catch (eParse) { parsed = null; }
     if (parsed && parsed.schema === 'jingzhan-encrypted-v1') {
       var encPass = (document.getElementById('bkEncPass') && document.getElementById('bkEncPass').value) || '';
       if (!encPass) {
@@ -1949,7 +1950,8 @@
           tipMsg('解密口令错误');
           return;
         }
-        var decObj = safeJsonParseNoProto(res.content || '');
+        var decObj = null;
+        try { decObj = safeJsonParseNoProto(res.content || ''); } catch (eDecParse) { decObj = null; }
         if (!decObj || !Array.isArray(decObj.stations) || !decObj.stations.length) {
           setBackupFileNote('解密后的内容不是有效备份', 'err');
           return;

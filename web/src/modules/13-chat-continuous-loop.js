@@ -134,7 +134,7 @@
       var hs = getModelHealthState(st, a, m);
       if (hs.knownBad || hs.inStCool || hs.inMCool) return;
       var cred = getCredFor(st, a) || {};
-      if (!callKeysOf(cred).length) return;
+      if (!callKeysOf(cred, st).length) return;
       seenCand[sig] = true;
       var diffStationBonus = (st.id !== curSt.id) ? 35 : 0;
       var sameNameBonus = (curModel && isSameTierModelMatch(curModel, m)) ? 120 : 0;
@@ -736,7 +736,7 @@
     var st = draft.stId ? byId(draft.stId) : null;
     if (!st || !draft.bgResponseId) { tipMsg('未找到原站点配置，已保留草稿文本'); return; }
     var acct = acctByIdExact(st, draft.acctId || 'default') || activeAcctOf(st), cred = getCredFor(st, acct) || {};
-    if (!callKeysOf(cred).length) { tipMsg(st.name + ' 缺少密钥或令牌，无法继续轮询'); return; }
+    if (!callKeysOf(cred, st).length) { tipMsg(st.name + ' 缺少密钥或令牌，无法继续轮询'); return; }
     var effModel = draft.model || 'gpt-6.3-astra';
     sess.stId = st.id; sess.acctId = acct.id; sess.model = effModel;
     var spec = resolveChatEndpointSpec(st, cred, effModel, { forceShape: 'responses', stream: false });
@@ -828,22 +828,26 @@
     return parts.length ? ('\n\n' + parts.join('\n')) : '';
   }
 
-  function compactApiMessages(apiMessages, forceAggressive, runCtx) {
+  function compactApiMessages(apiMessages, forceAggressive, runCtx, modelName) {
     var rc = runCtx || chatRunState;
-    if (!forceAggressive && (!chatCfg.autoCompact || apiMessages.length <= 12)) return apiMessages;
-    var keepRecent = forceAggressive ? 6 : 10, cutoff = Math.max(1, apiMessages.length - keepRecent);
+    var ctxTok = (typeof modelContextLimitTokens === 'function' && modelName) ? modelContextLimitTokens(modelName) : 128000;
+    var charBudget = Math.max(120000, Math.min(480000, Math.floor(ctxTok * 1.45)));
+    var curChars = apiMessages.reduce(function (acc, m) { return acc + (m && m.content ? String(m.content).length : 0); }, 0);
+    if (!forceAggressive && (!chatCfg.autoCompact || (apiMessages.length <= 20 && curChars < charBudget * 0.65))) return apiMessages;
+    var keepRecent = forceAggressive ? 8 : 18, cutoff = Math.max(1, apiMessages.length - keepRecent);
+    var toolKeep = forceAggressive ? 900 : 2400;
     var out = apiMessages.map(function (m, idx) {
       if (idx === 0 || idx >= cutoff) return m;
-      if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > 500) return Object.assign({}, m, { content: m.content.slice(0, 300) + '\n...[早期工具输出已滚动压缩]' });
-      if (m.role === 'assistant' && typeof m.content === 'string' && m.content.length > 1200) return Object.assign({}, m, { content: m.content.slice(0, 700) + '\n...[早期回复已折叠]' });
-      if (m.role === 'user' && typeof m.content === 'string' && m.content.length > 2800) return Object.assign({}, m, { content: m.content.slice(0, 1800) + '\n...[早期上下文已折叠]' });
+      if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > toolKeep + 400) return Object.assign({}, m, { content: m.content.slice(0, toolKeep) + '\n...[早期工具输出已滚动压缩，完整内容可用 read_file 查阅]' });
+      if (m.role === 'assistant' && typeof m.content === 'string' && m.content.length > 2600) return Object.assign({}, m, { content: m.content.slice(0, 1800) + '\n...[早期回复已折叠]' });
+      if (m.role === 'user' && typeof m.content === 'string' && m.content.length > 4800) return Object.assign({}, m, { content: m.content.slice(0, 3200) + '\n...[早期上下文已折叠]' });
       return m;
     });
     var totalChars = out.reduce(function (acc, m) { return acc + (m && m.content ? String(m.content).length : 0); }, 0);
-    if ((forceAggressive || totalChars > 64000) && out.length > 14) {
+    if ((forceAggressive || totalChars > charBudget) && out.length > 18) {
       var editedList = Object.keys((rc && rc.editedFiles) || {});
       var summaryNote = { role: 'user', content: '[工作台滚动摘要] 已执行 ' + ((rc && rc.step) || 0) + ' 步。' + (editedList.length ? ('已改动文件：' + editedList.join(', ') + '。') : '') + ' 请严格遵循系统提示中的常驻验收清单继续推进。' };
-      var tailStart = Math.max(1, out.length - (forceAggressive ? 8 : 18));
+      var tailStart = Math.max(1, out.length - (forceAggressive ? 10 : 22));
       while (tailStart < out.length && out[tailStart] && out[tailStart].role === 'tool') tailStart++;
       if (tailStart < out.length && out[tailStart] && out[tailStart].role === 'assistant' && Array.isArray(out[tailStart].tool_calls) && out[tailStart].tool_calls.length) {
         var hasToolFollow = (tailStart + 1 < out.length && out[tailStart + 1] && out[tailStart + 1].role === 'tool');
@@ -878,7 +882,15 @@
     rc.running = false; rc.isDrawRun = false; rc.statusText = '';
     var _stopSess = null;
     for (var _si = 0; _si < chatSessions.length; _si++) { if (chatSessions[_si] && chatSessions[_si].id === tid) { _stopSess = chatSessions[_si]; break; } }
-    if (_stopSess && Array.isArray(_stopSess.messages)) {
+    var _didStopRollback = false;
+    if (_stopSess && rc._activeRollbackCtx && !rc._activeRollbackCtx.committed && !rc._activeRollbackCtx.restored) {
+      var _rbStop = rc._activeRollbackCtx;
+      rc._activeRollbackCtx = null;
+      _didStopRollback = restoreSessionFromRollback(_stopSess, _rbStop, tid === activeChatId ? '已中止并恢复原对话内容' : '');
+    } else {
+      rc._activeRollbackCtx = null;
+    }
+    if (!_didStopRollback && _stopSess && Array.isArray(_stopSess.messages)) {
       _stopSess.messages.forEach(function (m) {
         if (!m) return;
         if (m.streaming) { m.streaming = false; m.interrupted = true; m.livePollText = ''; }
@@ -895,7 +907,7 @@
       });
       saveChatSessions(_stopSess.wsId);
     }
-    if (tid === activeChatId) { syncChatTopbar(); renderChatMessages(true); }
+    if (tid === activeChatId) { syncChatTopbar(); if (!_didStopRollback) renderChatMessages(true); }
     rc.pendingInterjections = [];
     if (rc.pauseResolver) { var f1 = rc.pauseResolver; rc.pauseResolver = null; f1(); }
     if (rc.approvalMap) { Object.keys(rc.approvalMap).forEach(function (ak) { var af = rc.approvalMap[ak]; delete rc.approvalMap[ak]; if (af) af(false); }); }
@@ -1031,7 +1043,7 @@
     var model = aMsg.model || s.model;
     if (!st || !model) { openChatModelOverlay(); return; }
     var acct = acctByIdExact(st, s.acctId || 'default') || activeAcctOf(st), cred = getCredFor(st, acct) || {};
-    if (!callKeysOf(cred).length) { tipMsg(st.name + ' 未检测到密钥或令牌'); return; }
+    if (!callKeysOf(cred, st).length) { tipMsg(st.name + ' 未检测到密钥或令牌'); return; }
 
     var anchor = sp.body.slice(-240);
     var inFence = hasUnclosedCodeFence(sp.body);
@@ -1202,7 +1214,7 @@
         if (isActiveView()) syncChatTopbar();
 
         var effSys = baseSys + (hasTools ? buildExternalTaskBoardPrompt(toolMode, s, runCtx) : '');
-        var reqMsgs = compactApiMessages(apiMessages, false, runCtx);
+        var reqMsgs = compactApiMessages(apiMessages, false, runCtx, curTarget && curTarget.model);
         var stepPrefixText = assistantMsg.content ? (assistantMsg.content + '\n\n') : '';
         var stepPrefixThink = assistantMsg.reasoning ? (assistantMsg.reasoning + '\n') : '';
         var suppressPlan = (consecPlanCalls >= 1);
@@ -1345,13 +1357,13 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
         var isStagnant = watchdogHistory.length >= 3 && watchdogHistory[watchdogHistory.length - 1] === watchdogHistory[watchdogHistory.length - 2] && watchdogHistory[watchdogHistory.length - 2] === watchdogHistory[watchdogHistory.length - 3];
 
         if (isPingPong || isStagnant) {
-          apiMessages = compactApiMessages(apiMessages, true, runCtx);
+          apiMessages = compactApiMessages(apiMessages, true, runCtx, curTarget && curTarget.model);
           var upgradedTxt = '';
           if (chatCfg.autoSwitch !== false && Array.isArray(chatCfg.backupModels) && chatCfg.backupModels.length) {
             var bk = chatCfg.backupModels[0], bSt = byId(bk.stId);
             if (bSt && (bSt.id !== curTarget.st.id || bk.model !== curTarget.model) && isFailoverCandidateAllowed(curTarget.st, curTarget.model, bSt, bk.model)) {
               var bAcct = acctByIdExact(bSt, bk.acctId || 'default') || activeAcctOf(bSt), bCred = getCredFor(bSt, bAcct) || {};
-              if (keysOf(bCred).length) {
+              if (callKeysOf(bCred, bSt).length) {
                 curTarget = { st: bSt, acct: bAcct, cred: bCred, model: bk.model };
                 upgradedTxt = '，并自动切换备用模型 ' + bk.model + ' 破局';
               }
@@ -1398,7 +1410,8 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
       if (typeof renderChatCustomToolsBar === 'function') renderChatCustomToolsBar();
       if (getRunningSessionsCount() === 0) syncContinuousNativeService(false);
       var didRollback = false;
-      if (rollbackCtx && !rollbackCtx.committed && !(hitLimitWithTools || hitSoftValve || hitHardCap)) {
+      if (runCtx._activeRollbackCtx === rollbackCtx) runCtx._activeRollbackCtx = null;
+      if (rollbackCtx && !rollbackCtx.committed && !rollbackCtx.restored && !(hitLimitWithTools || hitSoftValve || hitHardCap)) {
         if (isAssistantTurnFailedForRollback(assistantMsg, runCtx)) {
           var rbTip = dead() ? '已中止并恢复原对话内容' : ('请求失败，已恢复原对话：' + String(assistantMsg.error || '请重试').slice(0, 48));
           didRollback = restoreSessionFromRollback(s, rollbackCtx, isActiveView() ? rbTip : '');
@@ -1570,7 +1583,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
           return;
         }
       }
-      if (!callKeysOf(cred).length) {
+      if (!callKeysOf(cred, st).length) {
         if (overrideTarget && overrideTarget.restoreInputText) {
           var inpBack2 = document.getElementById('chatInput');
           if (inpBack2 && !inpBack2.value) { inpBack2.value = overrideTarget.restoreInputText; onChatInputResize(inpBack2); }
@@ -1606,9 +1619,11 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
         sess.messages[overrideTarget.editIdx] = Object.assign({}, sess.messages[overrideTarget.editIdx], { content: overrideTarget.editNewText });
         sess.messages.splice(overrideTarget.editIdx + 1);
         mutatedForRollback = true;
+        if (rollbackCtx) runCtx._activeRollbackCtx = rollbackCtx;
       } else if (overrideTarget && typeof overrideTarget.truncateAfterIdx === 'number') {
         sess.messages.splice(overrideTarget.truncateAfterIdx + 1);
         mutatedForRollback = true;
+        if (rollbackCtx) runCtx._activeRollbackCtx = rollbackCtx;
       }
 
     if (imgSnap.length && !isVisionCapableModel(model)) {
@@ -1682,22 +1697,30 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
         '1. 写 Python / JS(Node.js) 程序时，用 write_file 落盘后直接调用 run_code 在软件内置沙盒运行验证，报错则自动 patch_file 修复直至通过。\n' +
         '2. 写 HTML/Web 程序时，用 write_file 落盘为 .html 文件，卡片自动提供「▶ 运行预览」。\n' +
         '3. 大型多文件任务先用 update_plan 拆解验收清单，不要连续重复调用 update_plan。\n' +
-        '4. 若当前中转站不支持原生 tool_calls，可输出 <jz_tool name="工具名">JSON参数</jz_tool> 或 ```patch 路径\\n<<<<<<< SEARCH\\n...\\n=======\\n...\\n>>>>>>> REPLACE\\n```。';
+        '4. 严禁虚报或夸大执行结果：若任一工具返回失败、被拒绝或存在未执行项，必须先复查核验并如实说明成功与失败明细，绝不可在未核验通过前宣称「已全部完成」或「已清空」。\n' +
+        '5. 若当前中转站不支持原生 tool_calls，可输出 <jz_tool name="工具名">JSON参数</jz_tool> 或 ```patch 路径\\n<<<<<<< SEARCH\\n...\\n=======\\n...\\n>>>>>>> REPLACE\\n```。';
+    }
+    var hasHistToolFact = apiMessages.some(function (am) { return am && typeof am.content === 'string' && am.content.indexOf('[历史工具执行事实：') >= 0; });
+    if (hasHistToolFact) {
+      baseSys += '\n\n【历史工具执行事实说明】对话历史中以「[历史工具执行事实：...]」标注的内容是本会话先前由系统真实执行并记录的工具结果。请严格以该事实记录为依据回答（含真实成功/失败数），切勿因当前切换为对话模式无工具可用而否认先前已真实发生的操作，也不要编造未执行的新操作。';
     }
 
     /* Legacy gpt-6.3-astra experimental native persistent branch removed; task mode runs unified loop. */
 
-      if (runCtx.aborted) { handoffToLoop = true; return; }
+      if (runCtx.aborted) { return; }
       var stepLimit = toolMode === 'continuous' ? 0 : (toolMode === 'task' ? (chatCfg.maxSteps != null ? Number(chatCfg.maxSteps) : 0) : (isPhoneControlAsk ? 18 : 8));
       handoffToLoop = true;
       await runCodexStepLoop(st, cred, model, baseSys, apiMessages, assistantMsg, toolMode, stepLimit, 1, acct, sess, rollbackCtx);
     } finally {
-      if (!handoffToLoop && isRunGenCurrent(runCtx, sendGen)) {
-        runCtx.running = false;
+      if (!handoffToLoop) {
+        if (runCtx._activeRollbackCtx === rollbackCtx) runCtx._activeRollbackCtx = null;
         if (rollbackCtx && mutatedForRollback && !rollbackCtx.restored && !rollbackCtx.committed) {
           restoreSessionFromRollback(sess, rollbackCtx, runCtx.aborted ? '已中止并恢复原对话内容' : '请求未发出，已恢复原对话内容');
         }
-        syncChatTopbar();
+        if (isRunGenCurrent(runCtx, sendGen)) {
+          runCtx.running = false;
+          syncChatTopbar();
+        }
       }
     }
   }

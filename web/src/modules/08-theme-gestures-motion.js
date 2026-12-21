@@ -897,7 +897,7 @@ function goHome() { if (current !== 0) goPage(0); }
   var resetPtrIndicator = function () {};
   (function bindPullToRefresh() {
     var sx = 0, sy = 0, pulling = false, engaged = false, crossed = false, dist = 0, ptrKind = 'ov';
-    var ptrPopRaf = null, ptrMoveRaf = null;
+    var ptrMoveRaf = null, ptrCleanT = null;
     function getPtrEls() {
       return {
         wrap: document.getElementById('overviewWrap'),
@@ -910,37 +910,30 @@ function goHome() { if (current !== 0) goPage(0); }
       ptrMoveRaf = null;
       if (!engaged) return;
       var els = getPtrEls(ptrKind);
-      var nowReady = dist >= 56;
+      var nowReady = dist >= 52;
       if (els.wrap) {
         els.wrap.classList.remove('ptr-snap');
         els.wrap.style.transform = 'translate3d(0, ' + dist.toFixed(1) + 'px, 0)';
       }
       if (els.ind) {
         els.ind.style.transition = 'none';
-        els.ind.style.transform = 'translate3d(0, ' + (dist * 0.65 - 42).toFixed(1) + 'px, 0)';
+        els.ind.style.transform = 'translate3d(0, ' + (dist * 0.72 - 42).toFixed(1) + 'px, 0)';
       }
       if (els.pill) {
-        els.pill.classList.toggle('vis', dist > 20);
+        var prog = Math.max(0, Math.min(1, (dist - 10) / 46));
+        els.pill.classList.toggle('vis', dist > 14);
         els.pill.classList.toggle('ready', nowReady);
-        if (window.YouthMotion && typeof window.YouthMotion.updatePtrBubble === 'function') {
-          window.YouthMotion.updatePtrBubble(els.pill, dist, nowReady);
-        }
+        els.pill.style.opacity = prog.toFixed(2);
+        var sc = 0.88 + prog * 0.14;
+        els.pill.style.transform = 'scale3d(' + sc.toFixed(3) + ',' + sc.toFixed(3) + ',1)';
         if (nowReady && !crossed) {
           crossed = true;
-          if (!reduceMotion.matches && fxMode !== 'simple') {
-            if (ptrPopRaf) cancelAnimationFrame(ptrPopRaf);
-            els.pill.classList.remove('ptr-pop');
-            var pCap = els.pill;
-            ptrPopRaf = requestAnimationFrame(function () {
-              ptrPopRaf = null;
-              if (engaged && crossed && pCap) pCap.classList.add('ptr-pop');
-            });
-          }
+          doHaptic('tick');
         } else if (!nowReady) {
           crossed = false;
         }
         var sv = els.pill.querySelector('svg');
-        if (sv) sv.style.transform = 'rotate(' + Math.round(dist * 3.5) + 'deg)';
+        if (sv) sv.style.transform = 'rotate(' + Math.round(dist * 3.8) + 'deg)';
       }
       if (els.txt) els.txt.textContent = nowReady ? '松手立即刷新' : '继续下拉刷新';
     }
@@ -951,18 +944,24 @@ function goHome() { if (current !== 0) goPage(0); }
         els.wrap.style.transform = '';
       }
       if (els.ind) {
-        els.ind.style.transition = 'transform .24s var(--ease-out)';
+        els.ind.style.transition = 'transform .36s var(--jz-spring, var(--ease-out))';
         els.ind.style.transform = 'translate3d(0, -48px, 0)';
       }
       if (els.pill) {
-        els.pill.classList.remove('vis', 'spinning', 'ready', 'ptr-pop');
+        els.pill.style.opacity = '';
+        els.pill.style.transform = '';
+        els.pill.classList.remove('vis', 'spinning', 'ready', 'ptr-pop', 'ym-ptr-charged', 'ym-ptr-burst');
         var sv = els.pill.querySelector('svg');
         if (sv) sv.style.transform = '';
       }
       if (els.txt) els.txt.textContent = '下拉刷新';
+      clearTimeout(ptrCleanT);
+      ptrCleanT = setTimeout(function () {
+        document.body.classList.remove('ptr-pulling');
+        if (els.wrap && !engaged) els.wrap.classList.remove('ptr-snap');
+      }, 380);
     }
     function resetPtrVisual() {
-      if (ptrPopRaf) { cancelAnimationFrame(ptrPopRaf); ptrPopRaf = null; }
       if (ptrMoveRaf) { cancelAnimationFrame(ptrMoveRaf); ptrMoveRaf = null; }
       resetOne('ov');
       dist = 0; pulling = false; engaged = false; crossed = false; ptrActiveFlag = false;
@@ -993,41 +992,44 @@ function goHome() { if (current !== 0) goPage(0); }
       }
       if (!engaged) {
         if (dx > 14 && dx * 1.4 >= dy) { pulling = false; return; }
-        if (dy < 28 || dy < dx * 1.6) return;
+        if (dy < 22 || dy < dx * 1.6) return;
         engaged = true;
         ptrActiveFlag = true;
+        clearTimeout(ptrCleanT);
+        document.body.classList.add('ptr-pulling');
         if (els.ind) els.ind.style.transition = 'none';
       }
-      dist = Math.min(76, (dy - 28) * 0.34);
+      var rawPull = Math.max(0, dy - 22);
+      dist = 78 * (1 - Math.exp(-rawPull / 145));
       if (!ptrMoveRaf) ptrMoveRaf = requestAnimationFrame(applyPtrFrame);
     }, { passive: true });
 
     function endPtr() {
       if (!pulling && !engaged) return;
-      var fire = engaged && dist >= 56 && !refreshing;
+      var fire = engaged && dist >= 52 && !refreshing;
       var k = ptrKind;
       pulling = false; engaged = false; crossed = false; ptrActiveFlag = false; dist = 0;
-      if (ptrPopRaf) { cancelAnimationFrame(ptrPopRaf); ptrPopRaf = null; }
       if (ptrMoveRaf) { cancelAnimationFrame(ptrMoveRaf); ptrMoveRaf = null; }
       var els = getPtrEls(k);
       if (!els.ind || !els.pill) { resetPtrVisual(); return; }
       if (fire) {
         if (els.wrap) {
           els.wrap.classList.add('ptr-snap');
-          els.wrap.style.transform = 'translate3d(0, 44px, 0)';
+          els.wrap.style.transform = 'translate3d(0, 46px, 0)';
         }
-        els.ind.style.transition = 'transform .22s var(--ease-out)';
-        els.ind.style.transform = 'translate3d(0, 0px, 0)';
+        els.ind.style.transition = 'transform .32s var(--jz-spring, var(--ease-out))';
+        els.ind.style.transform = 'translate3d(0, 2px, 0)';
+        els.pill.style.opacity = '1';
+        els.pill.style.transform = 'scale3d(1,1,1)';
         els.pill.classList.add('vis', 'spinning');
-        els.pill.classList.remove('ready', 'ptr-pop');
-        if (window.YouthMotion && typeof window.YouthMotion.popPtrBubble === 'function') {
-          window.YouthMotion.popPtrBubble(els.pill, true);
-        }
+        els.pill.classList.remove('ready', 'ptr-pop', 'ym-ptr-charged');
         var sv = els.pill.querySelector('svg');
         if (sv) sv.style.transform = '';
         if (els.txt) els.txt.textContent = '正在刷新…';
-        Promise.resolve(refreshAll()).finally(function () {
-          resetPtrVisual();
+        requestAnimationFrame(function () {
+          Promise.resolve(refreshAll()).finally(function () {
+            resetPtrVisual();
+          });
         });
       } else {
         resetOne(k);

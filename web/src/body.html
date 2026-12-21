@@ -23,6 +23,10 @@
             <span class="chat-pill-sub">▾</span>
           </button>
           <button type="button" class="chat-bg-run-pill" id="chatBgRunPill" onclick="openChatSessOverlay()" title="后台有会话正在运行">● 后台1</button>
+          <button type="button" class="chat-pill-btn icon-only chat-tb-files-btn" id="chatTopFilesBtn" onclick="openChatFilesOverlay()" aria-label="对话与工作区文件" title="对话与工作区文件">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span class="chat-tb-file-cnt" id="chatTopFilesCnt" style="display:none">0</span>
+          </button>
           <button type="button" class="chat-pill-btn icon-only" onclick="createNewChatSession(true)" aria-label="新建会话">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           </button>
@@ -43,6 +47,7 @@
           </button>
         </div>
       </header>
+      <div class="chat-task-files-bar" id="chatTaskFilesBar" aria-label="当前对话任务文件"></div>
       <div class="chat-resume-bar" id="chatResumeBanner">
         <span class="chat-agent-meta" id="chatResumeText">检测到上次未完成的会话或后台持续推理任务</span>
         <div class="chat-agent-ops">
@@ -1138,7 +1143,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.1.12</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.1.13</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>

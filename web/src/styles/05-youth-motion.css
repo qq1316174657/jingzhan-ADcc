@@ -2175,22 +2175,7 @@ html.fx-simple .msf-det-inner {
 body.msf-folding .ym-mesh-blob {
   animation-play-state: paused !important;
 }
-body.msf-folding .detail-dock,
-body.msf-folding .detail-topbar,
-body.msf-folding .liquid-tabbar,
-body.msf-folding #ovTopbar.scrolled,
-body.msf-folding #toolsTopbar.scrolled {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  background: rgba(255, 255, 255, .94) !important;
-}
-html.dark body.msf-folding .detail-dock,
-html.dark body.msf-folding .detail-topbar,
-html.dark body.msf-folding .liquid-tabbar,
-html.dark body.msf-folding #ovTopbar.scrolled,
-html.dark body.msf-folding #toolsTopbar.scrolled {
-  background: rgba(22, 24, 30, .94) !important;
-}
+/* v4.1.24: 不再在折叠瞬间反复开关顶栏/底栏模糊与背景，彻底根治顶部与底栏白闪 */
 .ov-search-bar {
   background: rgba(255, 255, 255, .92);
 }

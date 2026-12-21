@@ -335,6 +335,8 @@ function summarizeGwRouteGroups(routes) {
       });
     });
   });
+  /* 仅保留 >= 2 条上游通道共有的同名模型进入 auto/ 聚合组；单站独占模型不进 auto */
+  groupOrder = groupOrder.filter(function (m) { return groups[m] && groups[m].length >= 2; });
   groupOrder.sort(function (a, b) {
     var da = groups[b].length - groups[a].length;
     if (da !== 0) return da;
@@ -736,15 +738,18 @@ function renderGatewayModelsPreview() {
   if (!box) return;
   var routes = buildGatewayRoutesPayload();
   var sum = summarizeGwRouteGroups(routes);
-  if (!sum.groupOrder.length) {
+  if (!sum.providers.length) {
     box.innerHTML = '<div class="gw-empty">暂无可暴露模型，请先在站点拉取模型并配置有效 API 密钥</div>';
     return;
   }
   if (gwModelViewMode === 'auto') {
-    var html = '<div class="gw-mdl-row" onclick="copyModelName(\'auto\', \'已复制全局智能模型 auto\')">' +
+    var html = sum.providers.length >= 2 ? ('<div class="gw-mdl-row" onclick="copyModelName(\'auto\', \'已复制全局智能模型 auto\')">' +
       '<div class="gw-mdl-main"><span class="gw-mdl-id">auto</span><span class="mini-pill ok">全站智能</span></div>' +
       '<span class="gw-mdl-meta">' + routes.length + ' 通道</span>' +
-    '</div>';
+    '</div>') : '';
+    if (!sum.groupOrder.length) {
+      html += '<div class="gw-more-note">暂无 ≥2 站共有的同名模型（单站模型不加入 auto/，请切至「站点级」复制直连模型 ID）</div>';
+    }
     var cap = Math.min(sum.groupOrder.length, 40);
     for (var i = 0; i < cap; i++) {
       var m = sum.groupOrder[i];

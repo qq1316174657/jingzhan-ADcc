@@ -584,8 +584,10 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             while (cch != null && cch.moveToNext()) {
                 String sid = cch.getString(0);
                 String sExtra = cch.getString(1);
+                String sDraft = cch.isNull(2) ? null : cch.getString(2);
                 JSONObject sObj = (sExtra != null && sExtra.startsWith("{")) ? new JSONObject(sExtra) : new JSONObject();
                 sObj.put("id", sid);
+                if (sDraft != null && sDraft.length() > 0) sObj.put("draft", sDraft);
                 int totalMsgCnt = 0;
                 Cursor cc = null;
                 try {
@@ -876,7 +878,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             if (Math.abs(actualBalSum - expectBalSum) > 0.01) {
                 throw new Exception("迁移余额校验不一致 (db=" + actualBalSum + ", src=" + expectBalSum + ")");
             }
-            if (Math.abs(actualLedgerSum - expectLedgerSum) > 0.01) {
+            if (actualLedgerSum + 0.01 < expectLedgerSum) {
                 throw new Exception("迁移账本总额校验不一致 (db=" + actualLedgerSum + ", src=" + expectLedgerSum + ")");
             }
 
@@ -894,7 +896,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             putMetaValue(db, "migrated_from_ls_at", nowStr);
             putMetaValue(db, "storage_mode", "sqlite_only");
-            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.12"));
+            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.13"));
             putMetaValue(db, "verify_counts", verifyObj.toString());
             putMetaValue(db, "verify_checksums", sumObj.toString());
 

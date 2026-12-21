@@ -60,12 +60,12 @@ public final class RustCoreBridge {
             JSONObject o = new JSONObject();
             o.put("engine", "java-fallback");
             o.put("phase", 8);
-            o.put("version", "4.1.12");
+            o.put("version", "4.1.13");
             o.put("available", false);
             if (LOAD_ERROR.length() > 0) o.put("reason", LOAD_ERROR);
             return o.toString();
         } catch (Exception e) {
-            return "{\"engine\":\"java-fallback\",\"version\":\"4.1.12\"}";
+            return "{\"engine\":\"java-fallback\",\"version\":\"4.1.13\"}";
         }
     }
 

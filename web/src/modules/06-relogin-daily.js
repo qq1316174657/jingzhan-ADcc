@@ -109,7 +109,7 @@
     var c0 = getCred(st) || {};
     if (!isPeerRl && (c0.sessionOk || c0.webToken || c0.webAccessToken)) {
       var lf = hasWebFetch() ? webFetch : sessionFetch;
-      var lh = {};
+      var lh = { 'Origin': org, 'Referer': org + '/' };
       if (c0.webAccessToken) lh['Authorization'] = 'Bearer ' + c0.webAccessToken;
       else if (c0.webToken) lh['Authorization'] = 'Bearer ' + c0.webToken;
       var luid = c0.userId || c0.webUserId;
@@ -118,26 +118,32 @@
         await Promise.race([
           Promise.all([
             lf(org + '/api/user/logout', { headers: lh, timeoutMs: 1800 }).catch(function () {}),
-            lf(org + '/api/user/auth/logout', { method: 'POST', headers: lh, timeoutMs: 1800 }).catch(function () {})
+            lf(org + '/api/user/logout', { method: 'POST', headers: lh, timeoutMs: 1800 }).catch(function () {}),
+            lf(org + '/api/user/auth/logout', { method: 'POST', headers: lh, timeoutMs: 1800 }).catch(function () {}),
+            lf(org + '/api/v1/auth/logout', { method: 'POST', headers: lh, timeoutMs: 1800 }).catch(function () {})
           ]),
-          sleepMs(2000)
+          sleepMs(2200)
         ]);
       } catch (e) {}
     }
     clearStationSession(st, true);
+    if (typeof clearNativeAcctSessionAllOrigins === 'function') {
+      try { clearNativeAcctSessionAllOrigins(st); } catch (eClrNat) {}
+    }
     if (isPeerRl && hasVaultRl) {
       prepareBlankNativeAcctSession(st);
     } else {
       clearOriginCookies(st);
     }
     if (hasWebLs()) {
+      var clrUrl = (typeof stationLoginUrl === 'function') ? stationLoginUrl(st) : (org + '/login');
       try {
         if (isPeerRl) {
           await clearSharedWebStorageOnly(st);
         } else {
           await Promise.race([
-            webWriteLsNative(org + '/login', { __clearAll: '1' }),
-            sleepMs(2200)
+            webWriteLsNative(clrUrl, { __clearAll: '1' }),
+            sleepMs(2400)
           ]);
         }
       } catch (e) {}
@@ -150,16 +156,21 @@
     delete mergeUserByStation[akRl];
     delete probeHitsByStation[akRl];
   }
-  async function autoReloginStation(st) {
+  async function autoReloginStation(st, opts) {
     var isPeer = hasSameOriginPeer(st);
+    var cleanRelogin = !!(opts && opts.cleanRelogin);
     var lockRes = await withOriginWebLock(siteOrigin(st), async function () {
       if (isPeer) {
         prepareBlankNativeAcctSession(st);
         await clearSharedWebStorageOnly(st);
+      } else if (cleanRelogin) {
+        /* 退出重登模式：严禁 switchNativeAcctSession 回填旧站 Cookie，仅清站点 Cookie 并保留 OAuth 快照 */
+        clearOriginCookies(st);
       } else {
-        /* 仅当确认失效/卡死时清本站点旧 Cookie；若上次只是网络/超时/人机盾波动则保留现有 Cookie 先恢复会话 */
+        /* 仅当确认失效/卡死或本地已无会话凭据时清本站点旧 Cookie；若上次只是网络/超时/人机盾波动且仍有会话则先保留恢复 */
         var transientBlk = st.reloginBlock === 'timeout' || st.reloginBlock === 'net-error' || st.reloginBlock === 'challenge';
-        if (!transientBlk && (st.state === 'needlogin' || !!st.reloginBlock)) clearOriginCookies(st);
+        var hasSessNow = hasSessionCred(getCred(st) || {});
+        if (!hasSessNow || (!transientBlk && (st.state === 'needlogin' || !!st.reloginBlock))) clearOriginCookies(st);
         else switchNativeAcctSession(st);
       }
       restoreOAuthCookieSnapshot(st);

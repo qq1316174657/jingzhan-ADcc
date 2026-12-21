@@ -577,7 +577,7 @@
       if (mst) {
         var mac = acctByIdExact(mst, chatCfg.drawModel.acctId || 'default') || activeAcctOf(mst);
         var mcr = getCredFor(mst, mac) || {};
-        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(mst, mac)) && callKeysOf(mcr).length) {
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(mst, mac)) && callKeysOf(mcr, mst).length) {
           var k0 = mst.id + '::' + (mac ? mac.id : 'default');
           seen[k0] = true;
           cands.push({ st: mst, acct: mac, cred: mcr, model: targetModel, score: 999, manual: true });
@@ -598,7 +598,7 @@
           var kk = st.id + '::' + ac.id;
           if (seen[kk]) return;
           var cr = getCredFor(st, ac) || {};
-          if (!callKeysOf(cr).length) return;
+          if (!callKeysOf(cr, st).length) return;
           seen[kk] = true;
           cands.push({ st: st, acct: ac, cred: cr, model: matchedM, score: 500, manual: false });
         });
@@ -1116,6 +1116,7 @@
     var cId = genUniqueId('drw');
     aMsg.cards.push({ id: cId, kind: 'images', tool: 'generate_image', badge: 'DRAW', title: '正在生成 (' + ratioBadge + ')…', status: 'running', images: [] });
     var runCtx = getSessionRunState(sess.id);
+    if (drawRb) runCtx._activeRollbackCtx = drawRb;
     var isActiveView = function () { return sess.id === activeChatId; };
     sess.messages.push(aMsg);
     if (!drawRb) saveChatSessions(sess.wsId);
@@ -1163,11 +1164,12 @@
     } finally {
       aMsg.streaming = false;
       var genCurrent = ((runCtx.runGen || 0) === drawGen);
+      if (runCtx._activeRollbackCtx === drawRb) runCtx._activeRollbackCtx = null;
       if (genCurrent) { runCtx.running = false; runCtx.isDrawRun = false; runCtx.statusText = ''; }
       var didDrawRb = false;
-      if (genCurrent && drawRb && (!drawOk || runCtx.aborted || aMsg.error)) {
+      if (genCurrent && drawRb && !drawRb.restored && (!drawOk || runCtx.aborted || aMsg.error)) {
         didDrawRb = restoreSessionFromRollback(sess, drawRb, isActiveView() ? (runCtx.aborted ? '已中止并恢复原对话内容' : ('画图失败，已恢复原对话：' + String(aMsg.error || '').slice(0, 44))) : '');
-      } else if (drawRb) { drawRb.committed = true; }
+      } else if (drawRb && !drawRb.restored) { drawRb.committed = true; }
       if (!genCurrent) { /* 迟到收尾：不渲染不提示，避免盖掉新一轮 */ }
       else if (!didDrawRb) {
         saveChatSessions(sess.wsId); syncChatTopbar();
@@ -1391,7 +1393,7 @@
       var stA = byId(sess.stId);
       if (stA) {
         var acA = acctByIdExact(stA, sess.acctId || 'default') || activeAcctOf(stA), crA = getCredFor(stA, acA) || {};
-        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stA, acA)) && keysOf(crA).length) tA = { st: stA, acct: acA, cred: crA, model: sess.model };
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stA, acA)) && callKeysOf(crA, stA).length) tA = { st: stA, acct: acA, cred: crA, model: sess.model };
       }
     }
     if (!tA && pool.length) tA = pool[0];
@@ -1400,7 +1402,7 @@
       var stB = byId(_pkTgtB.stId);
       if (stB) {
         var acB = acctByIdExact(stB, _pkTgtB.acctId || 'default') || activeAcctOf(stB), crB = getCredFor(stB, acB) || {};
-        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stB, acB)) && keysOf(crB).length) tB = { st: stB, acct: acB, cred: crB, model: _pkTgtB.model };
+        if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stB, acB)) && callKeysOf(crB, stB).length) tB = { st: stB, acct: acB, cred: crB, model: _pkTgtB.model };
       }
     }
     if (!tB) {
@@ -1430,12 +1432,13 @@
     var st = byId(side.stId); if (!st) return null;
     var acct = acctByIdExact(st, side.acctId || 'default') || activeAcctOf(st);
     var cred = getCredFor(st, acct) || {};
-    if (!callKeysOf(cred).length) return null;
+    if (!callKeysOf(cred, st).length) return null;
     return { st: st, acct: acct, cred: cred, model: side.model };
   }
   async function runPkSideOnce(sess, pkMsg, userText, apiMessages, target, side, subRc, parentGen, opts) {
     opts = opts || {};
     var runCtx = getSessionRunState(sess.id);
+    if (drawRb) runCtx._activeRollbackCtx = drawRb;
     var isActiveView = function () { return sess.id === activeChatId; };
     var subGen = beginChatRunGen(subRc);
     var dead = function () { return runStaleOrAborted(subRc, subGen) || !isRunGenCurrent(runCtx, parentGen) || runCtx.aborted; };
@@ -1563,7 +1566,7 @@
       ]);
     } finally {
       pkMsg.streaming = false;
-      if (!pkMsg.pk.picked) pkMsg.content = '';
+      if (pkMsg.pk && !pkMsg.pk.picked) pkMsg.content = '';
       if (isRunGenCurrent(runCtx, pkGen)) {
         runCtx.running = false;
         runCtx.childRuns = [];
@@ -1607,7 +1610,7 @@
       await runPkSideOnce(sess, m, userText, apiMessages, target, side, subRc, pkGen, { continueFrom: cont });
     } finally {
       m.streaming = false;
-      if (!m.pk.picked) m.content = '';
+      if (m.pk && !m.pk.picked) m.content = '';
       if (isRunGenCurrent(runCtx, pkGen)) {
         runCtx.running = false;
         runCtx.childRuns = [];
@@ -1653,6 +1656,10 @@
     if (!m || !m.pk || !m.pk[sideKey]) return;
     var chosen = m.pk[sideKey];
     if (!(chosen.content || '').trim()) { tipMsg('该侧无正文可采用，可单侧重试'); return; }
+    var rcAdopt = getSessionRunState(s.id);
+    if (m.streaming || (rcAdopt && rcAdopt.running)) {
+      stopChatRun(s.id);
+    }
     var partial = !!(chosen.error || chosen.truncated || chosen.interrupted);
     m.content = chosen.content || '';
     m.reasoning = chosen.reasoning || '';
@@ -2084,7 +2091,15 @@
   function selectChatThinking(lvl) {
     if (CHAT_THINK_LEVELS.indexOf(lvl) < 0) return;
     closeChatUpBar();
-    var sTh2 = activeChatSess(); if (sTh2) { sTh2.thinkingLevel = lvl; saveChatSessions(); }
+    var sTh2 = activeChatSess();
+    if (sTh2) {
+      sTh2.thinkingLevel = lvl;
+      saveChatSessions();
+      var stTh = sTh2.stId ? byId(sTh2.stId) : null;
+      if (stTh && sTh2.model && typeof saveModelRouteCache === 'function') {
+        saveModelRouteCache(stTh, sTh2.model, { noThinking: false, noReasoningSummary: false, noIncludeThoughts: false });
+      }
+    }
     syncChatTopbar();
     var lbl = CHAT_THINK_LABELS[lvl] || '自动';
     tipMsg('思考深度：' + lbl + (lvl === 'auto' ? '（自动适配）' : ''));
