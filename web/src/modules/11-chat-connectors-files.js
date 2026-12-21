@@ -822,15 +822,44 @@
   function renderChatFilesList() {
     var el = document.getElementById('chatFilesList'); if (!el) return;
     var q = (document.getElementById('chatFilesSearch') ? document.getElementById('chatFilesSearch').value : '').trim().toLowerCase();
-    _chatFilePickerList = chatWsFilesCache.filter(function (f) { return !q || f.path.toLowerCase().indexOf(q) >= 0; }).slice(0, 180);
+    var taskFiles = (typeof collectSessionTaskFiles === 'function') ? collectSessionTaskFiles(activeChatSess()) : [];
+    var taskMap = {};
+    taskFiles.forEach(function (tf) { if (tf && tf.path) taskMap[tf.path] = tf; });
+    var merged = [], seenPath = {};
+    taskFiles.forEach(function (tf) {
+      if (!tf || !tf.path || seenPath[tf.path]) return;
+      if (q && tf.path.toLowerCase().indexOf(q) < 0) return;
+      seenPath[tf.path] = true;
+      merged.push({ path: tf.path, isTaskFile: true, lang: tf.lang || '' });
+    });
+    chatWsFilesCache.forEach(function (f) {
+      if (!f || !f.path || seenPath[f.path]) return;
+      if (q && f.path.toLowerCase().indexOf(q) < 0) return;
+      seenPath[f.path] = true;
+      merged.push(Object.assign({}, f, { isTaskFile: !!taskMap[f.path] }));
+    });
+    _chatFilePickerList = merged.slice(0, 180);
     if (!_chatFilePickerList.length) { el.innerHTML = '<div class="mo-empty">工作站目前为空<br>让助手编写 Python / JS / HTML 程序，或点上方「从手机添加文件」导入代码</div>'; return; }
-    el.innerHTML = _chatFilePickerList.map(function (f, i) {
+    var taskCnt = 0, wsCnt = 0;
+    _chatFilePickerList.forEach(function (f) { if (f.isTaskFile) taskCnt++; else wsCnt++; });
+    var outHtml = [], wroteTaskHead = false, wroteWsHead = false;
+    _chatFilePickerList.forEach(function (f, i) {
+      if (f.isTaskFile && !wroteTaskHead) {
+        wroteTaskHead = true;
+        outHtml.push('<div class="ck-row head"><div class="ck-name">📌 当前对话任务文件（' + taskCnt + '）</div></div>');
+      } else if (!f.isTaskFile && taskCnt > 0 && !wroteWsHead) {
+        wroteWsHead = true;
+        outHtml.push('<div class="ck-row head"><div class="ck-name">🗂 工作区其余文件（' + wsCnt + '）</div></div>');
+      }
       var pinned = chatPinnedFiles.indexOf(f.path) >= 0;
       var rLang = detectRunnableLang(f.path, '');
-      var runBtn = rLang ? ('<button class="mini-act on" onclick="runWorkspaceFileSmartByIdx(' + i + ');closeChatFilesOverlay()">▶运行</button>') : '';
+      var runLbl = rLang === 'html' ? '▶ 预览' : '▶ 运行';
+      var runBtn = rLang ? ('<button class="mini-act on" onclick="runWorkspaceFileSmartByIdx(' + i + ');closeChatFilesOverlay()">' + runLbl + '</button>') : '';
       var dlBtn = '<button class="mini-act" onclick="downloadWorkspaceFileByIdx(' + i + ')">⬇下载</button>';
-      return '<div class="mo-item' + (pinned ? ' mo-sel' : '') + '"><span class="mo-name" onclick="togglePinChatFileByIdx(' + i + ')">' + esc(f.path) + '</span><span class="mo-ops">' + runBtn + dlBtn + '<button class="mini-act' + (pinned ? ' on' : '') + '" onclick="togglePinChatFileByIdx(' + i + ')">' + (pinned ? '已挂载' : '+挂载') + '</button></span></div>';
-    }).join('');
+      var taskTag = f.isTaskFile ? '<span class="mo-tag ok"> · 本对话</span>' : '';
+      outHtml.push('<div class="mo-item' + (pinned ? ' mo-sel' : '') + '"><span class="mo-name" onclick="togglePinChatFileByIdx(' + i + ')">' + esc(f.path) + taskTag + '</span><span class="mo-ops">' + runBtn + dlBtn + '<button class="mini-act' + (pinned ? ' on' : '') + '" onclick="togglePinChatFileByIdx(' + i + ')">' + (pinned ? '已挂载' : '+挂载') + '</button></span></div>');
+    });
+    el.innerHTML = outHtml.join('');
   }
   function togglePinChatFileByIdx(idx) {
     var f = _chatFilePickerList[idx]; if (!f) return;
@@ -1879,9 +1908,13 @@
     var inp = Number(u.input_tokens != null ? u.input_tokens : u.prompt_tokens) || 0;
     var out = Number(u.output_tokens != null ? u.output_tokens : u.completion_tokens) || 0;
     var tot = Number(u.total_tokens) || 0;
+    var rsn = Number(u.reasoning_tokens != null ? u.reasoning_tokens : (
+      (u.output_tokens_details && u.output_tokens_details.reasoning_tokens != null) ? u.output_tokens_details.reasoning_tokens :
+      ((u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens != null) ? u.completion_tokens_details.reasoning_tokens :
+      (u.thoughtsTokenCount != null ? u.thoughtsTokenCount : 0)))) || 0;
     if (!tot && (inp || out)) tot = inp + out;
     if (!inp && !out && !tot) return null;
-    return { input_tokens: inp, prompt_tokens: inp, output_tokens: out, completion_tokens: out, total_tokens: tot, usageSteps: Number(u.usageSteps) || 1, usageMissingSteps: Number(u.usageMissingSteps) || 0 };
+    return { input_tokens: inp, prompt_tokens: inp, output_tokens: out, completion_tokens: out, total_tokens: tot, reasoning_tokens: rsn, usageSteps: Number(u.usageSteps) || 1, usageMissingSteps: Number(u.usageMissingSteps) || 0 };
   }
   function sumUsage(a, b) {
     var na = normalizeUsage(a), nb = normalizeUsage(b);
@@ -1891,6 +1924,7 @@
       input_tokens: na.input_tokens + nb.input_tokens, prompt_tokens: na.input_tokens + nb.input_tokens,
       output_tokens: na.output_tokens + nb.output_tokens, completion_tokens: na.output_tokens + nb.output_tokens,
       total_tokens: na.total_tokens + nb.total_tokens,
+      reasoning_tokens: (na.reasoning_tokens || 0) + (nb.reasoning_tokens || 0),
       usageSteps: na.usageSteps + nb.usageSteps,
       usageMissingSteps: na.usageMissingSteps + nb.usageMissingSteps
     };
@@ -1934,9 +1968,115 @@
   function usageStatText(m) {
     var u = normalizeUsage(m && m.usage);
     if (!u) return '';
-    var txt = '入' + fmtTok(u.input_tokens) + '/出' + fmtTok(u.output_tokens) + '/共' + fmtTok(u.total_tokens);
+    var outPart = fmtTok(u.output_tokens) + (u.reasoning_tokens > 0 ? ('(思' + fmtTok(u.reasoning_tokens) + ')') : '');
+    var txt = '入' + fmtTok(u.input_tokens) + '/出' + outPart + '/共' + fmtTok(u.total_tokens);
     if (u.usageMissingSteps > 0) txt += '+';
     return txt;
+  }
+  /* 当前会话任务文件采集与快捷顶条（按最新修改倒序，去重并保留 HTML 优先） */
+  var _chatTaskFilesBuf = [];
+  function collectSessionTaskFiles(sess) {
+    var s = sess || activeChatSess();
+    var byPath = {}, order = [];
+    function addFile(path, wsId, source, cardId) {
+      var p = String(path || '').trim();
+      if (!p) return;
+      var lang = (typeof detectRunnableLang === 'function') ? detectRunnableLang(p, '') : '';
+      if (!byPath[p]) {
+        byPath[p] = { path: p, wsId: wsId || (s && s.wsId) || getCurrentWsId(), source: source || 'edit', lang: lang, cardId: cardId || '' };
+        order.push(p);
+      } else {
+        byPath[p].wsId = wsId || byPath[p].wsId;
+        if (cardId) byPath[p].cardId = cardId;
+        if (source === 'edit') byPath[p].source = 'edit';
+        var idx0 = order.indexOf(p);
+        if (idx0 >= 0) { order.splice(idx0, 1); order.push(p); }
+      }
+    }
+    if (s && Array.isArray(s.messages)) {
+      s.messages.forEach(function (m) {
+        if (!m || !Array.isArray(m.cards)) return;
+        m.cards.forEach(function (cd) {
+          if (!cd || cd.status !== 'ok' || cd.rolledBack || !cd.path) return;
+          if (cd.tool === 'delete_file') {
+            var dp = String(cd.path).trim();
+            delete byPath[dp];
+            var di = order.indexOf(dp); if (di >= 0) order.splice(di, 1);
+            return;
+          }
+          if (cd.kind === 'diff' || cd.tool === 'write_file' || cd.tool === 'patch_file') {
+            addFile(cd.path, cd.wsId, 'edit', cd.id);
+          }
+        });
+      });
+    }
+    var rc = s ? getSessionRunState(s.id) : null;
+    if (rc && rc.editedFiles && typeof rc.editedFiles === 'object') {
+      Object.keys(rc.editedFiles).forEach(function (ep) { addFile(ep, s && s.wsId, 'edit', ''); });
+    }
+    (Array.isArray(chatPinnedFiles) ? chatPinnedFiles : []).forEach(function (pp) { addFile(pp, s && s.wsId, 'pin', ''); });
+    var list = order.slice().reverse().map(function (p) { return byPath[p]; });
+    list.sort(function (a, b) {
+      var ah = a.lang === 'html' ? 1 : 0, bh = b.lang === 'html' ? 1 : 0;
+      return bh - ah;
+    });
+    return list;
+  }
+  function onTaskFileBarChipTap(idx) {
+    var f = _chatTaskFilesBuf[idx];
+    if (!f || !f.path) return;
+    doHaptic('tick');
+    if (f.lang === 'html' || f.lang === 'python' || f.lang === 'javascript') {
+      runWorkspaceFileSmart(f.path);
+      return;
+    }
+    openChatFilesOverlay();
+  }
+  function downloadTaskFileBarChip(idx) {
+    var f = _chatTaskFilesBuf[idx];
+    if (!f || !f.path) return;
+    doHaptic('tick');
+    downloadWorkspaceFileToPhone(f.wsId || (chatActiveWs && chatActiveWs.id), f.path);
+  }
+  function askRefineHtmlDeliverable(cardIdx) {
+    var cardId = _chatCardIdBuf[cardIdx];
+    var c = cardId ? findChatCardById(cardId) : null;
+    var p = (c && c.path) || 'index.html';
+    var inp = document.getElementById('chatInput');
+    if (inp) {
+      inp.value = '请继续优化 ' + p + ' 的手机端交互、视觉细节并检查边界 bug：';
+      onChatInputResize(inp);
+      inp.focus();
+    }
+  }
+  function renderChatTaskFilesBar() {
+    var bar = document.getElementById('chatTaskFilesBar');
+    var cntEl = document.getElementById('chatTopFilesCnt');
+    var s = activeChatSess();
+    var files = collectSessionTaskFiles(s);
+    _chatTaskFilesBuf = files;
+    var totalBadge = files.length || (Array.isArray(chatWsFilesCache) ? chatWsFilesCache.length : 0);
+    if (cntEl) {
+      cntEl.style.display = totalBadge > 0 ? '' : 'none';
+      cntEl.textContent = totalBadge > 99 ? '99+' : String(totalBadge);
+    }
+    if (!bar) return;
+    if (!files.length) {
+      bar.classList.remove('show');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.classList.add('show');
+    var chipsHtml = files.slice(0, 10).map(function (f, i) {
+      var baseName = f.path.split('/').pop() || f.path;
+      var isHtml = f.lang === 'html';
+      var ico = isHtml ? '▶ ' : (f.lang === 'python' || f.lang === 'javascript' ? '⚡ ' : '📄 ');
+      return '<button type="button" class="chat-tf-chip' + (isHtml ? ' html' : '') + '" onclick="onTaskFileBarChipTap(' + i + ')" title="' + esc(f.path) + '">' +
+        '<span class="chat-tf-name">' + ico + esc(baseName) + '</span>' +
+      '</button>';
+    }).join('');
+    bar.innerHTML = '<span class="chat-tf-label">任务文件</span><div class="chat-tf-scroll">' + chipsHtml + '</div>' +
+      '<button type="button" class="chat-tf-all" onclick="openChatFilesOverlay()">全部(' + files.length + ')</button>';
   }
   function stripMarkdownToPlain(md) {
     return String(md || '')
@@ -2110,7 +2250,61 @@
       }
       toolsFoldHtml = '<details class="chat-tools-fold' + (toolsLive ? ' is-live' : '') + '" data-cid="tools-fold"><summary onclick="this.parentNode.setAttribute(\'data-user-toggle\',\'1\')">' + foldTitleHtml + '<span class="tools-fold-r">' + foldMetaHtml + '<span class="tools-fold-chev">›</span></span></summary><div class="chat-tools-fold-body">' + procInnerHtml + '</div></details>';
     }
-    var afterBodyHtml = visualCards.map(renderToolCardHtml).join('') + pendingCards.map(renderToolCardHtml).join('');
+    /* 保持过程步骤折叠 UI 不变，但把本轮成功产出的 HTML 预览卡与可运行文件直出在正文下方，一键运行 */
+    var deliverHtml = '';
+    if (Array.isArray(m.cards) && m.cards.length) {
+      var delivMap = {}, delivOrder = [];
+      m.cards.forEach(function (cd) {
+        if (!cd || cd.status !== 'ok' || cd.rolledBack || !cd.path) return;
+        if (cd.tool === 'delete_file') {
+          delete delivMap[cd.path];
+          var rIdx = delivOrder.indexOf(cd.path); if (rIdx >= 0) delivOrder.splice(rIdx, 1);
+          return;
+        }
+        if (cd.kind === 'diff' || cd.tool === 'write_file' || cd.tool === 'patch_file') {
+          if (!delivMap[cd.path]) delivOrder.push(cd.path);
+          delivMap[cd.path] = cd;
+        }
+      });
+      var htmlDeliv = [], otherDeliv = [];
+      delivOrder.forEach(function (dp) {
+        var cd = delivMap[dp];
+        var rLang = detectRunnableLang(dp, '');
+        if (rLang === 'html') htmlDeliv.push(cd);
+        else otherDeliv.push({ cd: cd, lang: rLang });
+      });
+      if (htmlDeliv.length) {
+        deliverHtml += htmlDeliv.map(function (cd) {
+          var cIdx = regChatCardId(cd.id);
+          var fname = String(cd.path || '').split('/').pop() || cd.path;
+          var subPath = cd.path !== fname ? cd.path : 'HTML 交互页面 · 原生隔离沙盒预览';
+          return '<div class="chat-deliver-html" data-cid="dh-' + esc(cd.id) + '">' +
+            '<div class="chat-dh-top">' +
+              '<span class="chat-dh-ico" aria-hidden="true">🌐</span>' +
+              '<div class="chat-dh-info"><div class="chat-dh-name">' + esc(fname) + '</div><div class="chat-dh-sub">' + esc(subPath) + '</div></div>' +
+              '<button type="button" class="chat-dh-play" onclick="runChatCardFileByIdx(' + cIdx + ')">▶ 运行预览</button>' +
+            '</div>' +
+            '<div class="chat-dh-acts">' +
+              '<button type="button" class="mini-act" onclick="downloadChatCardFileByIdx(' + cIdx + ')">⬇ 下载</button>' +
+              '<button type="button" class="mini-act" onclick="askRefineHtmlDeliverable(' + cIdx + ')">✨ 继续优化</button>' +
+              '<button type="button" class="mini-act" onclick="openChatFilesOverlay()">📄 全部文件</button>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+      }
+      if (otherDeliv.length) {
+        deliverHtml += '<div class="chat-deliver-chips" data-cid="dchips-' + idx + '">' + otherDeliv.map(function (it) {
+          var cIdx2 = regChatCardId(it.cd.id);
+          var fn2 = String(it.cd.path || '').split('/').pop() || it.cd.path;
+          var canRun = !!it.lang;
+          return '<span class="chat-dc-pill">' +
+            '<button type="button" class="chat-dc-main" onclick="' + (canRun ? ('runChatCardFileByIdx(' + cIdx2 + ')') : ('downloadChatCardFileByIdx(' + cIdx2 + ')')) + '">' + (canRun ? '▶ ' : '📄 ') + esc(fn2) + '</button>' +
+            '<button type="button" class="chat-dc-dl" onclick="downloadChatCardFileByIdx(' + cIdx2 + ')" aria-label="下载文件">⬇</button>' +
+          '</span>';
+        }).join('') + '</div>';
+      }
+    }
+    var afterBodyHtml = deliverHtml + visualCards.map(renderToolCardHtml).join('') + pendingCards.map(renderToolCardHtml).join('');
     if (webSources.length) {
       var seenSrc = {}, uniqSrc = [];
       webSources.forEach(function (it) {
@@ -2256,6 +2450,7 @@
     var isRunning = !!(s && getSessionRunState(s.id).running);
     var prRow = document.getElementById('chatPresetRow');
     if (prRow) prRow.classList.toggle('hidden', msgs.length > 0);
+    if (typeof renderChatTaskFilesBar === 'function') renderChatTaskFilesBar();
     if (!msgs.length) {
       _chatCodeCopyBuf = []; _chatCredCopyBuf = []; _chatLinkBuf = []; _chatImgBuf = []; _chatCardIdBuf = [];
       resetChatAutoFollow(true);
@@ -2497,7 +2692,7 @@
     if (!hasExplicit && chatCfg.autoSelectModel) {
       var anyKeyed = Array.isArray(stations) && stations.some(function (st) {
         if (!st) return false;
-        return ensureAccounts(st).some(function (a) { return keysOf(getCredFor(st, a) || {}).length > 0; });
+        return ensureAccounts(st).some(function (a) { return callKeysOf(getCredFor(st, a) || {}, st).length > 0; });
       });
       if (!anyKeyed) return { ok: false, openModel: true, reason: '请先在站点页配置密钥或手动选择一个模型' };
       return { ok: true };
@@ -2509,7 +2704,7 @@
     if (!st || !model) return { ok: false, openModel: true, reason: '请先在站点页配置密钥或手动选择一个模型' };
     var acct = acctByIdExact(st, acctId) || activeAcctOf(st);
     var cred = getCredFor(st, acct) || {};
-    if (!callKeysOf(cred).length) return { ok: false, openModel: false, reason: st.name + ' 未检测到密钥或令牌' };
+    if (!callKeysOf(cred, st).length) return { ok: false, openModel: false, reason: st.name + ' 未检测到密钥或令牌' };
     return { ok: true };
   }
   function regenerateChatMsg(idx) {

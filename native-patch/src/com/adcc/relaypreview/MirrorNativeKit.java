@@ -935,15 +935,15 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.1.12";
+        return "4.1.13";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.1.12");
-            o.put("versionCode", 4112);
-            o.put("apiLevel", 4112);
+            o.put("versionName", "4.1.13");
+            o.put("versionCode", 4113);
+            o.put("apiLevel", 4113);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -1731,6 +1731,20 @@ public final class MirrorNativeKit {
         return t.startsWith("<!doctype") || t.startsWith("<html") || t.startsWith("<head") || t.startsWith("<body");
     }
 
+    private static boolean isWafChallengeHtml(int status, String text) {
+        if (text == null || text.length() == 0) return false;
+        String low = text.length() > 2400 ? text.substring(0, 2400).toLowerCase(Locale.US) : text.toLowerCase(Locale.US);
+        boolean hasChallengeSig = low.contains("just a moment")
+                || low.contains("cf-browser-verification")
+                || low.contains("challenges.cloudflare")
+                || low.contains("_cf_chl_opt")
+                || low.contains("attention required")
+                || low.contains("ddos-guard")
+                || low.contains("enable javascript and cookies");
+        if (hasChallengeSig) return true;
+        return (status == 403 || status == 503 || status == 429) && looksLikeHtml(text);
+    }
+
     private static boolean isWafShielded(int status, String text) {
         if (looksLikeHtml(text)) return true;
         if (text == null || text.length() == 0) return false;
@@ -2339,13 +2353,15 @@ public final class MirrorNativeKit {
                 String vPath = st.optString("ckPage", "");
                 if (vPath.length() == 0) vPath = st.optString("checkinPath", "/dashboard/overview");
                 String vUrl = vPath.startsWith("http") ? vPath : (siteOrig + (vPath.startsWith("/") ? vPath : "/" + vPath));
-                // R-04: the visit itself is the check-in action, so its result
-                // must be verified. A readable balance alone never proves the
-                // daily grant landed.
+                // v4.1.24: 首登/首访型站（如 freegg）后台纯 HTTP GET 无法执行 SPA 首登发额；
+                // 必须比对访问前后真实余额增量，仅当余额实际增长才落 done，否则留待前台真实首登触发。
+                BgBalResult vbBefore = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
+                if (vbBefore.expired) return "expired";
+                if (vbBefore.wafBlocked || vbBefore.netError) return "manual";
                 JSONObject vr = simpleHttp(ctx, vUrl, "GET", hd, null);
                 int vCode = vr.optInt("status", 0);
                 String vTxt = vr.optString("text", "");
-                if (isWafShielded(vCode, vTxt)) {
+                if (isWafChallengeHtml(vCode, vTxt)) {
                     appendDiagLog(ctx, "bg-ck", vUrl, vCode, "访问型签到页命中人机盾，未确认签到");
                     return "manual";
                 }
@@ -2366,11 +2382,11 @@ public final class MirrorNativeKit {
                 BgBalResult vb = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
                 if (vb.expired) return "expired";
                 if (vb.wafBlocked || vb.netError) return "manual";
-                if (vb.balance == null) {
-                    appendDiagLog(ctx, "bg-ck", vUrl, vCode, "访问型签到后余额不可读，未确认签到");
-                    return "manual";
+                if (vbBefore.balance != null && vb.balance != null && vb.balance > vbBefore.balance + 0.0001) {
+                    return "done";
                 }
-                return "done";
+                appendDiagLog(ctx, "bg-ck", vUrl, vCode, "访问型签到后台访问未见余额进账，留待前台首登触发");
+                return "manual";
             }
             if ("generic".equals(fam)) {
                 if (!"chatgpt2api".equals(st.optString("genStyle", ""))) return "manual";
@@ -3121,16 +3137,18 @@ public final class MirrorNativeKit {
                                     String ld = lo.optString("day", "");
                                     if (ld.length() == 0) continue;
                                     double[] acc = ledgerByDay.get(ld);
-                                    if (acc == null) { acc = new double[]{0.0, 0.0}; ledgerByDay.put(ld, acc); }
+                                    if (acc == null) { acc = new double[]{0.0, 0.0, 0.0}; ledgerByDay.put(ld, acc); }
                                     acc[0] += lo.optDouble("usd", 0.0);
                                     acc[1] += lo.optDouble("points", 0.0);
+                                    acc[2] += lo.optDouble("cny", 0.0);
                                 }
                             } else {
                                 double pUsd = prev.optDouble("deltaUsd", 0.0);
                                 double pPts = prev.optDouble("deltaPoints", 0.0);
+                                double pCny = prev.optDouble("deltaCny", 0.0);
                                 String pDay = prev.optString("deltaDay", prevCkDay);
-                                if ((pUsd > 0.0001 || pPts > 0.0001) && pDay.length() > 0) {
-                                    ledgerByDay.put(pDay, new double[]{pUsd, pPts});
+                                if ((pUsd > 0.0001 || pPts > 0.0001 || pCny > 0.0001) && pDay.length() > 0) {
+                                    ledgerByDay.put(pDay, new double[]{pUsd, pPts, pCny});
                                 }
                             }
                             JSONArray nuLedger = nu.optJSONArray("deltaLedger");
@@ -3140,19 +3158,22 @@ public final class MirrorNativeKit {
                                     if (lo == null) continue;
                                     String ld = lo.optString("day", today);
                                     double[] acc = ledgerByDay.get(ld);
-                                    if (acc == null) { acc = new double[]{0.0, 0.0}; ledgerByDay.put(ld, acc); }
+                                    if (acc == null) { acc = new double[]{0.0, 0.0, 0.0}; ledgerByDay.put(ld, acc); }
                                     acc[0] += lo.optDouble("usd", 0.0);
                                     acc[1] += lo.optDouble("points", 0.0);
+                                    acc[2] += lo.optDouble("cny", 0.0);
                                 }
                             } else {
                                 double nUsd = nu.optDouble("deltaUsd", 0.0);
                                 double nPts = nu.optDouble("deltaPoints", 0.0);
+                                double nCny = nu.optDouble("deltaCny", 0.0);
                                 String nDay = nu.optString("deltaDay", today);
-                                if ((nUsd > 0.0001 || nPts > 0.0001) && nDay.length() > 0) {
+                                if ((nUsd > 0.0001 || nPts > 0.0001 || nCny > 0.0001) && nDay.length() > 0) {
                                     double[] acc = ledgerByDay.get(nDay);
-                                    if (acc == null) { acc = new double[]{0.0, 0.0}; ledgerByDay.put(nDay, acc); }
+                                    if (acc == null) { acc = new double[]{0.0, 0.0, 0.0}; ledgerByDay.put(nDay, acc); }
                                     acc[0] += nUsd;
                                     acc[1] += nPts;
+                                    acc[2] += nCny;
                                 }
                             }
                             if (!ledgerByDay.isEmpty()) {
@@ -3160,11 +3181,13 @@ public final class MirrorNativeKit {
                                 String latestDay = "";
                                 double totalLedgerUsd = 0.0;
                                 double totalLedgerPts = 0.0;
+                                double totalLedgerCny = 0.0;
                                 for (Map.Entry<String, double[]> le : ledgerByDay.entrySet()) {
                                     JSONObject item = new JSONObject();
                                     item.put("day", le.getKey());
                                     if (le.getValue()[0] > 0.0001) { item.put("usd", le.getValue()[0]); totalLedgerUsd += le.getValue()[0]; }
                                     if (le.getValue()[1] > 0.0001) { item.put("points", le.getValue()[1]); totalLedgerPts += le.getValue()[1]; }
+                                    if (le.getValue()[2] > 0.0001) { item.put("cny", le.getValue()[2]); totalLedgerCny += le.getValue()[2]; }
                                     mergedLedger.put(item);
                                     if (latestDay.length() == 0 || le.getKey().compareTo(latestDay) >= 0) {
                                         latestDay = le.getKey();
@@ -3173,6 +3196,7 @@ public final class MirrorNativeKit {
                                 prev.put("deltaLedger", mergedLedger);
                                 if (totalLedgerUsd > 0.0001) prev.put("deltaUsd", totalLedgerUsd);
                                 if (totalLedgerPts > 0.0001) prev.put("deltaPoints", totalLedgerPts);
+                                if (totalLedgerCny > 0.0001) prev.put("deltaCny", totalLedgerCny);
                                 prev.put("deltaDay", latestDay);
                             }
                             if (nu.has("expired")) {

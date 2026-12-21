@@ -1034,9 +1034,6 @@
     /* v4.1.6: 允许刷新与签到并行，refreshStationAllAccounts 自动按账号粒度避让正在签到的账号 */
     if (keyBatch.running) { if (!auto) tipMsg('正在获取密钥 · 稍等再刷新'); return; }
     if (connBatch.running) { if (!auto) tipMsg('正在批量检测连通 · 稍等再刷新'); return; }
-    if (!auto && window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') {
-      try { MuseBridge.clearDnsCache(); } catch (eDns2) {}
-    }
     refreshing = true;
     var rCtl = makeBatchAbort();
     _refreshAbort = rCtl;
@@ -1055,8 +1052,6 @@
       setTimeout(function () { try { kickAutoRelogin(); } catch (e) {} }, 0);
       return;
     }
-    targets.forEach(function (st) { if (!isAcctCheckinBusy(st, activeAcctOf(st))) st.state = 'loading'; });
-    refreshUiSync();
     var pg0 = pageEls[0];
     if (pg0) pg0.classList.add('refreshing');
     var totAcctTasks = 0;
@@ -1065,12 +1060,30 @@
     });
     if (!auto && totAcctTasks > 1 && activeTab === 'stations') {
       ovRefreshProg = { active: true, done: 0, total: totAcctTasks, label: '正在并发同步 ' + totAcctTasks + ' 个账号…' };
-      syncOvRefreshProg();
+      var progEl0 = document.getElementById('ovRefreshProg');
+      if (progEl0) progEl0.classList.remove('show');
       resetPtrIndicator();
+      await new Promise(function (res) {
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () {
+            if (refreshing && !rCtl.stopped) syncOvRefreshProg();
+            res();
+          });
+        });
+      });
     }
-    if (!auto && activeTab === 'stations' && window.YouthMotion && typeof window.YouthMotion.startDominoWave === 'function') {
-      window.YouthMotion.startDominoWave();
+    targets.forEach(function (st) { if (!isAcctCheckinBusy(st, activeAcctOf(st))) st.state = 'loading'; });
+    if (!auto && window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') {
+      try { MuseBridge.clearDnsCache(); } catch (eDns2) {}
     }
+    setTimeout(function () {
+      if (refreshing && !rCtl.stopped) {
+        refreshUiSync();
+        if (!auto && activeTab === 'stations' && window.YouthMotion && typeof window.YouthMotion.startDominoWave === 'function') {
+          window.YouthMotion.startDominoWave();
+        }
+      }
+    }, 110);
     var _stepUiT = null;
     function scheduleStepUiSync() {
       if (_stepUiT) return;
@@ -2244,31 +2257,76 @@
     return ckNewApiPageFallback(st, 'POST /api/check_in · ' + ((rCkVo && rCkVo.message) || (pj && pj.msg) || '接口异常'), before, opts);
   }
 
-  /* ---------- 通用「首登 / 首访即领」型签到（v4.0.20 替代原 freegg 硬编码） ---------- */
+  /* ---------- 通用「首登 / 首访即领」型签到（v4.1.24：freegg 等每日首登发额站自动执行真退出重登，杜绝假阳性落戳） ---------- */
   async function ckVisitGrant(st, before) {
     var org = siteOrigin(st);
     var ak = acctKeyOf(st);
-    var today = stationTodayStr(st);
     var visitUrls = [];
     if (st.ckPage) visitUrls.push(sub2CkPageUrl(st));
     var defP = (st.checkinPath && st.checkinPath.charAt(0) === '/') ? st.checkinPath : '/dashboard/overview';
     if (visitUrls.indexOf(org + defP) < 0) visitUrls.push(org + defP);
     if (visitUrls.indexOf(org + '/keys') < 0) visitUrls.push(org + '/keys');
+    var baseBefore = (before != null && isFinite(Number(before))) ? Number(before) : readBalWithBaseline(st);
+    /* 阶段 1：优先用当前会话走真实浏览器/会话访问触发首访发额（避免仅拿 SPA 静态壳） */
+    var vf = hasWebFetch() ? webFetch : sessionFetch;
     for (var vi = 0; vi < visitUrls.length; vi++) {
-      try { await sessionFetch(visitUrls[vi], { acctKey: ak, timeoutMs: 6500 }); } catch (e) {}
+      try { await vf(visitUrls[vi], { acctKey: ak, timeoutMs: 7000 }); } catch (e) {}
     }
-    var v = await verifyBalanceCredited(st, before, { wait1: 240, wait2: 900, wait3: 1500 });
-    if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
+    var v = await verifyBalanceCredited(st, baseBefore, { wait1: 260, wait2: 850, wait3: 1400 });
     if (v.credited) {
       recordCkIncome(st, v.delta, 'visit');
       markCheckinDone(st); saveStations();
       return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
     }
-    if (v.rr === 'ok') {
-      markCheckinDone(st); saveStations();
-      return { kind: 'already', text: '今日首登/首访已到账（无新进账）' };
+    /* 阶段 2：如 freegg 每日首登才发额——仅访问未进账时，自动退出并执行一次完整真实重登触发服务器首登发额 */
+    if (hasWebLogin() && st.webLogin) {
+      return await runWithReloginCkLock(async function () {
+        var beforeRl = readBalWithBaseline(st);
+        if (beforeRl == null) beforeRl = baseBefore;
+        await withOriginWebLock(org, function () { return prepareCleanRelogin(st); });
+        var lrV = null;
+        if (st.reloginMode === 'password' && st.hasPw && hasWebLoginPw()) {
+          lrV = await pwReloginStation(st);
+        } else {
+          lrV = await autoReloginStation(st, { cleanRelogin: true });
+        }
+        if ((!lrV || !lrV.ok) && (!lrV || !lrV.human) && !(st.reloginMode === 'password' && st.hasPw)) {
+          await sleepMs(800);
+          await withOriginWebLock(org, function () { return prepareCleanRelogin(st); });
+          lrV = await autoReloginStation(st, { cleanRelogin: true });
+        }
+        if (lrV && lrV.ok) {
+          for (var vj = 0; vj < visitUrls.length; vj++) {
+            try { await vf(visitUrls[vj], { acctKey: ak, timeoutMs: 6500 }); } catch (e2) {}
+          }
+          var v2 = await verifyBalanceCredited(st, beforeRl, { wait1: 350, wait2: 1200, wait3: 2200 });
+          if (v2.credited) {
+            recordCkIncome(st, v2.delta, 'visit');
+            st.ckWitnessDay = stationTodayStr(st);
+            markCheckinDone(st); saveStations();
+            return { kind: 'done', reloginOk: true, amtSrc: 'delta', text: '首登领额成功 ' + fmtMoneyDelta(st, v2.delta) };
+          }
+          if (beforeRl == null && v2.after != null) {
+            st.ckWitnessDay = stationTodayStr(st);
+            markCheckinDone(st); saveStations();
+            return { kind: 'done', reloginOk: true, amtSrc: 'confirmed', text: '已首登触发（当前余额 ' + fmtMoney(st, v2.after) + '）' };
+          }
+          if (v2.rr === 'ok') {
+            st.ckWitnessDay = stationTodayStr(st);
+            markCheckinDone(st); saveStations();
+            return { kind: 'already', reloginOk: true, text: '已真实重登核验（今日首登额度已到账）' };
+          }
+          return { kind: 'fail', reloginOk: true, text: '已重登但余额刷新未通 · 请稍后刷新', action: 'relogin' };
+        }
+        if (lrV && lrV.human) {
+          var whyV = st.reloginBlockText ? ('需重登领额 · ' + st.reloginBlockText) : '需重新登录触发今日首登额度';
+          return { kind: 'manual', text: whyV, action: 'relogin' };
+        }
+        return { kind: 'fail', text: '首登自动重登未通过 · 请点重试或手动登录', action: 'relogin' };
+      });
     }
-    return { kind: 'fail', text: '签到未确认 · 刷新未通', action: 'openpage' };
+    if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
+    return { kind: 'manual', text: '访问未检测到新进账 · 请退出重登触发首登额度', action: 'relogin' };
   }
 
   function ckAmtFromText(text, st) {
@@ -2650,7 +2708,12 @@
           if (st.reloginMode === 'password' && st.hasPw && hasWebLoginPw()) {
             lrA = await pwReloginStation(st);
           } else {
-            lrA = await autoReloginStation(st);
+            lrA = await autoReloginStation(st, { cleanRelogin: true });
+            if ((!lrA || !lrA.ok) && (!lrA || !lrA.human) && (!lrA || lrA.reason !== 'banned' && lrA.reason !== 'cross-account' && lrA.reason !== 'skipped')) {
+              await sleepMs(900);
+              await withOriginWebLock(siteOrigin(st), function () { return prepareCleanRelogin(st); });
+              lrA = await autoReloginStation(st, { cleanRelogin: true });
+            }
           }
           if (lrA && lrA.ok) {
             var vA = await verifyBalanceCredited(st, beforeA, { wait1: 250, wait2: 1000, wait3: 1900 });

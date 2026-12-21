@@ -702,7 +702,7 @@
   async function fetchModelsSmart(st, cred) {
     cred = cred || getCred(st) || {};
     var probe = {};
-    var hasKey = callKeysOf(cred).length > 0;
+    var hasKey = callKeysOf(cred, st).length > 0;
     if (hasKey) {
       var byKey = await fetchModels(st, cred, probe);
       if (byKey && byKey.length) return { ok: true, models: byKey, source: 'key', complete: !probe.truncated, echo: '' };
@@ -2749,6 +2749,9 @@ function renderKeysList() {
       try {
         st.live = await fetchNewApi(st, cred, false, opts);
         st.live.updatedAt = Date.now();
+        if (st.live && st.live.todayCost != null && isFinite(Number(st.live.todayCost)) && Number(st.live.todayCost) > 0.0001 && typeof syncServerTodayCostToSpendLedger === 'function') {
+          try { syncServerTodayCostToSpendLedger(st, Number(st.live.todayCost)); } catch (eSp1) {}
+        }
         if (st.live && st.live.balance != null && !st.live.balanceStale) {
           applyBalanceDeltaCheckinRecognition(st, st.live.balance, opts);
         }
@@ -2814,6 +2817,9 @@ function renderKeysList() {
           }
           st.live = live2;
           st.live.updatedAt = Date.now();
+          if (live2 && live2.todayCost != null && isFinite(Number(live2.todayCost)) && Number(live2.todayCost) > 0.0001 && typeof syncServerTodayCostToSpendLedger === 'function') {
+            try { syncServerTodayCostToSpendLedger(st, Number(live2.todayCost)); } catch (eSp2) {}
+          }
           if (live2 && live2.balance != null && !live2.balanceStale) {
             applyBalanceDeltaCheckinRecognition(st, live2.balance, opts);
           }

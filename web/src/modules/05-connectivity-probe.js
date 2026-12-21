@@ -1595,7 +1595,7 @@
     /* v2.5.3 无钥短路（用户点名）：站里一把钥都没有时不发任何
        请求、直接落「未检测到密钥」——不许再出现无钥站被记成
        接口异常/密钥被拒的假结论（探针式验钥同走此短路） */
-    if (!callKeysOf(cred || {}).length && !(cred && cred.apiKey)) {
+    if (!callKeysOf(cred || {}, st).length && !(cred && cred.apiKey)) {
       return { ok: false, text: '未检测到密钥', noKey: true };
     }
     /* v2.5.3：New-API-User 的用户 ID 在探针总入口统一附带为
@@ -1611,7 +1611,7 @@
        若给的是整份凭据（keys 列表），这里取第一把补齐，保证直调
        也走通——检测连通的逐把循环仍由 testConnectivity 显式传钥 */
     if (cred && !cred.apiKey) {
-      var fk = callKeysOf(cred);
+      var fk = callKeysOf(cred, st);
       if (fk.length) cred = Object.assign({}, cred, { apiKey: fk[0] });
     }
     /* F4 + v3.9.7 并发隔离：每把钥独享独立 16 枪预算对象（挂在
@@ -2216,7 +2216,7 @@ function renderConnList() {
       accts.forEach(function (a) {
         if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(s2, a)) return;
         if (connSingles[acctKeyOf(s2, a)]) return;
-        var ks = callKeysOf(getCredFor(s2, a) || {});
+        var ks = callKeysOf(getCredFor(s2, a) || {}, s2);
         var aLbl = isMultiA ? (a.label || '主号') : s2.name;
         if (!ks.length) {
           connBatch.entries.push({ label: aLbl, phase: '', noKey: true, st: s2, acct: a, sub: isMultiA });
@@ -2293,7 +2293,7 @@ function renderConnList() {
                   continue;
                 }
                 var ki = ent.keyIdx;
-                var keys = callKeysOf(cred);
+                var keys = callKeysOf(cred, vst);
                 ent.phase = 'doing';
                 scheduleConnList();
                 var t0 = Date.now();
@@ -2460,7 +2460,7 @@ function renderConnList() {
           var actA = acctList[ai]; if (!actA) continue;
           if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st0, actA)) continue;
           if (!scopeStationId && connSingles[acctKeyOf(st0, actA)]) continue;
-          var cred0 = getCredFor(st0, actA) || {}, ks0 = callKeysOf(cred0);
+          var cred0 = getCredFor(st0, actA) || {}, ks0 = callKeysOf(cred0, st0);
           if (!ks0.length) { connBatch.entries.push({ label: acctDisplayName(st0, actA), phase: 'done', ok: false, noKey: true, text: '未检测到密钥', st: st0, acct: actA }); continue; }
           var catalog = (actA.models && actA.models.length) ? actA.models.slice() : ((st0.models && st0.models.length) ? st0.models.slice() : []);
           if (!catalog.length) {
@@ -2487,7 +2487,7 @@ function renderConnList() {
       var pgNext = 0;
       async function amStationWorker() {
         while (pgNext < planGroups.length && !cCtl.stopped) {
-          var grp = planGroups[pgNext++], st = grp.st, acct = grp.acct, ak = acctKeyOf(st, acct), cred = getCredFor(st, acct) || {}, keys = callKeysOf(cred);
+          var grp = planGroups[pgNext++], st = grp.st, acct = grp.acct, ak = acctKeyOf(st, acct), cred = getCredFor(st, acct) || {}, keys = callKeysOf(cred, st);
           if (!keys.length) continue;
           if (!st._modelVerifyMap) st._modelVerifyMap = {}; if (!st._modelVerifyMap[ak]) st._modelVerifyMap[ak] = {};
           var mIdx = 0, mResults = [];

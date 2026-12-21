@@ -769,6 +769,7 @@
     saveChatWsMemories();
     scheduleSaveWorkspaceArchive(wid);
     syncChatMemBtnUi();
+    if (typeof renderChatTaskFilesBar === 'function') renderChatTaskFilesBar();
     renderChatMemOverlay();
     tipMsg(bucket.enabled ? (chatCfg.crossSessMemoryDefault === true ? ('✓ 已开启「' + getWorkspaceNameById(wid) + '」跨会话记忆（不跨工作区）') : '本工作区已开启，但总开关关闭中：请在工作台设置开启「跨会话记忆（总开关）」后才注入') : '已关闭本工作区跨会话记忆');
   }
@@ -946,10 +947,47 @@
      任务默认 200 步（用户自设上限最高 999）、持续总帽 1000 步/24h、
      任务总时长 6h、单步工具 20 个、单轮画图 20 张。触帽明示停、
      保留已完成部分，用户点「继续执行」即重置计数续跑。 */
-  var CHAT_LOOP_CAPS = { taskSteps: 200, contTotalSteps: 1000, perStepTools: 20, perRunImages: 20, taskMaxMs: 6 * 3600 * 1000, contMaxMs: 24 * 3600 * 1000, chatMaxMs: 2 * 3600 * 1000 };
+  var CHAT_LOOP_CAPS = { taskSteps: 500, contTotalSteps: 2000, perStepTools: 200, perRunImages: 40, taskMaxMs: 6 * 3600 * 1000, contMaxMs: 24 * 3600 * 1000, chatMaxMs: 2 * 3600 * 1000 };
   function beginChatRunGen(rc) { if (!rc) return 0; rc.runGen = (rc.runGen || 0) + 1; return rc.runGen; }
   function isRunGenCurrent(rc, gen) { return !!rc && (rc.runGen || 0) === gen; }
   function runStaleOrAborted(rc, gen) { return !rc || !!rc.aborted || (gen != null && (rc.runGen || 0) !== gen); }
+  /* 跨轮历史工具事实摘要（仅注入发给模型的 apiMessages，不改动界面展示原文，彻底避免下一轮「工具失忆」误判造假） */
+  function summarizeHistoryCardsForModel(cards) {
+    if (!Array.isArray(cards) || !cards.length) return '';
+    var total = 0, okN = 0, errN = 0, rejN = 0, stopN = 0;
+    var byTool = {}, toolOrder = [], files = [], fileSet = {}, errNotes = [];
+    for (var i = 0; i < cards.length; i++) {
+      var cd = cards[i];
+      if (!cd || cd.status === 'pending' || cd.status === 'running') continue;
+      total++;
+      if (cd.status === 'ok') okN++;
+      else if (cd.status === 'rejected') rejN++;
+      else if (cd.status === 'stopped') stopN++;
+      else errN++;
+      var tag = String(cd.badge || cd.tool || 'TOOL').trim().toUpperCase();
+      if (!byTool[tag]) { byTool[tag] = 0; toolOrder.push(tag); }
+      byTool[tag]++;
+      if (cd.path && !fileSet[cd.path] && files.length < 8) {
+        fileSet[cd.path] = true;
+        files.push(String(cd.path) + (cd.rolledBack ? '(已撤回)' : ''));
+      }
+      if (cd.status !== 'ok' && errNotes.length < 2) {
+        var eTit = String(cd.title || cd.path || tag).slice(0, 32);
+        var eDetail = cd.status === 'rejected' ? '用户拒绝' : (cd.status === 'stopped' ? '已停止' : '失败');
+        errNotes.push(tag + ':' + eTit + '(' + eDetail + ')');
+      }
+    }
+    if (!total) return '';
+    var statParts = ['成功' + okN];
+    if (errN > 0) statParts.push('失败' + errN);
+    if (rejN > 0) statParts.push('拒绝' + rejN);
+    if (stopN > 0) statParts.push('停止' + stopN);
+    var detailStr = toolOrder.slice(0, 6).map(function (k) { return k + '×' + byTool[k]; }).join(', ');
+    var segs = ['共' + total + '次(' + statParts.join('/') + ')', '工具：' + detailStr];
+    if (files.length) segs.push('涉及文件：' + files.join(', '));
+    if (errNotes.length) segs.push('异常：' + errNotes.join('; '));
+    return '[历史工具执行事实：' + segs.join('；').slice(0, 420) + ']';
+  }
   /* PK 未采用侧不进后续历史：只有采用后（picked）才喂采用侧原文 */
   function chatHistoryContentOf(hm) {
     if (!hm) return '';
@@ -957,7 +995,12 @@
       var pkSide = (hm.pk.picked === 'left' || hm.pk.picked === 'right') ? hm.pk[hm.pk.picked] : null;
       return pkSide ? String(pkSide.content || '') : '';
     }
-    return String(hm.content || '');
+    var baseTxt = String(hm.content || '');
+    if (hm.role === 'assistant' && Array.isArray(hm.cards) && hm.cards.length) {
+      var toolFact = summarizeHistoryCardsForModel(hm.cards);
+      if (toolFact) return baseTxt ? (toolFact + '\n' + baseTxt) : toolFact;
+    }
+    return baseTxt;
   }
   /* 按会话取消在途请求：流/Shell/浏览器 fetch/PK 子运行/已登记的
      http 回调与 ws 回调只动本会话；原生桥只有 httpCancelAll 整池
@@ -1056,7 +1099,8 @@
   window.__museGhResult = function (cbId, res) { var cb = chatGhCbs[cbId]; if (cb) { delete chatGhCbs[cbId]; cb(res || { ok: false, error: 'empty' }); } };
   window.__museContinuousAction = function (action) {
     var ownerId = _continuousOwnerSessId || activeChatId;
-    var hasChatCont = !!(chatRunState && chatRunState.running);
+    var ownerRun = ownerId ? getSessionRunState(ownerId) : chatRunState;
+    var hasChatCont = !!(ownerRun && ownerRun.running);
     if (action === 'stop') {
       if (!hasChatCont && typeof gwRuntime !== 'undefined' && gwRuntime && gwRuntime.running && typeof onGwToggleEnabled === 'function') {
         onGwToggleEnabled(false);
@@ -1542,7 +1586,7 @@
       for (var j = 0; j < accts.length; j++) {
         var a = accts[j];
         if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) continue;
-        var cred = getCredFor(st, a) || {}; if (!keysOf(cred).length) continue;
+        var cred = getCredFor(st, a) || {}; if (!callKeysOf(cred, st).length) continue;
         var m = a.testModel || st.lastOkModel || (Array.isArray(a.models) && a.models[0]) || (Array.isArray(st.models) && st.models[0]) || '';
         if (m) return { stId: st.id, acctId: a.id, model: m };
       }
@@ -1550,7 +1594,7 @@
     for (var k = 0; k < stations.length; k++) {
       var st2 = stations[k], a2 = activeAcctOf(st2);
       if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st2, a2)) continue;
-      if (keysOf(getCredFor(st2, a2) || {}).length) return { stId: st2.id, acctId: a2.id, model: st2.testModel || st2.lastOkModel || 'gpt-4o-mini' };
+      if (callKeysOf(getCredFor(st2, a2) || {}, st2).length) return { stId: st2.id, acctId: a2.id, model: st2.testModel || st2.lastOkModel || 'gpt-4o-mini' };
     }
     return { stId: '', acctId: 'default', model: '' };
   }
@@ -2163,7 +2207,7 @@
         for (var ai = 0; ai < accts.length && !ctl.stopped; ai++) {
           var a = accts[ai];
           if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) continue;
-          var cred = getCredFor(st, a) || {}, ks = callKeysOf(cred);
+          var cred = getCredFor(st, a) || {}, ks = callKeysOf(cred, st);
           if (!ks.length) continue;
           var models = (Array.isArray(a.models) && a.models.length) ? a.models.slice() : ((Array.isArray(st.models) && st.models.length) ? st.models.slice() : []);
           if (!models.length) {
@@ -2526,7 +2570,7 @@
         if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
         if (typeof isAcctBanned === 'function' && isAcctBanned(st, a)) return;
         var cred = getCredFor(st, a) || {};
-        if (!callKeysOf(cred).length) return;
+        if (!callKeysOf(cred, st).length) return;
         var cs = connSummaryFor(st, a);
         var delSetC = {};
         (Array.isArray(a.deletedModels) ? a.deletedModels : []).forEach(function (d) { if (d) delSetC[String(d).toLowerCase()] = true; });
@@ -2615,7 +2659,7 @@
       ensureAccounts(st).forEach(function (a) {
         if (toPull.length >= 5) return;
         var c = getCredFor(st, a) || {};
-        if (!callKeysOf(c).length) return;
+        if (!callKeysOf(c, st).length) return;
         var hasCatalog = (Array.isArray(a.models) && a.models.length > 0) || (Array.isArray(st.models) && st.models.length > 0);
         var pullKey = st.id + '::' + a.id;
         var lastTry = _autoCatalogPullAt[pullKey] || 0;
@@ -2697,7 +2741,7 @@
           if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stG, aG)) return;
           if (typeof isAcctBanned === 'function' && isAcctBanned(stG, aG)) return;
           var crG = getCredFor(stG, aG) || {};
-          if (!callKeysOf(crG).length) return;
+          if (!callKeysOf(crG, stG).length) return;
           var msG = (Array.isArray(aG.models) && aG.models.length) ? aG.models : ((Array.isArray(stG.models) && stG.models.length) ? stG.models : []);
           if (!msG.length && (aG.testModel || stG.lastOkModel)) msG = [aG.testModel || stG.lastOkModel];
           msG.forEach(function (mG) {
@@ -2717,7 +2761,7 @@
           });
         });
       });
-      var autoGroups = Object.keys(groupMap).map(function (k) { return groupMap[k]; });
+      var autoGroups = Object.keys(groupMap).map(function (k) { return groupMap[k]; }).filter(function (g) { return g && g.total >= 2; });
       autoGroups.sort(function (a, b) {
         if ((b.okN > 0 ? 1 : 0) !== (a.okN > 0 ? 1 : 0)) return (b.okN > 0 ? 1 : 0) - (a.okN > 0 ? 1 : 0);
         if (b.total !== a.total) return b.total - a.total;
@@ -2741,7 +2785,7 @@
       ensureAccounts(st).forEach(function (a) {
         if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
         if (typeof isAcctBanned === 'function' && isAcctBanned(st, a)) return;
-        var cred = getCredFor(st, a) || {}; if (!callKeysOf(cred).length) return;
+        var cred = getCredFor(st, a) || {}; if (!callKeysOf(cred, st).length) return;
         stCount++;
         var dispSt = acctDisplayName(st, a), ak = acctKeyOf(st, a), vMap = (st._modelVerifyMap && st._modelVerifyMap[ak]) || null;
         if (vMap && Object.keys(vMap).length) anyVerified = true;

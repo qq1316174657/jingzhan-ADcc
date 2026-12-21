@@ -10,8 +10,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.1.12';
-  var APP_VERSION_CODE = 4112;
+  var APP_VERSION = 'v4.1.13';
+  var APP_VERSION_CODE = 4113;
   function hasSessionCred(cred) {
     return !!(cred && (cred.sessionOk || cred.webToken || cred.webAccessToken));
   }
@@ -2006,7 +2006,11 @@
   }
   function computeHasCred(st) {
     var c = getCred(st);
-    return !!(c && (c.token || keysOf(c).length));
+    return !!(c && (c.token || callKeysOf(c, st).length));
+  }
+  function computeHasCredFor(st, acct) {
+    var c = getCredFor(st, acct);
+    return !!(c && (c.token || callKeysOf(c, st).length));
   }
 
   /* ---------- 站点清单 ---------- */
@@ -2206,7 +2210,7 @@
     if (window.MirrorDb && typeof window.MirrorDb.hydrateStations === 'function') {
       try {
         var dbArr = window.MirrorDb.hydrateStations();
-        if (Array.isArray(dbArr) && dbArr.length) arr = dbArr;
+        if (Array.isArray(dbArr)) arr = dbArr;
       } catch (eDbLd) {}
     }
     if (arr === null) try {

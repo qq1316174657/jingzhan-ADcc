@@ -1658,6 +1658,7 @@ public class LoginActivity extends Activity {
         popupWebView = new WebView(this);
         popupWebView.setBackgroundColor(uiBarBg);
         configureWebSettingsCommon(popupWebView.getSettings());
+        popupWebView.addJavascriptInterface(new ProbeSink(), "MuseProbeSink");
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(popupWebView, true);
