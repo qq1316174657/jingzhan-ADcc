@@ -19,7 +19,7 @@
       var direct = parseSafe(MuseBridge.getEngineInfo());
       if (direct && typeof direct === 'object') return direct;
     }
-    return { engine: 'java-fallback', phase: 8, version: '4.1.12' };
+    return { engine: 'java-fallback', phase: 8, version: '4.1.13' };
   }
   function parseCheckinResponse(family, httpStatus, rawBody) {
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
@@ -79,6 +79,7 @@
   var _dbHydratingKv = false;
   var _dbChatSyncTimer = null;
   var _dbTelSyncTimer = null;
+  var _dbTelPending = null;
 
   var KV_KEYS = [
     'relayTheme', 'relay_filter', 'relayHaptics', 'relayDisplayScale', 'relayLockMode',
@@ -153,7 +154,7 @@
   }
 
   function collectLocalStorageSnapshot() {
-    var snap = { appVersion: 'v4.1.12', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    var snap = { appVersion: 'v4.1.13', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
     try {
       var stRaw = localStorage.getItem('relayStations');
       if (stRaw) {
@@ -325,7 +326,7 @@
     getBootstrap: function () { return ensureInitialized(); },
     hydrateStations: function () {
       var b = ensureInitialized();
-      if (b && b.ok && b.migrated && Array.isArray(b.stations) && b.stations.length) return b.stations;
+      if (b && b.ok && b.migrated && Array.isArray(b.stations)) return b.stations;
       return null;
     },
     hydrateLedger: function () {
@@ -418,10 +419,13 @@
     },
     syncTelemetryAsync: function (partial) {
       if (!_dbReady || !partial || typeof partial !== 'object') return;
+      _dbTelPending = Object.assign(_dbTelPending || {}, partial);
       if (_dbTelSyncTimer) clearTimeout(_dbTelSyncTimer);
       _dbTelSyncTimer = setTimeout(function () {
         _dbTelSyncTimer = null;
-        dbAsync('db.syncTelemetry', partial);
+        var payload = _dbTelPending;
+        _dbTelPending = null;
+        if (payload) dbAsync('db.syncTelemetry', payload);
       }, 300);
     },
     putDraftAsync: function (sessionId, draftStr) {

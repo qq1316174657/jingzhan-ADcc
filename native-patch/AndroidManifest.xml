@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.adcc.relaypreview"
-    android:versionCode="4112"
-    android:versionName="4.1.12">
+    android:versionCode="4113"
+    android:versionName="4.1.13">
 
     <!-- targetSdk 34 为有意为之：升 35 前须先处理 dataSync 前台服务每日 6 小时上限/
          开机自启限制与强制 edge-to-edge，勿直接改数字（见审查 B-08/R-06）。 -->

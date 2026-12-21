@@ -259,10 +259,15 @@ public class ContinuousTaskService extends Service {
         boolean fgOk = startOrUpdateForeground();
         int intentGen = intent != null ? intent.getIntExtra(EXTRA_GENERATION, -1) : -1;
         boolean staleStart = intentGen >= 0 && intentGen != generation.get();
-        if (staleStart || pendingStop || svcState == STATE_STOPPING) {
+        if (pendingStop || svcState == STATE_STOPPING) {
             stopSelfSafely();
             return START_NOT_STICKY;
         }
+        if (staleStart) {
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        activeInstance = this;
         if (fgOk) {
             svcState = STATE_RUNNING;
             if (curPaused) releaseWakeLock();

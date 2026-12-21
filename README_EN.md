@@ -5,7 +5,7 @@
   <p><a href="README.md">简体中文</a> | <strong>English</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v4.1.12-4338ca?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Version-v4.1.13-4338ca?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024--34)-10b981?style=flat-square" alt="Android" />
     <img src="https://img.shields.io/badge/Build-Zero%20Gradle%20%7C%20Native%20aapt2%20%2B%20d8-2563eb?style=flat-square" alt="Build" />
     <img src="https://img.shields.io/badge/Security-Android%20Keystore%20AES--256--GCM-f59e0b?style=flat-square" alt="Security" />
@@ -76,7 +76,7 @@ Built with **zero Gradle and zero heavy AndroidX dependencies** using a pure nat
 ## 📦 Build & Installation
 
 ### Option 1: Prebuilt APK (Recommended)
-Download the latest `jingzhan-v<version>-rust-web-mobile.apk` from **[Releases](../../releases)**. Subsequent updates can be verified (SHA-256 + signature check) and installed directly inside the app via **Tools → Check for Updates**.
+Download the latest `jingzhan-v<version>-full-native.apk` from **[Releases](../../releases)**. Subsequent updates can be verified (SHA-256 + signature check) and installed directly inside the app via **Tools → Check for Updates**.
 
 ### Option 2: GitHub Actions
 1. Fork this repository.
@@ -103,7 +103,3 @@ KEYSTORE_PASS=<store_pass> KEY_PASS=<key_pass> ./build-native-apk.sh <keystore_p
 
 * **Local-First by Design**: All station URLs, API keys, credentials, and chat logs stay encrypted on your device (or your own WebDAV server). There is no third-party telemetry or tracking.
 * **Notice**: MirrorStation is intended as a personal API management and developer productivity tool. Please comply with the terms of service of your API providers, safeguard your credentials and backup passphrases, and enable advanced Shell / Root options only when you fully understand the security implications.
-
-## 📄 License
-
-This project is open-sourced under the MIT License. See [LICENSE](LICENSE) for details.

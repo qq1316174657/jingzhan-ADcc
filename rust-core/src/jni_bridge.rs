@@ -268,15 +268,21 @@ pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_nativeApkDownlo
         run_async_json(execute_apk_download_with_progress(req, move |prog_json| {
             if let Some(ref gcb) = global_cb {
                 if let Ok(mut guard) = jvm.attach_current_thread() {
-                    if let Ok(jstr) = guard.new_string(&prog_json) {
-                        let obj: &JObject = &jstr;
-                        let _ = guard.call_method(
-                            gcb.as_obj(),
-                            "onProgress",
-                            "(Ljava/lang/String;)V",
-                            &[JValue::Object(obj)],
-                        );
-                    }
+                    let _ = guard.with_local_frame(8, |env| -> jni::errors::Result<()> {
+                        if let Ok(jstr) = env.new_string(&prog_json) {
+                            let obj: &JObject = &jstr;
+                            let _ = env.call_method(
+                                gcb.as_obj(),
+                                "onProgress",
+                                "(Ljava/lang/String;)V",
+                                &[JValue::Object(obj)],
+                            );
+                            if env.exception_check().unwrap_or(false) {
+                                let _ = env.exception_clear();
+                            }
+                        }
+                        Ok(())
+                    });
                 }
             }
         }))
