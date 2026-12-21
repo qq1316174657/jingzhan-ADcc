@@ -375,6 +375,26 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private void saveOAuthCookieSnapshotAsync(final Context ctx, final String acctKey) {
+        final Context appC = ctx != null ? ctx.getApplicationContext() : getApplicationContext();
+        final Runnable task = new Runnable() {
+            @Override public void run() {
+                try { saveOAuthCookieSnapshot(appC, acctKey); } catch (Throwable ignored) {}
+            }
+        };
+        try {
+            if (museBridge != null && !museBridge.wsIoPool.isShutdown()) {
+                museBridge.wsIoPool.execute(task);
+                return;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Thread t = new Thread(task, "oauth-snap");
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable ignored) {}
+    }
+
     static void saveOAuthCookieSnapshot(Context ctx, String acctKey) {
         if (ctx == null || acctKey == null || acctKey.length() == 0 || acctKey.length() > 128) return;
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
@@ -3328,11 +3348,11 @@ public class MainActivity extends Activity {
                     if ("github.com".equalsIgnoreCase(hostU) || hostU.endsWith(".github.com")) {
                         deliverWebLoginStage(webLoginCurrent, "GitHub 授权页");
                         try { CookieManager.getInstance().flush(); } catch (Exception ignoredFl) {}
-                        wsIoPool.execute(new Runnable() { @Override public void run() { saveOAuthCookieSnapshot(MainActivity.this, "__global__"); } });
+                        saveOAuthCookieSnapshotAsync(MainActivity.this, "__global__");
                     } else if ("connect.linux.do".equalsIgnoreCase(hostU) || "linux.do".equalsIgnoreCase(hostU)) {
                         deliverWebLoginStage(webLoginCurrent, "Linux.do 授权页");
                         try { CookieManager.getInstance().flush(); } catch (Exception ignoredFl2) {}
-                        wsIoPool.execute(new Runnable() { @Override public void run() { saveOAuthCookieSnapshot(MainActivity.this, "__global__"); } });
+                        saveOAuthCookieSnapshotAsync(MainActivity.this, "__global__");
                     } else if (lowU.contains("/oauth") || lowU.contains("/auth/")) {
                         deliverWebLoginStage(webLoginCurrent, "OAuth 回调校验");
                     } else if (lowU.contains("/login") || lowU.contains("/sign-in") || lowU.contains("/signin")) {
@@ -8358,11 +8378,7 @@ public class MainActivity extends Activity {
         }
         try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
         final Context appC = getApplicationContext();
-        try {
-            wsIoPool.execute(new Runnable() {
-                @Override public void run() { saveOAuthCookieSnapshot(appC, "__global__"); }
-            });
-        } catch (Throwable ignoredOAuthPause) {}
+        saveOAuthCookieSnapshotAsync(appC, "__global__");
         super.onPause();
     }
 
