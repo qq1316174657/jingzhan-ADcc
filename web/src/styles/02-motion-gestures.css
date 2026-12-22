@@ -129,15 +129,8 @@
   html:not(.fx-simple) .auto-row,
   html:not(.fx-simple) .auto-sub,
   html:not(.fx-simple) #dailyCkRow,
-  html:not(.fx-simple) .hero-top,
   html:not(.fx-simple) .mg-row {
     background: var(--card-glass);
-  }
-  html:not(.fx-simple) .hero-top {
-    background: linear-gradient(155deg, rgba(255, 255, 255, .97) 0%, rgba(245, 245, 247, .90) 55%, rgba(255, 255, 255, .94) 100%);
-  }
-  html.dark:not(.fx-simple) .hero-top {
-    background: linear-gradient(155deg, rgba(32, 32, 36, .94) 0%, rgba(22, 22, 25, .90) 58%, rgba(28, 28, 30, .94) 100%);
   }
 
   .page > .topbar,
@@ -294,8 +287,8 @@
   /* iOS 18 统一原生毛玻璃底栏（移除 SVG feDisplacementMap 避免滚动启停瞬间质感闪烁） */
   html:not(.fx-simple) .liquid-tabbar,
   html:not(.fx-simple) .detail-dock {
-    -webkit-backdrop-filter: blur(10px) saturate(165%);
-    backdrop-filter: blur(10px) saturate(165%);
+    -webkit-backdrop-filter: blur(var(--bf10)) saturate(165%);
+    backdrop-filter: blur(var(--bf10)) saturate(165%);
   }
 
   html:not(.fx-simple) .sheet2,
@@ -569,7 +562,6 @@
     animation: stampPop 240ms var(--ease-out);
   }
 
-
   /* 统一使用顶部 45 点物理弹簧曲线与 --dur-soft */
   html:not(.fx-simple) .mini { transition: transform var(--dur-soft) var(--spring-jelly-soft), background-color .16s ease; }
   html:not(.fx-simple) .mini.pressing { transform: scale3d(.988, .988, 1); transition-duration: 120ms; }
@@ -607,12 +599,10 @@
 
   /* ================= v3.9.28 工具页节点延迟后台测速动效 × 四行等高齐平 × 动画加固 ================= */
   .doc-hero { padding: 0.25rem 0 0.875rem; }
-  .doc-h1 { margin-top: 0; font-size: calc(1.6875rem * var(--font-scale, 1)); letter-spacing: -.025em; }
   .doc-lead { margin-top: 0.375rem; font-size: calc(0.8125rem * var(--font-scale, 1)); }
   .doc-meta-strip { padding: 0.875rem 0; }
   .doc-meta-k { font-size: calc(0.75rem * var(--font-scale, 1)); letter-spacing: .01em; }
   .doc-sec-head { margin: 1.25rem 0 0.625rem; align-items: center; }
-  .doc-sec-left { display: inline-flex; align-items: baseline; gap: 0.4375rem; min-width: 0; }
   .doc-h2 { font-size: calc(1.0938rem * var(--font-scale, 1)); }
   #overviewWrap, #toolsBody { padding-top: calc(1rem + var(--safe-t)); }
   .mini { min-height: 4rem; padding: 0.8125rem 0.9375rem; }
@@ -654,7 +644,8 @@
     margin-top: 0.4375rem; min-height: 1rem; line-height: 1rem;
     flex-wrap: nowrap; overflow: hidden; gap: 0.375rem;
   }
-  .tools-meta-strip .meta-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tools-meta-strip .meta-chip { display: inline-block; vertical-align: middle; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tools-meta-strip .meta-chip .meta-dot { display: inline-block; vertical-align: middle; margin-right: 0.25rem; transform: translateY(-0.5px); }
 
   @keyframes cardFlipIn {
     0% { opacity: .35; transform: translate3d(0, 6px, 0) scale3d(.98, .98, 1); }
@@ -796,11 +787,6 @@
     border-radius: 0.625rem;
   }
   .ledger-acct-row .ck-right { gap: 0.375rem; }
-  .ledger-ar {
-    display: inline-block; font-size: calc(0.9375rem * var(--font-scale, 1)); color: var(--dim); flex: none;
-    transition: transform .22s var(--ease-out);
-  }
-  .ledger-acct-wrap.exp .ledger-ar { transform: rotate(90deg); color: var(--blue); }
   .ledger-sub-list {
     padding: 0 0.25rem 0.5rem 0.75rem;
     border-top: 1px dashed var(--hair2);
@@ -892,8 +878,6 @@
     0% { opacity: .55; transform: translate3d(-18px, 0, 0); }
     100% { opacity: 1; transform: translate3d(0, 0, 0); }
   }
-  html:not(.fx-simple) .acct-swap-l { animation: acctSwapL 220ms var(--ease-out); }
-  html:not(.fx-simple) .acct-swap-r { animation: acctSwapR 220ms var(--ease-out); }
 
   @keyframes foldOut {
     0% { opacity: 1; transform: translate3d(0, 0, 0); }
@@ -925,7 +909,6 @@
   .btn-block { flex: none; width: 100%; }
   .tool-badge.blue { background: var(--blue-soft); color: var(--blue); }
   .sess-row .v.muted-sm { font-size: calc(0.75rem * var(--font-scale, 1)); color: var(--dim); }
-  .meta-sub-align { margin-top: 1rem; }
   .sheet-body-menu { padding: 2px 0; }
   .sheet-actions { border-top: 1px solid var(--hair2); }
   .f-row-sm { margin-bottom: 0.5rem; }
@@ -944,8 +927,6 @@
   .doc-meta-v.muted { color: var(--sub); }
   .nav-btn.back { padding-left: 2px; }
   .doc-hero.compact { padding-bottom: 0.75rem; }
-  .doc-hero.compact-sm { padding-bottom: 0.625rem; }
-  .doc-footnote.ver { text-align: center; border-top: none; margin-top: 1rem; }
   .switch-row.compact { min-height: 2.25rem; }
   .switch-row.compact .sw-tx { font-size: calc(0.8125rem * var(--font-scale, 1)); }
   .switch-row.compact-center { min-height: 2.25rem; justify-content: center; }
@@ -1042,18 +1023,9 @@
   html:not(.fx-simple) .det-rise {
     animation: detailCardRise 250ms var(--spring-jelly-soft) backwards;
   }
-  html:not(.fx-simple) .dock-rise {
-    animation: dockRiseIn 270ms var(--spring-jelly-pop) backwards;
-  }
-  html:not(.fx-simple) .modal-row-in {
-    animation: modalRowFloat 220ms var(--spring-jelly-soft) backwards;
-  }
   html:not(.fx-simple) .num-tick-pop {
     display: inline-block;
     animation: numTickPop 240ms var(--ease-out);
-  }
-  html:not(.fx-simple) .ico-nudge {
-    animation: iconNudge 240ms var(--spring-jelly-soft);
   }
 
   .tool-ico, .m-chev, .sess-row .chev {
@@ -1071,17 +1043,13 @@
   }
   html.fx-soft .tool-row.pressing .tool-ico { transform: scale3d(1.04, 1.04, 1) rotate(-2deg); }
   html.fx-soft .intro-rise,
-  html.fx-soft .det-rise,
-  html.fx-soft .dock-rise { animation-duration: 280ms; }
+  html.fx-soft .det-rise { animation-duration: 280ms; }
 
   html.fx-simple .intro-rise,
   html.fx-simple .det-rise,
-  html.fx-simple .dock-rise,
-  html.fx-simple .modal-row-in,
-  html.fx-simple .num-tick-pop,
-  html.fx-simple .ico-nudge { animation: none !important; }
+  html.fx-simple .num-tick-pop { animation: none !important; }
   @media (prefers-reduced-motion: reduce) {
-    .intro-rise, .det-rise, .dock-rise, .modal-row-in, .num-tick-pop, .ico-nudge {
+    .intro-rise, .det-rise, .num-tick-pop {
       animation: none !important;
     }
   }
@@ -1133,8 +1101,6 @@
   .adv-details > summary.adv-summary::-webkit-details-marker { display: none; }
   .adv-sum-right { display: inline-flex; align-items: center; gap: 0.375rem; font-size: calc(0.75rem * var(--font-scale, 1)); font-weight: 500; color: var(--sub); min-width: 0; }
   .adv-sum-right > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .adv-sum-badge { font-size: calc(0.6875rem * var(--font-scale, 1)); font-weight: 600; padding: 2px 0.4375rem; border-radius: 999px; background: var(--blue-soft); color: var(--blue); }
-  .adv-sum-badge.warn { background: var(--amber-bg); color: var(--amber); }
   .adv-chev { font-size: calc(0.9375rem * var(--font-scale, 1)); color: var(--dim); transition: transform .2s var(--ease-out); display: inline-block; flex: none; }
   .adv-details[open] > summary.adv-summary .adv-chev { transform: rotate(90deg); }
   .adv-body { padding: 0.625rem 0.8125rem 0.25rem; border-top: 1px solid var(--hair2); background: var(--card); }
@@ -1147,8 +1113,6 @@
   }
   .detail-more-head .k { font-size: calc(0.875rem * var(--font-scale, 1)); font-weight: 600; color: var(--ink); flex: none; white-space: nowrap; }
   .detail-more-head .r { display: inline-flex; align-items: center; gap: 0.375rem; min-width: 0; }
-  .detail-more-head .sub-chip { font-size: calc(0.75rem * var(--font-scale, 1)); color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 11.875rem; }
-  .detail-more-head .sub-chip.warn { color: var(--amber); font-weight: 600; }
   .detail-more-head .chev { font-size: calc(1rem * var(--font-scale, 1)); color: var(--dim); transition: transform .2s var(--ease-out); display: inline-block; }
   .detail-more-card.open .detail-more-head .chev { transform: rotate(90deg); }
   .detail-more-body { display: none; border-top: 1px solid var(--hair2); }
@@ -1162,7 +1126,7 @@
   #overviewWrap, #toolsBody { scrollbar-width: none; padding-bottom: calc(6.5rem + var(--safe-b)); }
   #overviewWrap::-webkit-scrollbar, #toolsBody::-webkit-scrollbar { display: none; }
   .topbar.scrolled::before { opacity: 0; }
-  #ovTopbar.scrolled, #toolsTopbar.scrolled { background: var(--glass-bar-bg) !important; -webkit-backdrop-filter: blur(9px) saturate(155%) !important; backdrop-filter: blur(9px) saturate(155%) !important; border-bottom-color: var(--hair) !important; }
+  #ovTopbar.scrolled, #toolsTopbar.scrolled { background: var(--glass-bar-bg) !important; -webkit-backdrop-filter: blur(var(--bf9)) saturate(155%) !important; backdrop-filter: blur(var(--bf9)) saturate(155%) !important; border-bottom-color: var(--hair) !important; }
   html.fx-simple #ovTopbar.scrolled, html.fx-simple #toolsTopbar.scrolled { background: var(--bg) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
   .ov-head-row, .tools-head-row { display: flex; align-items: center; justify-content: space-between; gap: 0.625rem; padding: 2px 0 0.625rem; min-height: 2.5rem; }
   .ov-head-left { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; flex: 1; }
@@ -1198,7 +1162,6 @@
   .ov-lh-cv.err { color: var(--red); }
   .ov-lh-cden { font-size: calc(0.7188rem * var(--font-scale, 1)); font-weight: 500; color: var(--dim); margin-left: 1px; }
   .money-dec { font-size: .72em; opacity: .62; font-weight: 600; }
-  .ck-sw-lab { font-size: calc(0.75rem * var(--font-scale, 1)); color: var(--dim); }
   .ov-lh-bar { height: 0.3125rem; border-radius: 6.1875rem; background: var(--track); overflow: hidden; margin-top: 2px; }
   .ov-lh-bar > i { display: block; height: 100%; width: 100%; background: var(--prog-grad); transform-origin: left center; border-radius: 6.1875rem; transition: transform .26s var(--ease-out); }
   .ov-lh-bar.ok > i { background: var(--green-dot); }
@@ -1434,17 +1397,41 @@
   .tool-ver-row, .mg-row-wrap, .disp-preview-card {
     contain: layout style;
   }
+  /* 流畅度：屏外站点行跳过布局/绘制（含其玻璃层），入屏自动恢复；
+     intrinsic 占位防滚动条跳动，auto 记住实测高。动画参数与模糊不变。 */
   .mini {
-    content-visibility: visible;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 4.5rem;
     contain: layout style;
   }
-  .mo-item, .diag-row, .model-row {
+  .mini.virt-off { cursor: default; }
+  .mo-item, .model-row {
     content-visibility: auto;
     contain-intrinsic-size: auto 4.25rem;
   }
   @supports not (content-visibility: auto) {
-    .mo-item, .diag-row, .model-row {
+    .mo-item, .model-row {
       contain: layout style paint;
     }
   }
 
+  /* GPU 优化（2026-12-22）：静止模糊原样；滚动期半径降约三成，停滚平滑恢复。
+     半径抽变量 --bfN（原值即静止值），body.scrolling 由 08 模块滚动门控挂卸；
+     @property 注册后变量可过渡，降/恢复都走 160ms 缓动无闪烁；老 WebView 无
+     @property 时瞬时切换，降幅保守肉眼难辨。fx-simple 的 none !important 仍优先。 */
+  @property --bf7 { syntax: '<length>'; inherits: true; initial-value: 7px; }
+  @property --bf8 { syntax: '<length>'; inherits: true; initial-value: 8px; }
+  @property --bf9 { syntax: '<length>'; inherits: true; initial-value: 9px; }
+  @property --bf10 { syntax: '<length>'; inherits: true; initial-value: 10px; }
+  @property --bf12 { syntax: '<length>'; inherits: true; initial-value: 12px; }
+  @property --bf14 { syntax: '<length>'; inherits: true; initial-value: 14px; }
+  body {
+    --bf7: 7px; --bf8: 8px; --bf9: 9px; --bf10: 10px; --bf12: 12px; --bf14: 14px;
+    transition: --bf7 160ms ease-out, --bf8 160ms ease-out, --bf9 160ms ease-out,
+      --bf10 160ms ease-out, --bf12 160ms ease-out, --bf14 160ms ease-out;
+  }
+  body.scrolling {
+    --bf7: 5px; --bf8: 5.5px; --bf9: 6px; --bf10: 7px; --bf12: 8px; --bf14: 9.5px;
+  }
+  /* GPU 优化：动画期临时预建图层，08 模块按动画事件引用计数挂卸，结束即移除不常驻 */
+  .gpu-anim { will-change: transform; }

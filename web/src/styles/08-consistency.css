@@ -1,0 +1,154 @@
+/* 一致性收敛层（2026-12-22 UI/动画/动效审计 P1）：只收口令牌与不一致，
+   不改用户动画参数基调（jz-spring 曲线、.82s 入场、液态拉伸均保留）。
+   - 切页时长统一 --dur-page；全屏推入（详情/分享）同值
+   - 入场交错统一 --stagger-step；按压统一 scale/时长
+   - 卡片圆角阴影、按钮高度圆角、空状态/徽标/页签基础类、checkbox 统一
+   - 抽屉双跑停一：分享抽屉只跑 grid，内层不再叠 transform
+   - 滑动期模糊与滚动期同档，取消手势经 body 变量 160ms 平滑恢复无跳变 */
+:root {
+  --dur-page: 400ms;
+  --dur-sheet: 420ms;
+  --stagger-step: 60ms;
+  --radius-card: 1rem;
+  --radius-btn: 999px;
+  --btn-h: 2.75rem;
+  --btn-h-sm: 2.375rem;
+  --shadow-card: 0 6px 22px rgba(36, 42, 98, .055);
+  --press-scale: .96;
+  --press-dur: 150ms;
+}
+html.dark { --shadow-card: 0 6px 22px rgba(0, 0, 0, .28); }
+
+/* 切页/全屏入场时长与缓动全站统一（站点/助手/分享/工具/详情均走 400ms var(--page-ease)） */
+html:not(.fx-simple) #tabTrack,
+html:not(.fx-simple) #tabTrack.receded,
+html:not(.fx-simple) #tabTrack.at-chat.receded,
+html:not(.fx-simple) #tabTrack.at-tools.receded {
+  transition: transform var(--dur-page) var(--page-ease);
+}
+html:not(.fx-simple) #detailHost,
+html:not(.fx-simple) #communityHost {
+  transition: transform var(--dur-page) var(--page-ease), visibility 0s linear var(--dur-page);
+}
+html:not(.fx-simple) #detailHost.active,
+html:not(.fx-simple) #communityHost.open {
+  transition: transform var(--dur-page) var(--page-ease), visibility 0s linear 0s;
+}
+html:not(.fx-simple) #liquidTabbar .tab-liquid-pill,
+html:not(.fx-simple) .tab-liquid-pill {
+  transition: transform var(--dur-page) var(--page-ease) !important;
+}
+html:not(.fx-simple) .sheet2,
+html:not(.fx-simple) #renameSheet,
+html:not(.fx-simple) .pop-card { transition-duration: var(--dur-sheet), 280ms !important; }
+
+/* 入场交错收敛：总览/工具/分享/详情/助手同一步长 */
+html:not(.fx-simple) .jz-rise,
+html:not(.fx-simple) .jz-drise {
+  animation-delay: calc(var(--i, 0) * var(--stagger-step));
+}
+/* 助手入场：消息/工作台卡片同 jz-rise 口径（仅首屏类，不逐条重播） */
+html:not(.fx-simple) .chat-welcome-card,
+html:not(.fx-simple) .chat-empty-state {
+  animation: jzRise .82s var(--jz-spring) both;
+}
+
+/* 按压规范统一 */
+html:not(.fx-simple) .btn.pressing,
+html:not(.fx-simple) .tb-pill.pressing,
+html:not(.fx-simple) .seg-btn.pressing,
+html:not(.fx-simple) .dock-btn.pressing,
+html:not(.fx-simple) .ov-mode-chip.pressing {
+  transform: scale3d(var(--press-scale), var(--press-scale), 1);
+  transition-duration: var(--press-dur);
+}
+
+/* 卡片圆角阴影令牌收口 */
+.doc-list-group, .tool-group, .card, .d-card, .cm-form-card, .cm-share-entry {
+  border-radius: var(--radius-card);
+}
+html:not(.fx-simple) .doc-list-group,
+html:not(.fx-simple) .tool-group,
+html:not(.fx-simple) .card,
+html:not(.fx-simple) .d-card {
+  box-shadow: inset 0 1.5px 0 var(--card-spec), var(--shadow-card);
+}
+
+/* 按钮高度圆角规范 */
+.btn { min-height: var(--btn-h); border-radius: var(--radius-btn); }
+.cm-actions .btn, .mini-act { min-height: var(--btn-h-sm); border-radius: var(--radius-btn); }
+.tb-pill { min-height: var(--btn-h-sm); border-radius: var(--radius-btn); }
+
+/* 空状态/徽标/页签基础类统一 */
+.cm-empty, .doc-empty, .mo-empty, .chat-empty-state {
+  text-align: center; color: var(--sub);
+  padding: 2.5rem 1rem; font-size: calc(0.875rem * var(--font-scale, 1)); line-height: 1.55;
+}
+.mini-pill, .ov-mode-chip { border-radius: var(--radius-btn); }
+.seg-btn { border-radius: var(--radius-btn); min-height: var(--btn-h-sm); }
+
+/* checkbox 统一尺寸与强调色（开关 .ar-sw 除外：其轨道尺寸由 01 层定义，
+   全局尺寸会把轨道压成小方块、旋钮溢出成怪异白圆，真机实证） */
+input[type="checkbox"]:not(.ar-sw > input) {
+  width: 1.25rem; height: 1.25rem; flex: none;
+  accent-color: var(--blue); vertical-align: middle;
+}
+.ar-sw > input[type="checkbox"] { width: 3rem; height: 1.75rem; }
+.ar-sw.sm > input[type="checkbox"] { width: 2.5rem; height: 1.5rem; }
+
+/* 抽屉双跑停一：分享抽屉只保留 grid 展开，内层 transform 静态 */
+.cm-share-inner { transform: none; }
+html:not(.fx-simple) .cm-share-inner,
+html:not(.fx-simple) .cm-share-drawer.open .cm-share-inner { transition: none; }
+
+/* 滑动模糊跳变/取消恢复：切页滑动期与滚动期同档降模糊，
+   取消手势移除类后由 body 变量过渡 160ms 平滑恢复 */
+body.tab-sliding, body.detail-sliding {
+  --bf7: 5px; --bf8: 5.5px; --bf9: 6px; --bf10: 7px; --bf12: 8px; --bf14: 9.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-welcome-card, .chat-empty-state { animation: none !important; }
+}
+
+/* 普通勾选框全 App 统一 20px（此前 switch-row 22px、bk-opt 18px 不一致） */
+.switch-row input[type="checkbox"], .bk-opt-row input[type="checkbox"] {
+  width: 1.25rem; height: 1.25rem; flex: none; accent-color: var(--blue);
+}
+/* 输入框高度统一档：单行 44px */
+.f-input:not(textarea) { min-height: 2.75rem; }
+textarea.f-input { resize: none; }
+
+/* 全界面原地 morph：列表新增淡入、删除折叠移除（与分享我的投稿同参数） */
+.morph-leaving {
+  pointer-events: none;
+  will-change: height, opacity, transform;
+  transition: height 340ms cubic-bezier(.22,1,.36,1), opacity 220ms ease,
+    transform 340ms cubic-bezier(.22,1,.36,1),
+    padding-top 340ms cubic-bezier(.22,1,.36,1),
+    padding-bottom 340ms cubic-bezier(.22,1,.36,1),
+    margin-top 340ms cubic-bezier(.22,1,.36,1),
+    margin-bottom 340ms cubic-bezier(.22,1,.36,1),
+    border-top-color 220ms ease, border-bottom-color 220ms ease;
+}
+.morph-leave-to {
+  opacity: 0;
+  transform: translate3d(28px, 0, 0);
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-top: 0;
+  margin-bottom: 0;
+  border-top-color: transparent;
+  border-bottom-color: transparent;
+}
+@keyframes morphIn {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+html:not(.fx-simple) .morph-enter {
+  animation: morphIn 320ms cubic-bezier(.22,1,.36,1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .morph-leaving { transition: none !important; }
+  .morph-enter { animation: none !important; }
+}

@@ -13,6 +13,7 @@
 }
 
 /* ==================== 1. 布局修复：Hero 防遮挡 + 分类名完整显示 + 彻底移除提醒栏 ==================== */
+/* ov-ticker 提醒栏整功能关闭中：样式/JS 保留，是否永久删除待用户拍板 */
 #ovActionTicker,
 .ov-ticker {
   display: none !important;
@@ -326,14 +327,14 @@ html:not(.fx-simple) .pop-root.open .pop-card {
 html:not(.dark) #ovTopbar.scrolled,
 html:not(.dark) #toolsTopbar.scrolled {
   background: rgba(242, 247, 254, .88) !important;
-  -webkit-backdrop-filter: blur(8px) saturate(150%) !important;
-  backdrop-filter: blur(8px) saturate(150%) !important;
+  -webkit-backdrop-filter: blur(var(--bf8)) saturate(150%) !important;
+  backdrop-filter: blur(var(--bf8)) saturate(150%) !important;
 }
 html.dark #ovTopbar.scrolled,
 html.dark #toolsTopbar.scrolled {
   background: rgba(14, 19, 30, .86) !important;
-  -webkit-backdrop-filter: blur(8px) saturate(145%) !important;
-  backdrop-filter: blur(8px) saturate(145%) !important;
+  -webkit-backdrop-filter: blur(var(--bf8)) saturate(145%) !important;
+  backdrop-filter: blur(var(--bf8)) saturate(145%) !important;
 }
 
 /* ==================== 4. 背景动效保留（4 团漂移光斑 + 14 颗 30fps 轻气泡） ==================== */
@@ -625,13 +626,11 @@ html:not(.fx-simple) #ovLivePulseBtn,
 html:not(.fx-simple) #liquidTabbar .tab-item,
 html:not(.fx-simple) #detailDock .dock-btn,
 html:not(.fx-simple) .det-v23-cfg .key-copy-btn,
-html:not(.fx-simple) .detail-topbar .nav-btn.back,
-html:not(.fx-simple) .det-hero-url {
+html:not(.fx-simple) .detail-topbar .nav-btn.back {
   transition: transform .15s var(--jz-ease), background-color .15s ease, opacity .15s ease;
 }
 html:not(.fx-simple) .ov-lh-cell:active { transform: scale3d(.96, .96, 1); }
-html:not(.fx-simple) #ovLivePulseBtn:active,
-html:not(.fx-simple) .det-hero-url:active { transform: scale3d(.95, .95, 1); }
+html:not(.fx-simple) #ovLivePulseBtn:active { transform: scale3d(.95, .95, 1); }
 html:not(.fx-simple) #liquidTabbar .tab-item:active { transform: scale3d(.94, .94, 1); }
 html:not(.fx-simple) #detailDock .dock-btn:active,
 html:not(.fx-simple) .det-v23-cfg .key-copy-btn:active { transform: scale3d(.93, .93, 1); }
@@ -979,6 +978,218 @@ html.dark .chat-dh-play {
 }
 .chat-scroll-bottom-btn:active {
   transform: translate3d(0, 0, 0) scale3d(.94, .94, 1) !important;
+}
+
+/* ==================== 10. 详情页 stringers v5 结构融合（100% 沿用镜站原生配色体系） ==================== */
+#detailHost .wrap.det-s5-wrap {
+  padding-bottom: calc(6.5rem + var(--safe-b)) !important;
+  gap: 0.625rem;
+}
+.det-s5-hero {
+  border-radius: 1.625rem !important;
+  padding: 1.125rem 1.25rem 1.125rem !important;
+}
+.det-s5-hero .det-hero-pill {
+  border: 0;
+  cursor: pointer;
+  transition: transform .15s var(--jz-ease), opacity .15s ease;
+}
+.det-s5-hero .det-hero-pill:active {
+  transform: scale3d(.93, .93, 1);
+}
+.det-s5-hero .det-v23-bal .balance {
+  margin: 0.1875rem 0 0.25rem;
+}
+.det-s5-hero-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  border: 0;
+  background: transparent;
+  padding: 0.125rem 0;
+  margin-bottom: 0.25rem;
+  font-family: inherit;
+  font-size: calc(0.8125rem * var(--font-scale, 1));
+  color: var(--sub);
+  text-align: left;
+  cursor: pointer;
+  transition: opacity .14s ease;
+}
+.det-s5-hero-meta b {
+  color: var(--ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.det-s5-hero-meta:active {
+  opacity: .7;
+}
+.det-s5-url-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.75rem;
+  margin-top: 0.5rem;
+  padding: 0.5625rem 0.875rem;
+  border-radius: 1rem;
+  background: var(--bg-sub);
+  border: 1px solid var(--hair2);
+  color: var(--sub);
+  font-family: inherit;
+  font-size: calc(0.8125rem * var(--font-scale, 1));
+  text-align: left;
+  cursor: pointer;
+  transition: transform .15s var(--jz-ease), opacity .15s ease;
+}
+.det-s5-url-row:active {
+  transform: scale3d(.96, .96, 1);
+  opacity: .84;
+}
+.det-s5-url-row .u {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  color: var(--dim);
+}
+.det-s5-url-row .cp {
+  flex: none;
+  font-size: calc(0.75rem * var(--font-scale, 1));
+  font-weight: 700;
+  color: var(--blue);
+}
+html.dark .det-s5-url-row {
+  background: rgba(255, 255, 255, .06);
+  border-color: var(--hair);
+}
+.det-s5-hero .det-hero-pills {
+  margin-top: 0.625rem;
+}
+.det-hero-tag.add {
+  background: transparent;
+  border: 1px dashed var(--hair);
+  color: var(--sub);
+}
+#detailAcctWrap:empty {
+  display: none;
+}
+#detailAcctWrap .acct-strip {
+  margin: 0;
+}
+
+/* 四组单开折叠卡（沿用镜站原生卡片底色与发丝边，仅对齐圆角与节奏） */
+.detail-more-card.det-s5-fold {
+  border-radius: 1.5rem !important;
+}
+.det-s5-fold > .detail-more-head {
+  min-height: 3.5rem;
+  padding: 0.75rem 1.125rem;
+}
+.det-s5-fold .det-fold-left {
+  justify-content: space-between;
+  gap: 0.625rem;
+}
+.det-s5-fold .det-fold-chip {
+  margin-left: auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.det-s5-access-body {
+  padding: 0.125rem 0 0.25rem;
+}
+.det-s5-access-body .sess-row {
+  padding-left: 1.125rem;
+  padding-right: 1.125rem;
+}
+.det-s5-tokens {
+  padding: 0.5rem 0.875rem 0.625rem !important;
+  border-top: 1px solid var(--hair2);
+}
+.det-s5-tok-empty .sess-row {
+  padding-left: 1rem;
+  padding-right: 1rem;
+}
+
+/* 方案 C 悬浮岛底栏（镜站原生液态玻璃底色 + 镜站原生柔蓝/绿/琥珀按钮色） */
+.detail-dock.det-dock-c {
+  left: 1rem;
+  right: 1rem;
+  bottom: calc(0.75rem + var(--safe-b));
+  padding: 0.4375rem 0.5rem;
+  border-radius: 1.875rem !important;
+  gap: 0.5rem;
+  align-items: center;
+}
+.detail-dock.det-dock-c .dock-btn.det-dock-round {
+  flex: 0 0 3.625rem !important;
+  width: 3.625rem;
+  min-height: 3.5rem;
+  height: 3.5rem;
+  padding: 0.25rem 0.125rem;
+  border-radius: 1.375rem !important;
+  flex-direction: column;
+  gap: 0.125rem;
+  font-size: calc(0.6875rem * var(--font-scale, 1));
+  font-weight: 650;
+  color: var(--sub);
+  background: var(--glass-pill-bg);
+  border: 1px solid var(--hair);
+}
+html.dark .detail-dock.det-dock-c .dock-btn.det-dock-round {
+  background: rgba(255, 255, 255, .09);
+  border-color: var(--hair);
+  color: var(--ink);
+}
+.detail-dock.det-dock-c .dock-btn.det-dock-round.warn {
+  flex: 0 0 3.625rem !important;
+  background: var(--amber-bg);
+  border-color: transparent;
+  color: var(--amber);
+}
+.detail-dock.det-dock-c .dock-btn.det-dock-round .dock-ic {
+  width: 1.1875rem;
+  height: 1.1875rem;
+  flex: none;
+}
+.detail-dock.det-dock-c .dock-btn.det-dock-main {
+  flex: 1 1 auto !important;
+  min-height: 3.5rem;
+  height: 3.5rem;
+  border-radius: 1.375rem !important;
+  font-size: calc(0.9375rem * var(--font-scale, 1));
+  font-weight: 700;
+  gap: 0.4375rem;
+}
+.detail-dock.det-dock-c .dock-btn.det-dock-main .dock-ic {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+}
+html:not(.fx-simple) .detail-dock.det-dock-c .dock-btn {
+  transition: transform 280ms var(--jz-spring), opacity 140ms ease !important;
+}
+html:not(.fx-simple) .detail-dock.det-dock-c .dock-btn:active {
+  transform: scale3d(.93, .93, 1) !important;
+  opacity: .90;
+  transition: transform .15s var(--jz-ease), opacity .15s ease !important;
+}
+html.fx-simple .detail-dock.det-dock-c {
+  border-radius: 1.5rem !important;
+}
+html.fx-simple .detail-dock.det-dock-c .dock-btn {
+  transition: none !important;
+}
+
+/* Flex 按钮内部文字优雅省略（防止大字体下 inline-flex 直接硬切半字） */
+.det-v23-cfg .key-copy-btn > span,
+.detail-dock.det-dock-c .dock-btn.det-dock-main > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ===== JZ-DEMO-MOTION END ===== */

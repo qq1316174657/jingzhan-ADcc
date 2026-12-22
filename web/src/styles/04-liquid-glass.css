@@ -194,8 +194,8 @@
   html:not(.fx-simple) #renameSheet {
     background: var(--glass-liquid-bg) !important;
     border: 1px solid var(--glass-liquid-border) !important;
-    -webkit-backdrop-filter: blur(12px) saturate(160%) !important;
-    backdrop-filter: blur(12px) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(var(--bf12)) saturate(160%) !important;
+    backdrop-filter: blur(var(--bf12)) saturate(160%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
   html.dark:not(.fx-simple) .detail-dock,
@@ -206,8 +206,8 @@
   html.dark:not(.fx-simple) .pop-card,
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet {
-    -webkit-backdrop-filter: blur(14px) saturate(155%) !important;
-    backdrop-filter: blur(14px) saturate(155%) !important;
+    -webkit-backdrop-filter: blur(var(--bf14)) saturate(155%) !important;
+    backdrop-filter: blur(var(--bf14)) saturate(155%) !important;
   }
   /* 液态玻璃内嵌高亮胶囊 */
   html:not(.fx-simple) .tab-liquid-pill {
@@ -239,7 +239,7 @@
   }
 
   /* 余额与延迟统一等宽数字 + 轻盈层级 */
-  .hero-num, .big-num, .m-bal, .lat-val, .kpi-val, .ov-lh-num {
+  .m-bal {
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum" 1, "lnum" 1;
   }
@@ -309,7 +309,7 @@
   }
 
   /* 1. 全局一级立体卡片（总览 / 详情 / 工具 / 账本 / 助手工具卡 / 管理项） */
-  .hero-top, .ov-live-hero {
+  .ov-live-hero {
     border: 1px solid var(--hair) !important;
     background-image: var(--sheen-card) !important;
     box-shadow: var(--elev-hero) !important;
@@ -329,7 +329,7 @@
   .seg-wrap, .theme-seg, .auto-mode-bar,
   .cross-grid, .grid2, .tok-box, .modal-prog-box, .ov-fold-row,
   .chat-think, .det-remark-inp, .mg-edit-inp, .auto-time-input,
-  .prog-track, .hero-prog, .modal-prog-box .prog-track {
+  .prog-track, .modal-prog-box .prog-track {
     box-shadow: var(--elev-inset) !important;
   }
 
@@ -339,12 +339,12 @@
   .sort-pill, .mini-pill, .key-copy-btn:not(.primary),
   .chat-pill-btn, .chat-more-btn, .chat-img-quick-btn, .chat-mode-pill,
   .chat-ctx-chip, .chat-op-btn, .chat-bg-run-pill, .auto-mini-btn,
-  .ck-act, .ck-off-btn, .dock-btn:not(.primary):not(.warn):not(.done), .tb-pill:not(.accent), .mo-btn:not(.primary) {
+  .ck-act, .ck-off-btn, .dock-btn:not(.primary):not(.warn):not(.done), .tb-pill:not(.accent) {
     box-shadow: var(--elev-btn) !important;
   }
 
   /* 4. 全局 3D 实体主按钮与用户聊天气泡（顶高光 + 底厚度边 + 彩色环境光） */
-  .dock-btn.primary, .chat-send-btn, .md-code-copy.run, .mo-btn.primary,
+  .dock-btn.primary, .chat-send-btn, .md-code-copy.run,
   .btn-primary, .tb-pill.accent, .key-copy-btn.primary, .ck-on-btn,
   .chat-msg.user .chat-bubble {
     background-image: var(--sheen-btn) !important;
@@ -364,12 +364,12 @@
   }
 
   /* 7. 全局物理按压下沉反馈（纯 transform 合成层，120Hz 零抖动） */
-  .dock-btn, .chat-send-btn, .md-code-copy, .mo-btn, .tb-pill,
+  .dock-btn, .chat-send-btn, .md-code-copy, .tb-pill,
   .chat-pill-btn, .chat-mode-pill, .chat-more-btn, .chat-op-btn,
   .tool-tile, .tool-pair-card, .det-remark-chip, .ck-act, .auto-mini-btn, .sort-pill {
     transition: transform 280ms var(--spring-snappy), background-color 140ms var(--ease-out), opacity 140ms var(--ease-out) !important;
   }
-  .dock-btn:active, .chat-send-btn:active, .md-code-copy:active, .mo-btn:active, .tb-pill:active,
+  .dock-btn:active, .chat-send-btn:active, .md-code-copy:active, .tb-pill:active,
   .chat-pill-btn:active, .chat-mode-pill:active, .chat-more-btn:active, .chat-op-btn:active,
   .tool-tile:active, .tool-pair-card:active, .det-remark-chip:active, .ck-act:active,
   .auto-mini-btn:active, .sort-pill:active {
@@ -591,8 +591,8 @@
     background: var(--mirror-glass-float) !important;
     border: 1px solid var(--mirror-rim) !important;
     box-shadow: var(--mirror-shadow-float) !important;
-    -webkit-backdrop-filter: blur(12px) saturate(160%) !important;
-    backdrop-filter: blur(12px) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(var(--bf12)) saturate(160%) !important;
+    backdrop-filter: blur(var(--bf12)) saturate(160%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
   html.dark:not(.fx-simple) .detail-dock,
@@ -607,8 +607,8 @@
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet,
   html.dark:not(.fx-simple) #toast {
-    -webkit-backdrop-filter: blur(14px) saturate(155%) !important;
-    backdrop-filter: blur(14px) saturate(155%) !important;
+    -webkit-backdrop-filter: blur(var(--bf14)) saturate(155%) !important;
+    backdrop-filter: blur(var(--bf14)) saturate(155%) !important;
   }
   /* 顶栏贴边去掉多余左右/顶边框，只留底部镜面折射分界线 */
   html:not(.fx-simple) #ovTopbar.scrolled,
@@ -629,7 +629,6 @@
   #toast.show { transform: translate3d(-50%, 0, 0); }
 
   /* 2. Tier-2 镜面透光玻璃卡片（滚动内容区：零 backdrop-filter 损耗，纯光学半透渐变 + 镜面斜高光边 = 120Hz 丝滑） */
-  html:not(.fx-simple) .hero-top,
   html:not(.fx-simple) .ov-live-hero {
     background: var(--mirror-glass-hero) !important;
     border: 1px solid var(--mirror-rim) !important;
@@ -683,8 +682,7 @@
   html:not(.fx-simple) .auto-mode-bar,
   html:not(.fx-simple) .modal-prog-box,
   html:not(.fx-simple) .chat-think,
-  html:not(.fx-simple) .prog-track,
-  html:not(.fx-simple) .hero-prog {
+  html:not(.fx-simple) .prog-track {
     background: var(--mirror-glass-trough) !important;
     border: 1px solid var(--mirror-rim-soft) !important;
   }
@@ -708,7 +706,6 @@
   html:not(.fx-simple) .tb-pill:not(.accent),
   html:not(.fx-simple) .ck-act,
   html:not(.fx-simple) .dock-btn:not(.primary):not(.warn):not(.done),
-  html:not(.fx-simple) .mo-btn:not(.primary),
   html:not(.fx-simple) .chat-pill-btn:not(.accent),
   html:not(.fx-simple) .sort-pill,
   html:not(.fx-simple) .mini-pill,
@@ -749,7 +746,7 @@
     background: rgba(18, 25, 39, .92) !important;
   }
   /* 长列表布局隔离，避免弹窗/聊天流重排波及全屏 */
-  .mo-list, .ck-list, .chat-list {
+  .mo-list {
     contain: layout style;
   }
 
@@ -858,36 +855,6 @@
     height: 0.95rem;
     display: block;
   }
-  .toast-dot.td-prog {
-    background: linear-gradient(135deg, rgba(0, 113, 227, .16) 0%, rgba(41, 151, 255, .26) 100%) !important;
-    color: #0071E3 !important;
-    box-shadow: 0 0 0 1px rgba(0, 113, 227, .22), inset 0 1px 0 rgba(255, 255, 255, .7) !important;
-  }
-  html.dark .toast-dot.td-prog {
-    background: rgba(41, 151, 255, .22) !important;
-    color: #64B5FF !important;
-    box-shadow: 0 0 0 1px rgba(41, 151, 255, .32) !important;
-  }
-  .toast-dot.td-ok {
-    background: linear-gradient(135deg, #34C759 0%, #248A3D 100%) !important;
-    color: #FFFFFF !important;
-    box-shadow: 0 3px 10px -2px rgba(52, 199, 89, .50), inset 0 1px 0 rgba(255, 255, 255, .45) !important;
-  }
-  .toast-dot.td-warn {
-    background: linear-gradient(135deg, var(--amber) 0%, #E07A00 100%) !important;
-    color: #FFFFFF !important;
-    box-shadow: 0 3px 10px -2px rgba(255, 159, 10, .48), inset 0 1px 0 rgba(255, 255, 255, .42) !important;
-  }
-  .toast-dot.td-err {
-    background: linear-gradient(135deg, #FF453A 0%, #D70015 100%) !important;
-    color: #FFFFFF !important;
-    box-shadow: 0 3px 10px -2px rgba(255, 69, 58, .48), inset 0 1px 0 rgba(255, 255, 255, .42) !important;
-  }
-  .toast-dot.td-info {
-    background: linear-gradient(135deg, #2997FF 0%, #0071E3 100%) !important;
-    color: #FFFFFF !important;
-    box-shadow: 0 3px 10px -2px rgba(0, 113, 227, .46), inset 0 1px 0 rgba(255, 255, 255, .45) !important;
-  }
   .toast-svg.is-prog { animation: jzSpin 0.9s linear infinite; }
   .toast-svg.is-prog .toast-core { transform-origin: 10px 10px; animation: jzDotBreath 1.2s ease-in-out infinite; }
   .toast-svg.is-ok path { stroke-dasharray: 22; stroke-dashoffset: 0; animation: jzCheckDraw 360ms cubic-bezier(0.22, 1, 0.36, 1) both; }
@@ -923,7 +890,7 @@
   }
 
   /* 4. 修复图二页面与弹窗过多白线分割：去重边框、柔化发丝线，保持整块通透玻璃感 */
-  .mo-head, .mo-foot, .pop-head {
+  .mo-head, .pop-head {
     border-bottom: none !important;
     border-top: none !important;
   }
@@ -961,8 +928,7 @@
   html:not(.fx-simple) .seg-wrap,
   html:not(.fx-simple) .theme-seg,
   html:not(.fx-simple) .auto-mode-bar,
-  html:not(.fx-simple) .prog-track,
-  html:not(.fx-simple) .hero-prog {
+  html:not(.fx-simple) .prog-track {
     border: none !important;
   }
   /* 卡片边框从高亮白线改为柔和镜面微光边，减少割裂感 */
@@ -1048,17 +1014,14 @@
   }
 
   /* 5b. 镜站主余额卡斜向镜面流光扫掠（每 6.8 秒柔滑掠过，纯 GPU translate3d） */
-  html:not(.fx-simple) .hero-top,
   html:not(.fx-simple) .ov-live-hero {
     position: relative;
     overflow: hidden;
   }
   /* 主卡极光与陀螺仪扫光统一由 05-youth-motion.css 接管，停用重复叠层 ::after 扫掠防双层过绘 */
-  html:not(.fx-simple) .hero-top::after,
   html:not(.fx-simple) .ov-live-hero::after {
     content: none;
   }
-  html.dark:not(.fx-simple) .hero-top::after,
   html.dark:not(.fx-simple) .ov-live-hero::after {
     background: linear-gradient(105deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .10) 48%, rgba(255, 255, 255, 0) 100%);
   }
@@ -1102,13 +1065,11 @@
   body.detail-sliding .dot::after,
   body.detail-sliding .ov-lh-dot,
   body.detail-sliding .ov-lh-dot::after,
-  body.detail-sliding .hero-top::after,
   body.detail-sliding .ov-live-hero::after,
   body.tab-sliding .dot,
   body.tab-sliding .dot::after,
   body.tab-sliding .ov-lh-dot,
   body.tab-sliding .ov-lh-dot::after,
-  body.tab-sliding .hero-top::after,
   body.tab-sliding .ov-live-hero::after,
   body.scrolling .dot,
   body.scrolling .ov-lh-dot,
@@ -1117,8 +1078,7 @@
     animation-play-state: paused !important;
   }
   @media (prefers-reduced-motion: reduce) {
-    .dot, .dot::after, .ov-lh-dot, .ov-lh-dot::after,
-    .hero-top::after, .ov-live-hero::after,
+    .dot, .dot::after, .ov-lh-dot, .ov-lh-dot::after, .ov-live-hero::after,
     .prog-fill.active::after, .toast-svg {
       animation: none !important;
     }
@@ -1130,12 +1090,11 @@
   .cross-grid, .grid2, .tok-box, .modal-prog-box, .ov-fold-row,
   .chat-think, .det-remark-inp, .mg-edit-inp, .auto-time-input,
   .seg-wrap, .theme-seg, .auto-mode-bar,
-  .prog-track, .hero-prog, .modal-prog-box .prog-track {
+  .prog-track, .modal-prog-box .prog-track {
     box-shadow: none !important;
   }
 
   /* 2. 所有二级界面（详情页 / 弹窗 / 抽屉 / 账本 / 管理页）统一对齐总览图 1 的纯净高亮白 UI */
-  html:not(.dark) #detailHost .hero-top,
   html:not(.dark) #detailHost .d-card,
   html:not(.dark) #detailHost .card,
   html:not(.dark) #detailHost .det-remark-card,
@@ -1203,8 +1162,7 @@
   body.detail-open #pagesRoot .dot::after,
   body.detail-open #pagesRoot .ov-lh-dot,
   body.detail-open #pagesRoot .ov-lh-dot::after,
-  body.detail-open #pagesRoot .ov-live-hero::after,
-  body.detail-open #pagesRoot .hero-top::after {
+  body.detail-open #pagesRoot .ov-live-hero::after {
     animation-play-state: paused !important;
   }
   body.detail-sliding #detailHost {
@@ -1299,8 +1257,6 @@
     0%   { opacity: .96; transform: translate3d(-10px, 0, 0); }
     100% { opacity: 1; transform: translate3d(0, 0, 0); }
   }
-  html:not(.fx-simple) .acct-swap-l { animation: acctSwapL 360ms cubic-bezier(0.22, 1, 0.36, 1); }
-  html:not(.fx-simple) .acct-swap-r { animation: acctSwapR 360ms cubic-bezier(0.22, 1, 0.36, 1); }
 
   /* 3. 逐页细修字体遮挡、截断与异常折行 */
   /* 3a. 站点详情页：底部「✓ 今日已签 · 重签」单行完整显示不折行 + 底部滚到底绝不被停靠栏遮挡 */
@@ -1336,11 +1292,6 @@
   .tool-tile .tool-desc {
     font-size: calc(0.7188rem * var(--font-scale, 1)) !important;
     line-height: 1.35 !important;
-  }
-
-  /* 3c. AI 助手页：消息流底部留白防悬浮输入岛遮挡最后一行 */
-  .chat-list {
-    padding-bottom: 1.25rem !important;
   }
 
   /* 3d. 所有二级弹窗与抽屉：滚动体底部增加留白防底部按钮栏压字，分段胶囊文字防换行 */

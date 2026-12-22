@@ -102,8 +102,8 @@ html.dark .ym-gyro-sheen {
   opacity: 0;
   background: linear-gradient(90deg, rgba(56, 189, 248, 0.16), rgba(45, 212, 191, 0.18));
 }
-#segThumb.ym-liq-r::after { animation: ymLiqStretchR .32s cubic-bezier(.22, 1.28, .36, 1) both; }
-#segThumb.ym-liq-l::after { animation: ymLiqStretchL .32s cubic-bezier(.22, 1.28, .36, 1) both; }
+.seg-thumb.ym-liq-r::after, .pill-seg-thumb.ym-liq-r::after { animation: ymLiqStretchR .32s cubic-bezier(.22, 1.28, .36, 1) both; }
+.seg-thumb.ym-liq-l::after, .pill-seg-thumb.ym-liq-l::after { animation: ymLiqStretchL .32s cubic-bezier(.22, 1.28, .36, 1) both; }
 @keyframes ymLiqStretchR {
   0% { transform: scale3d(1, 1, 1); opacity: 0; }
   36% { transform: scale3d(1.16, 0.90, 1); opacity: 1; }
@@ -370,7 +370,6 @@ html.fx-soft .ym-gyro-sheen { display: none !important; }
     animation: none !important;
   }
 }
-
 
 /* ================= v4.1.10 · 同站多账号折叠展开卡片（合计余额 + 右侧箭头平滑展开子账号） ================= */
 .mini.mini-multi {
@@ -695,7 +694,6 @@ html.fx-simple .ma-sub-row {
     transition: none !important;
   }
 }
-
 
 /* ================= v4.1.10 · 本地聚合网关卡片与配置抽屉（日夜 OLED 液态玻璃规范） ================= */
 .gw-tools-card {
@@ -1166,7 +1164,6 @@ html.dark .gw-sec-card {
   gap: 0.25rem;
 }
 
-
 /* ================= v4.1.10 · 总览快速搜索 + 分组精简 + 多资产 + 消耗账本 + Phase 2/3 样式 ================= */
 .ov-search-bar {
   display: flex;
@@ -1569,7 +1566,6 @@ html.fx-simple .ov-cat-chev svg {
   }
 }
 
-
 /* ================= v4.1.23 · 液态玻璃胶囊搜索框 + 670524 详情页美学 + 全站 0.5x 果冻弹簧折叠 ================= */
 .ov-search-row {
   display: flex;
@@ -1897,8 +1893,7 @@ html.dark .det-hero-pill.err {
 .det-v23-bal .balance.sm {
   font-size: calc(1.625rem * var(--font-scale, 1));
 }
-.det-v23-bal .balance .dec,
-.det-v23-bal .balance .bal-dec {
+.det-v23-bal .balance .dec {
   font-size: 0.68em;
   font-weight: 600;
   color: var(--sub);
@@ -1938,45 +1933,6 @@ html.dark .det-hero-tag.blue {
 html.dark .det-hero-tag.green {
   background: rgba(48, 209, 88, .18);
   color: #30d158;
-}
-.det-hero-url {
-  border: 0;
-  border-radius: 999px;
-  padding: 0.25rem 0.6875rem;
-  min-height: 1.625rem;
-  max-width: 100%;
-  background: rgba(15, 23, 42, .055);
-  color: var(--sub);
-  font-family: var(--mono);
-  font-size: calc(0.75rem * var(--font-scale, 1));
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-  transition: transform .14s ease, opacity .14s ease;
-}
-.det-hero-url:active {
-  transform: scale3d(.96, .96, 1);
-  opacity: .75;
-}
-html.dark .det-hero-url {
-  background: rgba(255, 255, 255, .08);
-  color: var(--sub);
-}
-
-.d-card.cfg-card.det-v23-cfg {
-  border-radius: 1.25rem;
-  margin: 0;
-  background: rgba(255, 255, 255, .92);
-  border: 1px solid rgba(15, 23, 42, .06);
-  box-shadow: 0 6px 22px rgba(15, 23, 42, .045), inset 0 1px 0 rgba(255, 255, 255, .94);
-  overflow: hidden;
-}
-html.dark .d-card.cfg-card.det-v23-cfg {
-  background: rgba(28, 28, 32, .88);
-  border-color: rgba(255, 255, 255, .09);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .34);
 }
 .det-v23-cfg .sess-row {
   min-height: 3.375rem;
@@ -2059,8 +2015,8 @@ html.dark .detail-more-card.det-v23-fold {
   white-space: nowrap;
 }
 .det-fold-chip {
-  display: inline-flex;
-  align-items: center;
+  display: block;
+  line-height: 1.35;
   padding: 0.2188rem 0.625rem;
   border-radius: 999px;
   font-size: calc(0.75rem * var(--font-scale, 1));
@@ -2206,7 +2162,6 @@ html.dark {
 /* 覆盖全站所有页面主操作大蓝块：总览 / 整理 / 详情底栏 / AI工作台 / 运维工具 / 全部弹窗与抽屉 */
 .dock-btn.primary,
 .btn-primary,
-.mo-btn.primary,
 .tb-pill.accent,
 .tb-pill.ov-manage.on,
 .mg-act-save,
@@ -2223,7 +2178,6 @@ html.dark {
 }
 html.dark .dock-btn.primary,
 html.dark .btn-primary,
-html.dark .mo-btn.primary,
 html.dark .tb-pill.accent,
 html.dark .tb-pill.ov-manage.on,
 html.dark .mg-act-save,
@@ -2301,7 +2255,6 @@ html.dark .theme-btn.on {
 /* 省电简洁模式同步柔光浅蓝 */
 html.fx-simple .dock-btn.primary,
 html.fx-simple .btn-primary,
-html.fx-simple .mo-btn.primary,
 html.fx-simple .chat-send-btn:not(.stop),
 html.fx-simple .chat-msg.user .chat-bubble {
   box-shadow: none !important;
@@ -2713,7 +2666,6 @@ body.chat-typing .chat-composer-wrap {
   padding-bottom: calc(1.625rem + var(--safe-b)) !important;
 }
 .mo-list > *,
-.ck-list > *,
 #chatMemList > *,
 #chatPromptsList > *,
 #chatWsLocalList > * {
