@@ -10,7 +10,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 const MAX_WEBDAV_BYTES: usize = 12 * 1024 * 1024;
@@ -74,9 +74,14 @@ fn build_dav_headers(user: &str, pass: &str, content_type: Option<&str>) -> Head
     h
 }
 
+/* 批二·WebDAV 超时脱节：旧每跳 25s×3 跳 + PUT→MKCOL→PUT 三段,
+   总时长可达 75s+, JS 45s 先超时清 busy, 用户重试与迟到上传并发。
+   现全操作共享总 deadline(test 25s / 上传下载 80s), 每跳只拿
+   剩余预算; JS 计时对齐 35s/95s。 */
 async fn send_dav_with_redirects(
     proxy_spec: &str, start_url: &str, method: Method, user: &str, pass: &str,
     body: Option<Vec<u8>>, content_type: Option<&str>, allow_private_first_hop: bool,
+    deadline: Instant,
 ) -> Result<reqwest::Response, String> {
     let mut cur_url = start_url.trim().to_string();
     let orig_origin = origin_of_url(&cur_url);
@@ -86,7 +91,9 @@ async fn send_dav_with_redirects(
         let parsed = validate_webdav_url(&cur_url, hop_allow_private)?;
         let client = get_or_build_client(proxy_spec, hop_allow_private)?;
         let hmap = if same_orig { build_dav_headers(user, pass, content_type) } else { build_dav_headers("", "", content_type) };
-        let mut req = client.request(method.clone(), &cur_url).headers(hmap).timeout(Duration::from_secs(25));
+        let remain = deadline.saturating_duration_since(Instant::now());
+        if remain < Duration::from_millis(1500) { return Err("WebDAV 操作总超时（结果未确认）".to_string()); }
+        let mut req = client.request(method.clone(), &cur_url).headers(hmap).timeout(remain.min(Duration::from_secs(25)));
         if let Some(ref b) = body { req = req.body(b.clone()); }
         let resp = req.send().await.map_err(|e| e.to_string())?;
         let code = resp.status().as_u16();
@@ -111,7 +118,7 @@ async fn send_dav_with_redirects(
 }
 
 pub async fn webdav_test(req: WebDavRequest) -> String {
-    let resp = match send_dav_with_redirects(&req.proxy_spec, &req.url, Method::OPTIONS, &req.user, &req.pass, None, None, req.allow_private_host).await {
+    let resp = match send_dav_with_redirects(&req.proxy_spec, &req.url, Method::OPTIONS, &req.user, &req.pass, None, None, req.allow_private_host, Instant::now() + Duration::from_secs(25)).await {
         Ok(r) => r,
         Err(e) => return json!({"ok": false, "status": 0, "message": e}).to_string(),
     };
@@ -122,6 +129,7 @@ pub async fn webdav_test(req: WebDavRequest) -> String {
 }
 
 pub async fn webdav_upload(req: WebDavRequest) -> String {
+    let deadline = Instant::now() + Duration::from_secs(80);
     if req.url.trim().is_empty() { return json!({"ok": false, "status": 0, "message": "请先配置 WebDAV 地址"}).to_string(); }
     let rfile = if req.remote_file.trim().is_empty() { "jingzhan-backup.json".to_string() } else { req.remote_file.trim().to_string() };
     let encrypted = !req.enc_pass.is_empty();
@@ -133,7 +141,7 @@ pub async fn webdav_upload(req: WebDavRequest) -> String {
     } else { req.content.clone() };
     let target_url = join_webdav_url(&req.url, &rfile);
     let bytes = payload.into_bytes();
-    let mut resp = match send_dav_with_redirects(&req.proxy_spec, &target_url, Method::PUT, &req.user, &req.pass, Some(bytes.clone()), Some("application/json; charset=utf-8"), req.allow_private_host).await {
+    let mut resp = match send_dav_with_redirects(&req.proxy_spec, &target_url, Method::PUT, &req.user, &req.pass, Some(bytes.clone()), Some("application/json; charset=utf-8"), req.allow_private_host, deadline).await {
         Ok(r) => r,
         Err(e) => return json!({"ok": false, "status": 0, "message": e}).to_string(),
     };
@@ -141,10 +149,10 @@ pub async fn webdav_upload(req: WebDavRequest) -> String {
     if code == 404 || code == 409 {
         if let Some(parent) = parent_webdav_dir(&target_url) {
             if let Ok(mkcol) = Method::from_bytes(b"MKCOL") {
-                let _ = send_dav_with_redirects(&req.proxy_spec, &parent, mkcol, &req.user, &req.pass, None, None, req.allow_private_host).await;
+                let _ = send_dav_with_redirects(&req.proxy_spec, &parent, mkcol, &req.user, &req.pass, None, None, req.allow_private_host, deadline).await;
             }
         }
-        if let Ok(r2) = send_dav_with_redirects(&req.proxy_spec, &target_url, Method::PUT, &req.user, &req.pass, Some(bytes), Some("application/json; charset=utf-8"), req.allow_private_host).await {
+        if let Ok(r2) = send_dav_with_redirects(&req.proxy_spec, &target_url, Method::PUT, &req.user, &req.pass, Some(bytes), Some("application/json; charset=utf-8"), req.allow_private_host, deadline).await {
             resp = r2;
             code = resp.status().as_u16();
         }
@@ -155,10 +163,11 @@ pub async fn webdav_upload(req: WebDavRequest) -> String {
 }
 
 pub async fn webdav_download(req: WebDavRequest) -> String {
+    let deadline = Instant::now() + Duration::from_secs(80);
     if req.url.trim().is_empty() { return json!({"ok": false, "status": 0, "message": "请先配置 WebDAV 地址"}).to_string(); }
     let rfile = if req.remote_file.trim().is_empty() { "jingzhan-backup.json".to_string() } else { req.remote_file.trim().to_string() };
     let target_url = join_webdav_url(&req.url, &rfile);
-    let resp = match send_dav_with_redirects(&req.proxy_spec, &target_url, Method::GET, &req.user, &req.pass, None, None, req.allow_private_host).await {
+    let resp = match send_dav_with_redirects(&req.proxy_spec, &target_url, Method::GET, &req.user, &req.pass, None, None, req.allow_private_host, deadline).await {
         Ok(r) => r,
         Err(e) => return json!({"ok": false, "status": 0, "message": e}).to_string(),
     };
@@ -169,7 +178,16 @@ pub async fn webdav_download(req: WebDavRequest) -> String {
     }
     let mut buf: Vec<u8> = Vec::with_capacity(16384);
     let mut stream = resp.bytes_stream();
-    while let Some(chunk_res) = stream.next().await {
+    loop {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        if remain < Duration::from_millis(500) {
+            return json!({"ok": false, "status": 0, "message": "WebDAV 拉取总超时（结果未确认）"}).to_string();
+        }
+        let chunk_res = match tokio::time::timeout(remain, stream.next()).await {
+            Ok(Some(c)) => c,
+            Ok(None) => break,
+            Err(_) => return json!({"ok": false, "status": 0, "message": "WebDAV 拉取总超时（结果未确认）"}).to_string(),
+        };
         match chunk_res {
             Ok(chunk) => {
                 if buf.len() + chunk.len() > MAX_WEBDAV_BYTES { return json!({"ok": false, "status": code, "message": "云端文件超过 12MB 上限"}).to_string(); }

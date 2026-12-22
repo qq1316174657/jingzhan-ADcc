@@ -1,4 +1,4 @@
-use crate::http::get_or_build_client;
+use crate::http::get_or_build_client_with_timeout;
 use crate::protocol::{build_client_headers_json, CLAUDE_CLI_UA, CODEX_CLI_UA};
 use crate::security::{is_disallowed_host_literal, is_http_or_https_url};
 use crate::try_runtime;
@@ -14,22 +14,35 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::tcp::ReadHalf;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Mutex, RwLock, Semaphore};
+use tokio::sync::{watch, Mutex, OwnedSemaphorePermit, RwLock, Semaphore};
 use tokio::time::timeout;
 
 const MAX_LINE_BYTES: usize = 8 * 1024;
 const MAX_PATH_BYTES: usize = 4 * 1024;
 const MAX_CHUNK_LINE_BYTES: usize = 256;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 24 * 1024 * 1024;
+const MAX_GLOBAL_BODY_BYTES: usize = 96 * 1024 * 1024;
 const MAX_LOGS: usize = 60;
 const MAX_CONCURRENT_CONNS: usize = 64;
+// P0 未鉴权慢连接隔离：pre-auth（读完请求头+鉴权+读完 body 之前）单独限流，
+// 不得占满全部并发池；单 IP 再加一层上限，慢连接超限立即 503。
+const MAX_PREAUTH_CONNS: usize = 16;
+const MAX_PREAUTH_PER_IP: usize = 8;
+const HEAD_READ_TIMEOUT_SECS: u64 = 10;
+const BODY_READ_TIMEOUT_SECS: u64 = 120;
+const MAX_CHUNK_COUNT: usize = 100_000;
+// P0 上游响应体上限：错误体/普通 JSON/画图分别限长流式读取，超限丢弃不 OOM。
+const MAX_UPSTREAM_ERROR_BYTES: usize = 256 * 1024;
+const MAX_UPSTREAM_RESP_BYTES: usize = 32 * 1024 * 1024;
+const MAX_IMAGE_RESP_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SSE_CARRY_BYTES: usize = 8 * 1024 * 1024;
 const AFFINITY_TTL_MS: u64 = 15 * 60 * 1000;
 const COOLDOWN_RATE_LIMIT_MS: u64 = 45 * 1000;
 const COOLDOWN_AUTH_MS: u64 = 90 * 1000;
@@ -88,6 +101,41 @@ fn family_key_of(model: &str) -> &'static str {
     else { "openai" }
 }
 
+fn is_image_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    if m.is_empty() { return false; }
+    if m.contains("embed") || m.contains("whisper") || m.contains("transcribe")
+        || m.contains("rerank") || m.contains("moderation")
+        || m.starts_with("tts-") || m.contains("-tts") || m.contains("/tts")
+    {
+        return false;
+    }
+    if m.contains("dall-e") || m.contains("dalle") || m.contains("gpt-image")
+        || m.contains("gpt-4o-image") || m.contains("chatgpt-image")
+        || m.contains("sora-image") || m.contains("sora_image")
+        || m.contains("nano-banana") || m.contains("nanobanana")
+        || m.contains("imagen") || m.contains("midjourney")
+        || m.starts_with("mj_") || m.starts_with("mj-")
+        || m.contains("flux") || m.contains("stable-diffusion") || m.contains("sdxl")
+        || m.contains("ideogram") || m.contains("recraft") || m.contains("kolors")
+        || m.contains("cogview") || m.contains("wanx") || m.contains("seedream")
+        || m.contains("jimeng") || m.contains("grok-imagine")
+        || m.contains("hidream") || m.contains("playground-v")
+        || m.contains("luma-photon") || m.contains("image-gen")
+        || m.contains("text-to-image") || m.contains("irag")
+        || m.ends_with("-image") || m.ends_with("_image") || m.ends_with("/image")
+    {
+        return true;
+    }
+    if (m.contains("gemini") || m.contains("doubao") || m.contains("grok")
+        || m.contains("qwen") || m.contains("hunyuan") || m.contains("kling"))
+        && m.contains("image")
+    {
+        return true;
+    }
+    m == "sd3" || m.contains("-sd3") || m.contains("/sd3") || m.contains("sd-3")
+}
+
 fn flagship_rank(model: &str) -> u32 {
     let m = model.to_ascii_lowercase();
     if m.contains("claude-opus-4") || m.contains("claude-sonnet-4") { 10 }
@@ -108,12 +156,12 @@ pub struct GatewayRouteEntry {
     #[serde(default = "def_acct_id")]
     pub acct_id: String,
     #[serde(default)]
-    pub acct_label: String,
-    #[serde(default)]
     pub provider_slug: String,
     pub api_base: String,
     #[serde(default)]
     pub api_key: String,
+    #[serde(default)]
+    pub api_keys: Vec<String>,
     #[serde(default)]
     pub proxy_spec: String,
     #[serde(default)]
@@ -146,8 +194,6 @@ pub struct GatewayRouteEntry {
     pub custom_headers: BTreeMap<String, String>,
     #[serde(default)]
     pub probe_cache: Value,
-    #[serde(default)]
-    pub default_web_ua: String,
 }
 
 fn def_acct_id() -> String { "default".to_string() }
@@ -155,6 +201,30 @@ fn def_cost_tier() -> u8 { 1 }
 
 impl GatewayRouteEntry {
     fn route_key(&self) -> String { format!("{}::{}", self.st_id, self.acct_id) }
+    fn ordered_active_keys(&self, now: u64) -> Vec<String> {
+        let mut all: Vec<String> = Vec::new();
+        for k in &self.api_keys {
+            let kt = k.trim();
+            if !kt.is_empty() && !all.iter().any(|x| x == kt) { all.push(kt.to_string()); }
+        }
+        let pk = self.api_key.trim();
+        if !pk.is_empty() && !all.iter().any(|x| x == pk) { all.insert(0, pk.to_string()); }
+        if all.is_empty() { return vec![String::new()]; }
+        if all.len() == 1 { return all; }
+        let rk = self.route_key();
+        let mut fresh: Vec<String> = Vec::new();
+        let mut cooled: Vec<String> = Vec::new();
+        for k in all {
+            let kk = key_cooldown_id(&rk, &k);
+            if KEY_COOLDOWN_MAP.get(&kk).map(|v| *v > now).unwrap_or(false) {
+                cooled.push(k);
+            } else {
+                fresh.push(k);
+            }
+        }
+        fresh.extend(cooled);
+        fresh
+    }
     fn effective_slug(&self) -> String {
         if !self.provider_slug.trim().is_empty() { self.provider_slug.trim().to_string() }
         else { slugify_provider(&self.st_name, &self.st_id) }
@@ -336,7 +406,11 @@ fn is_reasoning_model(model: &str) -> bool {
 
 struct GatewayState {
     running: bool, started_at: u64, bind_addr: String, config: RuntimeConfig,
-    shutdown_tx: Option<watch::Sender<bool>>, logs: VecDeque<GatewayLogItem>,
+    shutdown_tx: Option<watch::Sender<bool>>,
+    /* 批一: 监听任务退出 ack。改端口/停止必须等旧 accept 任务真
+       退出才报成功, 否则旧端口僵尸监听读新配置继续接客。 */
+    done_rx: Option<watch::Receiver<bool>>,
+    logs: VecDeque<GatewayLogItem>,
     total_requests: AtomicU64, ok_requests: AtomicU64, failover_count: AtomicU64,
     affinity_hits: AtomicU64, translated_count: AtomicU64,
 }
@@ -351,7 +425,7 @@ impl GatewayState {
                 auto_continue: false, connect_timeout_sec: 0, first_byte_timeout_sec: 0, idle_timeout_sec: 0, body_timeout_sec: 0,
                 routes: Vec::new(),
             },
-            shutdown_tx: None, logs: VecDeque::with_capacity(MAX_LOGS + 4),
+            shutdown_tx: None, done_rx: None, logs: VecDeque::with_capacity(MAX_LOGS + 4),
             total_requests: AtomicU64::new(0), ok_requests: AtomicU64::new(0), failover_count: AtomicU64::new(0),
             affinity_hits: AtomicU64::new(0), translated_count: AtomicU64::new(0),
         }
@@ -360,6 +434,50 @@ impl GatewayState {
 
 static GW_STATE: Lazy<Arc<RwLock<GatewayState>>> = Lazy::new(|| Arc::new(RwLock::new(GatewayState::new())));
 static GW_CTRL_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+// P1 CORS 收紧：只回显 loopback Origin，非 loopback 不发任何 CORS 头。
+tokio::task_local! {
+    static GW_CORS_ORIGIN: String;
+}
+fn is_loopback_origin(origin: &str) -> bool {
+    let o = origin.trim();
+    let rest = match o.strip_prefix("http://").or_else(|| o.strip_prefix("https://")) {
+        Some(r) => r,
+        None => return false,
+    };
+    let host = if let Some(stripped) = rest.strip_prefix('[') {
+        match stripped.find(']') { Some(e) => &stripped[..e], None => return false }
+    } else {
+        rest.split(['/', ':']).next().unwrap_or("")
+    };
+    let low = host.trim_end_matches('.').to_ascii_lowercase();
+    low == "localhost" || low.ends_with(".localhost") || low == "::1"
+        || low.parse::<IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
+}
+fn cors_header_lines() -> String {
+    let origin = GW_CORS_ORIGIN.try_with(|o| o.clone()).unwrap_or_default();
+    if origin.is_empty() || !is_loopback_origin(&origin) { return String::new(); }
+    format!("Access-Control-Allow-Origin: {}\r\nVary: Origin\r\nAccess-Control-Allow-Headers: authorization, content-type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, openai-beta, idempotency-key, x-session-id, x-claude-code-session-id\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Max-Age: 600\r\n", origin.replace(['\r', '\n'], ""))
+}
+// P1 鉴权失败限速：按来源 IP 计数，连续失败指数退避封禁。
+static AUTH_FAIL_MAP: Lazy<DashMap<String, (u32, u64, u64)>> = Lazy::new(DashMap::new);
+fn auth_blocked_until(ip: &str, now: u64) -> Option<u64> {
+    AUTH_FAIL_MAP.get(ip).and_then(|e| { let (_, until, _) = *e; if until > now { Some(until) } else { None } })
+}
+fn record_auth_failure(ip: &str, now: u64) {
+    let mut entry = AUTH_FAIL_MAP.entry(ip.to_string()).or_insert((0, 0, now));
+    let (count, _, last) = *entry;
+    let count = if now.saturating_sub(last) > 10 * 60 * 1000 { 1 } else { count + 1 };
+    let block_ms = if count >= 5 {
+        let shift = (count - 5).min(5);
+        (30_000u64 << shift).min(600_000)
+    } else { 0 };
+    *entry = (count, if block_ms > 0 { now + block_ms } else { 0 }, now);
+    drop(entry);
+    if AUTH_FAIL_MAP.len() > 4096 {
+        AUTH_FAIL_MAP.retain(|_, v| now.saturating_sub(v.2) < 10 * 60 * 1000);
+    }
+}
+fn record_auth_success(ip: &str) { AUTH_FAIL_MAP.remove(ip); }
 static COOLDOWN_MAP: Lazy<DashMap<String, u64>> = Lazy::new(DashMap::new);
 static STATION_COOLDOWN_MAP: Lazy<DashMap<String, u64>> = Lazy::new(DashMap::new);
 static FAIL_STREAK_MAP: Lazy<DashMap<String, u32>> = Lazy::new(DashMap::new);
@@ -392,8 +510,66 @@ static LEARNED_SHAPE_MAP: Lazy<DashMap<String, &'static str>> = Lazy::new(DashMa
 static STREAM_ONLY_MAP: Lazy<DashMap<String, bool>> = Lazy::new(DashMap::new);
 static BREAKER_MAP: Lazy<DashMap<String, BreakerEntry>> = Lazy::new(DashMap::new);
 static RPM_MAP: Lazy<DashMap<String, VecDeque<u64>>> = Lazy::new(DashMap::new);
+static KEY_COOLDOWN_MAP: Lazy<DashMap<String, u64>> = Lazy::new(DashMap::new);
+static FAIRNESS_MAP: Lazy<DashMap<String, AtomicU64>> = Lazy::new(DashMap::new);
+static BODY_BYTES_IN_USE: AtomicUsize = AtomicUsize::new(0);
 static STATE_FILE_PATH: Lazy<std::sync::RwLock<String>> = Lazy::new(|| std::sync::RwLock::new(String::new()));
+static STATE_FILE_CORRUPT: AtomicBool = AtomicBool::new(false);
 static LAST_STATE_SAVE_MS: AtomicU64 = AtomicU64::new(0);
+
+fn key_cooldown_id(rk: &str, key: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(key.as_bytes());
+    let d = h.finalize();
+    format!("{}|{:02x}{:02x}{:02x}{:02x}", rk, d[0], d[1], d[2], d[3])
+}
+
+fn fairness_use_count(ck: &str) -> u64 {
+    FAIRNESS_MAP.get(ck).map(|v| v.value().load(Ordering::Relaxed)).unwrap_or(0)
+}
+
+fn record_fairness_hit(ck: &str) {
+    if FAIRNESS_MAP.len() > 2048 { FAIRNESS_MAP.clear(); }
+    FAIRNESS_MAP.entry(ck.to_string()).or_insert_with(|| AtomicU64::new(0)).fetch_add(1, Ordering::Relaxed);
+}
+
+#[derive(Debug, Default)]
+struct BodyBudgetGuard(usize);
+
+impl BodyBudgetGuard {
+    fn try_reserve(bytes: usize) -> Result<Self, ()> {
+        if bytes == 0 { return Ok(Self(0)); }
+        let mut cur = BODY_BYTES_IN_USE.load(Ordering::Acquire);
+        loop {
+            let next = match cur.checked_add(bytes) {
+                Some(n) if n <= MAX_GLOBAL_BODY_BYTES => n,
+                _ => return Err(()),
+            };
+            match BODY_BYTES_IN_USE.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Ok(Self(bytes)),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn try_grow(&mut self, add: usize) -> Result<(), ()> {
+        let extra = Self::try_reserve(add)?;
+        self.0 = self.0.saturating_add(extra.0);
+        std::mem::forget(extra);
+        Ok(())
+    }
+}
+
+impl Drop for BodyBudgetGuard {
+    fn drop(&mut self) {
+        if self.0 > 0 {
+            let _ = BODY_BYTES_IN_USE.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                Some(cur.saturating_sub(self.0))
+            });
+            self.0 = 0;
+        }
+    }
+}
 
 fn intern_shape(s: &str) -> Option<&'static str> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -411,8 +587,18 @@ fn set_state_file_and_load(path: &str) {
     if let Ok(mut guard) = STATE_FILE_PATH.write() {
         *guard = trimmed.to_string();
     }
-    let raw = match fs::read_to_string(trimmed) { Ok(s) => s, Err(_) => return };
-    let parsed: PersistedGatewayState = match serde_json::from_str(&raw) { Ok(p) => p, Err(_) => return };
+    let raw = match fs::read_to_string(trimmed) { Ok(s) => s, Err(_) => { STATE_FILE_CORRUPT.store(false, Ordering::Release); return; } };
+    if raw.trim().is_empty() { STATE_FILE_CORRUPT.store(false, Ordering::Release); return; }
+    let parsed: PersistedGatewayState = match serde_json::from_str(&raw) {
+        Ok(p) => { STATE_FILE_CORRUPT.store(false, Ordering::Release); p }
+        Err(_) => {
+            // StorageHealth: preserve corrupt file on disk instead of silently overwriting it.
+            STATE_FILE_CORRUPT.store(true, Ordering::Release);
+            let bak = format!("{}.corrupt.{}", trimmed, now_ms());
+            let _ = fs::copy(trimmed, &bak);
+            return;
+        }
+    };
     let now = now_ms();
     for (k, v) in parsed.learned_shapes {
         if let Some(st_shape) = intern_shape(&v) {
@@ -430,6 +616,7 @@ fn set_state_file_and_load(path: &str) {
 }
 
 fn persist_gateway_state(force: bool) {
+    if !force && STATE_FILE_CORRUPT.load(Ordering::Acquire) { return; }
     let path = match STATE_FILE_PATH.read() {
         Ok(g) if !g.is_empty() => g.clone(),
         _ => return,
@@ -614,6 +801,18 @@ fn sanitize_routes(mut routes: Vec<GatewayRouteEntry>) -> Vec<GatewayRouteEntry>
         }
         r.api_base = r.api_base.trim().trim_end_matches('/').to_string();
         r.api_key = r.api_key.trim().to_string();
+        let mut clean_keys: Vec<String> = Vec::new();
+        for k in r.api_keys.drain(..) {
+            let kt = k.trim().to_string();
+            if !kt.is_empty() && !clean_keys.iter().any(|x| x == &kt) { clean_keys.push(kt); }
+        }
+        if !r.api_key.is_empty() && !clean_keys.iter().any(|x| x == &r.api_key) {
+            clean_keys.insert(0, r.api_key.clone());
+        }
+        if r.api_key.is_empty() {
+            if let Some(first) = clean_keys.first() { r.api_key = first.clone(); }
+        }
+        r.api_keys = clean_keys;
         if r.api_base.is_empty() || (!r.allow_no_key && r.api_key.is_empty()) || !is_http_or_https_url(&r.api_base) { continue; }
         let mut dedup_m = Vec::new();
         let mut seen = HashSet::new();
@@ -677,13 +876,18 @@ async fn push_log(item: GatewayLogItem) {
 }
 
 #[derive(Debug)]
-struct ParsedHttpReq { method: String, path: String, query: String, headers: HashMap<String, String>, body: Vec<u8> }
+struct ParsedHttpReq { method: String, path: String, query: String, headers: HashMap<String, String>, body: Vec<u8>, _body_guard: BodyBudgetGuard }
 
 async fn read_line_bounded<R: AsyncBufRead + Unpin>(
     reader: &mut R, max_bytes: usize, dur: Duration, overflow_code: u16, overflow_msg: &'static str,
 ) -> Result<Vec<u8>, (u16, &'static str)> {
+    read_line_bounded_deadline(reader, max_bytes, tokio::time::Instant::now() + dur, overflow_code, overflow_msg).await
+}
+
+async fn read_line_bounded_deadline<R: AsyncBufRead + Unpin>(
+    reader: &mut R, max_bytes: usize, deadline: tokio::time::Instant, overflow_code: u16, overflow_msg: &'static str,
+) -> Result<Vec<u8>, (u16, &'static str)> {
     let mut out = Vec::with_capacity(max_bytes.min(512));
-    let deadline = tokio::time::Instant::now() + dur;
     loop {
         let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
         if rem.is_zero() { return Err((408, "Request Timeout")); }
@@ -705,9 +909,13 @@ async fn read_line_bounded<R: AsyncBufRead + Unpin>(
     Ok(out)
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpReq, (u16, &'static str)> {
-    let mut reader = BufReader::with_capacity(8192, stream);
-    let req_bytes = read_line_bounded(&mut reader, MAX_LINE_BYTES, Duration::from_secs(12), 431, "Request Line Too Large").await?;
+struct ParsedHttpHead { method: String, path: String, query: String, headers: HashMap<String, String> }
+
+// P0: 请求头与 body 分开读，鉴权插在两者之间；请求头整体一个截止时间，
+// 逐行滴水（slowloris）不能把连接拖到几十分钟。
+async fn read_http_head(reader: &mut BufReader<&mut TcpStream>) -> Result<ParsedHttpHead, (u16, &'static str)> {
+    let head_deadline = tokio::time::Instant::now() + Duration::from_secs(HEAD_READ_TIMEOUT_SECS);
+    let req_bytes = read_line_bounded_deadline(reader, MAX_LINE_BYTES, head_deadline, 431, "Request Line Too Large").await?;
     if req_bytes.is_empty() { return Err((400, "Empty Request")); }
     let req_line = String::from_utf8(req_bytes).map_err(|_| (400, "Invalid Request Line UTF-8"))?;
     let parts: Vec<&str> = req_line.trim().split_whitespace().collect();
@@ -724,8 +932,9 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpReq, (u16
         let remaining_budget = MAX_HEADER_BYTES.saturating_sub(total_hdr);
         if remaining_budget == 0 { return Err((431, "Request Header Fields Too Large")); }
         let line_cap = MAX_LINE_BYTES.min(remaining_budget);
-        let line_bytes = read_line_bounded(&mut reader, line_cap, Duration::from_secs(10), 431, "Request Header Fields Too Large").await?;
-        if line_bytes.is_empty() { hdr_done = true; break; }
+        let line_bytes = read_line_bounded_deadline(reader, line_cap, head_deadline, 431, "Request Header Fields Too Large").await?;
+        // 请求头未发完就断开不是完整请求，不进鉴权（也不记鉴权失败）
+        if line_bytes.is_empty() { return Err((400, "Incomplete Request Headers")); }
         total_hdr = total_hdr.saturating_add(line_bytes.len());
         if total_hdr > MAX_HEADER_BYTES { return Err((431, "Request Header Fields Too Large")); }
         let line = String::from_utf8_lossy(&line_bytes);
@@ -738,33 +947,50 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpReq, (u16
         }
     }
     if !hdr_done { return Err((431, "Too Many Request Headers")); }
+    Ok(ParsedHttpHead { method, path, query, headers })
+}
+
+async fn read_http_body(
+    reader: &mut BufReader<&mut TcpStream>, headers: &HashMap<String, String>,
+) -> Result<(Vec<u8>, BodyBudgetGuard), (u16, &'static str)> {
     if headers.get("expect").map(|v| v.to_ascii_lowercase().contains("100-continue")).unwrap_or(false) {
         let _ = reader.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
         let _ = reader.get_mut().flush().await;
     }
-
+    // P0: body 整体截止时间（chunked 逐块滴水也不能无限拖）+ chunk 数上限。
+    let body_deadline = tokio::time::Instant::now() + Duration::from_secs(BODY_READ_TIMEOUT_SECS);
+    let op_deadline = |secs: u64| body_deadline.min(tokio::time::Instant::now() + Duration::from_secs(secs));
     let mut body = Vec::new();
+    let mut body_guard = BodyBudgetGuard::default();
     let is_chunked = headers.get("transfer-encoding").map(|v| v.to_ascii_lowercase().contains("chunked")).unwrap_or(false);
     if is_chunked {
+        let mut chunk_count = 0usize;
         loop {
-            let sz_bytes = read_line_bounded(&mut reader, MAX_CHUNK_LINE_BYTES, Duration::from_secs(15), 400, "Chunk Header Too Large").await?;
+            chunk_count += 1;
+            if chunk_count > MAX_CHUNK_COUNT { return Err((413, "Too Many Chunks")); }
+            let sz_bytes = read_line_bounded_deadline(reader, MAX_CHUNK_LINE_BYTES, op_deadline(15), 400, "Chunk Header Too Large").await?;
             if sz_bytes.is_empty() { break; }
             let sz_line = String::from_utf8_lossy(&sz_bytes);
             let hex_part = sz_line.trim().split(';').next().unwrap_or("").trim();
             let chunk_len = usize::from_str_radix(hex_part, 16).map_err(|_| (400, "Invalid Chunk Size"))?;
             if chunk_len == 0 {
                 for _ in 0..32 {
-                    let tr_bytes = read_line_bounded(&mut reader, MAX_CHUNK_LINE_BYTES, Duration::from_secs(2), 400, "Chunk Trailer Too Large").await?;
+                    let tr_bytes = read_line_bounded_deadline(reader, MAX_CHUNK_LINE_BYTES, op_deadline(2), 400, "Chunk Trailer Too Large").await?;
                     if tr_bytes.is_empty() || tr_bytes == b"\r\n" || tr_bytes == b"\n" { break; }
                 }
                 break;
             }
             if body.len().saturating_add(chunk_len) > MAX_BODY_BYTES { return Err((413, "Payload Too Large")); }
+            body_guard.try_grow(chunk_len).map_err(|_| (503, "Gateway Body Memory Budget Exhausted"))?;
             let mut chunk = vec![0u8; chunk_len];
-            timeout(Duration::from_secs(20), reader.read_exact(&mut chunk)).await.map_err(|_| (408, "Chunk Body Timeout"))?.map_err(|_| (400, "Incomplete Chunk"))?;
+            let rem = op_deadline(20).saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() { return Err((408, "Chunk Body Timeout")); }
+            timeout(rem, reader.read_exact(&mut chunk)).await.map_err(|_| (408, "Chunk Body Timeout"))?.map_err(|_| (400, "Incomplete Chunk"))?;
             body.extend_from_slice(&chunk);
             let mut crlf = [0u8; 2];
-            timeout(Duration::from_secs(5), reader.read_exact(&mut crlf)).await
+            let rem = op_deadline(5).saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() { return Err((408, "Chunk Terminator Timeout")); }
+            timeout(rem, reader.read_exact(&mut crlf)).await
                 .map_err(|_| (408, "Chunk Terminator Timeout"))?
                 .map_err(|_| (400, "Incomplete Chunk Terminator"))?;
             if crlf != *b"\r\n" { return Err((400, "Malformed Chunk Terminator")); }
@@ -773,11 +999,40 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpReq, (u16
         let cl: usize = cl_str.trim().parse().map_err(|_| (400, "Invalid Content-Length"))?;
         if cl > MAX_BODY_BYTES { return Err((413, "Payload Too Large")); }
         if cl > 0 {
+            body_guard = BodyBudgetGuard::try_reserve(cl).map_err(|_| (503, "Gateway Body Memory Budget Exhausted"))?;
             body.resize(cl, 0);
             timeout(Duration::from_secs(20), reader.read_exact(&mut body)).await.map_err(|_| (408, "Body Timeout"))?.map_err(|_| (400, "Incomplete Body"))?;
         }
     }
-    Ok(ParsedHttpReq { method, path, query, headers, body })
+    Ok((body, body_guard))
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpReq, (u16, &'static str)> {
+    let mut reader = BufReader::with_capacity(8192, stream);
+    let head = read_http_head(&mut reader).await?;
+    let (body, body_guard) = read_http_body(&mut reader, &head.headers).await?;
+    Ok(ParsedHttpReq { method: head.method, path: head.path, query: head.query, headers: head.headers, body, _body_guard: body_guard })
+}
+
+/// P0 上游响应体限长流式读取：超限/超时/传输错误返回 None（调用方保守处理，
+/// 不切站重试），绝不把无上限 body（或 gzip 炸弹）整包读进内存。
+async fn read_resp_bytes_capped(resp: reqwest::Response, cap: usize, dur: Duration) -> Option<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + dur;
+    let mut byte_stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() { return None; }
+        match timeout(rem, byte_stream.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                if buf.len().saturating_add(chunk.len()) > cap { return None; }
+                buf.extend_from_slice(&chunk);
+            }
+            Ok(Some(Err(_))) => return None,
+            Ok(None) => return Some(buf),
+            Err(_) => return None,
+        }
+    }
 }
 
 fn reason_phrase(code: u16) -> &'static str {
@@ -801,8 +1056,8 @@ async fn flush_bounded<W: AsyncWrite + Unpin>(stream: &mut W) -> bool {
 
 async fn write_bytes_response<W: AsyncWrite + Unpin>(stream: &mut W, status: u16, content_type: &str, extra_headers: &[(&str, String)], body: &[u8]) {
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
-        status, reason_phrase(status), content_type, body.len()
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n{}",
+        status, reason_phrase(status), content_type, body.len(), cors_header_lines()
     );
     for (k, v) in extra_headers { head.push_str(k); head.push_str(": "); head.push_str(&v.replace(['\r', '\n'], " ")); head.push_str("\r\n"); }
     head.push_str("\r\n");
@@ -881,7 +1136,11 @@ fn extract_query_param(query: &str, key: &str) -> Option<String> {
 }
 
 fn extract_client_key(req: &ParsedHttpReq) -> Option<String> {
-    if let Some(auth) = req.headers.get("authorization") {
+    extract_client_key_from_headers(&req.headers)
+}
+
+fn extract_client_key_from_headers(headers: &HashMap<String, String>) -> Option<String> {
+    if let Some(auth) = headers.get("authorization") {
         let a = auth.trim();
         let ab = a.as_bytes();
         if ab.len() > 7 && ab[..7].eq_ignore_ascii_case(b"bearer ") {
@@ -889,9 +1148,10 @@ fn extract_client_key(req: &ParsedHttpReq) -> Option<String> {
             if !tok.is_empty() { return Some(tok.to_string()); }
         } else if !a.is_empty() { return Some(a.to_string()); }
     }
-    if let Some(k) = req.headers.get("x-api-key") { let kt = k.trim(); if !kt.is_empty() { return Some(kt.to_string()); } }
-    if let Some(k) = req.headers.get("x-goog-api-key") { let kt = k.trim(); if !kt.is_empty() { return Some(kt.to_string()); } }
-    extract_query_param(&req.query, "key")
+    if let Some(k) = headers.get("x-api-key") { let kt = k.trim(); if !kt.is_empty() { return Some(kt.to_string()); } }
+    if let Some(k) = headers.get("x-goog-api-key") { let kt = k.trim(); if !kt.is_empty() { return Some(kt.to_string()); } }
+    // P1: 不再接受 ?key= 查询串鉴权（密钥会进 URL/日志/历史）
+    None
 }
 
 fn build_models_list_json(cfg: &RuntimeConfig) -> Value {
@@ -903,6 +1163,8 @@ fn build_models_list_json(cfg: &RuntimeConfig) -> Value {
     for r in &cfg.routes {
         let slug = r.effective_slug();
         for m in &r.models {
+            // P1 onlyVerified 强制：模型清单也不暴露未验证模型
+            if cfg.only_verified && !r.is_verified_model(m) && !is_image_model(m) { continue; }
             let entry = by_model.entry(m.clone()).or_default();
             entry.push(r.st_name.clone());
             let full_id = format!("{}/{}", slug, m);
@@ -912,10 +1174,14 @@ fn build_models_list_json(cfg: &RuntimeConfig) -> Value {
     if provider_pairs.len() >= 2 { data.push(json!({"id": "auto", "object": "model", "created": ts, "owned_by": "mirror-auto", "route_type": "smart-auto"})); }
     for (model_id, providers) in &by_model {
         if providers.len() >= 2 {
-            data.push(json!({"id": format!("auto/{}", model_id), "object": "model", "created": ts, "owned_by": "mirror-auto", "route_type": "auto-group", "providers": providers}));
+            let kind = if is_image_model(model_id) { "image" } else { "chat" };
+            data.push(json!({"id": format!("auto/{}", model_id), "object": "model", "created": ts, "owned_by": "mirror-auto", "route_type": "auto-group", "kind": kind, "providers": providers}));
         }
     }
-    for (full_id, st_name, _) in provider_pairs { data.push(json!({"id": full_id, "object": "model", "created": ts, "owned_by": st_name, "route_type": "provider"})); }
+    for (full_id, st_name, raw_m) in provider_pairs {
+        let kind = if is_image_model(&raw_m) { "image" } else { "chat" };
+        data.push(json!({"id": full_id, "object": "model", "created": ts, "owned_by": st_name, "route_type": "provider", "kind": kind}));
+    }
     json!({ "object": "list", "data": data })
 }
 
@@ -937,6 +1203,19 @@ fn compute_session_fingerprint(req: &ParsedHttpReq, requested_model: &str, body_
     format!("fp:{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}", dig[0], dig[1], dig[2], dig[3], dig[4], dig[5], dig[6], dig[7])
 }
 
+fn candidate_cooled_and_score(r: &GatewayRouteEntry, actual: &str, now: u64, extra_ms: u64) -> (bool, u64) {
+    let rk = r.route_key();
+    let ck = format!("{}|{}", rk, actual);
+    let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false)
+        || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false)
+        || breaker_is_open(&ck, now);
+    let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
+    let rpm_pen = if rpm_count_in_window(&ck, now) >= SOFT_RPM_LIMIT { 15_000u64 } else { 0 };
+    let fair_pen = fairness_use_count(&ck).saturating_mul(120).min(1_200);
+    let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 }).saturating_add(rpm_pen).saturating_add(fair_pen);
+    (cooled, extra_ms.saturating_add(ewma).saturating_add(fail_pen))
+}
+
 fn resolve_candidates(cfg: &RuntimeConfig, requested_model: &str, session_fp: &str) -> (Vec<ResolvedCandidate>, bool) {
     let req_m = requested_model.trim();
     let now = now_ms();
@@ -945,36 +1224,25 @@ fn resolve_candidates(cfg: &RuntimeConfig, requested_model: &str, session_fp: &s
         for (idx, r) in cfg.routes.iter().enumerate() {
             let mut best_m: Option<(String, bool, u32)> = None;
             for m in &r.models {
+                if is_image_model(m) { continue; }
                 let ver = r.is_verified_model(m);
+                if cfg.only_verified && !ver && !is_image_model(m) { continue; }
                 let fr = flagship_rank(m);
                 let better = match &best_m { None => true, Some((_, b_ver, b_fr)) => (ver && !*b_ver) || (ver == *b_ver && fr < *b_fr) };
                 if better { best_m = Some((m.clone(), ver, fr)); }
             }
             if let Some((m, ver, fr)) = best_m {
-                let rk = r.route_key();
-                let ck = format!("{}|{}", rk, m);
-                let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false)
-                    || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false)
-                    || breaker_is_open(&ck, now);
-                let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
-                let rpm_pen = if rpm_count_in_window(&ck, now) >= SOFT_RPM_LIMIT { 15_000u64 } else { 0 };
-                let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 }).saturating_add(rpm_pen);
-                cands.push(ResolvedCandidate { route: r.clone(), actual_model: m, verified: ver, cooled_down: cooled, score_ms: (fr as u64) * 100 + ewma.saturating_add(fail_pen), orig_idx: idx });
+                let (cooled, score_ms) = candidate_cooled_and_score(r, &m, now, (fr as u64) * 100);
+                cands.push(ResolvedCandidate { route: r.clone(), actual_model: m, verified: ver, cooled_down: cooled, score_ms, orig_idx: idx });
             }
         }
     } else if let Some(stripped) = req_m.strip_prefix("auto/").or_else(|| req_m.strip_prefix("AUTO/")) {
         let inner = stripped.trim();
         for (idx, r) in cfg.routes.iter().enumerate() {
             if let Some(actual) = r.matched_model_name(inner) {
-                let rk = r.route_key();
-                let ck = format!("{}|{}", rk, actual);
-                let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false)
-                    || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false)
-                    || breaker_is_open(&ck, now);
-                let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
-                let rpm_pen = if rpm_count_in_window(&ck, now) >= SOFT_RPM_LIMIT { 15_000u64 } else { 0 };
-                let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 }).saturating_add(rpm_pen);
-                cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms: ewma.saturating_add(fail_pen), orig_idx: idx });
+                if cfg.only_verified && !r.is_verified_model(&actual) && !is_image_model(&actual) { continue; }
+                let (cooled, score_ms) = candidate_cooled_and_score(r, &actual, now, 0);
+                cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms, orig_idx: idx });
             }
         }
     } else {
@@ -988,16 +1256,12 @@ fn resolve_candidates(cfg: &RuntimeConfig, requested_model: &str, session_fp: &s
                     if slug.eq_ignore_ascii_case(p_trim) || r.st_name.eq_ignore_ascii_case(p_trim) || r.st_id.eq_ignore_ascii_case(p_trim) {
                         matched_explicit = true;
                         if r.is_deleted_model(rest_trim) { continue; }
-                        let actual = r.matched_model_name(rest_trim).unwrap_or_else(|| rest_trim.to_string());
-                        let rk = r.route_key();
-                        let ck = format!("{}|{}", rk, actual);
-                        let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false)
-                            || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false)
-                            || breaker_is_open(&ck, now);
-                        let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
-                        let rpm_pen = if rpm_count_in_window(&ck, now) >= SOFT_RPM_LIMIT { 15_000u64 } else { 0 };
-                        let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 }).saturating_add(rpm_pen);
-                        cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms: ewma.saturating_add(fail_pen), orig_idx: idx });
+                        // P1 slug/model 绕过暴露：显式指定也必须在该站目录内，未列模型不直达上游
+                        if let Some(actual) = r.matched_model_name(rest_trim) {
+                            if cfg.only_verified && !r.is_verified_model(&actual) && !is_image_model(&actual) { continue; }
+                            let (cooled, score_ms) = candidate_cooled_and_score(r, &actual, now, 0);
+                            cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms, orig_idx: idx });
+                        }
                     }
                 }
             }
@@ -1005,15 +1269,9 @@ fn resolve_candidates(cfg: &RuntimeConfig, requested_model: &str, session_fp: &s
         if !matched_explicit {
             for (idx, r) in cfg.routes.iter().enumerate() {
                 if let Some(actual) = r.matched_model_name(req_m) {
-                    let rk = r.route_key();
-                    let ck = format!("{}|{}", rk, actual);
-                    let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false)
-                        || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false)
-                        || breaker_is_open(&ck, now);
-                    let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
-                    let rpm_pen = if rpm_count_in_window(&ck, now) >= SOFT_RPM_LIMIT { 15_000u64 } else { 0 };
-                    let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 }).saturating_add(rpm_pen);
-                    cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms: ewma.saturating_add(fail_pen), orig_idx: idx });
+                    if cfg.only_verified && !r.is_verified_model(&actual) && !is_image_model(&actual) { continue; }
+                    let (cooled, score_ms) = candidate_cooled_and_score(r, &actual, now, 0);
+                    cands.push(ResolvedCandidate { verified: r.is_verified_model(&actual), route: r.clone(), actual_model: actual, cooled_down: cooled, score_ms, orig_idx: idx });
                 }
             }
         }
@@ -1069,6 +1327,33 @@ fn translate_anthropic_req_to_openai(req_body: &Value, actual_model: &str) -> Va
     if let Some(temp) = req_body.get("temperature").and_then(|v| v.as_f64()) { out.insert("temperature".to_string(), json!(temp)); }
     if let Some(tp) = req_body.get("top_p").and_then(|v| v.as_f64()) { out.insert("top_p".to_string(), json!(tp)); }
     if let Some(stops) = req_body.get("stop_sequences") { out.insert("stop".to_string(), stops.clone()); }
+    // P1 协议翻译丢字段：top_k/metadata/thinking/tool_choice 映射
+    if let Some(tk) = req_body.get("top_k") { out.insert("top_k".to_string(), tk.clone()); }
+    if let Some(md) = req_body.get("metadata") { out.insert("metadata".to_string(), md.clone()); }
+    if let Some(th) = req_body.get("thinking") {
+        let budget = th.get("budget_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        if th.get("type").and_then(|v| v.as_str()) == Some("enabled") && budget > 0 {
+            out.insert("reasoning_effort".to_string(), Value::String(
+                if budget <= 2048 { "low" } else if budget <= 8192 { "medium" } else { "high" }.to_string()));
+            out.insert("thinking".to_string(), th.clone());
+        }
+    }
+    if let Some(tc) = req_body.get("tool_choice") {
+        match tc.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+            "auto" => { out.insert("tool_choice".to_string(), Value::String("auto".to_string())); }
+            "any" => { out.insert("tool_choice".to_string(), Value::String("required".to_string())); }
+            "none" => { out.insert("tool_choice".to_string(), Value::String("none".to_string())); }
+            "tool" => {
+                if let Some(n) = tc.get("name").and_then(|v| v.as_str()) {
+                    out.insert("tool_choice".to_string(), json!({"type": "function", "function": {"name": n}}));
+                }
+            }
+            _ => {}
+        }
+        if tc.get("disable_parallel_tool_use").and_then(|v| v.as_bool()) == Some(true) {
+            out.insert("parallel_tool_calls".to_string(), Value::Bool(false));
+        }
+    }
     let mut msgs: Vec<Value> = Vec::new();
     if let Some(sys) = req_body.get("system") {
         let sys_txt = extract_text_from_blocks(sys);
@@ -1093,9 +1378,36 @@ fn translate_anthropic_req_to_openai(req_body: &Value, actual_model: &str) -> Va
                         if let Some(t) = blk.get("text").and_then(|v| v.as_str()) { text_parts.push(json!({"type": "text", "text": t})); }
                     } else if btype == "image" {
                         if let Some(src) = blk.get("source").and_then(|v| v.as_object()) {
-                            let mt = src.get("media_type").and_then(|v| v.as_str()).unwrap_or("image/png");
-                            let dat = src.get("data").and_then(|v| v.as_str()).unwrap_or("");
-                            if !dat.is_empty() { text_parts.push(json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", mt, dat)}})); }
+                            if src.get("type").and_then(|v| v.as_str()) == Some("url") {
+                                if let Some(u) = src.get("url").and_then(|v| v.as_str()) {
+                                    if !u.is_empty() { text_parts.push(json!({"type": "image_url", "image_url": {"url": u}})); }
+                                }
+                            } else {
+                                let mt = src.get("media_type").and_then(|v| v.as_str()).unwrap_or("image/png");
+                                let dat = src.get("data").and_then(|v| v.as_str()).unwrap_or("");
+                                if !dat.is_empty() { text_parts.push(json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", mt, dat)}})); }
+                            }
+                        }
+                    } else if btype == "document" {
+                        // document 文本源转 text，base64/url 源转 file part 保留引用不静默丢
+                        if let Some(src) = blk.get("source").and_then(|v| v.as_object()) {
+                            match src.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+                                "text" => {
+                                    if let Some(t) = src.get("data").and_then(|v| v.as_str()) {
+                                        if !t.is_empty() { text_parts.push(json!({"type": "text", "text": t})); }
+                                    }
+                                }
+                                "url" => {
+                                    if let Some(u) = src.get("url").and_then(|v| v.as_str()) {
+                                        text_parts.push(json!({"type": "file", "file": {"file_data": u}}));
+                                    }
+                                }
+                                _ => {
+                                    let mt = src.get("media_type").and_then(|v| v.as_str()).unwrap_or("application/pdf");
+                                    let dat = src.get("data").and_then(|v| v.as_str()).unwrap_or("");
+                                    if !dat.is_empty() { text_parts.push(json!({"type": "file", "file": {"file_data": format!("data:{};base64,{}", mt, dat)}})); }
+                                }
+                            }
                         }
                     } else if btype == "tool_use" {
                         let id = blk.get("id").and_then(|v| v.as_str()).unwrap_or("call_1");
@@ -1104,7 +1416,28 @@ fn translate_anthropic_req_to_openai(req_body: &Value, actual_model: &str) -> Va
                         tool_calls.push(json!({"id": id, "type": "function", "function": {"name": name, "arguments": args_str}}));
                     } else if btype == "tool_result" {
                         let tid = blk.get("tool_use_id").and_then(|v| v.as_str()).unwrap_or("call_1");
-                        let res_txt = blk.get("content").map(extract_text_from_blocks).unwrap_or_default();
+                        let mut res_txt = blk.get("content").map(extract_text_from_blocks).unwrap_or_default();
+                        if blk.get("is_error").and_then(|v| v.as_bool()) == Some(true) {
+                            res_txt = format!("[tool_error] {}", res_txt);
+                        }
+                        // tool_result 内图片：OpenAI tool 消息不支持图片，转 user image part 不丢
+                        if let Some(carr) = blk.get("content").and_then(|c| c.as_array()) {
+                            for cb in carr {
+                                if cb.get("type").and_then(|v| v.as_str()) == Some("image") {
+                                    if let Some(src) = cb.get("source").and_then(|v| v.as_object()) {
+                                        if src.get("type").and_then(|v| v.as_str()) == Some("url") {
+                                            if let Some(u) = src.get("url").and_then(|v| v.as_str()) {
+                                                text_parts.push(json!({"type": "image_url", "image_url": {"url": u}}));
+                                            }
+                                        } else {
+                                            let mt = src.get("media_type").and_then(|v| v.as_str()).unwrap_or("image/png");
+                                            let dat = src.get("data").and_then(|v| v.as_str()).unwrap_or("");
+                                            if !dat.is_empty() { text_parts.push(json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", mt, dat)}})); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         tool_results.push(json!({"role": "tool", "tool_call_id": tid, "content": res_txt}));
                     }
                 }
@@ -1134,7 +1467,9 @@ fn translate_anthropic_req_to_openai(req_body: &Value, actual_model: &str) -> Va
             if name.is_empty() { continue; }
             let desc = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
             let params = t.get("input_schema").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-            o_tools.push(json!({"type": "function", "function": {"name": name, "description": desc, "parameters": params}}));
+            let mut fn_obj = json!({"name": name, "description": desc, "parameters": params});
+            if let Some(strict) = t.get("strict") { fn_obj["strict"] = strict.clone(); }
+            o_tools.push(json!({"type": "function", "function": fn_obj}));
         }
         if !o_tools.is_empty() { out.insert("tools".to_string(), Value::Array(o_tools)); }
     }
@@ -1152,6 +1487,47 @@ fn translate_openai_req_to_anthropic(req_body: &Value, actual_model: &str) -> Va
     if let Some(stop) = req_body.get("stop") {
         if let Some(s) = stop.as_str() { out.insert("stop_sequences".to_string(), json!([s])); }
         else if stop.is_array() { out.insert("stop_sequences".to_string(), stop.clone()); }
+    }
+    // P1 协议翻译丢字段：top_k/tool_choice/parallel/reasoning_effort/metadata
+    if let Some(tk) = req_body.get("top_k") { out.insert("top_k".to_string(), tk.clone()); }
+    {
+        let mut tc_obj: Option<Value> = None;
+        match req_body.get("tool_choice") {
+            Some(Value::String(sc)) => {
+                tc_obj = Some(match sc.as_str() {
+                    "required" => json!({"type": "any"}),
+                    "none" => json!({"type": "none"}),
+                    _ => json!({"type": "auto"}),
+                });
+            }
+            Some(v) => {
+                if let Some(n) = v.get("function").and_then(|f| f.get("name")).and_then(|x| x.as_str())
+                    .or_else(|| v.get("name").and_then(|x| x.as_str())) {
+                    tc_obj = Some(json!({"type": "tool", "name": n}));
+                }
+            }
+            None => {}
+        }
+        if req_body.get("parallel_tool_calls").and_then(|v| v.as_bool()) == Some(false) {
+            let mut base = tc_obj.unwrap_or_else(|| json!({"type": "auto"}));
+            base["disable_parallel_tool_use"] = Value::Bool(true);
+            tc_obj = Some(base);
+        }
+        if let Some(tc) = tc_obj { out.insert("tool_choice".to_string(), tc); }
+    }
+    if let Some(eff) = req_body.get("reasoning_effort").and_then(|v| v.as_str()) {
+        let budget: u64 = match eff { "low" | "minimal" => 1024, "medium" => 4096, "high" | "xhigh" => 16384, _ => 0 };
+        if budget > 0 {
+            out.insert("thinking".to_string(), json!({"type": "enabled", "budget_tokens": budget}));
+            // Anthropic 要求 max_tokens > budget_tokens
+            let cur_max = out.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(4096);
+            if cur_max <= budget { out.insert("max_tokens".to_string(), json!(budget + 4096)); }
+        }
+    }
+    if let Some(u) = req_body.get("user").and_then(|v| v.as_str()) {
+        if !u.is_empty() { out.insert("metadata".to_string(), json!({"user_id": u})); }
+    } else if let Some(md) = req_body.get("metadata") {
+        out.insert("metadata".to_string(), md.clone());
     }
     let mut sys_parts: Vec<String> = Vec::new();
     let mut c_msgs: Vec<Value> = Vec::new();
@@ -1188,6 +1564,20 @@ fn translate_openai_req_to_anthropic(req_body: &Value, actual_model: &str) -> Va
             }
             if role == "assistant" {
                 let mut blks: Vec<Value> = Vec::new();
+                if let Some(rc) = m.get("reasoning_content").and_then(|v| v.as_str()) {
+                    if !rc.is_empty() { blks.push(json!({"type": "thinking", "thinking": rc})); }
+                }
+                if let Some(rf) = m.get("refusal").and_then(|v| v.as_str()) {
+                    if !rf.is_empty() { blks.push(json!({"type": "text", "text": rf})); }
+                }
+                if let Some(fc) = m.get("function_call") {
+                    let fname = fc.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    if !fname.is_empty() {
+                        let arg_raw = fc.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
+                        let inp: Value = serde_json::from_str(arg_raw).unwrap_or_else(|_| json!({}));
+                        blks.push(json!({"type": "tool_use", "id": "call_legacy", "name": fname, "input": inp}));
+                    }
+                }
                 let txt = m.get("content").map(extract_text_from_blocks).unwrap_or_default();
                 if !txt.is_empty() { blks.push(json!({"type": "text", "text": txt})); }
                 if let Some(tcs) = m.get("tool_calls").and_then(|v| v.as_array()) {
@@ -1213,8 +1603,32 @@ fn translate_openai_req_to_anthropic(req_body: &Value, actual_model: &str) -> Va
                                 if let Some((mime_part, b64)) = rest.split_once(";base64,") {
                                     u_blks.push(json!({"type": "image", "source": {"type": "base64", "media_type": mime_part, "data": b64}}));
                                 }
+                            } else if u.starts_with("http://") || u.starts_with("https://") {
+                                u_blks.push(json!({"type": "image", "source": {"type": "url", "url": u}}));
                             }
                         }
+                    }
+                    else if pt == "file" {
+                        // file part 转 document，保留 file_data/file_id 引用不静默丢
+                        if let Some(f) = part.get("file") {
+                            if let Some(fd) = f.get("file_data").and_then(|v| v.as_str()) {
+                                if let Some(rest) = fd.strip_prefix("data:") {
+                                    if let Some((mime_part, b64)) = rest.split_once(";base64,") {
+                                        u_blks.push(json!({"type": "document", "source": {"type": "base64", "media_type": mime_part, "data": b64}}));
+                                    }
+                                } else if fd.starts_with("http") {
+                                    u_blks.push(json!({"type": "document", "source": {"type": "url", "url": fd}}));
+                                }
+                            } else if let Some(fid) = f.get("file_id").and_then(|v| v.as_str()) {
+                                u_blks.push(json!({"type": "text", "text": format!("[file_id: {}]", fid)}));
+                            }
+                        }
+                    }
+                    else if pt == "input_audio" {
+                        u_blks.push(json!({"type": "text", "text": "[audio input omitted: target protocol has no audio part]"}));
+                    }
+                    else if pt == "refusal" {
+                        if let Some(t) = part.get("refusal").and_then(|v| v.as_str()) { u_blks.push(json!({"type": "text", "text": t})); }
                     }
                 }
                 if !u_blks.is_empty() { push_merged(&mut c_msgs, "user", u_blks); }
@@ -1234,7 +1648,9 @@ fn translate_openai_req_to_anthropic(req_body: &Value, actual_model: &str) -> Va
                 if name.is_empty() { continue; }
                 let desc = f.get("description").and_then(|v| v.as_str()).unwrap_or("");
                 let schema = f.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-                a_tools.push(json!({"name": name, "description": desc, "input_schema": schema}));
+                let mut tool_obj = json!({"name": name, "description": desc, "input_schema": schema});
+                if let Some(strict) = f.get("strict") { tool_obj["strict"] = strict.clone(); }
+                a_tools.push(tool_obj);
             }
         }
         if !a_tools.is_empty() { out.insert("tools".to_string(), Value::Array(a_tools)); }
@@ -1251,7 +1667,14 @@ fn translate_openai_resp_to_anthropic(resp_json: &Value, requested_model: &str) 
     };
     let mut content: Vec<Value> = Vec::new();
     if let Some(rc) = msg.and_then(|m| m.get("reasoning_content")).and_then(|v| v.as_str()) { if !rc.is_empty() { content.push(json!({"type": "thinking", "thinking": rc})); } }
-    if let Some(txt) = msg.and_then(|m| m.get("content")).and_then(|v| v.as_str()) { if !txt.is_empty() { content.push(json!({"type": "text", "text": txt})); } }
+    if let Some(rf) = msg.and_then(|m| m.get("refusal")).and_then(|v| v.as_str()) { if !rf.is_empty() { content.push(json!({"type": "text", "text": rf})); } }
+    if let Some(txt) = msg.and_then(|m| m.get("content")).and_then(|v| v.as_str()) {
+        if !txt.is_empty() {
+            let mut tb = json!({"type": "text", "text": txt});
+            if let Some(ann) = msg.and_then(|m| m.get("annotations")) { tb["citations"] = ann.clone(); }
+            content.push(tb);
+        }
+    }
     if let Some(tcs) = msg.and_then(|m| m.get("tool_calls")).and_then(|v| v.as_array()) {
         for tc in tcs {
             let tid = tc.get("id").and_then(|v| v.as_str()).unwrap_or("toolu_1");
@@ -1264,9 +1687,13 @@ fn translate_openai_resp_to_anthropic(resp_json: &Value, requested_model: &str) 
     if content.is_empty() { content.push(json!({"type": "text", "text": ""})); }
     let in_tok = resp_json.get("usage").and_then(|u| u.get("prompt_tokens")).and_then(|v| v.as_u64()).unwrap_or(0);
     let out_tok = resp_json.get("usage").and_then(|u| u.get("completion_tokens")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let mut usage_obj = json!({"input_tokens": in_tok, "output_tokens": out_tok});
+    if let Some(cached) = resp_json.get("usage").and_then(|u| u.get("prompt_tokens_details")).and_then(|d| d.get("cached_tokens")) {
+        usage_obj["cache_read_input_tokens"] = cached.clone();
+    }
     (json!({
         "id": id, "type": "message", "role": "assistant", "model": requested_model, "content": content,
-        "stop_reason": stop_reason, "stop_sequence": Value::Null, "usage": {"input_tokens": in_tok, "output_tokens": out_tok}
+        "stop_reason": stop_reason, "stop_sequence": Value::Null, "usage": usage_obj
     }), in_tok, out_tok)
 }
 
@@ -1278,10 +1705,17 @@ fn translate_anthropic_resp_to_openai(resp_json: &Value, requested_model: &str) 
     let mut texts = Vec::new();
     let mut thinks = Vec::new();
     let mut tool_calls = Vec::new();
+    let mut annotations: Vec<Value> = Vec::new();
     if let Some(arr) = resp_json.get("content").and_then(|v| v.as_array()) {
         for blk in arr {
             let bt = blk.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            if bt == "text" { if let Some(t) = blk.get("text").and_then(|v| v.as_str()) { texts.push(t.to_string()); } }
+            if bt == "text" {
+                if let Some(t) = blk.get("text").and_then(|v| v.as_str()) { texts.push(t.to_string()); }
+                if let Some(cit) = blk.get("citations").and_then(|v| v.as_array()) {
+                    for c in cit { annotations.push(c.clone()); }
+                }
+            }
+            else if bt == "redacted_thinking" { thinks.push("[redacted_thinking]".to_string()); }
             else if bt == "thinking" { if let Some(t) = blk.get("thinking").and_then(|v| v.as_str()) { thinks.push(t.to_string()); } }
             else if bt == "tool_use" {
                 let tid = blk.get("id").and_then(|v| v.as_str()).unwrap_or("call_1");
@@ -1295,14 +1729,21 @@ fn translate_anthropic_resp_to_openai(resp_json: &Value, requested_model: &str) 
     msg.insert("role".to_string(), Value::String("assistant".to_string()));
     msg.insert("content".to_string(), Value::String(texts.join("")));
     if !thinks.is_empty() { msg.insert("reasoning_content".to_string(), Value::String(thinks.join(""))); }
+    if !annotations.is_empty() { msg.insert("annotations".to_string(), Value::Array(annotations)); }
     if !tool_calls.is_empty() { msg.insert("tool_calls".to_string(), Value::Array(tool_calls)); }
     let in_tok = resp_json.get("usage").and_then(|u| u.get("input_tokens")).and_then(|v| v.as_u64()).unwrap_or(0);
     let out_tok = resp_json.get("usage").and_then(|u| u.get("output_tokens")).and_then(|v| v.as_u64()).unwrap_or(0);
-    (json!({
+    let mut usage_obj = json!({"prompt_tokens": in_tok, "completion_tokens": out_tok, "total_tokens": in_tok + out_tok});
+    if let Some(cached) = resp_json.get("usage").and_then(|u| u.get("cache_read_input_tokens")) {
+        usage_obj["prompt_tokens_details"] = json!({"cached_tokens": cached});
+    }
+    let mut root = json!({
         "id": id, "object": "chat.completion", "created": now_secs(), "model": requested_model,
         "choices": [{"index": 0, "message": Value::Object(msg), "finish_reason": finish_reason}],
-        "usage": {"prompt_tokens": in_tok, "completion_tokens": out_tok, "total_tokens": in_tok + out_tok}
-    }), in_tok, out_tok)
+        "usage": usage_obj
+    });
+    if let Some(ss) = resp_json.get("stop_sequence") { if !ss.is_null() { root["stop_sequence"] = ss.clone(); } }
+    (root, in_tok, out_tok)
 }
 
 fn extract_usage_tokens(v: &Value) -> (u64, u64) {
@@ -1379,7 +1820,138 @@ async fn emit_openai_json_as_sse<W: AsyncWrite + Unpin>(stream: &mut W, resp_jso
     let _ = write_chunk(stream, b"data: [DONE]\n\n").await;
 }
 
-async fn stream_translate_openai_to_anthropic<W, S, B, E>(stream: &mut W, first_chunk: &[u8], mut byte_stream: S, requested_model: &str, idle_secs: u64) -> (u64, u64)
+/// Shared SSE line reader for the 7 stream-translate / collect paths:
+/// first_chunk is consumed before any network read, each subsequent read is
+/// bounded by the idle timeout, and collect paths cap total bytes read
+/// (checked before a read, never truncating a chunk already received).
+/// Returns the JSON payloads completed by one chunk; None ends the stream
+/// (EOF, transport error, idle timeout, or byte cap reached).
+/// P1 滴灌总截止：流式总时长上限，逐块 idle 超时会被慢滴字节无限续命
+const SSE_TOTAL_DEADLINE_SECS: u64 = 900;
+struct SsePayloadReader {
+    carry: Vec<u8>,
+    pending_first: Option<Vec<u8>>,
+    total_read: usize,
+    cap: Option<usize>,
+    terminal: bool,
+    abnormal: bool,
+    errored: bool,
+    deadline: std::time::Instant,
+}
+
+fn sse_value_is_terminal(j: &Value) -> bool {
+    match j.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+        "message_stop" | "response.completed" | "response.done" | "response.incomplete" => return true,
+        _ => {}
+    }
+    if let Some(ch) = j.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+        if ch.get("finish_reason").and_then(|v| v.as_str()).map(|f| !f.is_empty()).unwrap_or(false) {
+            return true;
+        }
+    }
+    if let Some(c) = j.get("candidates").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+        if c.get("finishReason").and_then(|v| v.as_str()).map(|f| !f.is_empty()).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+fn sse_trunc_error_openai() -> Vec<u8> {
+    format!("data: {}\n\n", json!({"error": {"message": "上游流式响应中断（未收到终局事件），已停止，未合成完成状态", "type": "upstream_stream_truncated"}})).into_bytes()
+}
+fn sse_trunc_error_anthropic() -> Vec<u8> {
+    format!("event: error\ndata: {}\n\n", json!({"type": "error", "error": {"type": "upstream_stream_truncated", "message": "上游流式响应中断（未收到终局事件），已停止，未合成完成状态"}})).into_bytes()
+}
+fn sse_bytes_has_terminal(bytes: &[u8]) -> bool {
+    // P1 SSE 终局子串：按 data: 行解析，[DONE] 须整行相等、JSON 终局走结构判断；
+    // 模型正文出现 "[DONE]"/"message_stop" 等字样不许把截断流误判完整
+    let text = String::from_utf8_lossy(bytes);
+    for line in text.lines() {
+        let Some(data) = line.trim_end_matches('\r').strip_prefix("data:") else { continue };
+        let payload = data.trim();
+        if payload == "[DONE]" { return true; }
+        if payload.starts_with('{') {
+            if let Ok(v) = serde_json::from_str::<Value>(payload) {
+                if sse_value_is_terminal(&v) { return true; }
+            }
+        }
+    }
+    false
+}
+fn sse_trunc_error_gemini() -> Vec<u8> {
+    format!("data: {}\n\n", json!({"error": {"code": 502, "message": "上游流式响应中断（未收到终局事件），已停止，未合成完成状态", "status": "UNAVAILABLE"}})).into_bytes()
+}
+
+impl SsePayloadReader {
+    fn new(first_chunk: &[u8], cap: Option<usize>) -> Self {
+        SsePayloadReader {
+            carry: Vec::new(),
+            pending_first: if first_chunk.is_empty() { None } else { Some(first_chunk.to_vec()) },
+            total_read: 0,
+            cap,
+            terminal: false,
+            abnormal: false,
+            errored: false,
+            deadline: std::time::Instant::now() + Duration::from_secs(SSE_TOTAL_DEADLINE_SECS),
+        }
+    }
+
+    async fn next_batch<S, B, E>(&mut self, byte_stream: &mut S, idle_secs: u64) -> Option<Vec<Value>>
+    where
+        S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+        B: AsRef<[u8]>,
+    {
+        if let Some(fb) = self.pending_first.take() {
+            self.total_read = self.total_read.saturating_add(fb.len());
+            self.carry.extend_from_slice(&fb);
+        } else {
+            if let Some(cap) = self.cap {
+                if self.total_read >= cap { self.abnormal = true; return None; }
+            }
+            let remain = self.deadline.saturating_duration_since(std::time::Instant::now());
+            if remain.is_zero() { self.abnormal = true; return None; }
+            match timeout(Duration::from_secs(idle_secs).min(remain), byte_stream.next()).await {
+                Ok(Some(Ok(b))) => {
+                    self.total_read = self.total_read.saturating_add(b.as_ref().len());
+                    self.carry.extend_from_slice(b.as_ref());
+                }
+                Ok(None) => return None, // clean EOF; terminal flag decides truncation
+                _ => { self.abnormal = true; return None; } // transport error / idle timeout
+            }
+        }
+        // P0: 单行/未完成行累积上限，翻译路径（cap=None）也不能无上限涨内存
+        if self.carry.len() > MAX_SSE_CARRY_BYTES {
+            self.abnormal = true;
+            self.carry.clear();
+            self.carry.shrink_to_fit();
+            return None;
+        }
+        let mut out: Vec<Value> = Vec::new();
+        while let Some(nl) = self.carry.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = self.carry.drain(..=nl).collect();
+            let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
+            if !line.starts_with("data:") { continue; }
+            let payload = line[5..].trim();
+            if payload.is_empty() { continue; }
+            if payload == "[DONE]" { self.terminal = true; continue; }
+            if let Ok(j) = serde_json::from_str::<Value>(payload) {
+                if sse_value_is_terminal(&j) { self.terminal = true; }
+                if j.get("type").and_then(|v| v.as_str()) == Some("error") || is_soft_error_json(&j) {
+                    self.errored = true;
+                }
+                out.push(j);
+            }
+        }
+        Some(out)
+    }
+}
+
+impl SsePayloadReader {
+    fn truncated(&self) -> bool { self.abnormal || self.errored || !self.terminal }
+}
+
+async fn stream_translate_openai_to_anthropic<W, S, B, E>(stream: &mut W, first_chunk: &[u8], mut byte_stream: S, requested_model: &str, idle_secs: u64) -> (u64, u64, bool)
 where
     W: AsyncWrite + Unpin,
     S: futures_util::Stream<Item = Result<B, E>> + Unpin,
@@ -1387,7 +1959,7 @@ where
 {
     let msg_id = format!("msg_gw_{}", now_ms());
     let start_ev = format!("event: message_start\ndata: {}\n\n", json!({"type": "message_start", "message": {"id": msg_id, "type": "message", "role": "assistant", "model": requested_model, "content": [], "stop_reason": Value::Null, "stop_sequence": Value::Null, "usage": {"input_tokens": 0, "output_tokens": 0}}}));
-    if !write_chunk(stream, start_ev.as_bytes()).await { return (0, 0); }
+    if !write_chunk(stream, start_ev.as_bytes()).await { return (0, 0, false); }
     let mut text_started = false;
     let mut think_started = false;
     let mut text_idx = 0usize;
@@ -1399,24 +1971,13 @@ where
     let mut stop_reason = "end_turn".to_string();
     let mut in_tok = 0u64;
     let mut out_tok = 0u64;
-    let mut carry_bytes: Vec<u8> = Vec::new();
-    let mut pending_first: Option<Vec<u8>> = if first_chunk.is_empty() { None } else { Some(first_chunk.to_vec()) };
+    let mut sse = SsePayloadReader::new(first_chunk, None);
     loop {
-        if let Some(fb) = pending_first.take() {
-            carry_bytes.extend_from_slice(&fb);
-        } else {
-            match timeout(Duration::from_secs(idle_secs), byte_stream.next()).await {
-                Ok(Some(Ok(b))) => carry_bytes.extend_from_slice(b.as_ref()),
-                _ => break,
-            }
-        }
-        while let Some(nl) = carry_bytes.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = carry_bytes.drain(..=nl).collect();
-            let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-            if !line.starts_with("data:") { continue; }
-            let payload = line[5..].trim();
-            if payload == "[DONE]" || payload.is_empty() { continue; }
-            let j: Value = match serde_json::from_str(payload) { Ok(v) => v, Err(_) => continue };
+        let batch = match sse.next_batch(&mut byte_stream, idle_secs).await {
+            Some(b) => b,
+            None => break,
+        };
+        for j in batch {
             let (pt, ct) = extract_usage_tokens(&j);
             if pt > 0 { in_tok = pt; }
             if ct > 0 { out_tok = ct; }
@@ -1430,10 +1991,10 @@ where
                             if !think_started {
                                 think_started = true; think_idx = next_idx; next_idx += 1;
                                 let ev = format!("event: content_block_start\ndata: {}\n\n", json!({"type": "content_block_start", "index": think_idx, "content_block": {"type": "thinking", "thinking": ""}}));
-                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                             }
                             let ev = format!("event: content_block_delta\ndata: {}\n\n", json!({"type": "content_block_delta", "index": think_idx, "delta": {"type": "thinking_delta", "thinking": rc}}));
-                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                         }
                     }
                     if let Some(txt) = delta.get("content").and_then(|v| v.as_str()) {
@@ -1441,15 +2002,15 @@ where
                             if think_started {
                                 think_started = false;
                                 let ev = format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": think_idx}));
-                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                             }
                             if !text_started {
                                 text_started = true; text_idx = next_idx; next_idx += 1;
                                 let ev = format!("event: content_block_start\ndata: {}\n\n", json!({"type": "content_block_start", "index": text_idx, "content_block": {"type": "text", "text": ""}}));
-                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                             }
                             let ev = format!("event: content_block_delta\ndata: {}\n\n", json!({"type": "content_block_delta", "index": text_idx, "delta": {"type": "text_delta", "text": txt}}));
-                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                         }
                     }
                     if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
@@ -1458,12 +2019,12 @@ where
                             if think_started {
                                 think_started = false;
                                 let ev = format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": think_idx}));
-                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                             }
                             if text_started {
                                 text_started = false;
                                 let ev = format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": text_idx}));
-                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                                if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                             }
                             for (pos_i, tc) in tcs.iter().enumerate() {
                                 let oai_idx = tc.get("index").and_then(|v| v.as_u64()).map(|u| u as usize).unwrap_or(pos_i);
@@ -1483,17 +2044,17 @@ where
                                 if !entry.1 && !entry.3.is_empty() {
                                     entry.1 = true;
                                     let ev_s = format!("event: content_block_start\ndata: {}\n\n", json!({"type": "content_block_start", "index": entry.0, "content_block": {"type": "tool_use", "id": entry.2, "name": entry.3, "input": {}}}));
-                                    if !write_chunk(stream, ev_s.as_bytes()).await { return (in_tok, out_tok); }
+                                    if !write_chunk(stream, ev_s.as_bytes()).await { return (in_tok, out_tok, false); }
                                     if !entry.4.is_empty() {
                                         let flushed = std::mem::take(&mut entry.4);
                                         let ev_p = format!("event: content_block_delta\ndata: {}\n\n", json!({"type": "content_block_delta", "index": entry.0, "delta": {"type": "input_json_delta", "partial_json": flushed}}));
-                                        if !write_chunk(stream, ev_p.as_bytes()).await { return (in_tok, out_tok); }
+                                        if !write_chunk(stream, ev_p.as_bytes()).await { return (in_tok, out_tok, false); }
                                     }
                                 }
                                 if !arg_delta.is_empty() {
                                     if entry.1 {
                                         let ev_d = format!("event: content_block_delta\ndata: {}\n\n", json!({"type": "content_block_delta", "index": entry.0, "delta": {"type": "input_json_delta", "partial_json": arg_delta}}));
-                                        if !write_chunk(stream, ev_d.as_bytes()).await { return (in_tok, out_tok); }
+                                        if !write_chunk(stream, ev_d.as_bytes()).await { return (in_tok, out_tok, false); }
                                     } else {
                                         entry.4.push_str(arg_delta);
                                     }
@@ -1504,6 +2065,10 @@ where
                 }
             }
         }
+    }
+    if sse.truncated() {
+        let _ = write_chunk(stream, &sse_trunc_error_anthropic()).await;
+        return (in_tok, out_tok, false);
     }
     if think_started { let _ = write_chunk(stream, format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": think_idx})).as_bytes()).await; }
     if text_started { let _ = write_chunk(stream, format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": text_idx})).as_bytes()).await; }
@@ -1524,10 +2089,10 @@ where
     if saw_tool_calls && stop_reason == "end_turn" { stop_reason = "tool_use".to_string(); }
     let tail = format!("event: message_delta\ndata: {}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n", json!({"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": Value::Null}, "usage": {"output_tokens": out_tok}}));
     let _ = write_chunk(stream, tail.as_bytes()).await;
-    (in_tok, out_tok)
+    (in_tok, out_tok, true)
 }
 
-async fn stream_translate_anthropic_to_openai<W, S, B, E>(stream: &mut W, first_chunk: &[u8], mut byte_stream: S, requested_model: &str, idle_secs: u64) -> (u64, u64)
+async fn stream_translate_anthropic_to_openai<W, S, B, E>(stream: &mut W, first_chunk: &[u8], mut byte_stream: S, requested_model: &str, idle_secs: u64) -> (u64, u64, bool)
 where
     W: AsyncWrite + Unpin,
     S: futures_util::Stream<Item = Result<B, E>> + Unpin,
@@ -1541,24 +2106,13 @@ where
     let mut sent_role = false;
     let mut tool_idx_map: HashMap<usize, usize> = HashMap::new();
     let mut next_tool_idx = 0usize;
-    let mut carry_bytes: Vec<u8> = Vec::new();
-    let mut pending_first: Option<Vec<u8>> = if first_chunk.is_empty() { None } else { Some(first_chunk.to_vec()) };
+    let mut sse = SsePayloadReader::new(first_chunk, None);
     loop {
-        if let Some(fb) = pending_first.take() {
-            carry_bytes.extend_from_slice(&fb);
-        } else {
-            match timeout(Duration::from_secs(idle_secs), byte_stream.next()).await {
-                Ok(Some(Ok(b))) => carry_bytes.extend_from_slice(b.as_ref()),
-                _ => break,
-            }
-        }
-        while let Some(nl) = carry_bytes.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = carry_bytes.drain(..=nl).collect();
-            let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-            if !line.starts_with("data:") { continue; }
-            let payload = line[5..].trim();
-            if payload.is_empty() || payload == "[DONE]" { continue; }
-            let j: Value = match serde_json::from_str(payload) { Ok(v) => v, Err(_) => continue };
+        let batch = match sse.next_batch(&mut byte_stream, idle_secs).await {
+            Some(b) => b,
+            None => break,
+        };
+        for j in batch {
             let ev_type = j.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if ev_type == "message_start" {
                 if let Some(it) = j.get("message").and_then(|m| m.get("usage")).and_then(|u| u.get("input_tokens")).and_then(|v| v.as_u64()) { in_tok = it; }
@@ -1574,7 +2128,7 @@ where
                         let mut delta_obj = json!({"tool_calls": [{"index": oai_tidx, "id": tid, "type": "function", "function": {"name": name, "arguments": ""}}]});
                         if !sent_role { sent_role = true; delta_obj["role"] = Value::String("assistant".to_string()); }
                         let ev = format!("data: {}\n\n", json!({"id": cid, "object": "chat.completion.chunk", "created": created, "model": requested_model, "choices": [{"index": 0, "delta": delta_obj, "finish_reason": Value::Null}]}));
-                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                     }
                 }
             } else if ev_type == "content_block_delta" {
@@ -1585,21 +2139,21 @@ where
                             let mut delta_obj = json!({"content": txt});
                             if !sent_role { sent_role = true; delta_obj["role"] = Value::String("assistant".to_string()); }
                             let ev = format!("data: {}\n\n", json!({"id": cid, "object": "chat.completion.chunk", "created": created, "model": requested_model, "choices": [{"index": 0, "delta": delta_obj, "finish_reason": Value::Null}]}));
-                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                         }
                     } else if dt == "thinking_delta" {
                         if let Some(th) = d.get("thinking").and_then(|v| v.as_str()) {
                             let mut delta_obj = json!({"reasoning_content": th});
                             if !sent_role { sent_role = true; delta_obj["role"] = Value::String("assistant".to_string()); }
                             let ev = format!("data: {}\n\n", json!({"id": cid, "object": "chat.completion.chunk", "created": created, "model": requested_model, "choices": [{"index": 0, "delta": delta_obj, "finish_reason": Value::Null}]}));
-                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                         }
                     } else if dt == "input_json_delta" {
                         if let Some(pj) = d.get("partial_json").and_then(|v| v.as_str()) {
                             let blk_idx = j.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                             let oai_tidx = *tool_idx_map.get(&blk_idx).unwrap_or(&0);
                             let ev = format!("data: {}\n\n", json!({"id": cid, "object": "chat.completion.chunk", "created": created, "model": requested_model, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": oai_tidx, "function": {"arguments": pj}}]}, "finish_reason": Value::Null}]}));
-                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                            if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                         }
                     }
                 }
@@ -1614,8 +2168,14 @@ where
             }
         }
     }
-    if !sent_done { let _ = write_chunk(stream, b"data: [DONE]\n\n").await; }
-    (in_tok, out_tok)
+    if !sent_done {
+        if sse.truncated() {
+            let _ = write_chunk(stream, &sse_trunc_error_openai()).await;
+        } else {
+            let _ = write_chunk(stream, b"data: [DONE]\n\n").await;
+        }
+    }
+    (in_tok, out_tok, true)
 }
 
 fn translate_openai_chat_req_to_responses(req_body: &Value, actual_model: &str, want_stream: bool) -> Value {
@@ -1628,6 +2188,45 @@ fn translate_openai_chat_req_to_responses(req_body: &Value, actual_model: &str, 
     }
     if let Some(temp) = req_body.get("temperature").and_then(|v| v.as_f64()) { out.insert("temperature".to_string(), json!(temp)); }
     if let Some(tp) = req_body.get("top_p").and_then(|v| v.as_f64()) { out.insert("top_p".to_string(), json!(tp)); }
+    // P1 协议翻译丢字段：tool_choice/parallel/response_format/reasoning/metadata 等
+    if let Some(tc) = req_body.get("tool_choice") {
+        match tc {
+            Value::String(sc) => { out.insert("tool_choice".to_string(), Value::String(sc.clone())); }
+            v => {
+                if let Some(n) = v.get("function").and_then(|f| f.get("name")).and_then(|x| x.as_str())
+                    .or_else(|| v.get("name").and_then(|x| x.as_str())) {
+                    out.insert("tool_choice".to_string(), json!({"type": "function", "name": n}));
+                }
+            }
+        }
+    }
+    if let Some(p) = req_body.get("parallel_tool_calls") { out.insert("parallel_tool_calls".to_string(), p.clone()); }
+    if let Some(eff) = req_body.get("reasoning_effort").and_then(|v| v.as_str()) {
+        if !eff.is_empty() { out.insert("reasoning".to_string(), json!({"effort": eff})); }
+    }
+    if let Some(rf) = req_body.get("response_format") {
+        let fmt = match rf.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+            "json_schema" => {
+                let js = rf.get("json_schema").cloned().unwrap_or_else(|| json!({}));
+                let mut f = json!({"type": "json_schema"});
+                if let Some(n) = js.get("name") { f["name"] = n.clone(); }
+                if let Some(sc) = js.get("schema") { f["schema"] = sc.clone(); }
+                if let Some(st) = js.get("strict") { f["strict"] = st.clone(); }
+                Some(f)
+            }
+            "json_object" => Some(json!({"type": "json_object"})),
+            "text" => Some(json!({"type": "text"})),
+            _ => None,
+        };
+        if let Some(f) = fmt { out.insert("text".to_string(), json!({"format": f})); }
+    }
+    if let Some(md) = req_body.get("metadata") { out.insert("metadata".to_string(), md.clone()); }
+    for k in ["truncation", "max_tool_calls", "service_tier", "top_logprobs"] {
+        if let Some(v) = req_body.get(k) { out.insert(k.to_string(), v.clone()); }
+    }
+    if req_body.get("logprobs").and_then(|v| v.as_bool()) == Some(true) {
+        out.insert("include".to_string(), json!(["message.output_text.logprobs"]));
+    }
 
     let mut sys_parts: Vec<String> = Vec::new();
     let mut input_items: Vec<Value> = Vec::new();
@@ -1646,7 +2245,15 @@ fn translate_openai_chat_req_to_responses(req_body: &Value, actual_model: &str, 
                 continue;
             }
             if role == "assistant" {
-                let txt = m.get("content").map(extract_text_from_blocks).unwrap_or_default();
+                if let Some(rc) = m.get("reasoning_content").and_then(|v| v.as_str()) {
+                    if !rc.is_empty() {
+                        input_items.push(json!({"type": "reasoning", "summary": [{"type": "summary_text", "text": rc}]}));
+                    }
+                }
+                let mut txt = m.get("content").map(extract_text_from_blocks).unwrap_or_default();
+                if txt.is_empty() {
+                    if let Some(rf) = m.get("refusal").and_then(|v| v.as_str()) { txt = rf.to_string(); }
+                }
                 if !txt.is_empty() {
                     input_items.push(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": txt}]}));
                 }
@@ -1669,9 +2276,23 @@ fn translate_openai_chat_req_to_responses(req_body: &Value, actual_model: &str, 
                             parts.push(json!({"type": "input_text", "text": t}));
                         }
                     } else if pt == "image_url" {
-                        if let Some(u) = p.get("image_url").and_then(|x| x.get("url")).and_then(|v| v.as_str()) {
-                            parts.push(json!({"type": "input_image", "image_url": u}));
+                        if let Some(iu) = p.get("image_url") {
+                            if let Some(u) = iu.get("url").and_then(|v| v.as_str()) {
+                                let mut img = json!({"type": "input_image", "image_url": u});
+                                if let Some(d) = iu.get("detail") { img["detail"] = d.clone(); }
+                                parts.push(img);
+                            }
                         }
+                    } else if pt == "file" {
+                        if let Some(f) = p.get("file") {
+                            let mut fp = json!({"type": "input_file"});
+                            if let Some(fd) = f.get("file_data") { fp["file_data"] = fd.clone(); }
+                            if let Some(fid) = f.get("file_id") { fp["file_id"] = fid.clone(); }
+                            if let Some(fn_) = f.get("filename") { fp["filename"] = fn_.clone(); }
+                            parts.push(fp);
+                        }
+                    } else if pt == "input_audio" {
+                        parts.push(json!({"type": "input_text", "text": "[audio input omitted: target protocol has no audio part]"}));
                     }
                 }
             } else {
@@ -1695,7 +2316,9 @@ fn translate_openai_chat_req_to_responses(req_body: &Value, actual_model: &str, 
                 if name.is_empty() { continue; }
                 let desc = f.get("description").and_then(|v| v.as_str()).unwrap_or("");
                 let params = f.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-                r_tools.push(json!({"type": "function", "name": name, "description": desc, "parameters": params}));
+                let mut rt_obj = json!({"type": "function", "name": name, "description": desc, "parameters": params});
+                if let Some(strict) = f.get("strict") { rt_obj["strict"] = strict.clone(); }
+                r_tools.push(rt_obj);
             }
         }
         if !r_tools.is_empty() { out.insert("tools".to_string(), Value::Array(r_tools)); }
@@ -1711,6 +2334,8 @@ fn translate_responses_resp_to_openai(resp_json: &Value, requested_model: &str) 
     let mut texts: Vec<String> = Vec::new();
     let mut thinks: Vec<String> = Vec::new();
     let mut tool_calls: Vec<Value> = Vec::new();
+    let mut refusals: Vec<String> = Vec::new();
+    let mut annotations: Vec<Value> = Vec::new();
     if let Some(arr) = resp_json.get("output").and_then(|v| v.as_array()) {
         for item in arr {
             let it = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -1721,7 +2346,10 @@ fn translate_responses_resp_to_openai(resp_json: &Value, requested_model: &str) 
                         if ct == "output_text" || ct == "text" {
                             if let Some(t) = c.get("text").and_then(|v| v.as_str()) { texts.push(t.to_string()); }
                         } else if ct == "refusal" {
-                            if let Some(t) = c.get("refusal").or_else(|| c.get("text")).and_then(|v| v.as_str()) { texts.push(t.to_string()); }
+                            if let Some(t) = c.get("refusal").or_else(|| c.get("text")).and_then(|v| v.as_str()) { refusals.push(t.to_string()); }
+                        }
+                        if let Some(ann) = c.get("annotations").and_then(|v| v.as_array()) {
+                            for a in ann { annotations.push(a.clone()); }
                         }
                     }
                 }
@@ -1752,16 +2380,28 @@ fn translate_responses_resp_to_openai(resp_json: &Value, requested_model: &str) 
     msg.insert("role".to_string(), Value::String("assistant".to_string()));
     msg.insert("content".to_string(), Value::String(texts.join("")));
     if !thinks.is_empty() { msg.insert("reasoning_content".to_string(), Value::String(thinks.join("\n"))); }
+    if !refusals.is_empty() { msg.insert("refusal".to_string(), Value::String(refusals.join(""))); }
+    if !annotations.is_empty() { msg.insert("annotations".to_string(), Value::Array(annotations)); }
     if !tool_calls.is_empty() { msg.insert("tool_calls".to_string(), Value::Array(tool_calls)); }
     let (in_tok, out_tok) = extract_usage_tokens(resp_json);
-    (json!({
+    let mut usage_obj = json!({"prompt_tokens": in_tok, "completion_tokens": out_tok, "total_tokens": in_tok + out_tok});
+    if let Some(det) = resp_json.get("usage").and_then(|u| u.get("input_tokens_details")) {
+        usage_obj["prompt_tokens_details"] = det.clone();
+    }
+    if let Some(det) = resp_json.get("usage").and_then(|u| u.get("output_tokens_details")) {
+        usage_obj["completion_tokens_details"] = det.clone();
+    }
+    let mut root = json!({
         "id": id, "object": "chat.completion", "created": now_secs(), "model": requested_model,
         "choices": [{"index": 0, "message": Value::Object(msg), "finish_reason": finish_reason}],
-        "usage": {"prompt_tokens": in_tok, "completion_tokens": out_tok, "total_tokens": in_tok + out_tok}
-    }), in_tok, out_tok)
+        "usage": usage_obj
+    });
+    if let Some(inc) = resp_json.get("incomplete_details") { if !inc.is_null() { root["incomplete_details"] = inc.clone(); } }
+    if let Some(err) = resp_json.get("error") { if !err.is_null() { root["error"] = err.clone(); } }
+    (root, in_tok, out_tok)
 }
 
-async fn stream_translate_responses_to_openai<W, S, B, E>(stream: &mut W, first_chunk: &[u8], mut byte_stream: S, requested_model: &str, idle_secs: u64) -> (u64, u64)
+async fn stream_translate_responses_to_openai<W, S, B, E>(stream: &mut W, first_chunk: &[u8], mut byte_stream: S, requested_model: &str, idle_secs: u64) -> (u64, u64, bool)
 where
     W: AsyncWrite + Unpin,
     S: futures_util::Stream<Item = Result<B, E>> + Unpin,
@@ -1777,24 +2417,13 @@ where
     let mut saw_tool_calls = false;
     let mut item_to_tidx: HashMap<String, usize> = HashMap::new();
     let mut next_tidx = 0usize;
-    let mut carry_bytes: Vec<u8> = Vec::new();
-    let mut pending_first: Option<Vec<u8>> = if first_chunk.is_empty() { None } else { Some(first_chunk.to_vec()) };
+    let mut sse = SsePayloadReader::new(first_chunk, None);
     loop {
-        if let Some(fb) = pending_first.take() {
-            carry_bytes.extend_from_slice(&fb);
-        } else {
-            match timeout(Duration::from_secs(idle_secs), byte_stream.next()).await {
-                Ok(Some(Ok(b))) => carry_bytes.extend_from_slice(b.as_ref()),
-                _ => break,
-            }
-        }
-        while let Some(nl) = carry_bytes.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = carry_bytes.drain(..=nl).collect();
-            let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-            if !line.starts_with("data:") { continue; }
-            let payload = line[5..].trim();
-            if payload.is_empty() || payload == "[DONE]" { continue; }
-            let j: Value = match serde_json::from_str(payload) { Ok(v) => v, Err(_) => continue };
+        let batch = match sse.next_batch(&mut byte_stream, idle_secs).await {
+            Some(b) => b,
+            None => break,
+        };
+        for j in batch {
             let ev_type = j.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if ev_type == "response.output_text.delta" || ev_type == "response.refusal.delta" {
                 if let Some(txt) = j.get("delta").and_then(|v| v.as_str()) {
@@ -1803,7 +2432,7 @@ where
                         let mut d = json!({"content": txt});
                         if !sent_role { sent_role = true; d["role"] = Value::String("assistant".to_string()); }
                         let ev = format!("data: {}\n\n", json!({"id": cid, "object": "chat.completion.chunk", "created": created, "model": requested_model, "choices": [{"index": 0, "delta": d, "finish_reason": Value::Null}]}));
-                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                     }
                 }
             } else if ev_type.starts_with("response.reasoning") && ev_type.ends_with(".delta") {
@@ -1812,7 +2441,7 @@ where
                         let mut d = json!({"reasoning_content": th});
                         if !sent_role { sent_role = true; d["role"] = Value::String("assistant".to_string()); }
                         let ev = format!("data: {}\n\n", json!({"id": cid, "object": "chat.completion.chunk", "created": created, "model": requested_model, "choices": [{"index": 0, "delta": d, "finish_reason": Value::Null}]}));
-                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                     }
                 }
             } else if ev_type == "response.output_item.added" {
@@ -1829,7 +2458,7 @@ where
                         let mut d = json!({"tool_calls": [{"index": tidx, "id": call_id, "type": "function", "function": {"name": name, "arguments": ""}}]});
                         if !sent_role { sent_role = true; d["role"] = Value::String("assistant".to_string()); }
                         let ev = format!("data: {}\n\n", json!({"id": cid, "object": "chat.completion.chunk", "created": created, "model": requested_model, "choices": [{"index": 0, "delta": d, "finish_reason": Value::Null}]}));
-                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                     }
                 }
             } else if ev_type == "response.function_call_arguments.delta" {
@@ -1838,7 +2467,7 @@ where
                         saw_tool_calls = true;
                         let tidx = j.get("item_id").or_else(|| j.get("call_id")).and_then(|v| v.as_str()).and_then(|k| item_to_tidx.get(k).copied()).unwrap_or(0);
                         let ev = format!("data: {}\n\n", json!({"id": cid, "object": "chat.completion.chunk", "created": created, "model": requested_model, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": tidx, "function": {"arguments": arg_d}}]}, "finish_reason": Value::Null}]}));
-                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok); }
+                        if !write_chunk(stream, ev.as_bytes()).await { return (in_tok, out_tok, false); }
                     }
                 }
             } else if ev_type == "response.completed" || ev_type == "response.done" || ev_type == "response.incomplete" {
@@ -1866,12 +2495,16 @@ where
             }
         }
     }
+    if sse.truncated() {
+        let _ = write_chunk(stream, &sse_trunc_error_openai()).await;
+        return (in_tok, out_tok, false);
+    }
     if !sent_finish {
         let fr = if saw_tool_calls { "tool_calls" } else { "stop" };
         let _ = write_chunk(stream, format!("data: {}\n\n", json!({"id": cid, "object": "chat.completion.chunk", "created": created, "model": requested_model, "choices": [{"index": 0, "delta": {}, "finish_reason": fr}]})).as_bytes()).await;
     }
     let _ = write_chunk(stream, b"data: [DONE]\n\n").await;
-    (in_tok, out_tok)
+    (in_tok, out_tok, true)
 }
 
 async fn collect_openai_sse_to_json<S, B, E>(first_chunk: &[u8], mut byte_stream: S, fallback_model: &str, idle_secs: u64) -> Value
@@ -1887,30 +2520,13 @@ where
     let mut finish_reason = "stop".to_string();
     let mut tool_slots: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut usage_opt: Option<Value> = None;
-    let mut total_read = 0usize;
-    let mut carry_bytes: Vec<u8> = Vec::new();
-    let mut pending_first: Option<Vec<u8>> = if first_chunk.is_empty() { None } else { Some(first_chunk.to_vec()) };
+    let mut sse = SsePayloadReader::new(first_chunk, Some(MAX_COLLECT_SSE_BYTES));
     loop {
-        if let Some(fb) = pending_first.take() {
-            total_read = total_read.saturating_add(fb.len());
-            carry_bytes.extend_from_slice(&fb);
-        } else {
-            if total_read >= MAX_COLLECT_SSE_BYTES { break; }
-            match timeout(Duration::from_secs(idle_secs), byte_stream.next()).await {
-                Ok(Some(Ok(b))) => {
-                    total_read = total_read.saturating_add(b.as_ref().len());
-                    carry_bytes.extend_from_slice(b.as_ref());
-                }
-                _ => break,
-            }
-        }
-        while let Some(nl) = carry_bytes.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = carry_bytes.drain(..=nl).collect();
-            let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-            if !line.starts_with("data:") { continue; }
-            let payload = line[5..].trim();
-            if payload.is_empty() || payload == "[DONE]" { continue; }
-            let j: Value = match serde_json::from_str(payload) { Ok(v) => v, Err(_) => continue };
+        let batch = match sse.next_batch(&mut byte_stream, idle_secs).await {
+            Some(b) => b,
+            None => break,
+        };
+        for j in batch {
             if let Some(s) = j.get("id").and_then(|v| v.as_str()) { if !s.is_empty() { id = s.to_string(); } }
             if let Some(c) = j.get("created").and_then(|v| v.as_u64()) { if c > 0 { created = c; } }
             if let Some(m) = j.get("model").and_then(|v| v.as_str()) { if !m.is_empty() { model = m.to_string(); } }
@@ -1955,6 +2571,9 @@ where
         msg.insert("tool_calls".to_string(), Value::Array(tcs));
         if finish_reason == "stop" { finish_reason = "tool_calls".to_string(); }
     }
+    if sse.truncated() {
+        return json!({"error": {"message": "上游流式响应中断（未收到终局事件），未合成完成状态", "type": "upstream_stream_truncated"}});
+    }
     let usage = usage_opt.unwrap_or_else(|| json!({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}));
     json!({
         "id": id, "object": "chat.completion", "created": created, "model": model,
@@ -1974,30 +2593,13 @@ where
     let mut out_tok = 0u64;
     let mut stop_reason = "end_turn".to_string();
     let mut blocks: BTreeMap<usize, (String, String, String, String)> = BTreeMap::new();
-    let mut total_read = 0usize;
-    let mut carry_bytes: Vec<u8> = Vec::new();
-    let mut pending_first: Option<Vec<u8>> = if first_chunk.is_empty() { None } else { Some(first_chunk.to_vec()) };
+    let mut sse = SsePayloadReader::new(first_chunk, Some(MAX_COLLECT_SSE_BYTES));
     loop {
-        if let Some(fb) = pending_first.take() {
-            total_read = total_read.saturating_add(fb.len());
-            carry_bytes.extend_from_slice(&fb);
-        } else {
-            if total_read >= MAX_COLLECT_SSE_BYTES { break; }
-            match timeout(Duration::from_secs(idle_secs), byte_stream.next()).await {
-                Ok(Some(Ok(b))) => {
-                    total_read = total_read.saturating_add(b.as_ref().len());
-                    carry_bytes.extend_from_slice(b.as_ref());
-                }
-                _ => break,
-            }
-        }
-        while let Some(nl) = carry_bytes.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = carry_bytes.drain(..=nl).collect();
-            let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-            if !line.starts_with("data:") { continue; }
-            let payload = line[5..].trim();
-            if payload.is_empty() || payload == "[DONE]" { continue; }
-            let j: Value = match serde_json::from_str(payload) { Ok(v) => v, Err(_) => continue };
+        let batch = match sse.next_batch(&mut byte_stream, idle_secs).await {
+            Some(b) => b,
+            None => break,
+        };
+        for j in batch {
             let ev_type = j.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if ev_type == "message_start" {
                 if let Some(m) = j.get("message") {
@@ -2047,6 +2649,9 @@ where
             }
         }
     }
+    if sse.truncated() {
+        return json!({"error": {"message": "上游流式响应中断（未收到终局事件），未合成完成状态", "type": "upstream_stream_truncated"}});
+    }
     let mut content: Vec<Value> = Vec::new();
     for (bt, bid, bname, body_s) in blocks.into_values() {
         if bt == "thinking" {
@@ -2078,30 +2683,13 @@ where
     let mut tool_map: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut item_to_idx: HashMap<String, usize> = HashMap::new();
     let mut next_idx = 0usize;
-    let mut total_read = 0usize;
-    let mut carry_bytes: Vec<u8> = Vec::new();
-    let mut pending_first: Option<Vec<u8>> = if first_chunk.is_empty() { None } else { Some(first_chunk.to_vec()) };
+    let mut sse = SsePayloadReader::new(first_chunk, Some(MAX_COLLECT_SSE_BYTES));
     loop {
-        if let Some(fb) = pending_first.take() {
-            total_read = total_read.saturating_add(fb.len());
-            carry_bytes.extend_from_slice(&fb);
-        } else {
-            if total_read >= MAX_COLLECT_SSE_BYTES { break; }
-            match timeout(Duration::from_secs(idle_secs), byte_stream.next()).await {
-                Ok(Some(Ok(b))) => {
-                    total_read = total_read.saturating_add(b.as_ref().len());
-                    carry_bytes.extend_from_slice(b.as_ref());
-                }
-                _ => break,
-            }
-        }
-        while let Some(nl) = carry_bytes.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = carry_bytes.drain(..=nl).collect();
-            let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-            if !line.starts_with("data:") { continue; }
-            let payload = line[5..].trim();
-            if payload.is_empty() || payload == "[DONE]" { continue; }
-            let j: Value = match serde_json::from_str(payload) { Ok(v) => v, Err(_) => continue };
+        let batch = match sse.next_batch(&mut byte_stream, idle_secs).await {
+            Some(b) => b,
+            None => break,
+        };
+        for j in batch {
             let ev_type = j.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if ev_type == "response.output_text.delta" || ev_type == "response.refusal.delta" {
                 if let Some(t) = j.get("delta").and_then(|v| v.as_str()) { text_acc.push_str(t); }
@@ -2131,6 +2719,9 @@ where
             }
         }
     }
+    if sse.truncated() {
+        return json!({"error": {"message": "上游流式响应中断（未收到终局事件），未合成完成状态", "type": "upstream_stream_truncated"}});
+    }
     if let Some(mut fr) = final_resp {
         let has_out = fr.get("output").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false)
             || fr.get("output_text").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
@@ -2155,12 +2746,288 @@ where
     })
 }
 
+fn extract_xml_attr(tag_head: &str, attr: &str) -> Option<String> {
+    let pat_dq = format!("{}=\"", attr);
+    if let Some(pos) = tag_head.find(&pat_dq) {
+        let rest = &tag_head[pos + pat_dq.len()..];
+        if let Some(end) = rest.find('"') {
+            return Some(rest[..end].to_string());
+        }
+    }
+    let pat_sq = format!("{}='", attr);
+    if let Some(pos) = tag_head.find(&pat_sq) {
+        let rest = &tag_head[pos + pat_sq.len()..];
+        if let Some(end) = rest.find('\'') {
+            return Some(rest[..end].to_string());
+        }
+    }
+    None
+}
+
+fn parse_dsml_tool_calls(raw: &str) -> Option<(String, Vec<Value>)> {
+    if !(raw.contains("DSML") || raw.contains("<tool_calls>")) || !raw.contains("invoke") {
+        return None;
+    }
+    let norm = raw
+        .replace("\u{ff5c}DSML\u{ff5c}DSML\u{ff5c}", "")
+        .replace("\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}", "")
+        .replace("\u{ff5c}DSML\u{ff5c}", "")
+        .replace("|DSML|DSML|", "")
+        .replace("||DSML||", "")
+        .replace("|DSML|", "");
+    let open_tok = "<tool_calls>";
+    let close_tok = "</tool_calls>";
+    let mut keep = String::with_capacity(norm.len());
+    let mut calls: Vec<Value> = Vec::new();
+    let mut cursor = 0usize;
+    let mut call_seq = 0usize;
+    while let Some(rel_start) = norm[cursor..].find(open_tok) {
+        let start = cursor + rel_start;
+        let inner_start = start + open_tok.len();
+        let rel_end = match norm[inner_start..].find(close_tok) {
+            Some(e) => e,
+            None => break,
+        };
+        let block = &norm[inner_start..inner_start + rel_end];
+        let mut block_calls: Vec<Value> = Vec::new();
+        let mut icur = 0usize;
+        while let Some(inv_rel) = block[icur..].find("<invoke") {
+            let inv_start = icur + inv_rel;
+            let gt_rel = match block[inv_start..].find('>') {
+                Some(g) => g,
+                None => break,
+            };
+            let inv_head = &block[inv_start..inv_start + gt_rel];
+            let inv_body_start = inv_start + gt_rel + 1;
+            let inv_close_rel = match block[inv_body_start..].find("</invoke>") {
+                Some(c) => c,
+                None => break,
+            };
+            let inv_body = &block[inv_body_start..inv_body_start + inv_close_rel];
+            if let Some(fn_name) = extract_xml_attr(inv_head, "name") {
+                if !fn_name.trim().is_empty() {
+                    let mut args_map = Map::new();
+                    let mut pcur = 0usize;
+                    while let Some(p_rel) = inv_body[pcur..].find("<parameter") {
+                        let p_start = pcur + p_rel;
+                        let pgt_rel = match inv_body[p_start..].find('>') {
+                            Some(g) => g,
+                            None => break,
+                        };
+                        let p_head = &inv_body[p_start..p_start + pgt_rel];
+                        let p_val_start = p_start + pgt_rel + 1;
+                        let p_close_rel = match inv_body[p_val_start..].find("</parameter>") {
+                            Some(c) => c,
+                            None => break,
+                        };
+                        let p_val_raw = &inv_body[p_val_start..p_val_start + p_close_rel];
+                        if let Some(p_name) = extract_xml_attr(p_head, "name") {
+                            let is_str = extract_xml_attr(p_head, "string")
+                                .map(|s| !s.eq_ignore_ascii_case("false"))
+                                .unwrap_or(true);
+                            let val_v = if is_str {
+                                Value::String(p_val_raw.to_string())
+                            } else {
+                                serde_json::from_str::<Value>(p_val_raw.trim())
+                                    .unwrap_or_else(|_| Value::String(p_val_raw.to_string()))
+                            };
+                            args_map.insert(p_name, val_v);
+                        }
+                        pcur = p_val_start + p_close_rel + "</parameter>".len();
+                    }
+                    call_seq += 1;
+                    let arg_json = serde_json::to_string(&Value::Object(args_map)).unwrap_or_else(|_| "{}".to_string());
+                    block_calls.push(json!({
+                        "id": format!("call_dsml_{}_{}", now_ms(), call_seq),
+                        "type": "function",
+                        "function": { "name": fn_name.trim(), "arguments": arg_json }
+                    }));
+                }
+            }
+            icur = inv_body_start + inv_close_rel + "</invoke>".len();
+        }
+        if !block_calls.is_empty() {
+            keep.push_str(&norm[cursor..start]);
+            calls.extend(block_calls);
+        } else {
+            keep.push_str(&norm[cursor..inner_start + rel_end + close_tok.len()]);
+        }
+        cursor = inner_start + rel_end + close_tok.len();
+    }
+    if calls.is_empty() { return None; }
+    keep.push_str(&norm[cursor..]);
+    Some((keep.trim().to_string(), calls))
+}
+
+fn rescue_dsml_in_openai_resp(jv: &mut Value) -> bool {
+    let ch = match jv.get_mut("choices").and_then(|v| v.as_array_mut()).and_then(|a| a.first_mut()) {
+        Some(c) => c,
+        None => return false,
+    };
+    let already_has_tools = ch.get("message")
+        .and_then(|m| m.get("tool_calls"))
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if already_has_tools { return false; }
+    let content = match ch.get("message").and_then(|m| m.get("content")).and_then(|v| v.as_str()) {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => return false,
+    };
+    let (clean_text, rescued_calls) = match parse_dsml_tool_calls(&content) {
+        Some(r) => r,
+        None => return false,
+    };
+    if let Some(m_obj) = ch.get_mut("message").and_then(|m| m.as_object_mut()) {
+        m_obj.insert("content".to_string(), Value::String(clean_text));
+        m_obj.insert("tool_calls".to_string(), Value::Array(rescued_calls));
+    }
+    if let Some(c_obj) = ch.as_object_mut() {
+        c_obj.insert("finish_reason".to_string(), Value::String("tool_calls".to_string()));
+    }
+    true
+}
+
+fn translate_anthropic_req_to_responses(req_body: &Value, actual_model: &str, want_stream: bool) -> Value {
+    let oai_mid = translate_anthropic_req_to_openai(req_body, actual_model);
+    translate_openai_chat_req_to_responses(&oai_mid, actual_model, want_stream)
+}
+
+fn translate_responses_resp_to_anthropic(resp_json: &Value, requested_model: &str) -> (Value, u64, u64) {
+    let (mut oai_v, _, _) = translate_responses_resp_to_openai(resp_json, requested_model);
+    let _ = rescue_dsml_in_openai_resp(&mut oai_v);
+    translate_openai_resp_to_anthropic(&oai_v, requested_model)
+}
+
+async fn stream_translate_responses_to_anthropic<W, S, B, E>(stream: &mut W, first_chunk: &[u8], mut byte_stream: S, requested_model: &str, idle_secs: u64) -> (u64, u64, bool)
+where
+    W: AsyncWrite + Unpin,
+    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    let msg_id = format!("msg_gw_{}", now_ms());
+    let start_ev = format!("event: message_start\ndata: {}\n\n", json!({"type": "message_start", "message": {"id": msg_id, "type": "message", "role": "assistant", "model": requested_model, "content": [], "stop_reason": Value::Null, "stop_sequence": Value::Null, "usage": {"input_tokens": 0, "output_tokens": 0}}}));
+    if !write_chunk(stream, start_ev.as_bytes()).await { return (0, 0, false); }
+    let mut text_started = false;
+    let mut think_started = false;
+    let mut text_idx = 0usize;
+    let mut think_idx = 0usize;
+    let mut next_idx = 0usize;
+    let mut item_to_bidx: HashMap<String, usize> = HashMap::new();
+    let mut open_tool_bidxs: Vec<usize> = Vec::new();
+    let mut saw_tool_calls = false;
+    let mut had_delta_text = false;
+    let mut stop_reason = "end_turn".to_string();
+    let mut in_tok = 0u64;
+    let mut out_tok = 0u64;
+    let mut sse = SsePayloadReader::new(first_chunk, None);
+    loop {
+        let batch = match sse.next_batch(&mut byte_stream, idle_secs).await {
+            Some(b) => b,
+            None => break,
+        };
+        for j in batch {
+            let ev_type = j.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if ev_type == "response.output_text.delta" || ev_type == "response.refusal.delta" {
+                if let Some(txt) = j.get("delta").and_then(|v| v.as_str()) {
+                    if !txt.is_empty() {
+                        had_delta_text = true;
+                        if think_started {
+                            let _ = write_chunk(stream, format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": think_idx})).as_bytes()).await;
+                            think_started = false;
+                        }
+                        if !text_started {
+                            text_idx = next_idx; next_idx += 1; text_started = true;
+                            let _ = write_chunk(stream, format!("event: content_block_start\ndata: {}\n\n", json!({"type": "content_block_start", "index": text_idx, "content_block": {"type": "text", "text": ""}})).as_bytes()).await;
+                        }
+                        if !write_chunk(stream, format!("event: content_block_delta\ndata: {}\n\n", json!({"type": "content_block_delta", "index": text_idx, "delta": {"type": "text_delta", "text": txt}})).as_bytes()).await { return (in_tok, out_tok, false); }
+                    }
+                }
+            } else if ev_type.starts_with("response.reasoning") && ev_type.ends_with(".delta") {
+                if let Some(th) = j.get("delta").or_else(|| j.get("text")).and_then(|v| v.as_str()) {
+                    if !th.is_empty() {
+                        if !think_started {
+                            think_idx = next_idx; next_idx += 1; think_started = true;
+                            let _ = write_chunk(stream, format!("event: content_block_start\ndata: {}\n\n", json!({"type": "content_block_start", "index": think_idx, "content_block": {"type": "thinking", "thinking": ""}})).as_bytes()).await;
+                        }
+                        if !write_chunk(stream, format!("event: content_block_delta\ndata: {}\n\n", json!({"type": "content_block_delta", "index": think_idx, "delta": {"type": "thinking_delta", "thinking": th}})).as_bytes()).await { return (in_tok, out_tok, false); }
+                    }
+                }
+            } else if ev_type == "response.output_item.added" {
+                if let Some(item) = j.get("item") {
+                    if item.get("type").and_then(|v| v.as_str()) == Some("function_call") {
+                        saw_tool_calls = true;
+                        if think_started {
+                            let _ = write_chunk(stream, format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": think_idx})).as_bytes()).await;
+                            think_started = false;
+                        }
+                        if text_started {
+                            let _ = write_chunk(stream, format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": text_idx})).as_bytes()).await;
+                            text_started = false;
+                        }
+                        let bidx = next_idx; next_idx += 1;
+                        let call_id = item.get("call_id").or_else(|| item.get("id")).and_then(|v| v.as_str()).unwrap_or("toolu_1");
+                        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        if let Some(id_s) = item.get("id").and_then(|v| v.as_str()) { item_to_bidx.insert(id_s.to_string(), bidx); }
+                        item_to_bidx.insert(call_id.to_string(), bidx);
+                        open_tool_bidxs.push(bidx);
+                        if !write_chunk(stream, format!("event: content_block_start\ndata: {}\n\n", json!({"type": "content_block_start", "index": bidx, "content_block": {"type": "tool_use", "id": call_id, "name": name, "input": {}}})).as_bytes()).await { return (in_tok, out_tok, false); }
+                    }
+                }
+            } else if ev_type == "response.function_call_arguments.delta" {
+                if let Some(arg_d) = j.get("delta").and_then(|v| v.as_str()) {
+                    if !arg_d.is_empty() {
+                        saw_tool_calls = true;
+                        if let Some(&bidx) = j.get("item_id").or_else(|| j.get("call_id")).and_then(|v| v.as_str()).and_then(|k| item_to_bidx.get(k)) {
+                            if !write_chunk(stream, format!("event: content_block_delta\ndata: {}\n\n", json!({"type": "content_block_delta", "index": bidx, "delta": {"type": "input_json_delta", "partial_json": arg_d}})).as_bytes()).await { return (in_tok, out_tok, false); }
+                        }
+                    }
+                }
+            } else if ev_type == "response.completed" || ev_type == "response.done" || ev_type == "response.incomplete" {
+                if ev_type == "response.incomplete" { stop_reason = "max_tokens".to_string(); }
+                if let Some(r_obj) = j.get("response") {
+                    let (pt, ct2) = extract_usage_tokens(r_obj);
+                    if pt > 0 { in_tok = pt; }
+                    if ct2 > 0 { out_tok = ct2; }
+                    if !had_delta_text && !saw_tool_calls {
+                        let (tr_v, _, _) = translate_responses_resp_to_openai(r_obj, requested_model);
+                        if let Some(txt) = tr_v.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|c| c.get("message")).and_then(|m| m.get("content")).and_then(|v| v.as_str()) {
+                            if !txt.is_empty() {
+                                had_delta_text = true;
+                                text_idx = next_idx; next_idx += 1; text_started = true;
+                                let _ = write_chunk(stream, format!("event: content_block_start\ndata: {}\n\n", json!({"type": "content_block_start", "index": text_idx, "content_block": {"type": "text", "text": ""}})).as_bytes()).await;
+                                let _ = write_chunk(stream, format!("event: content_block_delta\ndata: {}\n\n", json!({"type": "content_block_delta", "index": text_idx, "delta": {"type": "text_delta", "text": txt}})).as_bytes()).await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if think_started { let _ = write_chunk(stream, format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": think_idx})).as_bytes()).await; }
+    if text_started { let _ = write_chunk(stream, format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": text_idx})).as_bytes()).await; }
+    if sse.truncated() {
+        let _ = write_chunk(stream, &sse_trunc_error_anthropic()).await;
+        return (in_tok, out_tok, false);
+    }
+    for bidx in open_tool_bidxs {
+        let _ = write_chunk(stream, format!("event: content_block_stop\ndata: {}\n\n", json!({"type": "content_block_stop", "index": bidx})).as_bytes()).await;
+    }
+    if saw_tool_calls && stop_reason == "end_turn" { stop_reason = "tool_use".to_string(); }
+    let tail = format!("event: message_delta\ndata: {}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n", json!({"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": Value::Null}, "usage": {"output_tokens": out_tok}}));
+    let _ = write_chunk(stream, tail.as_bytes()).await;
+    (in_tok, out_tok, true)
+}
+
 fn decide_upstream_shape(cand: &ResolvedCandidate, client_shape: &str, cross_protocol: bool) -> &'static str {
     if !cross_protocol {
         return match client_shape { "messages" => "messages", "responses" => "responses", "completions" => "completions", _ => "chat" };
     }
     let pref = cand.route.preferred_shape_for(&cand.actual_model);
-    if client_shape == "messages" && pref == "chat" { return "chat"; }
+    if client_shape == "messages" {
+        if pref == "chat" { return "chat"; }
+        if pref == "responses" { return "responses"; }
+    }
     if client_shape == "chat" {
         if pref == "messages" { return "messages"; }
         if pref == "responses" { return "responses"; }
@@ -2175,8 +3042,8 @@ fn build_shape_plan(cand: &ResolvedCandidate, client_shape: &str, cross_protocol
     let push_uniq = |list: &mut Vec<&'static str>, s: &'static str| {
         if !list.contains(&s) { list.push(s); }
     };
+    let fk = family_key_of(&cand.actual_model);
     if client_shape == "chat" {
-        let fk = family_key_of(&cand.actual_model);
         if fk == "codex" {
             push_uniq(&mut plan, "responses");
             push_uniq(&mut plan, "messages");
@@ -2190,13 +3057,20 @@ fn build_shape_plan(cand: &ResolvedCandidate, client_shape: &str, cross_protocol
             push_uniq(&mut plan, "responses");
         }
     } else if client_shape == "messages" {
-        push_uniq(&mut plan, "messages");
-        push_uniq(&mut plan, "chat");
+        if fk == "codex" {
+            push_uniq(&mut plan, "responses");
+            push_uniq(&mut plan, "messages");
+            push_uniq(&mut plan, "chat");
+        } else {
+            push_uniq(&mut plan, "messages");
+            push_uniq(&mut plan, "chat");
+            push_uniq(&mut plan, "responses");
+        }
     }
     plan
 }
 
-fn build_upstream_target_and_headers(cand: &ResolvedCandidate, shape: &str, want_stream: bool, body_json: &mut Value) -> (String, HeaderMap) {
+fn build_upstream_target_and_headers(cand: &ResolvedCandidate, shape: &str, want_stream: bool, body_json: &mut Value, active_key: &str) -> (String, HeaderMap) {
     let r = &cand.route;
     let fk = family_key_of(&cand.actual_model);
     let slot = r.probe_cache.get(fk).and_then(|v| v.as_object());
@@ -2211,7 +3085,9 @@ fn build_upstream_target_and_headers(cand: &ResolvedCandidate, shape: &str, want
 
     let slot_ua_matches = !slot_ua.is_empty() && (slot_shape.is_empty() || slot_shape == shape);
     let default_ua_matches = !r.default_ua.is_empty() && (r.probe_shape.is_empty() || r.probe_shape == shape);
-    let raw_ua = if slot_ua_matches { slot_ua }
+    let is_img_m = is_image_model(&cand.actual_model);
+    let raw_ua = if is_img_m && shape == "chat" { "OpenAI/JS 4.77.0" }
+        else if slot_ua_matches { slot_ua }
         else if default_ua_matches { r.default_ua.as_str() }
         else if shape == "messages" { CLAUDE_CLI_UA }
         else if shape == "responses" { CODEX_CLI_UA }
@@ -2283,62 +3159,168 @@ fn build_upstream_target_and_headers(cand: &ResolvedCandidate, shape: &str, want
             }
         }
     }
+    let eff_key = if !active_key.trim().is_empty() { active_key.trim() } else { r.api_key.as_str() };
     if shape == "messages" {
         hmap.insert(HeaderName::from_static("anthropic-version"), HeaderValue::from_static("2023-06-01"));
-        if !r.api_key.is_empty() {
+        if !eff_key.is_empty() {
             if bearer_auth {
-                if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", r.api_key)) { hmap.insert(HeaderName::from_static("authorization"), hv); }
+                if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", eff_key)) { hmap.insert(HeaderName::from_static("authorization"), hv); }
                 if !no_beta { hmap.insert(HeaderName::from_static("anthropic-beta"), HeaderValue::from_static("claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,prompt-caching-2024-07-31")); }
-            } else if let Ok(hv) = HeaderValue::from_str(&r.api_key) { hmap.insert(HeaderName::from_static("x-api-key"), hv); }
+            } else if let Ok(hv) = HeaderValue::from_str(eff_key) { hmap.insert(HeaderName::from_static("x-api-key"), hv); }
         }
-    } else if !r.api_key.is_empty() {
-        if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", r.api_key)) { hmap.insert(HeaderName::from_static("authorization"), hv); }
+    } else if !eff_key.is_empty() {
+        if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", eff_key)) { hmap.insert(HeaderName::from_static("authorization"), hv); }
     }
-    for (ck, cv) in &r.custom_headers {
-        let kl = ck.trim().to_ascii_lowercase();
-        if kl.is_empty() || kl == "host" || kl == "content-length" || kl == "transfer-encoding" || kl == "connection" { continue; }
-        if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(ck.trim().as_bytes()), HeaderValue::from_str(cv.trim())) { hmap.insert(hn, hv); }
-    }
+    apply_custom_headers(&mut hmap, r);
     (url, hmap)
+}
+
+// P0 结构化错误分类：只看 error 信封里的 code/type/message 字段，
+// 生成内容（choices/content/output/candidates/data）、回显的 prompt/detail
+// 里出现的子串一律不算证据，避免误判可重试导致重复扣费。
+#[derive(Default)]
+struct UpstreamErrorFields {
+    codes: Vec<String>,
+    types: Vec<String>,
+    messages: Vec<String>, // ascii-lowercased
+}
+
+impl UpstreamErrorFields {
+    fn has_code_or_type(&self, want: &str) -> bool {
+        self.codes.iter().chain(self.types.iter()).any(|v| v == want)
+    }
+    fn msg_contains_any(&self, pats: &[&str]) -> bool {
+        self.messages.iter().any(|m| pats.iter().any(|pat| m.contains(pat)))
+    }
+}
+
+fn push_error_field_value(out: &mut Vec<String>, v: &Value) {
+    let raw = match v {
+        Value::String(t) => t.trim().to_ascii_lowercase(),
+        Value::Number(n) => n.to_string(),
+        _ => return,
+    };
+    if !raw.is_empty() && raw.len() <= 128 && !out.contains(&raw) { out.push(raw); }
+}
+
+fn collect_error_object(obj: &Map<String, Value>, f: &mut UpstreamErrorFields, top_level: bool) {
+    for key in ["code", "error_code", "status_code"] {
+        if let Some(v) = obj.get(key) { push_error_field_value(&mut f.codes, v); }
+    }
+    for key in ["type", "error_type", "status"] {
+        if let Some(v) = obj.get(key) {
+            // Gemini 的 error.status 是字符串枚举；数字 status 当 code 处理
+            if v.is_number() { push_error_field_value(&mut f.codes, v); }
+            else { push_error_field_value(&mut f.types, v); }
+        }
+    }
+    for key in ["message", "msg"] {
+        if let Some(t) = obj.get(key).and_then(|v| v.as_str()) {
+            let m = t.trim().to_ascii_lowercase();
+            if !m.is_empty() { f.messages.push(m.chars().take(2048).collect()); }
+        }
+    }
+    if top_level {
+        // FastAPI 风格 {"detail": "..."}；error.detail 可能是回显，不收集
+        if let Some(t) = obj.get("detail").and_then(|v| v.as_str()) {
+            let m = t.trim().to_ascii_lowercase();
+            if !m.is_empty() { f.messages.push(m.chars().take(2048).collect()); }
+        }
+    }
+    if let Some(inner) = obj.get("error").and_then(|v| v.as_object()) {
+        collect_error_object(inner, f, false);
+    }
+}
+
+fn collect_error_json_value(jv: &Value, f: &mut UpstreamErrorFields) {
+    let obj = match jv.as_object() {
+        Some(o) => o,
+        None => {
+            if let Some(t) = jv.as_str() {
+                let m = t.trim().to_ascii_lowercase();
+                if !m.is_empty() { f.messages.push(m.chars().take(2048).collect()); }
+            }
+            return;
+        }
+    };
+    let has_success_payload = ["choices", "content", "output", "candidates", "data"]
+        .iter().any(|k| obj.get(*k).map(|v| !v.is_null()).unwrap_or(false));
+    match obj.get("error") {
+        Some(Value::String(t)) => {
+            let m = t.trim().to_ascii_lowercase();
+            if !m.is_empty() { f.messages.push(m.chars().take(2048).collect()); }
+            if !has_success_payload { collect_error_object(obj, f, true); }
+        }
+        Some(Value::Object(err_obj)) => {
+            collect_error_object(err_obj, f, false);
+            if !has_success_payload { collect_error_object(obj, f, true); }
+        }
+        Some(_) => {
+            if !has_success_payload { collect_error_object(obj, f, true); }
+        }
+        None => {
+            // 无 error 信封且带成功载荷 = 不是错误响应，内容子串不算证据
+            if !has_success_payload { collect_error_object(obj, f, true); }
+        }
+    }
+}
+
+fn extract_error_fields(body: &[u8]) -> UpstreamErrorFields {
+    let mut f = UpstreamErrorFields::default();
+    if body.is_empty() || body.len() > 1024 * 1024 { return f; }
+    let text = String::from_utf8_lossy(body);
+    let trimmed = text.trim();
+    if trimmed.is_empty() { return f; }
+    // SSE 帧：只解析 data: 行里的 JSON
+    if trimmed.starts_with("data:") || trimmed.starts_with("event:") || trimmed.contains("\ndata:") {
+        for line in trimmed.lines() {
+            if let Some(rest) = line.trim().strip_prefix("data:") {
+                let payload = rest.trim();
+                if payload.starts_with('{') {
+                    if let Ok(jv) = serde_json::from_str::<Value>(payload) {
+                        collect_error_json_value(&jv, &mut f);
+                    }
+                }
+            }
+        }
+        return f;
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with('"') {
+        // JSON 解析失败（截断等）保守返回空，不退回整包子串
+        if let Ok(jv) = serde_json::from_str::<Value>(trimmed) {
+            collect_error_json_value(&jv, &mut f);
+        }
+        return f;
+    }
+    // 纯文本/HTML 错误页：整段就是错误文案，作为 message 证据
+    // （调用方按状态决定 message 是否可作可重试证据，5xx/200 不认）
+    f.messages.push(trimmed.to_ascii_lowercase().chars().take(2048).collect());
+    f
 }
 
 fn is_stream_required_error(status: u16, body: &[u8]) -> bool {
     if status != 400 && status != 422 { return false; }
-    let raw = String::from_utf8_lossy(&body[..body.len().min(2048)]);
-    let low = raw.to_ascii_lowercase();
-    low.contains("stream_required")
-        || low.contains("streaming mode only")
-        || low.contains("stream must be")
-        || low.contains("set stream to true")
-        || low.contains("only supports stream")
-        || low.contains("only support stream")
-        || low.contains("streaming is required")
-        || low.contains("requires stream")
-        || low.contains("require stream")
-        || low.contains("non-stream")
-        || low.contains("non stream")
-        || raw.contains("只接受流式")
-        || raw.contains("只支持流式")
-        || raw.contains("仅支持流式")
-        || raw.contains("不支持非流式")
-        || raw.contains("流式输出")
-        || raw.contains("开启流式")
-        || raw.contains("请使用流式")
+    let f = extract_error_fields(body);
+    if f.has_code_or_type("stream_required") { return true; }
+    f.msg_contains_any(&[
+        "stream_required", "streaming mode only", "stream must be",
+        "set stream to true", "only supports stream", "only support stream",
+        "streaming is required", "requires stream", "require stream",
+        "non-stream", "non stream",
+        "只接受流式", "只支持流式", "仅支持流式", "不支持非流式",
+        "流式输出", "开启流式", "请使用流式",
+    ])
 }
 
 fn is_wrong_endpoint_error(status: u16, body: &[u8]) -> bool {
     if status == 404 || status == 405 { return true; }
     if status != 400 && status != 422 { return false; }
-    let raw = String::from_utf8_lossy(&body[..body.len().min(1024)]);
-    let low = raw.to_ascii_lowercase();
-    low.contains("use /v1/responses")
-        || low.contains("use /v1/messages")
-        || low.contains("use /v1/chat/completions")
-        || low.contains("only supports responses")
-        || low.contains("only supports messages")
-        || low.contains("endpoint is disabled")
-        || raw.contains("请改用 /v1/")
-        || raw.contains("已停用")
+    let f = extract_error_fields(body);
+    f.msg_contains_any(&[
+        "use /v1/responses", "use /v1/messages", "use /v1/chat/completions",
+        "only supports responses", "only supports messages",
+        "endpoint is disabled", "请改用 /v1/", "已停用",
+    ])
 }
 
 fn is_retryable_status(status: u16) -> bool {
@@ -2346,24 +3328,12 @@ fn is_retryable_status(status: u16) -> bool {
 }
 
 fn is_retryable_error_body(status: u16, body: &[u8]) -> bool {
-    if is_retryable_status(status) { return true; }
+    // 408/5xx alone are ambiguous (request may have been processed/billed);
+    // only explicit pre-generation rejection signals are retryable.
+    // 结构化判定：200 只认精确 code/type，400/422 才认 error.message 文案。
+    if matches!(status, 402 | 404 | 405) { return true; }
     if status != 400 && status != 422 && !(200..300).contains(&status) { return false; }
-    let low = String::from_utf8_lossy(&body[..body.len().min(1024)]).to_ascii_lowercase();
-    low.contains("no available channel")
-        || low.contains("no_available_channel")
-        || low.contains("model_not_found")
-        || low.contains("model not found")
-        || low.contains("temporarily unavailable")
-        || low.contains("overloaded")
-        || low.contains("rate limit")
-        || low.contains("too many requests")
-        || low.contains("insufficient_quota")
-        || low.contains("quota exceeded")
-        || low.contains("bad gateway")
-        || low.contains("无可用渠道")
-        || low.contains("渠道不可用")
-        || low.contains("余额不足")
-        || low.contains("限流")
+    failover_safe_class(classify_upstream_error(status, body))
 }
 
 fn is_soft_error_json(jv: &Value) -> bool {
@@ -2429,6 +3399,92 @@ fn record_failure_cooldown(route_key: &str, ck: &str, base_ms: u64, retry_after_
     }
 }
 
+/// P1 自定义头覆盖鉴权：自定义头不许覆盖鉴权/协议头，否则多钥轮换与协议协商被破坏
+fn apply_custom_headers(hmap: &mut HeaderMap, r: &GatewayRouteEntry) {
+    for (ck, cv) in &r.custom_headers {
+        let kl = ck.trim().to_ascii_lowercase();
+        if matches!(kl.as_str(), "" | "host" | "content-length" | "transfer-encoding" | "connection"
+            | "authorization" | "x-api-key" | "x-goog-api-key" | "anthropic-version" | "content-type") { continue; }
+        if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(ck.trim().as_bytes()), HeaderValue::from_str(cv.trim())) { hmap.insert(hn, hv); }
+    }
+}
+/// P1 幂等键转发：客户端 idempotency-key 原样转发上游，网关切站/重试时上游可去重防重复扣费
+fn apply_idempotency_key(hmap: &mut HeaderMap, req: &ParsedHttpReq) {
+    if let Some(v) = req.headers.get("idempotency-key") {
+        let t = v.trim();
+        if !t.is_empty() && t.len() <= 256 {
+            if let Ok(hv) = HeaderValue::from_str(t) { hmap.insert(HeaderName::from_static("idempotency-key"), hv); }
+        }
+    }
+}
+/// P1 错误 URL 泄露：错误体回客户端前抹掉各站密钥、apiBase 与任意上游 URL
+fn redact_upstream_error(body: &[u8], cfg: &RuntimeConfig) -> Vec<u8> {
+    let mut text = String::from_utf8_lossy(body).to_string();
+    for r in &cfg.routes {
+        for k in std::iter::once(&r.api_key).chain(r.api_keys.iter()) {
+            let kt = k.trim();
+            if kt.len() >= 8 { text = text.replace(kt, "[redacted]"); }
+        }
+        let base = r.api_base.trim().trim_end_matches('/');
+        if base.len() >= 8 { text = text.replace(base, "[upstream]"); }
+    }
+    // 兜底：任意 http(s) URL 整段抹掉（上游错误常回显完整请求地址）
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    loop {
+        let pos = ["https://", "http://"].iter().filter_map(|p| rest.find(p)).min();
+        match pos {
+            None => { out.push_str(rest); break; }
+            Some(i) => {
+                out.push_str(&rest[..i]);
+                out.push_str("[upstream]");
+                let tail = &rest[i..];
+                let end = tail.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}')).unwrap_or(tail.len());
+                rest = &tail[end..];
+            }
+        }
+    }
+    out.into_bytes()
+}
+/// P1 Gemini 软错误：200 也可能是 error/success:false/安全拦截/无内容
+fn gemini_soft_error(v: &Value) -> bool {
+    if let Some(e) = v.get("error") { if !e.is_null() && e != &Value::Bool(false) { return true; } }
+    if v.get("success").and_then(|x| x.as_bool()) == Some(false) { return true; }
+    if v.get("promptFeedback").and_then(|f| f.get("blockReason")).and_then(|x| x.as_str()).map(|s| !s.is_empty()).unwrap_or(false) { return true; }
+    let cands = v.get("candidates").and_then(|c| c.as_array());
+    match cands {
+        None => true,
+        Some(arr) if arr.is_empty() => true,
+        Some(arr) => {
+            let first = &arr[0];
+            let fr = first.get("finishReason").and_then(|x| x.as_str()).unwrap_or("");
+            if matches!(fr, "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII") { return true; }
+            let has_parts = first.get("content").and_then(|c| c.get("parts")).and_then(|p| p.as_array())
+                .map(|ps| ps.iter().any(|p| p.get("text").and_then(|t| t.as_str()).map(|t| !t.is_empty()).unwrap_or(false)
+                    || p.get("inlineData").is_some() || p.get("functionCall").is_some()))
+                .unwrap_or(false);
+            !has_parts && fr != "STOP" && fr != "MAX_TOKENS"
+        }
+    }
+}
+fn gemini_sse_tail_soft(tail: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(tail);
+    for line in text.lines() {
+        let Some(data) = line.trim_end_matches('\r').strip_prefix("data:") else { continue };
+        let payload = data.trim();
+        if !payload.starts_with('{') { continue; }
+        if let Ok(v) = serde_json::from_str::<Value>(payload) {
+            if v.get("error").map(|e| !e.is_null() && e != &Value::Bool(false)).unwrap_or(false) { return true; }
+            if v.get("success").and_then(|x| x.as_bool()) == Some(false) { return true; }
+            if v.get("promptFeedback").and_then(|f| f.get("blockReason")).and_then(|x| x.as_str()).map(|x| !x.is_empty()).unwrap_or(false) { return true; }
+            if let Some(fr) = v.get("candidates").and_then(|c| c.as_array()).and_then(|a| a.first())
+                .and_then(|f| f.get("finishReason")).and_then(|x| x.as_str()) {
+                if matches!(fr, "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII") { return true; }
+            }
+        }
+    }
+    false
+}
 fn record_success_health(route_key: &str, ck: &str, ttft_ms: u64) {
     COOLDOWN_MAP.remove(ck);
     FAIL_STREAK_MAP.remove(ck);
@@ -2450,89 +3506,184 @@ enum UpstreamErrClass {
     ServerError,
 }
 
+fn class_from_exact_code_or_type(v: &str) -> Option<UpstreamErrClass> {
+    Some(match v {
+        "6020" | "6021" | "queue_full" | "upstream_busy" | "too_many_concurrent"
+        | "concurrency_limit_exceeded" => UpstreamErrClass::UpstreamBusy,
+        "14003" | "model_busy" => UpstreamErrClass::ModelBusy,
+        "unauthorized_client_error" | "unsupported_client" | "client_not_allowed"
+        | "client_not_authorized" => UpstreamErrClass::ClientRejected,
+        "14018" | "insufficient_quota" | "quota_exceeded" | "insufficient_balance"
+        | "credit_balance_too_low" | "billing_hard_limit_reached" => UpstreamErrClass::HardCredit,
+        "11102" | "model_not_found" | "no_available_channel" | "channel_not_found"
+        | "model_not_available" | "not_found_error" => UpstreamErrClass::ModelGone,
+        "11115" | "11133" | "11140" | "content_filter" | "content_policy_violation"
+        | "content_policy" | "prompt_too_long" | "context_length_exceeded"
+        | "invalid_image" | "request_illegal" => UpstreamErrClass::NonPenaltyClient,
+        "invalid_api_key" | "incorrect_api_key" | "invalid_token" | "token_expired"
+        | "authentication_error" | "unauthorized" | "invalid_authentication"
+        | "permission_error" => UpstreamErrClass::AuthDead,
+        "rate_limit_exceeded" | "rate_limit_error" | "too_many_requests"
+        | "resource_exhausted" | "rate_limited" => UpstreamErrClass::SoftRate,
+        "overloaded_error" | "overloaded" | "api_error" | "server_error"
+        | "internal_error" | "internal_server_error" | "service_unavailable"
+        | "bad_gateway" => UpstreamErrClass::ServerError,
+        _ => return None,
+    })
+}
+
+fn class_from_exact_fields(f: &UpstreamErrorFields) -> Option<UpstreamErrClass> {
+    // 保守优先：精确信号冲突时，不可重试类（NonPenalty/ServerError）压过可重试类
+    let mut first: Option<UpstreamErrClass> = None;
+    for v in f.codes.iter().chain(f.types.iter()) {
+        if let Some(cls) = class_from_exact_code_or_type(v) {
+            match cls {
+                UpstreamErrClass::NonPenaltyClient => return Some(cls),
+                UpstreamErrClass::ServerError => {
+                    if first.is_none() { first = Some(cls); }
+                    else if !matches!(first, Some(UpstreamErrClass::ServerError)) {
+                        return Some(UpstreamErrClass::ServerError);
+                    }
+                }
+                _ => { if first.is_none() { first = Some(cls); } }
+            }
+        }
+    }
+    first
+}
+
+const AUTH_REJECT_PHRASES: &[&str] = &[
+    "invalid api key", "incorrect api key", "invalid_api_key", "token expired",
+    "invalid token", "authentication failed", "authentication error",
+    "api key is invalid", "api key invalid", "密钥无效", "无效密钥",
+];
+
+fn class_from_error_message(f: &UpstreamErrorFields) -> Option<UpstreamErrClass> {
+    // 顺序即保守策略：不可重试信号先于可重试信号，混合文案不重试
+    if f.msg_contains_any(&[
+        "prompt is too long", "context length", "maximum context", "invalid image",
+        "content_filter", "content policy", "request illegal", "unusual activity",
+        "违规内容", "敏感内容", "敏感词",
+    ]) {
+        return Some(UpstreamErrClass::NonPenaltyClient);
+    }
+    if f.msg_contains_any(&[
+        "unauthorized_client_error", "unauthorized client detected", "unsupported client",
+        "client is not authorized", "client not authorized", "client not allowed",
+    ]) {
+        return Some(UpstreamErrClass::ClientRejected);
+    }
+    if f.msg_contains_any(&[
+        "queue is full", "upstream queue", "please retry in a few seconds",
+        "too many concurrent", "frequency limit", "too frequent",
+        "并发已满", "频率超限", "请求频率", "近期请求过多", "访问过于频繁",
+    ]) {
+        return Some(UpstreamErrClass::UpstreamBusy);
+    }
+    if f.msg_contains_any(&["model busy", "model is busy", "currently busy", "模型繁忙", "请求繁忙"]) {
+        return Some(UpstreamErrClass::ModelBusy);
+    }
+    if f.msg_contains_any(&[
+        "insufficient_quota", "quota exceeded", "insufficient balance", "余额不足", "额度不足",
+    ]) {
+        return Some(UpstreamErrClass::HardCredit);
+    }
+    if f.msg_contains_any(&[
+        "model_not_found", "model not found", "no available channel",
+        "no_available_channel", "无可用渠道", "渠道不可用",
+    ]) {
+        return Some(UpstreamErrClass::ModelGone);
+    }
+    if f.msg_contains_any(AUTH_REJECT_PHRASES) {
+        return Some(UpstreamErrClass::AuthDead);
+    }
+    if f.msg_contains_any(&["rate limit", "too many requests", "请求过于频繁", "限流"]) {
+        return Some(UpstreamErrClass::SoftRate);
+    }
+    if f.msg_contains_any(&["bad gateway", "overloaded", "temporarily unavailable"]) {
+        return Some(UpstreamErrClass::ServerError);
+    }
+    None
+}
+
+fn classify_upstream_error_ex(status: u16, body: &[u8], allow_message: bool) -> UpstreamErrClass {
+    let f = extract_error_fields(body);
+    if let Some(cls) = class_from_exact_fields(&f) { return cls; }
+    if status == 402 { return UpstreamErrClass::HardCredit; }
+    if allow_message {
+        if let Some(cls) = class_from_error_message(&f) {
+            // 状态码本身是结构化证据：401/403/429 不被弱文案降级，
+            // 但不可重试文案与额度/排队等关键区分仍以文案为准
+            match (status, cls) {
+                (_, UpstreamErrClass::NonPenaltyClient) => return cls,
+                (401 | 403, UpstreamErrClass::ClientRejected | UpstreamErrClass::HardCredit) => return cls,
+                (401 | 403, _) => return UpstreamErrClass::AuthDead,
+                (429, UpstreamErrClass::SoftRate | UpstreamErrClass::ServerError
+                    | UpstreamErrClass::AuthDead) => return UpstreamErrClass::SoftRate,
+                _ => return cls,
+            }
+        }
+    }
+    match status {
+        401 | 403 => UpstreamErrClass::AuthDead,
+        404 | 405 => UpstreamErrClass::ModelGone,
+        429 => UpstreamErrClass::SoftRate,
+        408 => UpstreamErrClass::ServerError,
+        s if s >= 500 => UpstreamErrClass::ServerError,
+        _ => UpstreamErrClass::NonPenaltyClient,
+    }
+}
+
 fn classify_upstream_error(status: u16, body: &[u8]) -> UpstreamErrClass {
-    let raw = String::from_utf8_lossy(&body[..body.len().min(2048)]);
-    let low = raw.to_ascii_lowercase();
-    let flat = low.replace('\\', "");
+    // message 文案只在预生成拒绝状态（400/401/403/422/429）作证据；
+    // 200/408/5xx 可能已生成扣费，只认精确 code/type。
+    let allow_message = matches!(status, 400 | 401 | 403 | 422 | 429);
+    classify_upstream_error_ex(status, body, allow_message)
+}
 
-    if flat.contains("\"6020\"") || flat.contains("\"6021\"")
-        || low.contains("queue is full") || low.contains("upstream queue")
-        || low.contains("please retry in a few seconds") || low.contains("too many concurrent")
-        || low.contains("frequency limit") || low.contains("too frequent")
-        || raw.contains("并发已满") || raw.contains("频率超限") || raw.contains("请求频率")
-        || raw.contains("近期请求过多") || raw.contains("访问过于频繁")
+/// SSE 首包 error 事件（尚无可见输出）的分类：error 信封明确，
+/// 允许 error.message 作证据，但仍只看信封字段、不可重试信号优先。
+fn classify_sse_error(body: &[u8]) -> UpstreamErrClass {
+    classify_upstream_error_ex(502, body, true)
+}
+
+/// Failover/re-POST is only safe on explicit pre-generation rejection:
+/// queue/model busy, client rejected, model gone, hard credit, auth dead,
+/// explicit rate limit. ServerError (5xx/408) and generic client errors are
+/// ambiguous and must not be re-sent to another station/key.
+fn failover_safe_class(cls: UpstreamErrClass) -> bool {
+    matches!(cls,
+        UpstreamErrClass::UpstreamBusy | UpstreamErrClass::ModelBusy
+        | UpstreamErrClass::ClientRejected | UpstreamErrClass::ModelGone
+        | UpstreamErrClass::HardCredit | UpstreamErrClass::AuthDead
+        | UpstreamErrClass::SoftRate)
+}
+
+fn explicit_auth_reject(body: &[u8]) -> bool {
+    let f = extract_error_fields(body);
+    if f.codes.iter().chain(f.types.iter())
+        .any(|v| matches!(class_from_exact_code_or_type(v), Some(UpstreamErrClass::AuthDead)))
     {
-        return UpstreamErrClass::UpstreamBusy;
+        return true;
     }
-
-    if (status == 401 || status == 403)
-        && (low.contains("unauthorized_client_error")
-            || low.contains("unauthorized client detected")
-            || low.contains("unsupported client")
-            || low.contains("client is not authorized")
-            || low.contains("client not authorized")
-            || low.contains("client not allowed"))
-    {
-        return UpstreamErrClass::ClientRejected;
-    }
-
-    if flat.contains("\"14003\"")
-        || low.contains("model busy") || low.contains("model is busy") || low.contains("currently busy")
-        || raw.contains("模型繁忙") || raw.contains("请求繁忙")
-    {
-        return UpstreamErrClass::ModelBusy;
-    }
-
-    if status == 402
-        || flat.contains("\"14018\"")
-        || low.contains("insufficient_quota") || low.contains("quota exceeded") || low.contains("insufficient balance")
-        || raw.contains("余额不足") || raw.contains("额度不足")
-    {
-        return UpstreamErrClass::HardCredit;
-    }
-
-    if flat.contains("\"11102\"")
-        || low.contains("model_not_found") || low.contains("model not found")
-        || low.contains("no available channel") || low.contains("no_available_channel")
-        || raw.contains("无可用渠道") || raw.contains("渠道不可用")
-    {
-        return UpstreamErrClass::ModelGone;
-    }
-
-    if flat.contains("\"11115\"") || flat.contains("\"11133\"") || flat.contains("\"11140\"")
-        || low.contains("prompt is too long") || low.contains("context length") || low.contains("maximum context")
-        || low.contains("invalid image") || low.contains("content_filter") || low.contains("content policy")
-        || low.contains("request illegal") || low.contains("unusual activity")
-        || raw.contains("违规内容") || raw.contains("敏感内容")
-    {
-        return UpstreamErrClass::NonPenaltyClient;
-    }
-
-    if status == 401 || status == 403 {
-        return UpstreamErrClass::AuthDead;
-    }
-    if status == 429 || low.contains("rate limit") || low.contains("too many requests") || raw.contains("限流") {
-        return UpstreamErrClass::SoftRate;
-    }
-    if status >= 500 || status == 408 || low.contains("bad gateway") || low.contains("overloaded") || low.contains("temporarily unavailable") {
-        return UpstreamErrClass::ServerError;
-    }
-    UpstreamErrClass::NonPenaltyClient
+    f.msg_contains_any(AUTH_REJECT_PHRASES)
 }
 
 fn parse_suggested_wait_ms(headers: &HeaderMap, body: &[u8]) -> Option<u64> {
     if let Some(ra) = parse_retry_after_ms(headers) {
         return Some(ra.min(12_000));
     }
-    let raw = String::from_utf8_lossy(&body[..body.len().min(1024)]);
-    let low = raw.to_ascii_lowercase();
-    for pat in ["retry in ", "retry after ", "wait ", "请 ", "请"] {
-        if let Some(idx) = low.find(pat) {
-            let rest = &low[idx + pat.len()..];
-            let digits: String = rest.chars().skip_while(|c| c.is_whitespace()).take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(secs) = digits.parse::<u64>() {
-                if (1..=60).contains(&secs) {
-                    return Some((secs * 1000).min(12_000));
+    // 只在 error.message 里找等待秒数，不扫整包内容
+    let f = extract_error_fields(body);
+    for low in &f.messages {
+        for pat in ["retry in ", "retry after ", "wait ", "请 ", "请"] {
+            if let Some(idx) = low.find(pat) {
+                let rest = &low[idx + pat.len()..];
+                let digits: String = rest.chars().skip_while(|c| c.is_whitespace()).take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(secs) = digits.parse::<u64>() {
+                    if (1..=60).contains(&secs) {
+                        return Some((secs * 1000).min(12_000));
+                    }
                 }
             }
         }
@@ -2657,6 +3808,11 @@ impl SseVisibilityProbe {
         }
         match self.mode {
             "chat" => {
+                if jv.get("data").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false)
+                    || jv.get("candidates").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false)
+                {
+                    return SseProbeVerdict::Visible;
+                }
                 if let Some(ch) = jv.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first()) {
                     let fr = ch.get("finish_reason").and_then(|v| v.as_str()).unwrap_or("");
                     if fr.eq_ignore_ascii_case("content_filter") {
@@ -2664,6 +3820,8 @@ impl SseVisibilityProbe {
                     }
                     if let Some(d) = ch.get("delta") {
                         if d.get("content").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) { return SseProbeVerdict::Visible; }
+                        if d.get("content").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false) { return SseProbeVerdict::Visible; }
+                        if d.get("images").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false) { return SseProbeVerdict::Visible; }
                         if d.get("reasoning_content").or_else(|| d.get("reasoning")).and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) { return SseProbeVerdict::Visible; }
                         if let Some(tcs) = d.get("tool_calls").and_then(|v| v.as_array()) {
                             for tc in tcs {
@@ -2777,10 +3935,11 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
         let rk = cand.route.route_key();
         let ck = format!("{}|{}", rk, cand.actual_model);
         let is_reasoning = is_reasoning_model(&cand.actual_model);
+        let is_img_model = is_image_model(&cand.actual_model);
 
         let eff_idle_secs = if cfg.idle_timeout_sec > 0 {
             cfg.idle_timeout_sec
-        } else if is_reasoning {
+        } else if is_reasoning || is_img_model {
             SSE_REASONING_IDLE_SECS
         } else {
             SSE_CHUNK_IDLE_SECS
@@ -2788,6 +3947,8 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
 
         let eff_body_secs = if cfg.body_timeout_sec > 0 {
             cfg.body_timeout_sec
+        } else if is_img_model {
+            180
         } else if has_backup {
             if is_reasoning { 75 } else { 45 }
         } else if is_reasoning {
@@ -2796,16 +3957,23 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
             90
         };
 
+        let key_pool = cand.route.ordered_active_keys(now_ms());
+        let max_key_tries = key_pool.len().min(3).max(1);
+        let mut key_idx: usize = 0;
+
         for (sp_i, &up_shape) in shape_plan.iter().enumerate() {
             let translated_tag = if up_shape != client_shape { format!("{}->{}", client_shape, up_shape) } else { String::new() };
             let mut force_up_stream = !want_stream && is_known_stream_only(&cand.route, &rk, &ck, &cand.actual_model);
             let mut switch_next_shape = false;
             let mut stream_retried = false;
 
-            for _inner_try in 0..4 {
+            for _inner_try in 0..6 {
+                let active_key = key_pool.get(key_idx).map(|s| s.as_str()).unwrap_or(cand.route.api_key.as_str());
                 let eff_up_stream = want_stream || force_up_stream;
                 let mut out_body = if client_shape == "messages" && up_shape == "chat" {
                     translate_anthropic_req_to_openai(&body_json, &cand.actual_model)
+                } else if client_shape == "messages" && up_shape == "responses" {
+                    translate_anthropic_req_to_responses(&body_json, &cand.actual_model, eff_up_stream)
                 } else if client_shape == "chat" && up_shape == "messages" {
                     translate_openai_req_to_anthropic(&body_json, &cand.actual_model)
                 } else if client_shape == "chat" && up_shape == "responses" {
@@ -2822,12 +3990,13 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                         obj.insert("stream".to_string(), Value::Bool(true));
                     }
                 }
-                let (target_url, hmap) = build_upstream_target_and_headers(cand, up_shape, eff_up_stream, &mut out_body);
+                let (target_url, mut hmap) = build_upstream_target_and_headers(cand, up_shape, eff_up_stream, &mut out_body, active_key);
+                apply_idempotency_key(&mut hmap, req);
                 if let Ok(parsed) = url::Url::parse(&target_url) {
                     let host = parsed.host_str().unwrap_or("");
                     if !cand.route.allow_private && is_disallowed_host_literal(host) { attempt_trail.push(format!("{}(blocked)", cand.route.st_name)); break; }
                 }
-                let client = match get_or_build_client(&cand.route.proxy_spec, cand.route.allow_private) {
+                let client = match get_or_build_client_with_timeout(&cand.route.proxy_spec, cand.route.allow_private, cfg.connect_timeout_sec) {
                     Ok(c) => c,
                     Err(_) => { attempt_trail.push(format!("{}(proxy-err)", cand.route.st_name)); break; }
                 };
@@ -2835,6 +4004,8 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                 let req_t0 = now_ms();
                 let head_timeout_secs = if cfg.first_byte_timeout_sec > 0 {
                     cfg.first_byte_timeout_sec
+                } else if is_img_model {
+                    180
                 } else if cfg.connect_timeout_sec > 0 && cfg.connect_timeout_sec > 22 && eff_up_stream && has_backup {
                     cfg.connect_timeout_sec
                 } else if eff_up_stream {
@@ -2863,8 +4034,9 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                         breaker_record_fail(&ck, "net", BREAKER_OPEN_MS, false);
                         attempt_trail.push(format!("{}(net)", cand.route.st_name));
                         last_err_status = 502;
-                        last_failover_ok = true;
-                        last_err_body = json!({"error": {"message": format!("上游站点 {} 连接失败: {}", cand.route.st_name, e), "type": "upstream_error"}}).to_string().into_bytes();
+                        // Only a connection that never established is safe to fail over.
+                        last_failover_ok = e.is_connect();
+                        last_err_body = json!({"error": {"message": format!("上游站点 {} 连接失败: {}", cand.route.st_name, e.without_url()), "type": "upstream_error"}}).to_string().into_bytes();
                         record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), !translated_tag.is_empty(), 0, 0);
                         break;
                     }
@@ -2873,7 +4045,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                         breaker_record_fail(&ck, "timeout", BREAKER_OPEN_MS, false);
                         attempt_trail.push(format!("{}(timeout)", cand.route.st_name));
                         last_err_status = 504;
-                        last_failover_ok = true;
+                        last_failover_ok = false;
                         last_err_body = json!({"error": {"message": format!("上游站点 {} 首字节响应超时", cand.route.st_name), "type": "timeout_error"}}).to_string().into_bytes();
                         record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 504, now_ms().saturating_sub(req_t0), !translated_tag.is_empty(), 0, 0);
                         break;
@@ -2885,7 +4057,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                 let ct = resp_hdrs.get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json; charset=utf-8").to_string();
 
                 if !(200..300).contains(&status) {
-                    let err_bytes = timeout(Duration::from_secs(10), resp.bytes()).await.ok().and_then(|r| r.ok()).map(|b| b.to_vec()).unwrap_or_default();
+                    let err_bytes = read_resp_bytes_capped(resp, MAX_UPSTREAM_ERROR_BYTES, Duration::from_secs(10)).await.unwrap_or_default();
                     if !want_stream && !eff_up_stream && !stream_retried && is_stream_required_error(status, &err_bytes) {
                         record_learned_shape(&rk, &ck, &cand.actual_model, up_shape);
                         record_stream_only(&rk, &ck, &cand.actual_model);
@@ -2937,18 +4109,42 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                             last_failover_ok = true;
                         }
                         UpstreamErrClass::HardCredit => {
+                            if !active_key.is_empty() {
+                                KEY_COOLDOWN_MAP.insert(key_cooldown_id(&rk, active_key), now_ms() + COOLDOWN_QUOTA_MS);
+                            }
+                            if key_idx + 1 < max_key_tries {
+                                key_idx += 1;
+                                attempt_trail.push(format!("{}(quota->key#{})", cand.route.st_name, key_idx + 1));
+                                continue;
+                            }
                             record_failure_cooldown(&rk, &ck, COOLDOWN_QUOTA_MS, retry_after_ms, true);
                             attempt_trail.push(format!("{}(quota)", cand.route.st_name));
                             last_err_status = status;
                             last_failover_ok = true;
                         }
                         UpstreamErrClass::AuthDead => {
+                            if !active_key.is_empty() {
+                                KEY_COOLDOWN_MAP.insert(key_cooldown_id(&rk, active_key), now_ms() + COOLDOWN_AUTH_MS);
+                            }
+                            if key_idx + 1 < max_key_tries {
+                                key_idx += 1;
+                                attempt_trail.push(format!("{}({}->key#{})", cand.route.st_name, status, key_idx + 1));
+                                continue;
+                            }
                             record_failure_cooldown(&rk, &ck, COOLDOWN_AUTH_MS, retry_after_ms, true);
                             attempt_trail.push(format!("{}({})", cand.route.st_name, status));
                             last_err_status = status;
                             last_failover_ok = true;
                         }
                         UpstreamErrClass::SoftRate => {
+                            if !active_key.is_empty() {
+                                KEY_COOLDOWN_MAP.insert(key_cooldown_id(&rk, active_key), now_ms() + COOLDOWN_RATE_LIMIT_MS);
+                            }
+                            if key_idx + 1 < max_key_tries {
+                                key_idx += 1;
+                                attempt_trail.push(format!("{}({}->key#{})", cand.route.st_name, status, key_idx + 1));
+                                continue;
+                            }
                             record_failure_cooldown(&rk, &ck, COOLDOWN_RATE_LIMIT_MS, retry_after_ms, false);
                             attempt_trail.push(format!("{}({})", cand.route.st_name, status));
                             last_err_status = status;
@@ -2959,7 +4155,8 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                             record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, retry_after_ms, false);
                             attempt_trail.push(format!("{}({})", cand.route.st_name, status));
                             last_err_status = status;
-                            last_failover_ok = true;
+                            // 5xx/408 may have been processed/billed: no failover re-send.
+                            last_failover_ok = false;
                         }
                         UpstreamErrClass::NonPenaltyClient => {
                             attempt_trail.push(format!("{}({})", cand.route.st_name, status));
@@ -2996,10 +4193,14 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                     let mut sniff_no_penalty = false;
                     let mut sniff_eof = false;
 
+                    // P1 滴灌总截止：首包可见性嗅探总时长封顶，慢滴不续命
+                    let sniff_deadline = std::time::Instant::now() + Duration::from_secs(first_timeout_secs);
                     loop {
+                        let sniff_remain = sniff_deadline.saturating_duration_since(std::time::Instant::now());
+                        if sniff_remain.is_zero() { sniff_fail_tag = Some("ttft-timeout"); break; }
                         let next_chunk = tokio::select! {
                             _ = wait_client_closed(&mut rd) => { return; }
-                            nxt = timeout(Duration::from_secs(first_timeout_secs), byte_stream.next()) => nxt,
+                            nxt = timeout(sniff_remain, byte_stream.next()) => nxt,
                         };
                         match next_chunk {
                             Ok(Some(Ok(b))) => {
@@ -3047,7 +4248,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                     if let Some(ftag) = sniff_fail_tag {
                         let fcode: u16 = if ftag == "ttft-timeout" { 504 } else { 502 };
                         if !sniff_no_penalty {
-                            let err_c = classify_upstream_error(fcode, &sniff_err_payload);
+                            let err_c = classify_sse_error(&sniff_err_payload);
                             if !matches!(err_c, UpstreamErrClass::UpstreamBusy | UpstreamErrClass::ModelBusy | UpstreamErrClass::NonPenaltyClient) {
                                 breaker_record_fail(&ck, ftag, BREAKER_OPEN_MS, false);
                                 record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
@@ -3055,7 +4256,11 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                         }
                         attempt_trail.push(format!("{}({})", cand.route.st_name, ftag));
                         last_err_status = fcode;
-                        last_failover_ok = true;
+                        // Refusal/empty/timeout/net after upstream accepted the
+                        // request are ambiguous: only an explicit pre-generation
+                        // error payload may fail over.
+                        last_failover_ok = ftag == "sse-err"
+                            && failover_safe_class(classify_sse_error(&sniff_err_payload));
                         last_err_ct = "application/json; charset=utf-8".to_string();
                         last_err_body = if !sniff_err_payload.is_empty() {
                             sniff_err_payload
@@ -3068,12 +4273,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
 
                     let first_bytes = probe.buf;
                     let ttft_ms = now_ms().saturating_sub(req_t0);
-                    record_success_health(&rk, &ck, ttft_ms);
-                    record_learned_shape(&rk, &ck, &cand.actual_model, up_shape);
-                    if cfg.affinity && !session_fp.is_empty() {
-                        AFFINITY_MAP.insert(session_fp.clone(), (rk.clone(), now_ms() + AFFINITY_TTL_MS));
-                        if AFFINITY_MAP.len() > 256 { let now_c = now_ms(); AFFINITY_MAP.retain(|_, (_, exp)| *exp > now_c); }
-                    }
+                    // P1 健康误记：流式健康延迟到终局完整后才记，首包可见不算成功
                     attempt_trail.push(if translated_tag.is_empty() { format!("{}(200)", cand.route.st_name) } else { format!("{}(200,{})", cand.route.st_name, translated_tag) });
                     let trail_str = attempt_trail.join(" -> ");
                     {
@@ -3094,10 +4294,11 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                     if is_translated { extra.push(("X-Mirror-Translated", translated_tag.clone())); }
                     let mut prompt_toks = 0u64;
                     let mut comp_toks = 0u64;
+                    let mut stream_ok = false;
                     let out_ct = if is_translated { "text/event-stream; charset=utf-8" } else { ct.as_str() };
                     let mut head = format!(
-                        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nTransfer-Encoding: chunked\r\nCache-Control: no-cache\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
-                        status, reason_phrase(status), out_ct
+                        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nTransfer-Encoding: chunked\r\nCache-Control: no-cache\r\nConnection: close\r\n{}",
+                        status, reason_phrase(status), out_ct, cors_header_lines()
                     );
                     for (k, v) in &extra { head.push_str(k); head.push_str(": "); head.push_str(&v.replace(['\r', '\n'], " ")); head.push_str("\r\n"); }
                     head.push_str("\r\n");
@@ -3108,34 +4309,67 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                             toks = async {
                                 if client_shape == "messages" && up_shape == "chat" {
                                     stream_translate_openai_to_anthropic(&mut wr, &first_bytes, byte_stream, &requested_model, eff_idle_secs).await
+                                } else if client_shape == "messages" && up_shape == "responses" {
+                                    stream_translate_responses_to_anthropic(&mut wr, &first_bytes, byte_stream, &requested_model, eff_idle_secs).await
                                 } else if client_shape == "chat" && up_shape == "messages" {
                                     stream_translate_anthropic_to_openai(&mut wr, &first_bytes, byte_stream, &requested_model, eff_idle_secs).await
                                 } else if client_shape == "chat" && up_shape == "responses" {
                                     stream_translate_responses_to_openai(&mut wr, &first_bytes, byte_stream, &requested_model, eff_idle_secs).await
                                 } else {
+                                    let mut tail: Vec<u8> = first_bytes.clone();
+                                    let mut abnormal = false;
+                                    // P1 滴灌总截止：透传泵总时长封顶
+                                    let pump_deadline = std::time::Instant::now() + Duration::from_secs(SSE_TOTAL_DEADLINE_SECS);
                                     if first_bytes.is_empty() || write_chunk(&mut wr, &first_bytes).await {
                                         if !sniff_eof {
-                                            while let Ok(Some(chunk_res)) = timeout(Duration::from_secs(eff_idle_secs), byte_stream.next()).await {
-                                                match chunk_res {
-                                                    Ok(bytes) if !bytes.is_empty() => { if !write_chunk(&mut wr, &bytes).await { break; } }
-                                                    Ok(_) => {}
-                                                    Err(_) => break,
+                                            loop {
+                                                let pump_remain = pump_deadline.saturating_duration_since(std::time::Instant::now());
+                                                if pump_remain.is_zero() { abnormal = true; break; }
+                                                match timeout(Duration::from_secs(eff_idle_secs).min(pump_remain), byte_stream.next()).await {
+                                                    Ok(Some(Ok(bytes))) if !bytes.is_empty() => {
+                                                        tail.extend_from_slice(&bytes);
+                                                        if tail.len() > 16384 { tail.drain(..tail.len() - 16384); }
+                                                        if !write_chunk(&mut wr, &bytes).await { abnormal = true; break; }
+                                                    }
+                                                    Ok(Some(Ok(_))) => {}
+                                                    Ok(Some(Err(_))) => { abnormal = true; break; }
+                                                    Ok(None) => break,
+                                                    Err(_) => { abnormal = true; break; }
                                                 }
                                             }
                                         }
                                     }
-                                    (0u64, 0u64)
+                                    let stream_complete = !abnormal && sse_bytes_has_terminal(&tail);
+                                    if !stream_complete {
+                                        let err_ev = if client_shape == "messages" { sse_trunc_error_anthropic() } else { sse_trunc_error_openai() };
+                                        let _ = write_chunk(&mut wr, &err_ev).await;
+                                    }
+                                    (0u64, 0u64, stream_complete)
                                 }
                             } => Some(toks),
                         };
-                        if let Some((pt, ct2)) = pump_res {
+                        if let Some((pt, ct2, stream_complete)) = pump_res {
                             prompt_toks = pt; comp_toks = ct2;
+                            if stream_complete {
+                                record_success_health(&rk, &ck, ttft_ms);
+                                record_learned_shape(&rk, &ck, &cand.actual_model, up_shape);
+                                record_fairness_hit(&ck);
+                                if !active_key.is_empty() { KEY_COOLDOWN_MAP.remove(&key_cooldown_id(&rk, active_key)); }
+                                if cfg.affinity && !session_fp.is_empty() {
+                                    AFFINITY_MAP.insert(session_fp.clone(), (rk.clone(), now_ms() + AFFINITY_TTL_MS));
+                                    if AFFINITY_MAP.len() > 256 { let now_c = now_ms(); AFFINITY_MAP.retain(|_, (_, exp)| *exp > now_c); }
+                                }
+                            } else {
+                                breaker_record_fail(&ck, "sse-truncated", BREAKER_OPEN_MS, false);
+                                record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+                            }
+                            stream_ok = stream_complete;
                             let _ = write_all_bounded(&mut wr, b"0\r\n\r\n").await;
                             let _ = flush_bounded(&mut wr).await;
                         }
                     }
                     let total_ms = now_ms().saturating_sub(t0);
-                    record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, status, total_ms, is_translated, prompt_toks, comp_toks);
+                    record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, if stream_ok { status } else { 502 }, total_ms, is_translated, prompt_toks, comp_toks);
                     push_log(GatewayLogItem {
                         at: now_ms(), path: req.path.clone(), requested_model, actual_model: cand.actual_model.clone(),
                         station_name: cand.route.st_name.clone(), status, ms: total_ms, attempts: trail_str,
@@ -3162,10 +4396,14 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                     let mut sniff_no_penalty = false;
                     let mut sniff_eof = false;
 
+                    // P1 滴灌总截止：首包可见性嗅探总时长封顶，慢滴不续命
+                    let sniff_deadline = std::time::Instant::now() + Duration::from_secs(first_timeout_secs);
                     loop {
+                        let sniff_remain = sniff_deadline.saturating_duration_since(std::time::Instant::now());
+                        if sniff_remain.is_zero() { sniff_fail_tag = Some("ttft-timeout"); break; }
                         let next_chunk = tokio::select! {
                             _ = wait_client_closed(&mut rd) => { return; }
-                            nxt = timeout(Duration::from_secs(first_timeout_secs), byte_stream.next()) => nxt,
+                            nxt = timeout(sniff_remain, byte_stream.next()) => nxt,
                         };
                         match next_chunk {
                             Ok(Some(Ok(b))) => {
@@ -3198,7 +4436,11 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                         }
                         attempt_trail.push(format!("{}({})", cand.route.st_name, ftag));
                         last_err_status = fcode;
-                        last_failover_ok = true;
+                        // Refusal/empty/timeout/net after upstream accepted the
+                        // request are ambiguous: only an explicit pre-generation
+                        // error payload may fail over.
+                        last_failover_ok = ftag == "sse-err"
+                            && failover_safe_class(classify_sse_error(&sniff_err_payload));
                         last_err_ct = "application/json; charset=utf-8".to_string();
                         last_err_body = if !sniff_err_payload.is_empty() {
                             sniff_err_payload
@@ -3234,10 +4476,9 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                     stream_aggregated = true;
                     serde_json::to_vec(&agg_val).unwrap_or_default()
                 } else {
-                    let body_fut = timeout(Duration::from_secs(eff_body_secs), resp.bytes());
                     let resp_bytes_opt = tokio::select! {
                         _ = wait_client_closed(&mut rd) => { return; }
-                        r = body_fut => r.ok().and_then(|x| x.ok()).map(|b| b.to_vec()),
+                        r = read_resp_bytes_capped(resp, MAX_UPSTREAM_RESP_BYTES, Duration::from_secs(eff_body_secs)) => r,
                     };
                     match resp_bytes_opt {
                         Some(b) if !b.is_empty() => b,
@@ -3246,7 +4487,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                             record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
                             attempt_trail.push(format!("{}(empty-body)", cand.route.st_name));
                             last_err_status = 502;
-                            last_failover_ok = true;
+                            last_failover_ok = false;
                             last_err_ct = "application/json; charset=utf-8".to_string();
                             last_err_body = json!({"error": {"message": format!("上游站点 {} 返回空响应体", cand.route.st_name), "type": "upstream_empty_error"}}).to_string().into_bytes();
                             record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), is_translated, 0, 0);
@@ -3254,6 +4495,19 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                         }
                     }
                 };
+                if stream_aggregated {
+                    if let Ok(jv_chk) = serde_json::from_slice::<Value>(&resp_bytes) {
+                        if is_soft_error_json(&jv_chk) {
+                            attempt_trail.push(format!("{}(sse-truncated)", cand.route.st_name));
+                            last_err_status = 502;
+                            last_failover_ok = false;
+                            last_err_ct = "application/json; charset=utf-8".to_string();
+                            last_err_body = resp_bytes;
+                            record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), is_translated, 0, 0);
+                            break;
+                        }
+                    }
+                }
                 if !stream_aggregated {
                     if let Ok(jv_chk) = serde_json::from_slice::<Value>(&resp_bytes) {
                         if is_soft_error_json(&jv_chk) {
@@ -3264,7 +4518,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                             }
                             attempt_trail.push(format!("{}(200-err)", cand.route.st_name));
                             last_err_status = 502;
-                            last_failover_ok = true;
+                            last_failover_ok = failover_safe_class(ec);
                             last_err_ct = "application/json; charset=utf-8".to_string();
                             last_err_body = resp_bytes;
                             record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), is_translated, 0, 0);
@@ -3309,26 +4563,37 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                                 if eff_up_stream {
                                     if let Some(o) = cont_body.as_object_mut() { o.insert("stream".to_string(), Value::Bool(true)); }
                                 }
-                                let (c_url, c_hdr) = build_upstream_target_and_headers(cand, up_shape, eff_up_stream, &mut cont_body);
+                                let (c_url, c_hdr) = build_upstream_target_and_headers(cand, up_shape, eff_up_stream, &mut cont_body, active_key);
                                 let c_bytes = match serde_json::to_vec(&cont_body) { Ok(b) => b, Err(_) => break };
-                                let c_resp = match timeout(Duration::from_secs(eff_body_secs), client.request(Method::POST, &c_url).headers(c_hdr).body(c_bytes).send()).await {
+                                // P1 auto-continue 断开停：客户端已断开不再续轮生成扣费
+                                let c_send = tokio::select! {
+                                    _ = wait_client_closed(&mut rd) => { return; }
+                                    r = timeout(Duration::from_secs(eff_body_secs), client.request(Method::POST, &c_url).headers(c_hdr).body(c_bytes).send()) => r,
+                                };
+                                let c_resp = match c_send {
                                     Ok(Ok(r)) if r.status().is_success() => r,
                                     _ => break,
                                 };
                                 let c_ct = c_resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
-                                let c_val: Option<Value> = if c_ct.contains("text/event-stream") || (eff_up_stream && !c_ct.contains("application/json")) {
-                                    let bs = c_resp.bytes_stream();
-                                    let av = if up_shape == "messages" {
-                                        collect_anthropic_sse_to_json(&[], bs, &cand.actual_model, eff_idle_secs).await
-                                    } else if up_shape == "responses" {
-                                        collect_responses_sse_to_json(&[], bs, &cand.actual_model, eff_idle_secs).await
-                                    } else {
-                                        collect_openai_sse_to_json(&[], bs, &cand.actual_model, eff_idle_secs).await
-                                    };
-                                    Some(av)
-                                } else {
-                                    timeout(Duration::from_secs(eff_body_secs), c_resp.bytes()).await.ok().and_then(|x| x.ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                                let c_val_opt = tokio::select! {
+                                    _ = wait_client_closed(&mut rd) => None,
+                                    v = async {
+                                        if c_ct.contains("text/event-stream") || (eff_up_stream && !c_ct.contains("application/json")) {
+                                            let bs = c_resp.bytes_stream();
+                                            let av = if up_shape == "messages" {
+                                                collect_anthropic_sse_to_json(&[], bs, &cand.actual_model, eff_idle_secs).await
+                                            } else if up_shape == "responses" {
+                                                collect_responses_sse_to_json(&[], bs, &cand.actual_model, eff_idle_secs).await
+                                            } else {
+                                                collect_openai_sse_to_json(&[], bs, &cand.actual_model, eff_idle_secs).await
+                                            };
+                                            Some(av)
+                                        } else {
+                                            read_resp_bytes_capped(c_resp, MAX_UPSTREAM_RESP_BYTES, Duration::from_secs(eff_body_secs)).await.and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                                        }
+                                    } => Some(v),
                                 };
+                                let c_val: Option<Value> = match c_val_opt { Some(v) => v, None => return };
                                 let next_oai = match c_val {
                                     Some(v) if up_shape == "messages" => translate_anthropic_resp_to_openai(&v, &requested_model).0,
                                     Some(v) if up_shape == "responses" => translate_responses_resp_to_openai(&v, &requested_model).0,
@@ -3378,6 +4643,8 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                 let elapsed_first = now_ms().saturating_sub(req_t0);
                 record_success_health(&rk, &ck, elapsed_first);
                 record_learned_shape(&rk, &ck, &cand.actual_model, up_shape);
+                record_fairness_hit(&ck);
+                if !active_key.is_empty() { KEY_COOLDOWN_MAP.remove(&key_cooldown_id(&rk, active_key)); }
                 if cfg.affinity && !session_fp.is_empty() {
                     AFFINITY_MAP.insert(session_fp.clone(), (rk.clone(), now_ms() + AFFINITY_TTL_MS));
                     if AFFINITY_MAP.len() > 256 { let now_c = now_ms(); AFFINITY_MAP.retain(|_, (_, exp)| *exp > now_c); }
@@ -3415,8 +4682,8 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                     if let Ok(jv) = serde_json::from_slice::<Value>(&resp_bytes) {
                         if client_shape == "messages" || client_shape == "chat" {
                             let mut head = format!(
-                                "HTTP/1.1 {} {}\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nCache-Control: no-cache\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
-                                status, reason_phrase(status)
+                                "HTTP/1.1 {} {}\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nCache-Control: no-cache\r\nConnection: close\r\n{}",
+                                status, reason_phrase(status), cors_header_lines()
                             );
                             for (k, v) in &extra { head.push_str(k); head.push_str(": "); head.push_str(&v.replace(['\r', '\n'], " ")); head.push_str("\r\n"); }
                             head.push_str("\r\n");
@@ -3424,7 +4691,13 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                                 let _ = flush_bounded(&mut wr).await;
                                 if client_shape == "messages" {
                                     if up_shape == "chat" {
-                                        let (tr_v, pt, ct2) = translate_openai_resp_to_anthropic(&jv, &requested_model);
+                                        let mut jv_fix = jv.clone();
+                                        let _ = rescue_dsml_in_openai_resp(&mut jv_fix);
+                                        let (tr_v, pt, ct2) = translate_openai_resp_to_anthropic(&jv_fix, &requested_model);
+                                        prompt_toks = pt; comp_toks = ct2;
+                                        emit_anthropic_json_as_sse(&mut wr, &tr_v).await;
+                                    } else if up_shape == "responses" {
+                                        let (tr_v, pt, ct2) = translate_responses_resp_to_anthropic(&jv, &requested_model);
                                         prompt_toks = pt; comp_toks = ct2;
                                         emit_anthropic_json_as_sse(&mut wr, &tr_v).await;
                                     } else {
@@ -3467,8 +4740,15 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                         }
                         out_ct = "application/json; charset=utf-8".to_string();
                     } else if client_shape == "messages" && up_shape == "chat" {
-                        if let Ok(jv) = serde_json::from_slice::<Value>(&resp_bytes) {
+                        if let Ok(mut jv) = serde_json::from_slice::<Value>(&resp_bytes) {
+                            let _ = rescue_dsml_in_openai_resp(&mut jv);
                             let (tr_v, pt, ct2) = translate_openai_resp_to_anthropic(&jv, &requested_model);
+                            prompt_toks = pt; comp_toks = ct2;
+                            if let Ok(b) = serde_json::to_vec(&tr_v) { resp_bytes = b; out_ct = "application/json; charset=utf-8".to_string(); }
+                        }
+                    } else if client_shape == "messages" && up_shape == "responses" {
+                        if let Ok(jv) = serde_json::from_slice::<Value>(&resp_bytes) {
+                            let (tr_v, pt, ct2) = translate_responses_resp_to_anthropic(&jv, &requested_model);
                             prompt_toks = pt; comp_toks = ct2;
                             if let Ok(b) = serde_json::to_vec(&tr_v) { resp_bytes = b; out_ct = "application/json; charset=utf-8".to_string(); }
                         }
@@ -3480,21 +4760,29 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
                         }
                     } else if client_shape == "chat" && up_shape == "responses" {
                         if let Ok(jv) = serde_json::from_slice::<Value>(&resp_bytes) {
-                            let (tr_v, pt, ct2) = translate_responses_resp_to_openai(&jv, &requested_model);
+                            let (mut tr_v, pt, ct2) = translate_responses_resp_to_openai(&jv, &requested_model);
+                            let _ = rescue_dsml_in_openai_resp(&mut tr_v);
                             prompt_toks = pt; comp_toks = ct2;
                             if let Ok(b) = serde_json::to_vec(&tr_v) { resp_bytes = b; out_ct = "application/json; charset=utf-8".to_string(); }
                         }
                     } else if stream_aggregated || ct.to_ascii_lowercase().contains("json") {
                         if let Ok(mut jv) = serde_json::from_slice::<Value>(&resp_bytes) {
+                            let mut mutated = false;
+                            if client_shape == "chat" && rescue_dsml_in_openai_resp(&mut jv) {
+                                mutated = true;
+                            }
                             let (pt, ct2) = extract_usage_tokens(&jv);
                             prompt_toks = pt; comp_toks = ct2;
                             if requested_model != cand.actual_model {
                                 if let Some(obj) = jv.as_object_mut() {
                                     if obj.get("model").and_then(|v| v.as_str()).is_some() {
                                         obj.insert("model".to_string(), Value::String(requested_model.clone()));
-                                        if let Ok(rewritten) = serde_json::to_vec(&jv) { resp_bytes = rewritten; }
+                                        mutated = true;
                                     }
                                 }
+                            }
+                            if mutated {
+                                if let Ok(rewritten) = serde_json::to_vec(&jv) { resp_bytes = rewritten; }
                             }
                         }
                     }
@@ -3520,7 +4808,7 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
         let fallback = json!({"error": {"message": format!("所有候选站点均转发失败 ({})", trail_str), "type": "gateway_failover_exhausted"}}).to_string();
         write_bytes_response(&mut wr, last_err_status, "application/json; charset=utf-8", &extra, fallback.as_bytes()).await;
     } else {
-        write_bytes_response(&mut wr, last_err_status, &last_err_ct, &extra, &last_err_body).await;
+        write_bytes_response(&mut wr, last_err_status, &last_err_ct, &extra, &redact_upstream_error(&last_err_body, cfg)).await;
     }
     push_log(GatewayLogItem {
         at: now_ms(), path: req.path.clone(), requested_model, actual_model: last_actual,
@@ -3530,35 +4818,786 @@ async fn handle_proxy_post(stream: &mut TcpStream, peer: SocketAddr, req: &Parse
     }).await;
 }
 
-async fn handle_client_conn(mut stream: TcpStream, peer: SocketAddr) {
+fn find_bytes(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+    if needle.is_empty() || start >= haystack.len() || haystack.len() - start < needle.len() {
+        return None;
+    }
+    haystack[start..].windows(needle.len()).position(|w| w == needle).map(|p| start + p)
+}
+
+fn parse_multipart_boundary(content_type: &str) -> Option<String> {
+    for part in content_type.split(';') {
+        let trimmed = part.trim();
+        let low = trimmed.to_ascii_lowercase();
+        if low.starts_with("boundary=") {
+            let raw = trimmed[9..].trim().trim_matches('"');
+            if !raw.is_empty() { return Some(raw.to_string()); }
+        }
+    }
+    None
+}
+
+fn locate_multipart_field_value(body: &[u8], boundary: &str, field_name: &str) -> Option<(usize, usize)> {
+    let delim = format!("--{}", boundary).into_bytes();
+    let needle_dq = format!("name=\"{}\"", field_name);
+    let mut pos = 0usize;
+    while let Some(b_pos) = find_bytes(body, &delim, pos) {
+        let mut cur = b_pos + delim.len();
+        if cur + 2 <= body.len() && &body[cur..cur + 2] == b"--" { break; }
+        if cur + 2 <= body.len() && &body[cur..cur + 2] == b"\r\n" { cur += 2; }
+        else if cur < body.len() && body[cur] == b'\n' { cur += 1; }
+        let (hdr_end, sep_len) = if let Some(p) = find_bytes(body, b"\r\n\r\n", cur) {
+            (p, 4usize)
+        } else if let Some(p) = find_bytes(body, b"\n\n", cur) {
+            (p, 2usize)
+        } else {
+            break;
+        };
+        let hdr_str = String::from_utf8_lossy(&body[cur..hdr_end]);
+        let val_start = hdr_end + sep_len;
+        let next_delim = find_bytes(body, &delim, val_start)?;
+        let mut val_end = next_delim;
+        if val_end >= val_start + 2 && &body[val_end - 2..val_end] == b"\r\n" { val_end -= 2; }
+        else if val_end >= val_start + 1 && body[val_end - 1] == b'\n' { val_end -= 1; }
+        if hdr_str.to_ascii_lowercase().contains(&needle_dq.to_ascii_lowercase()) {
+            return Some((val_start, val_end));
+        }
+        pos = next_delim;
+    }
+    None
+}
+
+fn extract_multipart_field(body: &[u8], boundary: &str, field_name: &str) -> Option<String> {
+    let (s, e) = locate_multipart_field_value(body, boundary, field_name)?;
+    Some(String::from_utf8_lossy(&body[s..e]).trim().to_string())
+}
+
+fn rewrite_multipart_field(body: &[u8], boundary: &str, field_name: &str, new_val: &str) -> Vec<u8> {
+    if let Some((s, e)) = locate_multipart_field_value(body, boundary, field_name) {
+        let mut out = Vec::with_capacity(body.len() + new_val.len());
+        out.extend_from_slice(&body[..s]);
+        out.extend_from_slice(new_val.as_bytes());
+        out.extend_from_slice(&body[e..]);
+        out
+    } else {
+        body.to_vec()
+    }
+}
+
+fn parse_gemini_native_path(clean_path: &str) -> Option<(String, bool)> {
+    let rest = clean_path
+        .strip_prefix("/v1beta/models/")
+        .or_else(|| clean_path.strip_prefix("/v1/v1beta/models/"))
+        .or_else(|| clean_path.strip_prefix("/v1/models/"))?;
+    if let Some(m_raw) = rest.strip_suffix(":generateContent") {
+        let m = percent_decode_str(m_raw.trim(), false).trim().to_string();
+        if !m.is_empty() { return Some((m, false)); }
+    }
+    if let Some(m_raw) = rest.strip_suffix(":streamGenerateContent") {
+        let m = percent_decode_str(m_raw.trim(), false).trim().to_string();
+        if !m.is_empty() { return Some((m, true)); }
+    }
+    None
+}
+
+// P1: images 端点只选画图模型。裸 auto 在聊天 resolve 里排除 image 模型，
+// 这里单独按 image 模型选；显式/auto/<model> 解析后过滤非 image。
+fn resolve_image_candidates(cfg: &RuntimeConfig, requested_model: &str) -> Vec<ResolvedCandidate> {
+    let req_m = requested_model.trim();
+    if req_m.eq_ignore_ascii_case("auto") {
+        let now = now_ms();
+        let mut cands: Vec<ResolvedCandidate> = Vec::new();
+        for (idx, r) in cfg.routes.iter().enumerate() {
+            let mut best_m: Option<(String, bool)> = None;
+            for m in &r.models {
+                if !is_image_model(m) || r.is_deleted_model(m) { continue; }
+                let ver = r.is_verified_model(m);
+                if cfg.only_verified && !ver && !is_image_model(m) { continue; }
+                let better = match &best_m { None => true, Some((_, b_ver)) => ver && !*b_ver };
+                if better { best_m = Some((m.clone(), ver)); }
+            }
+            if let Some((m, ver)) = best_m {
+                let rk = r.route_key();
+                let ck = format!("{}|{}", rk, m);
+                let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false)
+                    || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false)
+                    || breaker_is_open(&ck, now);
+                let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 });
+                cands.push(ResolvedCandidate { route: r.clone(), actual_model: m, verified: ver, cooled_down: cooled, score_ms: ewma, orig_idx: idx });
+            }
+        }
+        cands.sort_by_key(|c| (c.cooled_down, !c.verified, c.score_ms, c.orig_idx));
+        return cands;
+    }
+    let (cands, _) = resolve_candidates(cfg, requested_model, "");
+    cands.into_iter().filter(|c| is_image_model(&c.actual_model)).collect()
+}
+
+fn images_response_has_image(status: u16, body: &[u8]) -> bool {
+    if !(200..300).contains(&status) || body.is_empty() { return false; }
+    let v: Value = match serde_json::from_slice(body) { Ok(v) => v, Err(_) => return false };
+    if let Some(err) = v.get("error") {
+        if !err.is_null() && err != &Value::Bool(false) { return false; }
+    }
+    if v.get("success").and_then(|x| x.as_bool()) == Some(false) { return false; }
+    if let Some(data) = v.get("data").and_then(|x| x.as_array()) {
+        return data.iter().any(|it| {
+            it.get("b64_json").and_then(|x| x.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                || it.get("url").and_then(|x| x.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+        });
+    }
+    false
+}
+
+async fn handle_images_proxy(stream: &mut TcpStream, peer: SocketAddr, req: &ParsedHttpReq, cfg: &RuntimeConfig, op: &str) {
+    let t0 = now_ms();
+    let (mut rd, mut wr) = stream.split();
+    let req_ct = req.headers.get("content-type").cloned().unwrap_or_else(|| "application/json".to_string());
+    let req_ct_low = req_ct.to_ascii_lowercase();
+    let is_multipart = req_ct_low.starts_with("multipart/form-data");
+    let mp_boundary = if is_multipart { parse_multipart_boundary(&req_ct) } else { None };
+
+    let mut body_json_opt: Option<Value> = None;
+    let requested_model = if is_multipart {
+        match mp_boundary.as_deref().and_then(|b| extract_multipart_field(&req.body, b, "model")) {
+            Some(m) if !m.is_empty() => m,
+            _ => {
+                write_json_error(&mut wr, 400, "invalid_request_error", "multipart/form-data 请求缺少 model 字段").await;
+                return;
+            }
+        }
+    } else {
+        let v: Value = match serde_json::from_slice(&req.body) {
+            Ok(v) => v,
+            Err(e) => { write_json_error(&mut wr, 400, "invalid_request_error", &format!("请求体 JSON 格式错误: {}", e)).await; return; }
+        };
+        let m = v.get("model").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        if m.is_empty() { write_json_error(&mut wr, 400, "invalid_request_error", "请求体缺少 model 字段").await; return; }
+        body_json_opt = Some(v);
+        m
+    };
+
+    let candidates = resolve_image_candidates(cfg, &requested_model);
+    if candidates.is_empty() {
+        write_json_error(&mut wr, 404, "model_not_found", &format!("未找到提供画图模型「{}」的可用站点（auto 只选画图模型，不选聊天模型），请确认已在镜站拉取模型并配置有效密钥", requested_model)).await;
+        return;
+    }
+
+    let max_tries = if cfg.failover { candidates.len().min(6) } else { 1 };
+    let mut attempt_trail: Vec<String> = Vec::new();
+    let mut last_err_status: u16 = 502;
+    let mut last_err_body: Vec<u8> = Vec::new();
+    let mut last_err_ct = "application/json; charset=utf-8".to_string();
+    let mut last_station = candidates[0].route.st_name.clone();
+    let mut last_actual = candidates[0].actual_model.clone();
+    let mut last_failover_ok = true;
+
+    let img_timeout_secs = if cfg.body_timeout_sec > 0 { cfg.body_timeout_sec.max(60) } else { 180 };
+
+    'cand_loop: for (idx, cand) in candidates.iter().take(max_tries).enumerate() {
+        last_station = cand.route.st_name.clone();
+        last_actual = cand.actual_model.clone();
+        let rk = cand.route.route_key();
+        let ck = format!("{}|{}", rk, cand.actual_model);
+        let base = cand.route.api_base.trim_end_matches('/');
+        let target_url = if op == "edits" { format!("{}/images/edits", base) } else { format!("{}/images/generations", base) };
+        if let Ok(parsed) = url::Url::parse(&target_url) {
+            let host = parsed.host_str().unwrap_or("");
+            if !cand.route.allow_private && is_disallowed_host_literal(host) {
+                attempt_trail.push(format!("{}(blocked)", cand.route.st_name));
+                continue;
+            }
+        }
+        let client = match get_or_build_client_with_timeout(&cand.route.proxy_spec, cand.route.allow_private, cfg.connect_timeout_sec) {
+            Ok(c) => c,
+            Err(_) => { attempt_trail.push(format!("{}(proxy-err)", cand.route.st_name)); continue; }
+        };
+
+        let out_bytes: Vec<u8> = if is_multipart {
+            if let Some(ref b) = mp_boundary {
+                rewrite_multipart_field(&req.body, b, "model", &cand.actual_model)
+            } else {
+                req.body.clone()
+            }
+        } else if let Some(ref jv) = body_json_opt {
+            let mut cloned = jv.clone();
+            if let Some(obj) = cloned.as_object_mut() {
+                obj.insert("model".to_string(), Value::String(cand.actual_model.clone()));
+            }
+            serde_json::to_vec(&cloned).unwrap_or_else(|_| req.body.clone())
+        } else {
+            req.body.clone()
+        };
+
+        let key_pool = cand.route.ordered_active_keys(now_ms());
+        let max_key_tries = key_pool.len().min(3).max(1);
+        for key_idx in 0..max_key_tries {
+            let active_key = key_pool.get(key_idx).map(|s| s.as_str()).unwrap_or(cand.route.api_key.as_str());
+            let mut hmap = HeaderMap::new();
+            if let Ok(hv) = HeaderValue::from_str(&req_ct) { hmap.insert(HeaderName::from_static("content-type"), hv); }
+            hmap.insert(HeaderName::from_static("accept"), HeaderValue::from_static("application/json"));
+            hmap.insert(HeaderName::from_static("user-agent"), HeaderValue::from_static("OpenAI/JS 4.77.0"));
+            if !active_key.trim().is_empty() {
+                if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", active_key.trim())) {
+                    hmap.insert(HeaderName::from_static("authorization"), hv);
+                }
+            }
+            if !cand.route.uid.trim().is_empty() {
+                if let Ok(hv) = HeaderValue::from_str(cand.route.uid.trim()) {
+                    hmap.insert(HeaderName::from_static("new-api-user"), hv.clone());
+                    if cand.route.veloera { hmap.insert(HeaderName::from_static("veloera-user"), hv); }
+                }
+            }
+            apply_custom_headers(&mut hmap, &cand.route);
+            apply_idempotency_key(&mut hmap, req);
+
+            let req_t0 = now_ms();
+            record_rpm_hit(&ck);
+            let send_fut = timeout(
+                Duration::from_secs(img_timeout_secs),
+                client.request(Method::POST, &target_url).headers(hmap).body(out_bytes.clone()).send(),
+            );
+            let send_res = tokio::select! {
+                _ = wait_client_closed(&mut rd) => { return; }
+                r = send_fut => r,
+            };
+            let resp = match send_res {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+                    attempt_trail.push(format!("{}(net)", cand.route.st_name));
+                    last_err_status = 502;
+                    // P1 防双扣：只有连接未建立才可切站；请求可能已送达的错误不重试
+                    last_failover_ok = e.is_connect();
+                    last_err_body = json!({"error": {"message": format!("上游站点 {} 画图连接失败: {}", cand.route.st_name, e.without_url()), "type": "upstream_error"}}).to_string().into_bytes();
+                    record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), false, 0, 0);
+                    break;
+                }
+                Err(_) => {
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+                    attempt_trail.push(format!("{}(timeout)", cand.route.st_name));
+                    last_err_status = 504;
+                    // P1 防双扣：超时可能已生成扣费，不切站重试
+                    last_failover_ok = false;
+                    last_err_body = json!({"error": {"message": format!("上游站点 {} 画图响应超时", cand.route.st_name), "type": "timeout_error"}}).to_string().into_bytes();
+                    record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 504, now_ms().saturating_sub(req_t0), false, 0, 0);
+                    break;
+                }
+            };
+            let status = resp.status().as_u16();
+            let resp_hdrs = resp.headers().clone();
+            let retry_after_ms = parse_retry_after_ms(&resp_hdrs);
+            let ct = resp_hdrs.get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json; charset=utf-8").to_string();
+            // P0: 上游响应体限长流式读取（防 GB 级 body/gzip 炸弹 OOM），超限丢弃不重试
+            let resp_bytes = tokio::select! {
+                _ = wait_client_closed(&mut rd) => { return; }
+                r = read_resp_bytes_capped(resp, MAX_IMAGE_RESP_BYTES, Duration::from_secs(img_timeout_secs)) => r.unwrap_or_default(),
+            };
+
+            if !(200..300).contains(&status) {
+                let err_cls = classify_upstream_error(status, &resp_bytes);
+                // Drawing: 429/403/400 are not assumed unbilled; only hard
+                // credit or explicit auth rejection may try the next key.
+                let try_next_key = matches!(err_cls, UpstreamErrClass::HardCredit)
+                    || (matches!(err_cls, UpstreamErrClass::AuthDead) && explicit_auth_reject(&resp_bytes));
+                if try_next_key {
+                    let cd = match err_cls {
+                        UpstreamErrClass::HardCredit => COOLDOWN_QUOTA_MS,
+                        UpstreamErrClass::AuthDead => COOLDOWN_AUTH_MS,
+                        _ => COOLDOWN_RATE_LIMIT_MS,
+                    };
+                    if !active_key.is_empty() { KEY_COOLDOWN_MAP.insert(key_cooldown_id(&rk, active_key), now_ms() + cd); }
+                    if key_idx + 1 < max_key_tries {
+                        attempt_trail.push(format!("{}({}->key#{})", cand.route.st_name, status, key_idx + 2));
+                        continue;
+                    }
+                    record_failure_cooldown(&rk, &ck, cd, retry_after_ms, matches!(err_cls, UpstreamErrClass::HardCredit | UpstreamErrClass::AuthDead));
+                } else if matches!(err_cls, UpstreamErrClass::ServerError) {
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, retry_after_ms, false);
+                }
+                attempt_trail.push(format!("{}({})", cand.route.st_name, status));
+                last_err_status = status;
+                last_err_ct = ct;
+                last_err_body = resp_bytes;
+                last_failover_ok = match err_cls {
+                    UpstreamErrClass::HardCredit | UpstreamErrClass::ModelGone
+                    | UpstreamErrClass::ClientRejected | UpstreamErrClass::UpstreamBusy
+                    | UpstreamErrClass::ModelBusy => true,
+                    UpstreamErrClass::AuthDead => explicit_auth_reject(&last_err_body),
+                    _ => false,
+                };
+                record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, status, now_ms().saturating_sub(req_t0), false, 0, 0);
+                break;
+            }
+
+            if !images_response_has_image(status, &resp_bytes) {
+                // P1 防双扣：200 软错误/无图/空响应可能已生成扣费，不盲重试不切站
+                attempt_trail.push(format!("{}(200-no-image)", cand.route.st_name));
+                last_err_status = 502;
+                last_failover_ok = false;
+                last_err_ct = "application/json; charset=utf-8".to_string();
+                last_err_body = if resp_bytes.is_empty() {
+                    json!({"error": {"message": format!("上游站点 {} 画图返回空响应（未自动重试，防重复扣费）", cand.route.st_name), "type": "upstream_empty_error"}}).to_string().into_bytes()
+                } else {
+                    resp_bytes.clone()
+                };
+                record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), false, 0, 0);
+                break;
+            }
+
+            let elapsed = now_ms().saturating_sub(req_t0);
+            record_success_health(&rk, &ck, elapsed);
+            record_fairness_hit(&ck);
+            if !active_key.is_empty() { KEY_COOLDOWN_MAP.remove(&key_cooldown_id(&rk, active_key)); }
+            attempt_trail.push(format!("{}(200,img)", cand.route.st_name));
+            let trail_str = attempt_trail.join(" -> ");
+            let failover_used = idx > 0;
+            {
+                let st_r = GW_STATE.read().await;
+                st_r.ok_requests.fetch_add(1, Ordering::Relaxed);
+                if failover_used { st_r.failover_count.fetch_add(1, Ordering::Relaxed); }
+            }
+            let extra = vec![
+                ("X-Mirror-Route", cand.route.st_name.clone()),
+                ("X-Mirror-Model", cand.actual_model.clone()),
+                ("X-Mirror-Requested-Model", requested_model.clone()),
+                ("X-Mirror-Attempts", trail_str.clone()),
+                ("X-Mirror-TTFT-Ms", elapsed.to_string()),
+            ];
+            write_bytes_response(&mut wr, status, &ct, &extra, &resp_bytes).await;
+            let total_ms = now_ms().saturating_sub(t0);
+            record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, status, total_ms, false, 0, 0);
+            push_log(GatewayLogItem {
+                at: now_ms(), path: req.path.clone(), requested_model, actual_model: cand.actual_model.clone(),
+                station_name: cand.route.st_name.clone(), status, ms: total_ms, attempts: trail_str,
+                failover_used, affinity_hit: false, stream: false, translated: String::new(), client_ip: peer.ip().to_string(),
+            }).await;
+            return;
+        }
+        if !cfg.failover || !last_failover_ok { break 'cand_loop; }
+    }
+
+    let trail_str = attempt_trail.join(" -> ");
+    let extra = vec![("X-Mirror-Route", last_station.clone()), ("X-Mirror-Attempts", trail_str.clone())];
+    if last_err_body.is_empty() {
+        let fallback = json!({"error": {"message": format!("所有候选站点画图转发失败 ({})", trail_str), "type": "gateway_failover_exhausted"}}).to_string();
+        write_bytes_response(&mut wr, last_err_status, "application/json; charset=utf-8", &extra, fallback.as_bytes()).await;
+    } else {
+        write_bytes_response(&mut wr, last_err_status, &last_err_ct, &extra, &redact_upstream_error(&last_err_body, cfg)).await;
+    }
+    push_log(GatewayLogItem {
+        at: now_ms(), path: req.path.clone(), requested_model, actual_model: last_actual,
+        station_name: last_station, status: last_err_status, ms: now_ms().saturating_sub(t0),
+        attempts: trail_str, failover_used: attempt_trail.len() > 1, affinity_hit: false,
+        stream: false, translated: String::new(), client_ip: peer.ip().to_string(),
+    }).await;
+}
+
+async fn handle_gemini_native_proxy(stream: &mut TcpStream, peer: SocketAddr, req: &ParsedHttpReq, cfg: &RuntimeConfig, requested_model: &str, is_stream: bool) {
+    let t0 = now_ms();
+    let (mut rd, mut wr) = stream.split();
+    let (candidates, _) = resolve_candidates(cfg, requested_model, "");
+    if candidates.is_empty() {
+        write_json_error(&mut wr, 404, "model_not_found", &format!("未找到提供模型「{}」的可用站点", requested_model)).await;
+        return;
+    }
+    let max_tries = if cfg.failover { candidates.len().min(6) } else { 1 };
+    let mut attempt_trail: Vec<String> = Vec::new();
+    let mut last_err_status: u16 = 502;
+    let mut last_err_body: Vec<u8> = Vec::new();
+    let mut last_err_ct = "application/json; charset=utf-8".to_string();
+    let mut last_station = candidates[0].route.st_name.clone();
+    let mut last_actual = candidates[0].actual_model.clone();
+    let mut last_failover_ok = true;
+    let action = if is_stream { "streamGenerateContent" } else { "generateContent" };
+    let req_timeout_secs = if cfg.body_timeout_sec > 0 { cfg.body_timeout_sec.max(60) } else { 180 };
+    let eff_idle_secs = if cfg.idle_timeout_sec > 0 { cfg.idle_timeout_sec } else { SSE_REASONING_IDLE_SECS };
+
+    'cand_loop: for (idx, cand) in candidates.iter().take(max_tries).enumerate() {
+        last_station = cand.route.st_name.clone();
+        last_actual = cand.actual_model.clone();
+        let rk = cand.route.route_key();
+        let ck = format!("{}|{}", rk, cand.actual_model);
+        let base = cand.route.api_base.trim_end_matches('/');
+        let root_base = base.strip_suffix("/v1").unwrap_or(base);
+        let mut target_url = format!("{}/v1beta/models/{}:{}", root_base, cand.actual_model, action);
+        if is_stream && req.query.to_ascii_lowercase().contains("alt=sse") {
+            target_url.push_str("?alt=sse");
+        }
+        if let Ok(parsed) = url::Url::parse(&target_url) {
+            let host = parsed.host_str().unwrap_or("");
+            if !cand.route.allow_private && is_disallowed_host_literal(host) {
+                attempt_trail.push(format!("{}(blocked)", cand.route.st_name));
+                continue;
+            }
+        }
+        let client = match get_or_build_client_with_timeout(&cand.route.proxy_spec, cand.route.allow_private, cfg.connect_timeout_sec) {
+            Ok(c) => c,
+            Err(_) => { attempt_trail.push(format!("{}(proxy-err)", cand.route.st_name)); continue; }
+        };
+
+        let key_pool = cand.route.ordered_active_keys(now_ms());
+        let max_key_tries = key_pool.len().min(3).max(1);
+        for key_idx in 0..max_key_tries {
+            let active_key = key_pool.get(key_idx).map(|s| s.as_str()).unwrap_or(cand.route.api_key.as_str());
+            let mut hmap = HeaderMap::new();
+            hmap.insert(HeaderName::from_static("content-type"), HeaderValue::from_static("application/json"));
+            hmap.insert(HeaderName::from_static("accept"), HeaderValue::from_static(if is_stream { "text/event-stream, application/json" } else { "application/json" }));
+            hmap.insert(HeaderName::from_static("user-agent"), HeaderValue::from_static("OpenAI/JS 4.77.0"));
+            if !active_key.trim().is_empty() {
+                if let Ok(hv) = HeaderValue::from_str(active_key.trim()) { hmap.insert(HeaderName::from_static("x-goog-api-key"), hv); }
+                if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", active_key.trim())) { hmap.insert(HeaderName::from_static("authorization"), hv); }
+            }
+            apply_custom_headers(&mut hmap, &cand.route);
+            apply_idempotency_key(&mut hmap, req);
+
+            let req_t0 = now_ms();
+            record_rpm_hit(&ck);
+            let send_fut = timeout(
+                Duration::from_secs(req_timeout_secs),
+                client.request(Method::POST, &target_url).headers(hmap).body(req.body.clone()).send(),
+            );
+            let send_res = tokio::select! {
+                _ = wait_client_closed(&mut rd) => { return; }
+                r = send_fut => r,
+            };
+            let resp = match send_res {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+                    attempt_trail.push(format!("{}(net)", cand.route.st_name));
+                    last_err_status = 502;
+                    last_failover_ok = e.is_connect();
+                    last_err_body = json!({"error": {"message": format!("上游站点 {} 连接失败: {}", cand.route.st_name, e.without_url()), "type": "upstream_error"}}).to_string().into_bytes();
+                    break;
+                }
+                Err(_) => {
+                    record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+                    attempt_trail.push(format!("{}(timeout)", cand.route.st_name));
+                    last_err_status = 504;
+                    last_failover_ok = false;
+                    last_err_body = json!({"error": {"message": format!("上游站点 {} 响应超时", cand.route.st_name), "type": "timeout_error"}}).to_string().into_bytes();
+                    break;
+                }
+            };
+            let status = resp.status().as_u16();
+            let resp_hdrs = resp.headers().clone();
+            let retry_after_ms = parse_retry_after_ms(&resp_hdrs);
+            let ct = resp_hdrs.get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json; charset=utf-8").to_string();
+
+            if !(200..300).contains(&status) {
+                let err_bytes = read_resp_bytes_capped(resp, MAX_UPSTREAM_ERROR_BYTES, Duration::from_secs(10)).await.unwrap_or_default();
+                let err_cls = classify_upstream_error(status, &err_bytes);
+                if matches!(err_cls, UpstreamErrClass::HardCredit | UpstreamErrClass::AuthDead | UpstreamErrClass::SoftRate) {
+                    let cd = match err_cls {
+                        UpstreamErrClass::HardCredit => COOLDOWN_QUOTA_MS,
+                        UpstreamErrClass::AuthDead => COOLDOWN_AUTH_MS,
+                        _ => COOLDOWN_RATE_LIMIT_MS,
+                    };
+                    if !active_key.is_empty() { KEY_COOLDOWN_MAP.insert(key_cooldown_id(&rk, active_key), now_ms() + cd); }
+                    if key_idx + 1 < max_key_tries {
+                        attempt_trail.push(format!("{}({}->key#{})", cand.route.st_name, status, key_idx + 2));
+                        continue;
+                    }
+                    record_failure_cooldown(&rk, &ck, cd, retry_after_ms, matches!(err_cls, UpstreamErrClass::HardCredit | UpstreamErrClass::AuthDead));
+                }
+                attempt_trail.push(format!("{}({})", cand.route.st_name, status));
+                last_err_status = status;
+                last_err_ct = ct;
+                last_err_body = err_bytes;
+                last_failover_ok = failover_safe_class(err_cls);
+                record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, status, now_ms().saturating_sub(req_t0), false, 0, 0);
+                break;
+            }
+
+            let elapsed = now_ms().saturating_sub(req_t0);
+            let failover_used = idx > 0;
+            let extra = vec![
+                ("X-Mirror-Route", cand.route.st_name.clone()),
+                ("X-Mirror-Model", cand.actual_model.clone()),
+                ("X-Mirror-Requested-Model", requested_model.to_string()),
+                ("X-Mirror-TTFT-Ms", elapsed.to_string()),
+            ];
+            // P1 Gemini 软错误 + 健康误记：200 先验内容/终局，确认真成功才记健康
+            let mut gemini_ok = false;
+            if is_stream && ct.to_ascii_lowercase().contains("text/event-stream") {
+                let mut byte_stream = resp.bytes_stream();
+                let mut head = format!(
+                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nTransfer-Encoding: chunked\r\nCache-Control: no-cache\r\nConnection: close\r\n{}",
+                    status, reason_phrase(status), ct, cors_header_lines()
+                );
+                for (k, v) in &extra { head.push_str(k); head.push_str(": "); head.push_str(&v.replace(['\r', '\n'], " ")); head.push_str("\r\n"); }
+                head.push_str("\r\n");
+                if write_all_bounded(&mut wr, head.as_bytes()).await {
+                    let _ = flush_bounded(&mut wr).await;
+                    let completed = tokio::select! {
+                        _ = wait_client_closed(&mut rd) => None,
+                        v = async {
+                            let mut tail: Vec<u8> = Vec::new();
+                            let mut abnormal = false;
+                            // P1 滴灌总截止
+                            let pump_deadline = std::time::Instant::now() + Duration::from_secs(SSE_TOTAL_DEADLINE_SECS);
+                            loop {
+                                let pump_remain = pump_deadline.saturating_duration_since(std::time::Instant::now());
+                                if pump_remain.is_zero() { abnormal = true; break; }
+                                match timeout(Duration::from_secs(eff_idle_secs).min(pump_remain), byte_stream.next()).await {
+                                    Ok(Some(Ok(bytes))) if !bytes.is_empty() => {
+                                        tail.extend_from_slice(&bytes);
+                                        if tail.len() > 16384 { tail.drain(..tail.len() - 16384); }
+                                        if !write_chunk(&mut wr, &bytes).await { abnormal = true; break; }
+                                    }
+                                    Ok(Some(Ok(_))) => {}
+                                    Ok(Some(Err(_))) => { abnormal = true; break; }
+                                    Ok(None) => break,
+                                    Err(_) => { abnormal = true; break; }
+                                }
+                            }
+                            let complete = !abnormal && sse_bytes_has_terminal(&tail) && !gemini_sse_tail_soft(&tail);
+                            if !complete {
+                                let _ = write_chunk(&mut wr, &sse_trunc_error_gemini()).await;
+                            }
+                            complete
+                        } => Some(v),
+                    };
+                    if let Some(complete) = completed {
+                        gemini_ok = complete;
+                        let _ = write_all_bounded(&mut wr, b"0\r\n\r\n").await;
+                        let _ = flush_bounded(&mut wr).await;
+                    }
+                }
+            } else {
+                let resp_bytes_opt = tokio::select! {
+                    _ = wait_client_closed(&mut rd) => { return; }
+                    r = read_resp_bytes_capped(resp, MAX_UPSTREAM_RESP_BYTES, Duration::from_secs(req_timeout_secs)) => r,
+                };
+                match resp_bytes_opt {
+                    Some(resp_bytes) => {
+                        let parsed = serde_json::from_slice::<Value>(&resp_bytes).ok();
+                        let soft = parsed.as_ref().map(|v| gemini_soft_error(v)).unwrap_or(true);
+                        if soft {
+                            // 软错误不记健康；明确预生成拒绝才切站，安全拦截同 prompt 换站无意义不切
+                            attempt_trail.push(format!("{}(200-soft-err)", cand.route.st_name));
+                            last_err_status = 502;
+                            last_err_ct = "application/json; charset=utf-8".to_string();
+                            last_err_body = if resp_bytes.is_empty() {
+                                json!({"error": {"code": 502, "message": format!("上游站点 {} 返回空响应", cand.route.st_name), "status": "UNAVAILABLE"}}).to_string().into_bytes()
+                            } else { resp_bytes };
+                            last_failover_ok = failover_safe_class(classify_upstream_error(200, &last_err_body));
+                            record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), false, 0, 0);
+                            break;
+                        }
+                        gemini_ok = true;
+                        let mut extra2 = extra.clone();
+                        extra2.push(("X-Mirror-Attempts", attempt_trail.join(" -> ")));
+                        write_bytes_response(&mut wr, status, &ct, &extra2, &resp_bytes).await;
+                    }
+                    None => {
+                        let payload = json!({"error": {"code": 502, "message": "上游响应体超过上限或读取超时（未自动重试，防重复扣费）", "status": "UNAVAILABLE"}}).to_string();
+                        write_bytes_response(&mut wr, 502, "application/json; charset=utf-8", &extra, payload.as_bytes()).await;
+                    }
+                }
+            }
+            if gemini_ok {
+                record_success_health(&rk, &ck, elapsed);
+                record_fairness_hit(&ck);
+                if !active_key.is_empty() { KEY_COOLDOWN_MAP.remove(&key_cooldown_id(&rk, active_key)); }
+                let st_r = GW_STATE.read().await;
+                st_r.ok_requests.fetch_add(1, Ordering::Relaxed);
+                if failover_used { st_r.failover_count.fetch_add(1, Ordering::Relaxed); }
+            } else {
+                breaker_record_fail(&ck, "gemini-incomplete", BREAKER_OPEN_MS, false);
+                record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+            }
+            attempt_trail.push(format!("{}({})", cand.route.st_name, if gemini_ok { "200,gemini" } else { "gemini-incomplete" }));
+            let trail_str = attempt_trail.join(" -> ");
+            let total_ms = now_ms().saturating_sub(t0);
+            record_station_stat(&cand.route.st_id, &cand.route.st_name, &cand.actual_model, if gemini_ok { status } else { 502 }, total_ms, false, 0, 0);
+            push_log(GatewayLogItem {
+                at: now_ms(), path: req.path.clone(), requested_model: requested_model.to_string(), actual_model: cand.actual_model.clone(),
+                station_name: cand.route.st_name.clone(), status: if gemini_ok { status } else { 502 }, ms: total_ms, attempts: trail_str,
+                failover_used, affinity_hit: false, stream: is_stream, translated: String::new(), client_ip: peer.ip().to_string(),
+            }).await;
+            return;
+        }
+        if !cfg.failover || !last_failover_ok { break 'cand_loop; }
+    }
+
+    let trail_str = attempt_trail.join(" -> ");
+    let extra = vec![("X-Mirror-Route", last_station.clone()), ("X-Mirror-Attempts", trail_str.clone())];
+    if last_err_body.is_empty() {
+        let fallback = json!({"error": {"message": format!("所有候选站点转发失败 ({})", trail_str), "type": "gateway_failover_exhausted"}}).to_string();
+        write_bytes_response(&mut wr, last_err_status, "application/json; charset=utf-8", &extra, fallback.as_bytes()).await;
+    } else {
+        write_bytes_response(&mut wr, last_err_status, &last_err_ct, &extra, &redact_upstream_error(&last_err_body, cfg)).await;
+    }
+    push_log(GatewayLogItem {
+        at: now_ms(), path: req.path.clone(), requested_model: requested_model.to_string(), actual_model: last_actual,
+        station_name: last_station, status: last_err_status, ms: now_ms().saturating_sub(t0),
+        attempts: trail_str, failover_used: attempt_trail.len() > 1, affinity_hit: false,
+        stream: is_stream, translated: String::new(), client_ip: peer.ip().to_string(),
+    }).await;
+}
+
+// P0 未鉴权在途连接单 IP 上限（RAII 计数，连接结束/被 abort 都释放）
+static PREAUTH_PER_IP: Lazy<DashMap<IpAddr, usize>> = Lazy::new(DashMap::new);
+struct PreauthIpGuard(IpAddr);
+impl PreauthIpGuard {
+    fn try_acquire(ip: IpAddr) -> Option<Self> {
+        let mut entry = PREAUTH_PER_IP.entry(ip).or_insert(0);
+        if *entry >= MAX_PREAUTH_PER_IP { return None; }
+        *entry += 1;
+        Some(Self(ip))
+    }
+}
+impl Drop for PreauthIpGuard {
+    fn drop(&mut self) {
+        if let Some(mut entry) = PREAUTH_PER_IP.get_mut(&self.0) {
+            *entry = entry.saturating_sub(1);
+        }
+        PREAUTH_PER_IP.remove_if(&self.0, |_, v| *v == 0);
+    }
+}
+
+/// 鉴权前置门：请求头读完、body 未读之前完成运行状态/LAN/Host/密钥校验，
+/// 未鉴权连接不许靠慢 body 占并发与 body 内存预算。health/OPTIONS 与
+/// handle_client_req 口径一致免鉴权（仍受 pre-auth 并发与整体超时约束）；
+/// body 读完后 handle_client_req 会再校验一次，密钥轮换/关 LAN/停止即时生效。
+async fn preauth_gate(head: &ParsedHttpHead, peer: SocketAddr, stream: &mut TcpStream) -> bool {
+    let (running, cfg) = { let st = GW_STATE.read().await; (st.running, st.config.clone()) };
+    if !running {
+        write_json_error(stream, 503, "gateway_stopped", "本地网关已停止").await;
+        return false;
+    }
+    if !cfg.allow_lan && !peer.ip().is_loopback() {
+        write_json_error(stream, 403, "forbidden", "当前仅允许本机回环访问，请在镜站开启局域网共享").await;
+        return false;
+    }
+    if let Some(host_hdr) = head.headers.get("host") {
+        if !is_allowed_host_header(host_hdr) {
+            write_json_error(stream, 403, "forbidden", "安全拦截：禁止非本机/非IP域名 Host 访问本地网关（防 DNS Rebinding）").await;
+            return false;
+        }
+    }
+    let clean_path = head.path.trim_end_matches('/');
+    if head.method == "OPTIONS" {
+        let origin = head.headers.get("origin").map(|s| s.as_str()).unwrap_or("");
+        if !origin.is_empty() && !is_loopback_origin(origin) {
+            write_json_error(stream, 403, "forbidden", "CORS 仅允许本机回环 Origin").await;
+            return false;
+        }
+        return true;
+    }
+    if head.method == "GET" && (clean_path == "/health" || clean_path == "/v1/health" || clean_path.is_empty()) {
+        return true;
+    }
+    if !cfg.api_key.is_empty() {
+        let peer_ip = peer.ip().to_string();
+        let now = now_ms();
+        // P1 限速锁主人：先验密钥，正确密钥直接放行，封禁只挡错钥
+        let provided = extract_client_key_from_headers(&head.headers).unwrap_or_default();
+        if const_time_eq(&provided, &cfg.api_key) {
+            record_auth_success(&peer_ip);
+        } else if let Some(until) = auth_blocked_until(&peer_ip, now) {
+            let retry_s = ((until - now) / 1000).max(1).to_string();
+            let body = json!({"error": {"message": "鉴权失败次数过多，已临时限速", "type": "rate_limit_error", "code": 429}}).to_string();
+            write_bytes_response(stream, 429, "application/json; charset=utf-8", &[("Retry-After", retry_s)], body.as_bytes()).await;
+            return false;
+        } else {
+            record_auth_failure(&peer_ip, now);
+            write_json_error(stream, 401, "authentication_error", "本地网关密钥无效或缺失，请检查 Authorization / x-api-key 请求头").await;
+            return false;
+        }
+    }
+    true
+}
+
+async fn handle_client_conn(
+    mut stream: TcpStream, peer: SocketAddr,
+    preauth_permit: OwnedSemaphorePermit, preauth_ip_guard: PreauthIpGuard,
+) {
     let _ = stream.set_nodelay(true);
-    let cfg = { let st = GW_STATE.read().await; st.config.clone() };
+    let allow_lan0 = { let st = GW_STATE.read().await; st.config.allow_lan };
+    if !allow_lan0 && !peer.ip().is_loopback() {
+        write_json_error(&mut stream, 403, "forbidden", "当前仅允许本机回环访问，请在镜站开启局域网共享").await;
+        return;
+    }
+    let mut reader = BufReader::with_capacity(8192, &mut stream);
+    let head = match read_http_head(&mut reader).await {
+        Ok(h) => h,
+        Err((code, msg)) => { write_json_error(&mut *reader.get_mut(), code, "invalid_request_error", msg).await; return; }
+    };
+    if !preauth_gate(&head, peer, &mut *reader.get_mut()).await { return; }
+    let (body, body_guard) = match read_http_body(&mut reader, &head.headers).await {
+        Ok(v) => v,
+        Err((code, msg)) => { write_json_error(&mut *reader.get_mut(), code, "invalid_request_error", msg).await; return; }
+    };
+    let cors_origin = head.headers.get("origin").cloned().unwrap_or_default();
+    drop(reader);
+    // 已鉴权且 body 读完：释放 pre-auth 配额，长流只占总并发池
+    drop(preauth_permit);
+    drop(preauth_ip_guard);
+    let req = ParsedHttpReq {
+        method: head.method, path: head.path, query: head.query,
+        headers: head.headers, body, _body_guard: body_guard,
+    };
+    GW_CORS_ORIGIN.scope(cors_origin, handle_client_req(stream, peer, req)).await;
+}
+
+async fn handle_client_req(mut stream: TcpStream, peer: SocketAddr, req: ParsedHttpReq) {
+    // P1: 请求读完后重读配置，重置密钥/关 LAN/停止对已进门请求立即生效
+    let (running, cfg) = { let st = GW_STATE.read().await; (st.running, st.config.clone()) };
+    if !running {
+        write_json_error(&mut stream, 503, "gateway_stopped", "本地网关已停止").await;
+        return;
+    }
     if !cfg.allow_lan && !peer.ip().is_loopback() {
         write_json_error(&mut stream, 403, "forbidden", "当前仅允许本机回环访问，请在镜站开启局域网共享").await;
         return;
     }
-    let req = match read_http_request(&mut stream).await {
-        Ok(r) => r,
-        Err((code, msg)) => { write_json_error(&mut stream, code, "invalid_request_error", msg).await; return; }
-    };
     if let Some(host_hdr) = req.headers.get("host") {
         if !is_allowed_host_header(host_hdr) {
             write_json_error(&mut stream, 403, "forbidden", "安全拦截：禁止非本机/非IP域名 Host 访问本地网关（防 DNS Rebinding）").await;
             return;
         }
     }
-    if req.method == "OPTIONS" { write_bytes_response(&mut stream, 204, "text/plain", &[], b"").await; return; }
+    if req.method == "OPTIONS" {
+        let origin = req.headers.get("origin").map(|s| s.as_str()).unwrap_or("");
+        if !origin.is_empty() && !is_loopback_origin(origin) {
+            write_json_error(&mut stream, 403, "forbidden", "CORS 仅允许本机回环 Origin").await;
+            return;
+        }
+        write_bytes_response(&mut stream, 204, "text/plain", &[], b"").await;
+        return;
+    }
     { let st = GW_STATE.read().await; st.total_requests.fetch_add(1, Ordering::Relaxed); }
     let clean_path = req.path.trim_end_matches('/');
     if req.method == "GET" && (clean_path == "/health" || clean_path == "/v1/health" || clean_path.is_empty()) {
-        let (auto_cnt, pair_cnt) = summarize_exposed_models(&cfg.routes);
-        let body = json!({"ok": true, "service": "mirror-gateway", "version": env!("CARGO_PKG_VERSION"), "strategy": cfg.strategy, "crossProtocol": cfg.cross_protocol, "autoModels": auto_cnt, "providerModels": pair_cnt, "routes": cfg.routes.len()}).to_string();
+        // P1 health 泄露：未鉴权只回 ok，版本/策略/路由规模需正确网关密钥才给
+        let authed = !cfg.api_key.is_empty()
+            && extract_client_key(&req).map(|k| const_time_eq(&k, &cfg.api_key)).unwrap_or(false);
+        let body = if authed {
+            let (auto_cnt, pair_cnt) = summarize_exposed_models(&cfg.routes);
+            json!({"ok": true, "service": "mirror-gateway", "version": env!("CARGO_PKG_VERSION"), "strategy": cfg.strategy, "crossProtocol": cfg.cross_protocol, "autoModels": auto_cnt, "providerModels": pair_cnt, "routes": cfg.routes.len()}).to_string()
+        } else {
+            json!({"ok": true}).to_string()
+        };
         write_bytes_response(&mut stream, 200, "application/json; charset=utf-8", &[], body.as_bytes()).await;
         return;
     }
     if !cfg.api_key.is_empty() {
+        let peer_ip = peer.ip().to_string();
+        let now = now_ms();
+        // P1 限速锁主人：先验密钥，正确密钥直接放行并清失败记录，封禁只挡错钥
         let provided = extract_client_key(&req).unwrap_or_default();
-        if !const_time_eq(&provided, &cfg.api_key) {
+        if const_time_eq(&provided, &cfg.api_key) {
+            record_auth_success(&peer_ip);
+        } else if let Some(until) = auth_blocked_until(&peer_ip, now) {
+            let retry_s = ((until - now) / 1000).max(1).to_string();
+            let body = json!({"error": {"message": "鉴权失败次数过多，已临时限速", "type": "rate_limit_error", "code": 429}}).to_string();
+            write_bytes_response(&mut stream, 429, "application/json; charset=utf-8", &[("Retry-After", retry_s)], body.as_bytes()).await;
+            return;
+        } else {
+            record_auth_failure(&peer_ip, now);
             write_json_error(&mut stream, 401, "authentication_error", "本地网关密钥无效或缺失，请检查 Authorization / x-api-key 请求头").await;
             return;
         }
@@ -3589,24 +5628,68 @@ async fn handle_client_conn(mut stream: TcpStream, peer: SocketAddr) {
         if clean_path == "/v1/responses" || clean_path == "/responses" { handle_proxy_post(&mut stream, peer, &req, &cfg, "responses").await; return; }
         if clean_path == "/v1/messages" || clean_path == "/messages" { handle_proxy_post(&mut stream, peer, &req, &cfg, "messages").await; return; }
         if clean_path == "/v1/completions" || clean_path == "/completions" { handle_proxy_post(&mut stream, peer, &req, &cfg, "completions").await; return; }
+        if clean_path == "/v1/images/generations" || clean_path == "/images/generations" { handle_images_proxy(&mut stream, peer, &req, &cfg, "generations").await; return; }
+        if clean_path == "/v1/images/edits" || clean_path == "/images/edits" { handle_images_proxy(&mut stream, peer, &req, &cfg, "edits").await; return; }
+        if let Some((gem_model, gem_stream)) = parse_gemini_native_path(clean_path) {
+            handle_gemini_native_proxy(&mut stream, peer, &req, &cfg, &gem_model, gem_stream).await;
+            return;
+        }
     }
     write_json_error(&mut stream, 404, "not_found", &format!("不支持的接口路径: {} {}", req.method, req.path)).await;
+}
+
+async fn stop_listener_and_wait(tx: Option<watch::Sender<bool>>, done: Option<watch::Receiver<bool>>) -> bool {
+    if let Some(tx) = tx { let _ = tx.send(true); }
+    match done {
+        Some(mut rx) => {
+            if *rx.borrow() { return true; }
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if rx.changed().await.is_err() { break; }
+                    if *rx.borrow() { break; }
+                }
+            }).await.is_ok()
+        }
+        None => true,
+    }
 }
 
 pub fn gateway_start_json(req_json: &str) -> String {
     let req: GatewayStartReq = match serde_json::from_str(req_json) { Ok(r) => r, Err(e) => return json!({"ok": false, "error": format!("参数错误: {}", e)}).to_string() };
     if req.port < 1024 { return json!({"ok": false, "error": "端口号必须在 1024 ~ 65535 之间"}).to_string(); }
-    if req.api_key.trim().len() < 8 { return json!({"ok": false, "error": "本地网关密钥长度至少 8 位"}).to_string(); }
+    if req.api_key.trim().len() < 16 { return json!({"ok": false, "error": "本地网关密钥长度至少 16 位"}).to_string(); }
     let rt = match try_runtime() { Ok(r) => r, Err(e) => return json!({"ok": false, "error": e}).to_string() };
     rt.block_on(async move {
         let _guard = GW_CTRL_LOCK.lock().await;
-        let prev_tx = { let mut st = GW_STATE.write().await; st.running = false; st.shutdown_tx.take() };
-        if let Some(tx) = prev_tx { let _ = tx.send(true); tokio::time::sleep(Duration::from_millis(35)).await; }
         let bind_host = if req.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
         let bind_addr = format!("{}:{}", bind_host, req.port);
+        // P1: 先 bind 新监听，成功才停旧网关；bind 失败旧网关原样保留。
+        // 仅同地址重启时 bind 必然冲突，此时停旧后重试一次。
         let listener = match TcpListener::bind(&bind_addr).await {
-            Ok(l) => l,
-            Err(e) => return json!({"ok": false, "error": format!("监听 {} 失败（端口可能被占用）: {}", bind_addr, e)}).to_string(),
+            Ok(l) => {
+                let (prev_tx, prev_done) = { let mut st = GW_STATE.write().await; (st.shutdown_tx.take(), st.done_rx.take()) };
+                if !stop_listener_and_wait(prev_tx, prev_done).await {
+                    drop(l);
+                    let mut st = GW_STATE.write().await;
+                    st.running = false; st.bind_addr.clear();
+                    return json!({"ok": false, "error": "旧网关监听未在 5 秒内退出，已停止新监听，请稍后重试启动"}).to_string();
+                }
+                l
+            }
+            Err(e) => {
+                let (was_running, prev_bind) = { let st = GW_STATE.read().await; (st.running, st.bind_addr.clone()) };
+                if !(was_running && prev_bind == bind_addr) {
+                    return json!({"ok": false, "error": format!("监听 {} 失败（端口可能被占用）: {}", bind_addr, e)}).to_string();
+                }
+                let (prev_tx, prev_done) = { let mut st = GW_STATE.write().await; st.running = false; (st.shutdown_tx.take(), st.done_rx.take()) };
+                if !stop_listener_and_wait(prev_tx, prev_done).await {
+                    return json!({"ok": false, "error": "旧网关监听未在 5 秒内退出，请稍后重试启动"}).to_string();
+                }
+                match TcpListener::bind(&bind_addr).await {
+                    Ok(l) => l,
+                    Err(e2) => return json!({"ok": false, "error": format!("监听 {} 失败（端口可能被占用）: {}", bind_addr, e2)}).to_string(),
+                }
+            }
         };
         let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(req.port);
         let actual_bind = format!("{}:{}", bind_host, actual_port);
@@ -3616,6 +5699,7 @@ pub fn gateway_start_json(req_json: &str) -> String {
         let clean_routes = sanitize_routes(req.routes);
         let (auto_cnt, pair_cnt) = summarize_exposed_models(&clean_routes);
         let (tx, mut rx) = watch::channel(false);
+        let (done_tx, done_rx) = watch::channel(false);
         {
             let mut st = GW_STATE.write().await;
             st.running = true; st.started_at = now_ms(); st.bind_addr = actual_bind.clone();
@@ -3631,9 +5715,11 @@ pub fn gateway_start_json(req_json: &str) -> String {
                 routes: clean_routes,
             };
             st.shutdown_tx = Some(tx);
+            st.done_rx = Some(done_rx);
         }
         tokio::spawn(async move {
             let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
+            let preauth_sem = Arc::new(Semaphore::new(MAX_PREAUTH_CONNS));
             loop {
                 tokio::select! {
                     _ = rx.changed() => { if *rx.borrow() { break; } }
@@ -3641,14 +5727,27 @@ pub fn gateway_start_json(req_json: &str) -> String {
                         match acc {
                             Ok((mut sock, peer)) => {
                                 let _ = sock.set_nodelay(true);
-                                match conn_sem.clone().try_acquire_owned() {
-                                    Ok(permit) => {
+                                // P0: pre-auth 并发隔离（全局 + 单 IP），未鉴权慢连接
+                                // 超限立即 503，不得占满总并发池饿死已鉴权连接
+                                let preauth = (
+                                    preauth_sem.clone().try_acquire_owned(),
+                                    PreauthIpGuard::try_acquire(peer.ip()),
+                                    conn_sem.clone().try_acquire_owned(),
+                                );
+                                match preauth {
+                                    (Ok(preauth_permit), Some(ip_guard), Ok(permit)) => {
+                                        // P1: 停止时 abort 在飞连接（长流/画图不再跑完扣费）
+                                        let mut conn_rx = rx.clone();
                                         tokio::spawn(async move {
                                             let _permit = permit;
-                                            handle_client_conn(sock, peer).await;
+                                            if *conn_rx.borrow() { return; }
+                                            tokio::select! {
+                                                _ = conn_rx.changed() => {}
+                                                _ = handle_client_conn(sock, peer, preauth_permit, ip_guard) => {}
+                                            }
                                         });
                                     }
-                                    Err(_) => {
+                                    _ => {
                                         tokio::spawn(async move {
                                             write_json_error(&mut sock, 503, "server_busy", "本地网关并发连接数已达上限，请稍后重试").await;
                                         });
@@ -3661,6 +5760,7 @@ pub fn gateway_start_json(req_json: &str) -> String {
                 }
             }
             drop(listener);
+            let _ = done_tx.send(true);
         });
         json!({"ok": true, "running": true, "port": actual_port, "allowLan": req.allow_lan, "bindAddr": actual_bind, "autoModels": auto_cnt, "providerModels": pair_cnt}).to_string()
     })
@@ -3670,8 +5770,16 @@ pub fn gateway_stop_json() -> String {
     let rt = match try_runtime() { Ok(r) => r, Err(e) => return json!({"ok": false, "error": e}).to_string() };
     rt.block_on(async {
         let _guard = GW_CTRL_LOCK.lock().await;
-        let prev_tx = { let mut st = GW_STATE.write().await; st.running = false; st.bind_addr.clear(); st.shutdown_tx.take() };
-        if let Some(tx) = prev_tx { let _ = tx.send(true); }
+        let (prev_tx, prev_done, prev_bind) = { let mut st = GW_STATE.write().await; (st.shutdown_tx.take(), st.done_rx.take(), st.bind_addr.clone()) };
+        if !stop_listener_and_wait(prev_tx, prev_done).await {
+            let mut st = GW_STATE.write().await;
+            st.running = true; st.bind_addr = prev_bind;
+            return json!({"ok": false, "running": true, "error": "网关监听未在 5 秒内退出，仍可能在运行，请稍后重试关闭"}).to_string();
+        }
+        {
+            let mut st = GW_STATE.write().await;
+            st.running = false; st.bind_addr.clear();
+        }
         json!({"ok": true, "running": false}).to_string()
     })
 }
@@ -3680,10 +5788,11 @@ pub fn gateway_sync_routes_json(req_json: &str) -> String {
     let req: GatewaySyncReq = match serde_json::from_str(req_json) { Ok(r) => r, Err(e) => return json!({"ok": false, "error": format!("参数错误: {}", e)}).to_string() };
     let rt = match try_runtime() { Ok(r) => r, Err(e) => return json!({"ok": false, "error": e}).to_string() };
     rt.block_on(async move {
+        let _guard = GW_CTRL_LOCK.lock().await;
         let clean_routes = sanitize_routes(req.routes);
         let (auto_cnt, pair_cnt) = summarize_exposed_models(&clean_routes);
         let mut st = GW_STATE.write().await;
-        if let Some(k) = req.api_key { if k.trim().len() >= 8 { st.config.api_key = k.trim().to_string(); } }
+        if let Some(k) = req.api_key { if k.trim().len() >= 16 { st.config.api_key = k.trim().to_string(); } }
         if let Some(s) = req.strategy { st.config.strategy = normalize_strategy(&s); }
         if let Some(a) = req.affinity { st.config.affinity = a; }
         if let Some(f) = req.failover { st.config.failover = f; }
@@ -3734,7 +5843,8 @@ pub fn gateway_clear_logs_json() -> String {
     let rt = match try_runtime() { Ok(r) => r, Err(e) => return json!({"ok": false, "error": e}).to_string() };
     rt.block_on(async {
         let mut st = GW_STATE.write().await;
-        st.logs.clear(); COOLDOWN_MAP.clear(); STATION_COOLDOWN_MAP.clear(); FAIL_STREAK_MAP.clear(); AFFINITY_MAP.clear(); STATION_STATS.clear(); LEARNED_SHAPE_MAP.clear(); STREAM_ONLY_MAP.clear(); BREAKER_MAP.clear(); RPM_MAP.clear();
+        st.logs.clear(); COOLDOWN_MAP.clear(); STATION_COOLDOWN_MAP.clear(); FAIL_STREAK_MAP.clear(); AFFINITY_MAP.clear(); STATION_STATS.clear(); LEARNED_SHAPE_MAP.clear(); STREAM_ONLY_MAP.clear(); BREAKER_MAP.clear(); RPM_MAP.clear(); KEY_COOLDOWN_MAP.clear(); FAIRNESS_MAP.clear();
+        STATE_FILE_CORRUPT.store(false, Ordering::Release);
         persist_gateway_state(true);
         json!({"ok": true}).to_string()
     })
@@ -3752,7 +5862,7 @@ pub fn gateway_self_test_json() -> String {
             let raw_u = format!("GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", port);
             if s_unauth.write_all(raw_u.as_bytes()).await.is_ok() {
                 let mut ubuf = Vec::new();
-                let _ = timeout(Duration::from_secs(2), s_unauth.read_to_end(&mut ubuf)).await;
+                let _ = timeout(Duration::from_secs(2), (&mut s_unauth).take(64 * 1024).read_to_end(&mut ubuf)).await;
                 if String::from_utf8_lossy(&ubuf).starts_with("HTTP/1.1 401") { auth_guard_ok = true; }
             }
         }
@@ -3764,7 +5874,7 @@ pub fn gateway_self_test_json() -> String {
         let req_raw = format!("GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n", port, api_key);
         if sock.write_all(req_raw.as_bytes()).await.is_err() { return json!({"ok": false, "error": "发送自检请求失败"}).to_string(); }
         let mut resp_buf = Vec::new();
-        let _ = timeout(Duration::from_secs(4), sock.read_to_end(&mut resp_buf)).await;
+        let _ = timeout(Duration::from_secs(4), (&mut sock).take(1024 * 1024).read_to_end(&mut resp_buf)).await;
         let ms = now_ms().saturating_sub(t0);
         let resp_str = String::from_utf8_lossy(&resp_buf);
         let (head, body) = match resp_str.split_once("\r\n\r\n") { Some(p) => p, None => return json!({"ok": false, "error": "自检回包格式异常"}).to_string() };
@@ -3780,6 +5890,77 @@ pub fn gateway_self_test_json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Gateway integration tests share GW_STATE; serialize them.
+    static GW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn gw_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        GW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn test_failover_safe_and_sse_truncation() {
+        assert!(!failover_safe_class(UpstreamErrClass::ServerError));
+        assert!(!failover_safe_class(UpstreamErrClass::NonPenaltyClient));
+        assert!(failover_safe_class(UpstreamErrClass::HardCredit));
+        assert!(failover_safe_class(UpstreamErrClass::SoftRate));
+        assert!(!is_retryable_error_body(500, b"{}"));
+        assert!(!is_retryable_error_body(408, b"{}"));
+        assert!(explicit_auth_reject(br#"{"error":"invalid api key"}"#));
+        assert!(!explicit_auth_reject(br#"{"error":"forbidden"}"#));
+        let rt = crate::try_runtime().unwrap();
+        rt.block_on(async {
+            // truncated openai stream: collector returns error, not fake stop
+            let chunks: Vec<Result<Vec<u8>, std::io::Error>> = vec![
+                Ok(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n".to_vec()),
+            ];
+            let v = collect_openai_sse_to_json(b"", futures_util::stream::iter(chunks), "m", 5).await;
+            assert_eq!(v["error"]["type"], "upstream_stream_truncated", "{}", v);
+            // complete stream still collects normally
+            let chunks2: Vec<Result<Vec<u8>, std::io::Error>> = vec![
+                Ok(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_vec()),
+            ];
+            let v2 = collect_openai_sse_to_json(b"", futures_util::stream::iter(chunks2), "m", 5).await;
+            assert_eq!(v2["choices"][0]["finish_reason"], "stop", "{}", v2);
+            // truncated anthropic / responses collectors
+            let c3: Vec<Result<Vec<u8>, std::io::Error>> = vec![
+                Ok(b"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n".to_vec()),
+            ];
+            let v3 = collect_anthropic_sse_to_json(b"", futures_util::stream::iter(c3), "m", 5).await;
+            assert_eq!(v3["error"]["type"], "upstream_stream_truncated", "{}", v3);
+            let c4: Vec<Result<Vec<u8>, std::io::Error>> = vec![
+                Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n".to_vec()),
+            ];
+            let v4 = collect_responses_sse_to_json(b"", futures_util::stream::iter(c4), "m", 5).await;
+            assert_eq!(v4["error"]["type"], "upstream_stream_truncated", "{}", v4);
+        });
+    }
+
+    #[test]
+    fn test_sse_payload_reader_first_chunk_split_and_cap() {
+        let rt = crate::try_runtime().unwrap();
+        rt.block_on(async {
+            // first_chunk holds a partial line; stream completes it + [DONE] + junk lines
+            let chunks: Vec<Result<Vec<u8>, std::io::Error>> = vec![
+                Ok(b"1}\n\ndata: [DONE]\n: ping\ndata: {\"b\":2}\n".to_vec()),
+            ];
+            let mut stream = futures_util::stream::iter(chunks);
+            let mut rdr = SsePayloadReader::new(b"event: x\ndata: {\"a\":", None);
+            let b1 = rdr.next_batch(&mut stream, 5).await.unwrap();
+            assert!(b1.is_empty());
+            let b2 = rdr.next_batch(&mut stream, 5).await.unwrap();
+            assert_eq!(b2.len(), 2);
+            assert_eq!(b2[0]["a"], 1);
+            assert_eq!(b2[1]["b"], 2);
+            assert!(rdr.next_batch(&mut stream, 5).await.is_none());
+            // cap: checked before a read, first_chunk still consumed
+            let chunks2: Vec<Result<Vec<u8>, std::io::Error>> = vec![Ok(b"data: {\"c\":3}\n".to_vec())];
+            let mut stream2 = futures_util::stream::iter(chunks2);
+            let mut rdr2 = SsePayloadReader::new(b"data: {\"d\":4}\n", Some(4));
+            let c1 = rdr2.next_batch(&mut stream2, 5).await.unwrap();
+            assert_eq!(c1.len(), 1);
+            assert!(rdr2.next_batch(&mut stream2, 5).await.is_none());
+        });
+    }
     async fn send_raw_http(port: u16, raw: &str) -> String {
         let mut s = TcpStream::connect(format!("127.0.0.1:{}", port)).await.unwrap();
         s.write_all(raw.as_bytes()).await.unwrap();
@@ -3801,7 +5982,39 @@ mod tests {
         p
     }
     #[test]
+    fn test_gateway_port_change_no_zombie_listener() {
+        let _gw_guard = gw_test_guard();
+        let rt = try_runtime().unwrap();
+        let free_port = || rt.block_on(async {
+            let tmp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let p = tmp.local_addr().unwrap().port(); drop(tmp); p
+        });
+        let (p1, p2) = (free_port(), free_port());
+        let req = |port: u16| json!({
+            "port": port, "allowLan": false, "apiKey": "gw-test-key-123456",
+            "strategy": "smart", "routes": []
+        }).to_string();
+        let can_connect = |port: u16| rt.block_on(async {
+            tokio::time::timeout(Duration::from_millis(800),
+                TcpStream::connect(format!("127.0.0.1:{}", port))).await
+                .map(|r| r.is_ok()).unwrap_or(false)
+        });
+        assert_eq!(serde_json::from_str::<Value>(&gateway_start_json(&req(p1))).unwrap()["ok"], true);
+        assert!(can_connect(p1));
+        // 改端口: 返回成功时旧端口必须已拒绝连接(无僵尸监听)
+        assert_eq!(serde_json::from_str::<Value>(&gateway_start_json(&req(p2))).unwrap()["ok"], true);
+        assert!(!can_connect(p1), "old port zombie listener");
+        assert!(can_connect(p2));
+        // 同址重启
+        assert_eq!(serde_json::from_str::<Value>(&gateway_start_json(&req(p2))).unwrap()["ok"], true);
+        assert!(can_connect(p2));
+        // 停止: 返回成功时端口必须已不可连
+        assert_eq!(serde_json::from_str::<Value>(&gateway_stop_json()).unwrap()["ok"], true);
+        assert!(!can_connect(p2), "stopped port still accepting");
+    }
+    #[test]
     fn test_gateway_cost_routing_cross_protocol_failover_and_stats() {
+        let _gw_guard = gw_test_guard();
         let rt = try_runtime().unwrap();
         let (up_charity_402, up_paid_openai, up_anth_sse) = rt.block_on(async {
             let p1 = spawn_mock_upstream(402, "application/json", r#"{"error":{"message":"insufficient quota"}}"#).await;
@@ -3888,6 +6101,7 @@ mod tests {
             query: "key=sk-test%2B123%2Fabc".to_string(),
             headers: h,
             body: Vec::new(),
+            _body_guard: BodyBudgetGuard::default(),
         };
         assert_eq!(extract_client_key(&req).as_deref(), Some("中文密钥测试1234"));
         assert_eq!(percent_decode_str("auto%2Fgpt-4o", false), "auto/gpt-4o");
@@ -3949,5 +6163,379 @@ mod tests {
         assert!(!is_truncated_finish_reason("stop"));
         assert!(positional_similarity("abcdef", "abcdef") > 0.9);
         assert!(positional_similarity("abcdef", "xyz123") < 0.1);
+    }
+
+    #[test]
+    fn test_v6_dsml_body_budget_multikey_and_messages_responses() {
+        // 1. DSML tool call rescue (full-width & typed parameter)
+        let dsml_text = "Calling tool now.\n<\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}tool_calls><\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}invoke name=\"Bash\"><\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}parameter name=\"command\" string=\"true\">ls -la</\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}parameter><\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}parameter name=\"timeout\" string=\"false\">30</\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}parameter></\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}invoke></\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}tool_calls>";
+        let mut resp_oai = json!({
+            "id": "chatcmpl_dsml", "object": "chat.completion", "model": "deepseek-chat",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": dsml_text}, "finish_reason": "stop"}]
+        });
+        assert!(rescue_dsml_in_openai_resp(&mut resp_oai));
+        assert_eq!(resp_oai["choices"][0]["finish_reason"], "tool_calls");
+        assert_eq!(resp_oai["choices"][0]["message"]["content"], "Calling tool now.");
+        let tcs = resp_oai["choices"][0]["message"]["tool_calls"].as_array().unwrap();
+        assert_eq!(tcs.len(), 1);
+        assert_eq!(tcs[0]["function"]["name"], "Bash");
+        let parsed_args: Value = serde_json::from_str(tcs[0]["function"]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed_args["command"], "ls -la");
+        assert_eq!(parsed_args["timeout"], 30);
+
+        // 2. Anthropic /v1/messages <-> OpenAI /v1/responses translation
+        let anth_req = json!({
+            "model": "gpt-6-astra", "max_tokens": 128, "system": "Be concise",
+            "messages": [{"role": "user", "content": "ping"}]
+        });
+        let resp_req = translate_anthropic_req_to_responses(&anth_req, "gpt-6-astra", true);
+        assert_eq!(resp_req["model"], "gpt-6-astra");
+        assert_eq!(resp_req["stream"], true);
+        assert_eq!(resp_req["instructions"], "Be concise");
+        let resp_out = json!({
+            "id": "resp_99", "object": "response", "status": "completed", "model": "gpt-6-astra",
+            "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "pong"}]}],
+            "usage": {"input_tokens": 4, "output_tokens": 2}
+        });
+        let (anth_out, it, ot) = translate_responses_resp_to_anthropic(&resp_out, "auto/gpt-6-astra");
+        assert_eq!(anth_out["type"], "message");
+        assert_eq!(anth_out["content"][0]["text"], "pong");
+        assert_eq!((it, ot), (4, 2));
+
+        // 3. Global body memory budget guard RAII
+        let before_mem = BODY_BYTES_IN_USE.load(Ordering::Acquire);
+        {
+            let mut g = BodyBudgetGuard::try_reserve(1024).unwrap();
+            assert_eq!(BODY_BYTES_IN_USE.load(Ordering::Acquire), before_mem + 1024);
+            g.try_grow(512).unwrap();
+            assert_eq!(BODY_BYTES_IN_USE.load(Ordering::Acquire), before_mem + 1536);
+            assert!(BodyBudgetGuard::try_reserve(MAX_GLOBAL_BODY_BYTES + 1).is_err());
+        }
+        assert_eq!(BODY_BYTES_IN_USE.load(Ordering::Acquire), before_mem);
+
+        // 4. Multi-key pool rotation order when key #1 is cooled down
+        let mut r: GatewayRouteEntry = serde_json::from_value(json!({
+            "stId": "s_mk", "stName": "mk", "apiBase": "https://example.com/v1",
+            "apiKey": "sk-k1", "apiKeys": ["sk-k1", "sk-k2", "sk-k3"], "models": ["gpt-4o"]
+        })).unwrap();
+        let routes = sanitize_routes(vec![r.clone()]);
+        r = routes[0].clone();
+        let now = now_ms();
+        KEY_COOLDOWN_MAP.insert(key_cooldown_id(&r.route_key(), "sk-k1"), now + 60_000);
+        let ord = r.ordered_active_keys(now);
+        assert_eq!(ord, vec!["sk-k2".to_string(), "sk-k3".to_string(), "sk-k1".to_string()]);
+        KEY_COOLDOWN_MAP.remove(&key_cooldown_id(&r.route_key(), "sk-k1"));
+    }
+
+    #[test]
+    fn test_v13_image_models_multipart_and_gemini_paths() {
+        assert!(is_image_model("gpt-image-1"));
+        assert!(is_image_model("dall-e-3"));
+        assert!(is_image_model("flux-pro-1.1"));
+        assert!(is_image_model("gemini-2.5-flash-image"));
+        assert!(is_image_model("nano-banana-pro"));
+        assert!(is_image_model("seedream-3.0"));
+        assert!(!is_image_model("gpt-4o"));
+        assert!(!is_image_model("claude-sonnet-4"));
+        assert!(!is_image_model("text-embedding-3-large"));
+
+        // Bare "auto" excludes image models while "auto/gpt-image-1" resolves cleanly
+        let r: GatewayRouteEntry = serde_json::from_value(json!({
+            "stId": "s_img", "stName": "ImgSite", "apiBase": "https://example.com/v1",
+            "apiKey": "sk-img", "models": ["gpt-image-1", "gpt-4o"], "okModels": ["gpt-4o"]
+        })).unwrap();
+        let cfg = RuntimeConfig {
+            port: 18080, allow_lan: false, api_key: "sk-test1234".to_string(), strategy: "smart".to_string(),
+            affinity: true, failover: true, only_verified: true, cross_protocol: true,
+            auto_continue: false, connect_timeout_sec: 0, first_byte_timeout_sec: 0, idle_timeout_sec: 0, body_timeout_sec: 0,
+            routes: vec![r],
+        };
+        let (auto_cands, _) = resolve_candidates(&cfg, "auto", "");
+        assert_eq!(auto_cands.len(), 1);
+        assert_eq!(auto_cands[0].actual_model, "gpt-4o");
+        let (img_cands, _) = resolve_candidates(&cfg, "auto/gpt-image-1", "");
+        assert_eq!(img_cands.len(), 1);
+        assert_eq!(img_cands[0].actual_model, "gpt-image-1");
+
+        // Multipart model extraction & rewrite preserves binary payload
+        let ct = "multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW";
+        let bnd = parse_multipart_boundary(ct).unwrap();
+        let raw_mp = b"------WebKitFormBoundary7MA4YWxkTrZu0gW\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nauto/gpt-image-1\r\n------WebKitFormBoundary7MA4YWxkTrZu0gW\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n\x89PNG\r\n\x1a\nBIN\r\n------WebKitFormBoundary7MA4YWxkTrZu0gW--\r\n";
+        assert_eq!(extract_multipart_field(raw_mp, &bnd, "model").as_deref(), Some("auto/gpt-image-1"));
+        let rewritten = rewrite_multipart_field(raw_mp, &bnd, "model", "gpt-image-1");
+        assert_eq!(extract_multipart_field(&rewritten, &bnd, "model").as_deref(), Some("gpt-image-1"));
+        assert!(rewritten.windows(11).any(|w| w == b"\x89PNG\r\n\x1a\nBIN"));
+
+        // Gemini native path parser
+        assert_eq!(parse_gemini_native_path("/v1beta/models/auto%2Fgemini-2.5-flash-image:generateContent"), Some(("auto/gemini-2.5-flash-image".to_string(), false)));
+        assert_eq!(parse_gemini_native_path("/v1beta/models/gemini-2.5-flash-image:streamGenerateContent"), Some(("gemini-2.5-flash-image".to_string(), true)));
+        assert_eq!(parse_gemini_native_path("/v1/chat/completions"), None);
+    }
+
+    #[test]
+    fn test_p1_gateway_auth_cors_images_guards() {
+        // ?key= 查询串不再鉴权
+        let mut h = HashMap::new();
+        let req = ParsedHttpReq {
+            method: "GET".to_string(), path: "/v1/models".to_string(),
+            query: "key=sk-should-not-work-123".to_string(), headers: h.clone(),
+            body: Vec::new(), _body_guard: BodyBudgetGuard::default(),
+        };
+        assert_eq!(extract_client_key(&req), None);
+        h.insert("x-api-key".to_string(), "sk-header-key-123456".to_string());
+        let req2 = ParsedHttpReq { headers: h, ..ParsedHttpReq {
+            method: "GET".to_string(), path: "/v1/models".to_string(), query: String::new(),
+            headers: HashMap::new(), body: Vec::new(), _body_guard: BodyBudgetGuard::default(),
+        } };
+        assert_eq!(extract_client_key(&req2).as_deref(), Some("sk-header-key-123456"));
+        // CORS 只认 loopback Origin
+        assert!(is_loopback_origin("http://127.0.0.1:3000"));
+        assert!(is_loopback_origin("http://localhost:5173"));
+        assert!(!is_loopback_origin("https://evil.example.com"));
+        assert!(!is_loopback_origin("http://192.168.1.5:3000"));
+        // 200 软错误/无图判定
+        assert!(images_response_has_image(200, br#"{"data":[{"b64_json":"abc"}]}"#));
+        assert!(!images_response_has_image(200, br#"{"error":{"message":"soft fail"}}"#));
+        assert!(!images_response_has_image(200, br#"{"data":[]}"#));
+        assert!(!images_response_has_image(200, b""));
+        // 鉴权失败限速
+        let ip = "203.0.113.99";
+        AUTH_FAIL_MAP.remove(ip);
+        for i in 0..5 { record_auth_failure(ip, 1_000_000 + i); }
+        assert!(auth_blocked_until(ip, 1_000_100).is_some());
+        record_auth_success(ip);
+        assert!(auth_blocked_until(ip, 1_000_100).is_none());
+        // images 裸 auto 只选画图模型
+        let r: GatewayRouteEntry = serde_json::from_value(json!({
+            "stId": "s_img2", "stName": "ImgStation2", "apiBase": "https://example.com/v1",
+            "apiKey": "sk-img", "models": ["gpt-4o", "gpt-image-1"], "okModels": ["gpt-4o"]
+        })).unwrap();
+        let cfg = RuntimeConfig {
+            port: 18080, allow_lan: false, api_key: "sk-test123456789".to_string(), strategy: "smart".to_string(),
+            affinity: true, failover: true, only_verified: true, cross_protocol: true,
+            auto_continue: false, connect_timeout_sec: 0, first_byte_timeout_sec: 0, idle_timeout_sec: 0, body_timeout_sec: 0,
+            routes: vec![r],
+        };
+        let img_auto = resolve_image_candidates(&cfg, "auto");
+        assert_eq!(img_auto.len(), 1);
+        assert_eq!(img_auto[0].actual_model, "gpt-image-1");
+        assert!(resolve_image_candidates(&cfg, "gpt-4o").is_empty());
+    }
+
+    // P0 复现：错误分类子串绕过防双扣。子串只出现在生成内容/回显字段里时
+    // 不得判为可重试；5xx/200 的 message 子串不得推翻"可能已扣费"的保守判定，
+    // 只有结构化 code/type 精确命中才可切站。
+    #[test]
+    fn test_p0_error_classification_substring_bypass() {
+        // 生成内容里含可重试子串，error 信封本身只是普通参数错误
+        let echo = br#"{"error":{"message":"invalid request shape","type":"invalid_request_error"},"choices":[{"message":{"role":"assistant","content":"rate limit insufficient_quota model_not_found overloaded"}}]}"#;
+        assert_eq!(classify_upstream_error(400, echo), UpstreamErrClass::NonPenaltyClient);
+        assert!(!is_retryable_error_body(400, echo));
+        // 回显在 error.detail.prompt 里同样不算
+        let detail_echo = br#"{"error":{"message":"bad request","detail":{"prompt":"insufficient_quota rate limit"}}}"#;
+        assert_eq!(classify_upstream_error(400, detail_echo), UpstreamErrClass::NonPenaltyClient);
+        // 5xx message 子串不得判可重试（可能已生成扣费）；精确 code 才可以
+        assert_eq!(classify_upstream_error(500, br#"{"error":{"message":"insufficient_quota: quota exceeded"}}"#), UpstreamErrClass::ServerError);
+        assert_eq!(classify_upstream_error(502, br#"{"error":{"message":"no available channel"}}"#), UpstreamErrClass::ServerError);
+        assert_eq!(classify_upstream_error(500, br#"{"error":{"code":"insufficient_quota","message":"x"}}"#), UpstreamErrClass::HardCredit);
+        // 200 软错误 message 子串不得切站；精确 code 才可以
+        assert_eq!(classify_upstream_error(200, br#"{"error":{"message":"quota exceeded, rate limit"}}"#), UpstreamErrClass::NonPenaltyClient);
+        assert_eq!(classify_upstream_error(200, br#"{"error":{"code":"insufficient_quota"}}"#), UpstreamErrClass::HardCredit);
+        // 混合文案：内容审核 + 限流子串 -> 保守不重试
+        assert_eq!(classify_upstream_error(400, br#"{"error":{"message":"content_filter: text mentions rate limit and overloaded"}}"#), UpstreamErrClass::NonPenaltyClient);
+        // code 精确匹配：60210 不是 6021；数字 code 也要认
+        assert_eq!(classify_upstream_error(400, br#"{"code":"60210","message":"bad request"}"#), UpstreamErrClass::NonPenaltyClient);
+        assert_eq!(classify_upstream_error(429, br#"{"code":6021,"message":"queue"}"#), UpstreamErrClass::UpstreamBusy);
+        // explicit_auth_reject 只认 error 信封，不认内容回显/成功文案
+        assert!(!explicit_auth_reject(br#"{"choices":[{"message":{"content":"invalid api key"}}]}"#));
+        assert!(!explicit_auth_reject(br#"{"error":{"message":"authentication succeeded; content blocked"}}"#));
+        assert!(explicit_auth_reject(br#"{"error":{"code":"invalid_api_key","message":"x"}}"#));
+        // stream/wrong-endpoint 子串只认 error 信封
+        assert!(!is_stream_required_error(400, br#"{"choices":[{"message":{"content":"stream_required only supports stream"}}]}"#));
+        assert!(!is_wrong_endpoint_error(400, br#"{"choices":[{"message":{"content":"use /v1/responses endpoint is disabled"}}]}"#));
+        // 合法结构化信号仍要认：error.message 里的渠道/限流（400/429 预生成拒绝）
+        assert_eq!(classify_upstream_error(400, "{\"error\":{\"message\":\"无可用渠道\"}}".as_bytes()), UpstreamErrClass::ModelGone);
+        assert_eq!(classify_upstream_error(429, br#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#), UpstreamErrClass::SoftRate);
+        assert!(is_retryable_error_body(400, br#"{"error":{"message":"no available channel"}}"#));
+        assert!(!is_retryable_error_body(200, br#"{"error":{"message":"no available channel"}}"#));
+    }
+
+    // P0：上游响应体限长读取 + SSE 首包 error 信封分类 + SSE carry 上限
+    #[test]
+    fn test_p0_upstream_body_cap_and_sse_classify() {
+        // SSE 首包 error 信封 message 仍可作证据；内容子串不行
+        assert_eq!(classify_sse_error("{\"error\":{\"message\":\"无可用渠道\"}}".as_bytes()), UpstreamErrClass::ModelGone);
+        assert_eq!(classify_sse_error(br#"data: {"error":{"message":"no available channel"}}"#), UpstreamErrClass::ModelGone);
+        assert_eq!(classify_sse_error(br#"data: {"choices":[{"delta":{"content":"rate limit"}}]}"#), UpstreamErrClass::ServerError);
+        let rt = try_runtime().unwrap();
+        rt.block_on(async {
+            // 本地 mock 上游返回 64KiB body，cap 1KiB 应丢弃返回 None
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                for _ in 0..2 {
+                    if let Ok((mut sock, _)) = l.accept().await {
+                        let _ = read_http_request(&mut sock).await;
+                        let big = "x".repeat(64 * 1024);
+                        write_bytes_response(&mut sock, 200, "application/json", &[], big.as_bytes()).await;
+                    }
+                }
+            });
+            let client = reqwest::Client::new();
+            let resp = client.get(format!("http://127.0.0.1:{}/big", port)).send().await.unwrap();
+            assert!(read_resp_bytes_capped(resp, 1024, Duration::from_secs(5)).await.is_none());
+            let resp2 = client.get(format!("http://127.0.0.1:{}/big", port)).send().await.unwrap();
+            let ok = read_resp_bytes_capped(resp2, 128 * 1024, Duration::from_secs(5)).await.unwrap();
+            assert_eq!(ok.len(), 64 * 1024);
+            // SSE 单行无上限累积被 carry 上限截断
+            let huge_line = vec![b'a'; MAX_SSE_CARRY_BYTES + 1];
+            let chunks: Vec<Result<Vec<u8>, std::io::Error>> = vec![Ok(huge_line)];
+            let mut stream = futures_util::stream::iter(chunks);
+            let mut rdr = SsePayloadReader::new(b"", None);
+            assert!(rdr.next_batch(&mut stream, 5).await.is_none());
+            assert!(rdr.abnormal);
+        });
+    }
+
+    // P0 复现：未鉴权慢连接占并发。鉴权必须在读 body 之前完成，
+    // 且单 IP 未鉴权在途连接有上限、超限立即 503 而不是占满 64 并发池。
+    #[test]
+    fn test_p0_preauth_slow_conn_isolation() {
+        let _gw_guard = gw_test_guard();
+        let rt = try_runtime().unwrap();
+        let gw_port = rt.block_on(async { let tmp = TcpListener::bind("127.0.0.1:0").await.unwrap(); let p = tmp.local_addr().unwrap().port(); drop(tmp); p });
+        let start_req = json!({
+            "port": gw_port, "allowLan": false, "apiKey": "sk-jz-preauth-test123", "strategy": "smart", "affinity": false, "failover": true, "crossProtocol": true,
+            "routes": [
+                {"stId": "s1", "stName": "S1", "acctId": "default", "providerSlug": "s1", "apiBase": "http://127.0.0.1:9/v1", "apiKey": "sk-up", "allowPrivate": true, "proxySpec": "direct", "costTier": 0, "probeShape": "chat", "models": ["gpt-4o"], "okModels": ["gpt-4o"], "latencyMs": 10}
+            ]
+        }).to_string();
+        assert_eq!(serde_json::from_str::<Value>(&gateway_start_json(&start_req)).unwrap()["ok"], true);
+        rt.block_on(async {
+            // 坏密钥 + 只发请求头（声明大 body 但不发）：应立即 401，不等 body
+            let mut s = TcpStream::connect(format!("127.0.0.1:{}", gw_port)).await.unwrap();
+            let head = format!("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer wrong-key-1234567890\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n", gw_port);
+            s.write_all(head.as_bytes()).await.unwrap();
+            let mut buf = Vec::new();
+            let read_res = timeout(Duration::from_secs(3), s.read_to_end(&mut buf)).await;
+            assert!(read_res.is_ok(), "unauthenticated request was not rejected before body read");
+            assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 401"), "{}", String::from_utf8_lossy(&buf));
+            drop(s);
+
+            // 8 条慢连接（请求头不发完）占满单 IP pre-auth 配额后，
+            // 第 9 条应立即 503，而不是进入 64 并发池慢慢等
+            let mut slow: Vec<TcpStream> = Vec::new();
+            for _ in 0..8 {
+                let mut c = TcpStream::connect(format!("127.0.0.1:{}", gw_port)).await.unwrap();
+                c.write_all(format!("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n", gw_port).as_bytes()).await.unwrap();
+                slow.push(c);
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let mut ninth = TcpStream::connect(format!("127.0.0.1:{}", gw_port)).await.unwrap();
+            ninth.write_all(format!("GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer sk-jz-preauth-test123\r\nConnection: close\r\n\r\n", gw_port).as_bytes()).await.unwrap();
+            let mut buf9 = Vec::new();
+            let _ = timeout(Duration::from_secs(3), ninth.read_to_end(&mut buf9)).await;
+            assert!(String::from_utf8_lossy(&buf9).starts_with("HTTP/1.1 503"), "9th pre-auth conn not shed: {}", String::from_utf8_lossy(&buf9));
+            drop(ninth);
+            drop(slow);
+            // 慢连接断开后配额释放，合法请求恢复
+            let mut ok = false;
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let resp = send_raw_http(gw_port, &format!("GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer sk-jz-preauth-test123\r\nConnection: close\r\n\r\n", gw_port)).await;
+                if resp.starts_with("HTTP/1.1 200") { ok = true; break; }
+            }
+            assert!(ok, "gateway did not recover after slow conns closed");
+        });
+        assert_eq!(serde_json::from_str::<Value>(&gateway_stop_json()).unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn test_p1b_gateway_hardening() {
+        // slug/model 未列模型不绕过 + onlyVerified 强制
+        let route: GatewayRouteEntry = serde_json::from_value(json!({
+            "stId": "s1", "stName": "SiteOne", "providerSlug": "site-one",
+            "apiBase": "https://example.com/v1", "apiKey": "sk-secret-123456",
+            "models": ["gpt-4o", "gpt-secret"], "okModels": ["gpt-4o"],
+            "customHeaders": {"Authorization": "Bearer evil", "X-Custom": "yes", "Content-Type": "text/plain"}
+        })).expect("route");
+        let cfg = RuntimeConfig { routes: vec![route.clone()], only_verified: true, ..RuntimeConfig::default() };
+        assert!(resolve_candidates(&cfg, "site-one/not-listed", "").0.is_empty(), "slug unlisted bypass");
+        assert!(resolve_candidates(&cfg, "site-one/gpt-secret", "").0.is_empty(), "slug unverified bypass");
+        assert!(resolve_candidates(&cfg, "gpt-secret", "").0.is_empty(), "bare unverified bypass");
+        assert!(resolve_candidates(&cfg, "auto/gpt-secret", "").0.is_empty(), "auto unverified bypass");
+        assert_eq!(resolve_candidates(&cfg, "site-one/gpt-4o", "").0.len(), 1);
+        let list = build_models_list_json(&cfg);
+        let ids: Vec<&str> = list["data"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
+        assert!(!ids.iter().any(|i| i.contains("gpt-secret")), "models list leaks unverified: {:?}", ids);
+        // SSE 终局子串不误判
+        assert!(!sse_bytes_has_terminal(b"data: {\"choices\":[{\"delta\":{\"content\":\"[DONE] message_stop finish_reason\"}}]}\n\n"));
+        assert!(sse_bytes_has_terminal(b"data: [DONE]\n\n"));
+        assert!(sse_bytes_has_terminal(b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n"));
+        // 自定义头不覆盖鉴权
+        let mut hmap = HeaderMap::new();
+        hmap.insert(HeaderName::from_static("authorization"), HeaderValue::from_static("Bearer real"));
+        hmap.insert(HeaderName::from_static("content-type"), HeaderValue::from_static("application/json"));
+        apply_custom_headers(&mut hmap, &route);
+        assert_eq!(hmap.get("authorization").unwrap(), "Bearer real");
+        assert_eq!(hmap.get("content-type").unwrap(), "application/json");
+        assert_eq!(hmap.get("x-custom").unwrap(), "yes");
+        // 错误脱敏
+        let red = String::from_utf8(redact_upstream_error(
+            b"{\"error\":{\"message\":\"fail https://example.com/v1/chat key sk-secret-123456\"}}", &cfg)).unwrap();
+        assert!(!red.contains("example.com") && !red.contains("sk-secret"), "redact failed: {}", red);
+        // Gemini 软错误
+        assert!(gemini_soft_error(&json!({"error": {"code": 400, "message": "bad"}})));
+        assert!(gemini_soft_error(&json!({"success": false})));
+        assert!(gemini_soft_error(&json!({"promptFeedback": {"blockReason": "SAFETY"}})));
+        assert!(gemini_soft_error(&json!({"candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]})));
+        assert!(!gemini_soft_error(&json!({"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "hi"}]}}]})));
+        // 协议翻译关键字段
+        let a2o = translate_anthropic_req_to_openai(&json!({
+            "model": "m", "max_tokens": 100, "top_k": 5,
+            "thinking": {"type": "enabled", "budget_tokens": 9000},
+            "tool_choice": {"type": "tool", "name": "f1", "disable_parallel_tool_use": true},
+            "metadata": {"user_id": "u1"},
+            "messages": [{"role": "user", "content": [
+                {"type": "image", "source": {"type": "url", "url": "https://img.example/x.png"}},
+                {"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "boom"}
+            ]}],
+            "tools": [{"name": "f1", "description": "d", "input_schema": {"type": "object"}, "strict": true}]
+        }), "m");
+        assert_eq!(a2o["top_k"], 5);
+        assert_eq!(a2o["reasoning_effort"], "high");
+        assert_eq!(a2o["tool_choice"]["function"]["name"], "f1");
+        assert_eq!(a2o["parallel_tool_calls"], false);
+        assert_eq!(a2o["tools"][0]["function"]["strict"], true);
+        let a2o_s = a2o.to_string();
+        assert!(a2o_s.contains("img.example") && a2o_s.contains("[tool_error]"), "{}", a2o_s);
+        let o2a = translate_openai_req_to_anthropic(&json!({
+            "model": "m", "max_tokens": 100, "reasoning_effort": "high",
+            "tool_choice": {"type": "function", "function": {"name": "f1"}},
+            "parallel_tool_calls": false, "user": "u9",
+            "messages": [
+                {"role": "assistant", "content": "", "reasoning_content": "think1"},
+                {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://img.example/y.png"}}]}
+            ]
+        }), "m");
+        assert_eq!(o2a["tool_choice"]["name"], "f1");
+        assert_eq!(o2a["tool_choice"]["disable_parallel_tool_use"], true);
+        assert_eq!(o2a["thinking"]["budget_tokens"], 16384);
+        assert!(o2a["max_tokens"].as_u64().unwrap() > 16384);
+        assert_eq!(o2a["metadata"]["user_id"], "u9");
+        let o2a_s = o2a.to_string();
+        assert!(o2a_s.contains("think1") && o2a_s.contains("img.example"), "{}", o2a_s);
+        let c2r = translate_openai_chat_req_to_responses(&json!({
+            "model": "m", "reasoning_effort": "medium", "parallel_tool_calls": false,
+            "tool_choice": {"type": "function", "function": {"name": "f1"}},
+            "response_format": {"type": "json_schema", "json_schema": {"name": "out", "schema": {"type": "object"}, "strict": true}},
+            "metadata": {"k": "v"},
+            "messages": [{"role": "user", "content": "hi"}]
+        }), "m", false);
+        assert_eq!(c2r["reasoning"]["effort"], "medium");
+        assert_eq!(c2r["tool_choice"]["name"], "f1");
+        assert_eq!(c2r["parallel_tool_calls"], false);
+        assert_eq!(c2r["text"]["format"]["type"], "json_schema");
+        assert_eq!(c2r["metadata"]["k"], "v");
     }
 }

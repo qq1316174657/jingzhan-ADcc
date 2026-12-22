@@ -71,7 +71,16 @@ pub fn is_fake_ip(ip: IpAddr) -> bool {
             let oct = v4.octets();
             oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)
         }
-        IpAddr::V6(_) => false,
+        IpAddr::V6(v6) => {
+            // 与 Java isFakeIpAddress 对齐并补 mihomo 默认段：此前 Rust
+            // 只认 v4 假 IP，手机开 sing-box/mihomo 的 v6 假 IP 时
+            // AAAA 被当 ULA 私网整单拦截（站点因 allowPrivate 放行能通，
+            // 分享接口不在放行名单就全挂）。sing-box fakeip 默认
+            // fc00::/18；mihomo fake-ip-range6 默认 fdfe:dcba:9876::/64。
+            let seg = v6.segments();
+            (seg[0] == 0xfc00 && seg[1] < 0x4000)
+                || (seg[0] == 0xfdfe && seg[1] == 0xdcba && seg[2] == 0x9876)
+        }
     }
 }
 
@@ -245,6 +254,13 @@ mod tests {
         assert!(is_disallowed_host_literal("[2001:db8::1]"));
         assert!(!is_disallowed_host_literal("198.18.0.1"));
         assert!(!is_disallowed_host_literal("api.openai.com"));
+        // v6 假 IP（sing-box fc00::/18 / mihomo fdfe:dcba:9876::/64）放行，
+        // 普通 ULA 仍拦截
+        assert!(!is_disallowed_ip("fc00::1".parse().unwrap()));
+        assert!(!is_disallowed_ip("fc00:3fff::1".parse().unwrap()));
+        assert!(!is_disallowed_ip("fdfe:dcba:9876::1".parse().unwrap()));
+        assert!(is_disallowed_ip("fd00::1".parse().unwrap()));
+        assert!(is_disallowed_ip("fc00:4000::1".parse().unwrap()));
     }
 
     #[test]

@@ -46,6 +46,28 @@ struct SafeDnsResolver {
     proxy_host: Option<String>,
 }
 
+/// 过滤解析结果：剔除私网/保留地址后用其余地址连接，全部被剔才算
+/// 拦截。此前任一地址被拦就整单失败——手机 DNS 常同时回 A 假 IP
+/// （198.18 放行）+ AAAA ULA/NAT64/CGNAT（被拦），整单误杀；
+/// 站点请求因 allowPrivate 放行不受影响，非站点域名（分享接口）
+/// 全挂。过滤后仍绝不连接被拦地址，SSRF 口径不变。
+/// 返回 (保留地址, 被剔数量)。
+fn filter_resolved_addrs(addrs: Vec<SocketAddr>, allow_private: bool) -> (Vec<SocketAddr>, usize) {
+    if allow_private {
+        return (addrs, 0);
+    }
+    let mut kept = Vec::new();
+    let mut blocked = 0usize;
+    for addr in addrs {
+        if is_disallowed_ip(addr.ip()) {
+            blocked += 1;
+        } else {
+            kept.push(addr);
+        }
+    }
+    (kept, blocked)
+}
+
 impl Resolve for SafeDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_string();
@@ -59,17 +81,15 @@ impl Resolve for SafeDnsResolver {
                         format!("安全拦截：禁止访问本机、私网或保留地址 ({})", host),
                     ));
                 }
-                let mut out = Vec::new();
-                for addr in (host.as_str(), 0).to_socket_addrs()? {
-                    if !allow_private && is_disallowed_ip(addr.ip()) {
+                let resolved: Vec<SocketAddr> = (host.as_str(), 0).to_socket_addrs()?.collect();
+                let (out, blocked) = filter_resolved_addrs(resolved, allow_private);
+                if out.is_empty() {
+                    if blocked > 0 {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
                             format!("安全拦截：目标域名解析到本机/私网/保留地址 ({})", host),
                         ));
                     }
-                    out.push(addr);
-                }
-                if out.is_empty() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::NotFound,
                         format!("DNS_FAIL: Unable to resolve host \"{}\"", host),
@@ -160,9 +180,20 @@ impl HttpFetchResponse {
     }
 }
 
+pub fn reset_http_client_pool() -> usize {
+    let count = CLIENT_POOL.len();
+    CLIENT_POOL.clear();
+    count
+}
+
 pub fn get_or_build_client(proxy_spec: &str, allow_private: bool) -> Result<Client, String> {
+    get_or_build_client_with_timeout(proxy_spec, allow_private, 0)
+}
+
+pub fn get_or_build_client_with_timeout(proxy_spec: &str, allow_private: bool, connect_timeout_sec: u64) -> Result<Client, String> {
     let clean_proxy = proxy_spec.trim();
-    let cache_key = format!("{}|priv={}", clean_proxy, if allow_private { 1 } else { 0 });
+    let eff_ct = if connect_timeout_sec == 0 { 8 } else { connect_timeout_sec.clamp(2, 120) };
+    let cache_key = format!("{}|priv={}|ct={}", clean_proxy, if allow_private { 1 } else { 0 }, eff_ct);
     if let Some(existing) = CLIENT_POOL.get(&cache_key) {
         return Ok(existing.clone());
     }
@@ -180,7 +211,7 @@ pub fn get_or_build_client(proxy_spec: &str, allow_private: bool) -> Result<Clie
         .pool_max_idle_per_host(16)
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(8));
+        .connect_timeout(Duration::from_secs(eff_ct));
     if clean_proxy.eq_ignore_ascii_case("direct") || clean_proxy.is_empty() {
         builder = builder.no_proxy();
     } else {
@@ -321,6 +352,11 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
     let mut cur_method = if req.method.trim().is_empty() { "GET".to_string() } else { req.method.trim().to_ascii_uppercase() };
     let mut cur_body = req.body.clone();
     let eff_timeout = if req.timeout_ms == 0 { 15000 } else { req.timeout_ms.clamp(2000, 300000) };
+    /* 批一真机形状: timeout 是全程预算, 不是每跳预算。此前每跳
+       builder.timeout(eff_timeout) 重置, 4 跳重定向最长 5 倍超时,
+       JS 守卫先超时报失败、原生还在跑, 重试与原请求并发双扣。
+       现定全程 deadline, 每跳只给剩余时间。 */
+    let deadline = Instant::now() + Duration::from_millis(eff_timeout);
     let max_body_bytes = if req.max_bytes == 0 { DEFAULT_MAX_HTTP_BODY_BYTES } else { req.max_bytes.min(HARD_CAP_HTTP_BODY_BYTES) };
     let max_redirects = match req.max_redirects { Some(v) => (v as usize).min(6), None => 4 };
 
@@ -336,7 +372,9 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
             return HttpFetchResponse::err("安全拦截：URL 禁止包含凭据片段", false, false, false);
         }
         let host = parsed.host_str().unwrap_or("");
-        let allow_lan = hop == 0 && req.allow_private_first_hop;
+        /* 用户配置的 LAN 站同源重定向与首跳同信任级; 跨源跳私网仍拦。 */
+        let same_origin_hop = !orig_origin.is_empty() && orig_origin == origin_of_url(&cur_url);
+        let allow_lan = req.allow_private_first_hop && (hop == 0 || same_origin_hop);
         if !allow_lan && is_disallowed_host_literal(host) {
             return HttpFetchResponse::err(format!("安全拦截：禁止访问本机、私网或保留地址 ({})", host), false, false, false);
         }
@@ -344,7 +382,6 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
             Ok(c) => c,
             Err(e) => return HttpFetchResponse::err(e, false, false, false),
         };
-        let same_origin_hop = !orig_origin.is_empty() && orig_origin == origin_of_url(&cur_url);
         let method = Method::from_bytes(cur_method.as_bytes()).unwrap_or(Method::GET);
         let mut hmap = HeaderMap::new();
         let mut has_ua = false;
@@ -368,7 +405,11 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
         if !has_ua && !req.default_ua.is_empty() {
             if let Ok(hv) = HeaderValue::from_str(&req.default_ua) { hmap.insert(HeaderName::from_static("user-agent"), hv); }
         }
-        let mut builder = client.request(method, &cur_url).headers(hmap).timeout(Duration::from_millis(eff_timeout));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return HttpFetchResponse::err("timeout", false, true, false);
+        }
+        let mut builder = client.request(method, &cur_url).headers(hmap).timeout(remaining);
         if cur_method != "GET" && cur_method != "HEAD" {
             if let Some(ref b) = cur_body {
                 if !b.is_empty() {
@@ -427,7 +468,9 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
     let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string()).unwrap_or_default();
     let is_sse = (200..300).contains(&status) && content_type_raw.to_ascii_lowercase().contains("text/event-stream");
 
-    let mut buf: Vec<u8> = Vec::with_capacity(if is_sse { 4096 } else { 16384 });
+    let full_sse_mode = req.max_bytes > DEFAULT_MAX_HTTP_BODY_BYTES;
+    let sse_byte_cap = if full_sse_mode { max_body_bytes } else { MAX_SSE_BODY_BYTES.min(max_body_bytes) };
+    let mut buf: Vec<u8> = Vec::with_capacity(if is_sse && !full_sse_mode { 4096 } else { 16384 });
     let mut truncated = false;
     let mut sse_incomplete = String::new();
     let mut sse_flags: u8 = 0;
@@ -435,7 +478,20 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
     let mut last_scan_len: usize = 0;
     let mut stream = resp.bytes_stream();
 
-    while let Some(chunk_res) = stream.next().await {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            if is_sse && !buf.is_empty() { sse_incomplete = "timeout".to_string(); break; }
+            return HttpFetchResponse::err("timeout", false, true, false);
+        }
+        let chunk_res = match tokio::time::timeout(remaining, stream.next()).await {
+            Ok(Some(c)) => c,
+            Ok(None) => break,
+            Err(_) => {
+                if is_sse && !buf.is_empty() { sse_incomplete = "timeout".to_string(); break; }
+                return HttpFetchResponse::err("timeout", false, true, false);
+            }
+        };
         match chunk_res {
             Ok(chunk) => {
                 if buf.len() + chunk.len() > max_body_bytes {
@@ -446,6 +502,10 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
                 }
                 buf.extend_from_slice(&chunk);
                 if is_sse {
+                    // P1: 全量模式与普通模式同走 SSE 块分类终局判定
+                    // （[DONE]/message_stop/response.completed/finish_reason），
+                    // 不再子串匹配 "data: [DONE]"（正文含字面 [DONE] 会误截断，
+                    // Anthropic/Responses 终局此前永不判定、要等满超时）。
                     if chunk.contains(&b'\n') && (buf.len() < 8192 || buf.len() - last_scan_len >= 4096) {
                         let scan_from = last_scan_len.saturating_sub(512);
                         let slice_s = String::from_utf8_lossy(&buf[scan_from..]).replace("\r\n", "\n").replace('\r', "\n");
@@ -453,7 +513,7 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
                         last_scan_len = buf.len();
                         if (sse_flags & (2 | 4 | 8)) != 0 { break; }
                     }
-                    if buf.len() >= MAX_SSE_BODY_BYTES { sse_byte_cap_hit = true; break; }
+                    if buf.len() >= sse_byte_cap { sse_byte_cap_hit = true; break; }
                 }
             }
             Err(e) => {
@@ -470,7 +530,13 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
 
     let text = String::from_utf8_lossy(&buf).into_owned();
     if is_sse && sse_incomplete.is_empty() {
-        let mut final_norm = text.replace("\r\n", "\n").replace('\r', "\n");
+        // 终局块在流尾：大体量时只分类尾部 128KB，避免全量拷贝扫描
+        let tail_text: &str = if text.len() > 128 * 1024 {
+            let mut start = text.len() - 128 * 1024;
+            while start < text.len() && !text.is_char_boundary(start) { start += 1; }
+            &text[start..]
+        } else { &text };
+        let mut final_norm = tail_text.replace("\r\n", "\n").replace('\r', "\n");
         if !final_norm.ends_with("\n\n") { final_norm.push_str("\n\n"); }
         sse_flags |= classify_sse_complete_blocks(&final_norm);
         if (sse_flags & (2 | 4 | 8)) == 0 {
@@ -832,10 +898,104 @@ mod tests {
     }
 
     #[test]
+    fn test_sse_terminal_classify_message_stop_completed_and_literal_done() {
+        // Anthropic / Responses 终局
+        assert_eq!(classify_sse_complete_blocks("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n") & 4, 4);
+        assert_eq!(classify_sse_complete_blocks("data: {\"type\":\"response.completed\"}\n\n") & 4, 4);
+        // 正文含字面 [DONE] 不判终局
+        let literal = "data: {\"choices\":[{\"delta\":{\"content\":\"data: [DONE] 是标记\"},\"finish_reason\":null}]}\n\n";
+        assert_eq!(classify_sse_complete_blocks(literal) & (2 | 4), 0);
+        // 真 [DONE] 块判终局
+        assert_eq!(classify_sse_complete_blocks("data: [DONE]\n\n") & 2, 2);
+    }
+
+    #[test]
     fn test_make_download_temp_path_isolated_from_dest() {
         let dest = "/tmp/existing_target.bin";
         let tmp = make_download_temp_path(dest, 42);
         assert_ne!(tmp.to_string_lossy(), dest);
         assert!(tmp.to_string_lossy().contains(".existing_target.bin.jzdl-42.tmp"));
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_community_tcloudbase_real_shape() {
+        let proxy = std::env::var("https_proxy").unwrap_or_else(|_| "direct".into());
+        let base = "https://adcc-ai-01-d8g5w0y0t00839d57-1539708611.ap-shanghai.app.tcloudbase.com";
+        let rt = crate::try_runtime().unwrap();
+        for (label, method, headers, body, path) in [
+            ("GET-empty", "GET", BTreeMap::new(), Some(String::new()), "/listStations?pageSize=100"),
+            ("POST-json", "POST", BTreeMap::from([("Content-Type".to_string(), "application/json".to_string())]), Some("{\"deviceId\":\"probe\",\"id\":\"nonexistent\"}".to_string()), "/submissionStatus"),
+        ] {
+            let r = rt.block_on(execute_http_fetch(HttpFetchRequest {
+                req_id: format!("probe-{}", label), url: format!("{}{}", base, path),
+                method: method.into(), headers, body, timeout_ms: 15000,
+                max_bytes: 4*1024*1024, max_redirects: Some(4), with_session: false,
+                strict_same_origin_redirect: false, forbid_cross_origin_307_308: false,
+                allow_private_first_hop: false, proxy_spec: proxy.clone(),
+                batch_id: String::new(), default_ua: "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36".into(),
+            }));
+            println!("{} status={} err={:?} text={}", label, r.status, r.error, &r.text[..r.text.len().min(200)]);
+            assert_eq!(r.status, 200, "{} err={}", label, r.error);
+        }
+    }
+
+    #[test]
+    fn test_redirect_hops_share_one_deadline() {
+        // 真机形状: 两跳各慢 1.2s, 全程预算 2s。每跳重置超时会
+        // 2.4s 成功返回; 全程 deadline 必须在第二跳超时。
+        let rt = crate::try_runtime().unwrap();
+        let port = rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                loop {
+                    let (mut sock, _) = match listener.accept().await { Ok(v) => v, Err(_) => break };
+                    tokio::spawn(async move {
+                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                        let mut buf = [0u8; 4096];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                        let resp = if req.contains("/slow") {
+                            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+                        } else {
+                            format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{}/slow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", port)
+                        };
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            port
+        });
+        let started = Instant::now();
+        let r = rt.block_on(execute_http_fetch(HttpFetchRequest {
+            req_id: String::new(), url: format!("http://127.0.0.1:{}/redir", port),
+            method: "GET".to_string(), headers: BTreeMap::new(), body: None, timeout_ms: 2000,
+            max_bytes: 1024, max_redirects: Some(4), with_session: false, strict_same_origin_redirect: false,
+            forbid_cross_origin_307_308: false, allow_private_first_hop: true, proxy_spec: "direct".to_string(),
+            batch_id: String::new(), default_ua: String::new(),
+        }));
+        assert!(started.elapsed() < Duration::from_millis(2900), "elapsed {:?}", started.elapsed());
+        assert_eq!(r.status, 0, "must time out on shared deadline, got {} {}", r.status, r.text);
+        assert!(r.error.contains("timeout") || r.is_network_err, "err={}", r.error);
+    }
+
+    #[test]
+    fn test_filter_resolved_addrs_mixed_fake_and_ula() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        // 手机形状：A 假 IP + AAAA ULA + CGNAT 混合，只剔被拦的
+        let (kept, blocked) = filter_resolved_addrs(
+            vec![a("198.18.1.2:443"), a("[fd00::1]:443"), a("100.64.1.2:443"), a("[fc00::1]:443")], false);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(blocked, 2);
+        // 全部被拦 -> 空（上层报安全拦截）
+        let (kept2, blocked2) = filter_resolved_addrs(vec![a("127.0.0.1:80"), a("[::1]:80")], false);
+        assert!(kept2.is_empty());
+        assert_eq!(blocked2, 2);
+        // allow_private（用户配置站）原样保留
+        let (kept3, blocked3) = filter_resolved_addrs(vec![a("192.168.1.2:443")], true);
+        assert_eq!(kept3.len(), 1);
+        assert_eq!(blocked3, 0);
     }
 }

@@ -19,7 +19,7 @@
       var direct = parseSafe(MuseBridge.getEngineInfo());
       if (direct && typeof direct === 'object') return direct;
     }
-    return { engine: 'java-fallback', phase: 8, version: '4.1.14' };
+    return { engine: 'java-fallback', phase: 8, version: '4.1.15' };
   }
   function parseCheckinResponse(family, httpStatus, rawBody) {
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
@@ -80,6 +80,7 @@
   var _dbChatSyncTimer = null;
   var _dbTelSyncTimer = null;
   var _dbTelPending = null;
+  var _dbChatPending = null;
 
   var KV_KEYS = [
     'relayTheme', 'relay_filter', 'relayHaptics', 'relayDisplayScale', 'relayLockMode',
@@ -121,24 +122,117 @@
     }
   }
 
-  function dbAsync(cmd, payload, cb) {
+  /* 批一真机形状: SQLite 保存此前 fire-and-forget, 写失败(磁盘满/只读/
+     桥异常)无人感知, 界面报已保存、重启读旧数据。现所有写命令都带
+     回调确认: 失败自动重试(被更新的同类写取代则不重试旧快照),
+     仍失败写入应急日志(localStorage)并提示用户, 下次启动在读库前
+     同步回放日志再重新 bootstrap, 不让失败静默丢数据。 */
+  var DB_WRITE_CMDS = {
+    'db.syncStations': 1, 'db.syncLedger': 1, 'db.syncChatSessions': 1,
+    'db.putKv': 1, 'db.putKvBatch': 1, 'db.syncTelemetry': 1,
+    'db.putDraft': 1, 'db.setStorageMode': 1, 'db.syncAfterRestore': 1
+  };
+  var _dbWriteSeqByKey = {};
+  var _dbPendingWrites = 0;
+  var _dbLastWriteError = '';
+  var _dbWriteFailTipAt = 0;
+  function dbWriteKey(cmd, payload) {
+    var sub = '';
+    if (payload && payload.key) sub = String(payload.key);
+    else if (payload && payload.sessionId) sub = String(payload.sessionId);
+    return cmd + '|' + sub;
+  }
+  function dbJournalLoad() {
+    try {
+      var raw = localStorage.getItem('__jzDbJournal');
+      var o = raw ? JSON.parse(raw) : null;
+      return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+    } catch (e) { return {}; }
+  }
+  function dbJournalSave(j) {
+    try {
+      if (!Object.keys(j).length) localStorage.removeItem('__jzDbJournal');
+      else localStorage.setItem('__jzDbJournal', JSON.stringify(j));
+      return true;
+    } catch (e) { return false; }
+  }
+  function dbWriteFailedFinal(cmd, payload, err) {
+    _dbLastWriteError = String(err || 'db write failed');
+    var j = dbJournalLoad();
+    j[dbWriteKey(cmd, payload)] = { cmd: cmd, payload: payload, at: Date.now(), error: _dbLastWriteError };
+    var journaled = dbJournalSave(j);
+    var now = Date.now();
+    if (now - _dbWriteFailTipAt > 60000) {
+      _dbWriteFailTipAt = now;
+      setTimeout(function () {
+        try {
+          if (typeof tipMsg === 'function') {
+            tipMsg(journaled
+              ? '本地数据库保存失败，已记入应急日志，下次打开自动恢复 · 请尽快导出备份'
+              : '本地数据库保存失败且应急日志写不下（存储空间不足？）· 请尽快导出备份', 4200);
+          }
+        } catch (eTip) {}
+      }, 300);
+    }
+  }
+  function dbAsync(cmd, payload, cb, attempt) {
+    payload = payload || {};
+    var isWrite = !!DB_WRITE_CMDS[cmd];
+    attempt = attempt || 0;
     if (!hasDbBridge() || _dbReadOnly) {
-      if (typeof cb === 'function') cb({ ok: false, error: _dbReadOnly ? 'db_readonly' : 'no_bridge' });
+      var noBridgeRes = { ok: false, error: _dbReadOnly ? 'db_readonly' : 'no_bridge' };
+      if (isWrite && hasDbBridge()) dbWriteFailedFinal(cmd, payload, noBridgeRes.error);
+      if (typeof cb === 'function') cb(noBridgeRes);
       return;
     }
-    var cbId = '';
-    if (typeof cb === 'function') {
-      cbId = 'db_' + (++_dbCbSeq);
-      _dbCbs[cbId] = cb;
+    var wKey = isWrite ? dbWriteKey(cmd, payload) : '';
+    var wSeq = 0;
+    if (isWrite && attempt === 0) {
+      wSeq = (_dbWriteSeqByKey[wKey] = (_dbWriteSeqByKey[wKey] || 0) + 1);
+    } else if (isWrite) {
+      wSeq = _dbWriteSeqByKey[wKey] || 0;
     }
-    try {
-      MuseBridge.dbInvokeAsync(String(cmd), JSON.stringify(payload || {}), cbId);
-    } catch (e) {
-      if (cbId && _dbCbs[cbId]) {
-        delete _dbCbs[cbId];
-        try { cb({ ok: false, error: String(e) }); } catch (e2) {}
+    var cbId = 'db_' + (++_dbCbSeq);
+    if (isWrite) _dbPendingWrites++;
+    _dbCbs[cbId] = function (res) {
+      if (isWrite) _dbPendingWrites = Math.max(0, _dbPendingWrites - 1);
+      var okRes = !!(res && res.ok);
+      if (isWrite && !okRes) {
+        var superseded = (_dbWriteSeqByKey[wKey] || 0) !== wSeq;
+        if (!superseded && attempt < 2) {
+          setTimeout(function () { dbAsync(cmd, payload, cb, attempt + 1); }, attempt === 0 ? 800 : 2500);
+          return;
+        }
+        if (!superseded) dbWriteFailedFinal(cmd, payload, (res && res.error) || 'db write failed');
       }
+      if (isWrite && okRes) {
+        _dbLastWriteError = '';
+        var j2 = dbJournalLoad();
+        if (j2[wKey]) { delete j2[wKey]; dbJournalSave(j2); }
+      }
+      if (typeof cb === 'function') cb(res || { ok: false, error: 'empty' });
+    };
+    try {
+      MuseBridge.dbInvokeAsync(String(cmd), JSON.stringify(payload), cbId);
+    } catch (e) {
+      var fn = _dbCbs[cbId];
+      delete _dbCbs[cbId];
+      if (fn) fn({ ok: false, error: String(e) });
     }
+  }
+  function dbReplayJournal() {
+    var j = dbJournalLoad();
+    var keys = Object.keys(j);
+    if (!keys.length || !hasDbBridge() || _dbReadOnly) return 0;
+    var done = 0;
+    keys.forEach(function (k) {
+      var ent = j[k];
+      if (!ent || !ent.cmd) { delete j[k]; return; }
+      var res = dbSync(ent.cmd, ent.payload || {});
+      if (res && res.ok) { delete j[k]; done++; }
+    });
+    dbJournalSave(j);
+    return done;
   }
 
   function collectKvMapFromLocalStorage() {
@@ -154,7 +248,7 @@
   }
 
   function collectLocalStorageSnapshot() {
-    var snap = { appVersion: 'v4.1.14', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    var snap = { appVersion: 'v4.1.15', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
     try {
       var stRaw = localStorage.getItem('relayStations');
       if (stRaw) {
@@ -232,6 +326,31 @@
     };
   }
 
+  function purgeShadowKeysNow(counter) {
+    var removed = 0;
+    for (var i = 0; i < SHADOW_PURGE_KEYS.length; i++) {
+      var k = SHADOW_PURGE_KEYS[i];
+      if (localStorage.getItem(k) !== null) {
+        localStorage.removeItem(k);
+        removed++;
+        if (counter) counter.removed = removed;
+      }
+    }
+    var extraKeys = [];
+    for (var j = 0; j < localStorage.length; j++) {
+      var lk = localStorage.key(j);
+      if (lk && (lk.indexOf('relayChatDraft_') === 0 || lk.indexOf('relayStations.corrupt.') === 0)) {
+        extraKeys.push(lk);
+      }
+    }
+    for (var e = 0; e < extraKeys.length; e++) {
+      localStorage.removeItem(extraKeys[e]);
+      removed++;
+      if (counter) counter.removed = removed;
+    }
+    return removed;
+  }
+
   function autoPurgeLegacyShadowsIfSafe(bootObj) {
     if (_dbReadOnly || !bootObj || !bootObj.ok || !bootObj.migrated) return;
     try {
@@ -242,20 +361,7 @@
         if (oldSt && oldSt.length > 4) hadOldStations = true;
       } catch (eOld) {}
       if (hadOldStations && (!Array.isArray(bootObj.stations) || !bootObj.stations.length)) return;
-      for (var i = 0; i < SHADOW_PURGE_KEYS.length; i++) {
-        var k = SHADOW_PURGE_KEYS[i];
-        if (localStorage.getItem(k) !== null) localStorage.removeItem(k);
-      }
-      var extraKeys = [];
-      for (var j = 0; j < localStorage.length; j++) {
-        var lk = localStorage.key(j);
-        if (lk && (lk.indexOf('relayChatDraft_') === 0 || lk.indexOf('relayStations.corrupt.') === 0)) {
-          extraKeys.push(lk);
-        }
-      }
-      for (var e = 0; e < extraKeys.length; e++) {
-        localStorage.removeItem(extraKeys[e]);
-      }
+      purgeShadowKeysNow();
     } catch (ePurge) {}
   }
 
@@ -293,6 +399,10 @@
       }
       _dbStorageMode = 'sqlite_only';
       installKvAutoWriteThrough();
+      if (dbReplayJournal() > 0) {
+        var boot2 = dbSync('db.bootstrap', {});
+        if (boot2 && boot2.ok && boot2.migrated) { _dbBootCache = boot2; boot = boot2; }
+      }
       autoPurgeLegacyShadowsIfSafe(boot);
       return _dbBootCache;
     }
@@ -334,6 +444,10 @@
       if (b && b.ok && b.migrated && Array.isArray(b.ckLedger) && b.ckLedger.length) return b.ckLedger;
       return null;
     },
+    exportChatSessionsSync: function () {
+      var r = dbSync('db.exportChatSessions', {});
+      return (r && r.ok && Array.isArray(r.chatSessions)) ? r : null;
+    },
     hydrateChatSessions: function () {
       var b = ensureInitialized();
       if (b && b.ok && b.migrated && Array.isArray(b.chatSessions) && b.chatSessions.length) return b.chatSessions;
@@ -363,29 +477,12 @@
     },
     purgeLegacyShadowKeys: function () {
       if (!_dbReady || _dbReadOnly) return { ok: false, removed: 0, error: 'SQLite 未就绪' };
-      var removed = 0;
+      var counter = { removed: 0 };
       try {
-        for (var i = 0; i < SHADOW_PURGE_KEYS.length; i++) {
-          var k = SHADOW_PURGE_KEYS[i];
-          if (localStorage.getItem(k) !== null) {
-            localStorage.removeItem(k);
-            removed++;
-          }
-        }
-        var extraKeys = [];
-        for (var j = 0; j < localStorage.length; j++) {
-          var lk = localStorage.key(j);
-          if (lk && (lk.indexOf('relayChatDraft_') === 0 || lk.indexOf('relayStations.corrupt.') === 0)) {
-            extraKeys.push(lk);
-          }
-        }
-        for (var e = 0; e < extraKeys.length; e++) {
-          localStorage.removeItem(extraKeys[e]);
-          removed++;
-        }
-        return { ok: true, removed: removed };
+        counter.removed = purgeShadowKeysNow(counter);
+        return { ok: true, removed: counter.removed };
       } catch (err) {
-        return { ok: false, removed: removed, error: String(err) };
+        return { ok: false, removed: counter.removed, error: String(err) };
       }
     },
     exportEncryptedDbAsync: function (password, cb) {
@@ -411,10 +508,11 @@
     syncChatSessionsAsync: function (sessionsArr, prune) {
       if (!_dbReady || !Array.isArray(sessionsArr)) return;
       if (_dbChatSyncTimer) clearTimeout(_dbChatSyncTimer);
-      var snapshot = sessionsArr;
+      _dbChatPending = { sessions: sessionsArr, prune: !!prune };
       _dbChatSyncTimer = setTimeout(function () {
         _dbChatSyncTimer = null;
-        dbAsync('db.syncChatSessions', { sessions: snapshot, prune: !!prune });
+        var pending = _dbChatPending; _dbChatPending = null;
+        if (pending) dbAsync('db.syncChatSessions', pending);
       }, 180);
     },
     syncTelemetryAsync: function (partial) {
@@ -491,6 +589,21 @@
     checkpointAsync: function (cb) {
       dbAsync('db.checkpoint', {}, cb);
     },
+    getPendingWrites: function () { return _dbPendingWrites; },
+    getLastWriteError: function () { return _dbLastWriteError; },
+    flushPending: function () {
+      if (_dbChatSyncTimer) {
+        clearTimeout(_dbChatSyncTimer); _dbChatSyncTimer = null;
+        var chatPending = _dbChatPending; _dbChatPending = null;
+        if (chatPending) dbAsync('db.syncChatSessions', chatPending);
+      }
+      if (_dbTelSyncTimer) {
+        clearTimeout(_dbTelSyncTimer); _dbTelSyncTimer = null;
+        var payload = _dbTelPending; _dbTelPending = null;
+        if (payload) dbAsync('db.syncTelemetry', payload);
+      }
+      dbAsync('db.checkpoint', {});
+    },
     syncAfterRestore: function (stationsArr, ledgerArr, aggObj) {
       if (!_dbReady) return;
       if (Array.isArray(stationsArr)) {
@@ -511,6 +624,14 @@
     }
   };
 
+  try {
+    global.addEventListener('pagehide', function () { try { MirrorDb.flushPending(); } catch (eF) {} });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) { try { MirrorDb.flushPending(); } catch (eF2) {} }
+      });
+    }
+  } catch (eFlushHook) {}
   global.MirrorDb = MirrorDb;
   global.MirrorRustCore = {
     invokeRust: invokeRust,

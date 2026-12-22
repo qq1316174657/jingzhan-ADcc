@@ -24,14 +24,16 @@ def check(cond, msg, fatal=True):
         else:
             warnings.append(msg)
 
+if not os.path.isfile(HTML_PATH):
+    # design-final.html is a build artifact (not in repo); generate it.
+    import subprocess
+    subprocess.check_call([sys.executable, os.path.join(ROOT, "scripts/build-web.py")])
 with open(HTML_PATH, "r", encoding="utf-8") as f:
     html = f.read()
 
 style_m = re.search(r"<style>(.*?)</style>", html, re.S)
 css = style_m.group(1) if style_m else ""
-body_m = re.search(r"</style>\s*</head>\s*<body>(.*?)<!-- MIRROR_MOTION_CORE -->", html, re.S)
-if not body_m:
-    body_m = re.search(r"</style>\s*</head>\s*<body>(.*?)<script>", html, re.S)
+body_m = re.search(r"</style>\s*</head>\s*<body>(.*?)<script>", html, re.S)
 body = body_m.group(1) if body_m else ""
 script_m = re.search(r"<script>\s*/\* ====(.*)</script>", html, re.S)
 script = script_m.group(1) if script_m else ""
@@ -39,7 +41,6 @@ script = script_m.group(1) if script_m else ""
 # 1. Context files
 check(os.path.isfile(os.path.join(ROOT, "PRODUCT.md")), "Missing PRODUCT.md (Impeccable product constraints)")
 check(os.path.isfile(os.path.join(ROOT, "DESIGN.md")), "Missing DESIGN.md (Impeccable design system)")
-check(os.path.isfile(os.path.join(ROOT, "scripts/motion-entry.js")), "Missing scripts/motion-entry.js")
 
 # 2. Offline-only & viewport accessibility
 head = html[:style_m.start()] if style_m else html[:2000]
@@ -85,7 +86,6 @@ check(len(unlabeled) == 0, f"P1 A11y: {len(unlabeled)} form inputs missing aria-
 
 # 6. MirrorMotion engine, zero forced reflow in FLIP/stagger & 3-tab edgeDrag geometry integrity
 check("var MirrorMotion" in script, "P1 Motion: MirrorMotion physics spring engine missing")
-check("<!-- MIRROR_MOTION_CORE -->" in html, "P1 Motion: MIRROR_MOTION_CORE inline slot missing")
 check("activeTab === 'tools' ? -50 : 0" not in script, "P0 Gesture Bug: legacy 2-tab edgeDrag formula (-50%) detected")
 check(".md-tbl-wrap" in script, "P1 Gesture Bug: bindTabSwipe must guard .md-tbl-wrap horizontal scrolling")
 check("void targetRow.offsetHeight" not in script and "void settledRow.offsetHeight" not in script,

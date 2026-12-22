@@ -310,6 +310,15 @@ fn looks_like_waf_html(raw: &str) -> bool {
 fn is_explicit_already_msg(msg: &str) -> bool {
     if msg.trim().is_empty() { return false; }
     let low = msg.to_ascii_lowercase();
+    // Negation guard: "not already checked" / "尚未签到" must never read as already.
+    if low.contains("not already") || low.contains("not checked") || low.contains("not claimed")
+        || low.contains("not signed") || low.contains("unclaimed") || low.contains("haven't")
+        || low.contains("has not") || low.contains("have not") || low.contains("not yet")
+        || msg.contains("尚未") || msg.contains("未签") || msg.contains("未领取")
+        || msg.contains("未领") || msg.contains("还没有") || msg.contains("没签到")
+        || msg.contains("未打卡") {
+        return false;
+    }
     msg.contains("已签") || msg.contains("已经签到") || msg.contains("已领") || msg.contains("重复签到")
         || msg.contains("明天再来") || msg.contains("明日再来")
         || low.contains("already checked") || low.contains("already signed")
@@ -350,26 +359,46 @@ pub fn parse_checkin_response_json(family: &str, http_status: i32, raw_body: &st
         if fam == "voapi" {
             let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
             if code == 2 { return json!({"kind": "expired", "status": http_status, "message": msg}).to_string(); }
-            if code == 1 || is_already { return json!({"kind": "already", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
+            // VoAPI code=1 alone is not proof of already-checked (unverified
+            // second-hand semantics); require explicit already evidence.
+            if is_already { return json!({"kind": "already", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
+            if code == 1 { return json!({"kind": "unconfirmed", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
             if code == 0 && (200..300).contains(&http_status) { return json!({"kind": "done", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
             return json!({"kind": "fail", "status": http_status, "message": msg}).to_string();
+        }
+        // Explicit not-checked fields override amount/data/already text:
+        // checked_in=false with an amount is not a completed check-in.
+        let explicit_not_checked = extract_obj.map(|d| {
+            ["checked_in", "claimed_today", "checked_in_today", "signed_today",
+             "today_signed", "has_checked_in", "claimed"]
+                .iter().any(|k| d.get(*k).and_then(|b| b.as_bool()) == Some(false))
+        }).unwrap_or(false);
+        if explicit_not_checked {
+            return json!({"kind": "unconfirmed", "status": http_status, "message": msg}).to_string();
         }
         if is_already { return json!({"kind": "already", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
         if is_envelope_error(v) { return json!({"kind": "fail", "status": http_status, "message": msg}).to_string(); }
         if (200..300).contains(&http_status) {
-            let explicit_not_checked = extract_obj.and_then(|d| d.get("checked_in").or_else(|| d.get("claimed_today")).and_then(|b| b.as_bool())) == Some(false);
-            if explicit_not_checked && amount.is_none() && quota.is_none() {
-                return json!({"kind": "fail", "status": http_status, "message": msg}).to_string();
-            }
+            let checked_true = extract_obj.map(|d| {
+                ["checked_in", "claimed_today", "checked_in_today", "signed_today",
+                 "today_signed", "has_checked_in", "claimed"]
+                    .iter().any(|k| d.get(*k).and_then(|b| b.as_bool()) == Some(true))
+            }).unwrap_or(false);
+            // Arbitrary non-empty `data` is NOT a success signal; require an
+            // explicit success envelope, checked flag, positive amount/quota,
+            // or explicit success wording. Bare Sub2 2xx stays unconfirmed.
             let has_positive_signal = v.get("success").and_then(|b| b.as_bool()) == Some(true)
                 || v.get("code").and_then(|c| c.as_i64()).map(|c| c == 0 || c == 200).unwrap_or(false)
+                || checked_true
                 || amount.map(|a| a > 0.0).unwrap_or(false)
                 || quota.map(|q| q > 0.0).unwrap_or(false)
-                || data_opt.map(|d| !d.is_empty()).unwrap_or(false)
-                || msg.contains("成功") || msg.to_ascii_lowercase().contains("success");
+                || msg.contains("签到成功") || msg.contains("领取成功")
+                || msg.to_ascii_lowercase().contains("check-in success")
+                || msg.to_ascii_lowercase().contains("checked in successfully");
             if has_positive_signal {
-                return json!({"kind": "done", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string();
+                return json!({"kind": "done", "explicit": true, "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string();
             }
+            return json!({"kind": "unconfirmed", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string();
         }
     }
     if is_already { return json!({"kind": "already", "status": http_status, "message": msg}).to_string(); }
@@ -401,12 +430,26 @@ mod tests {
     #[test]
     fn test_checkin_r05_guards() {
         let f: Value = serde_json::from_str(&parse_checkin_response_json("sub2", 200, r#"{"data":{"claimed_today":false}}"#)).unwrap();
-        assert_eq!(f["kind"], "fail");
+        assert_eq!(f["kind"], "unconfirmed");
         let w: Value = serde_json::from_str(&parse_checkin_response_json("newapi", 403, "<!DOCTYPE html><html>Just a moment</html>")).unwrap();
         assert_eq!(w["kind"], "waf");
         let v: Value = serde_json::from_str(&parse_checkin_response_json("voapi", 200, r#"{"code":0,"data":{"amount":1.5}}"#)).unwrap();
         assert_eq!(v["kind"], "done");
         assert_eq!(v["amount"], 1.5);
+        // P1 false-already tightening
+        let kind = |fam: &str, st: i32, body: &str| -> String {
+            let v: Value = serde_json::from_str(&parse_checkin_response_json(fam, st, body)).unwrap();
+            v["kind"].as_str().unwrap_or("").to_string()
+        };
+        assert_eq!(kind("sub2", 200, r#"{"data":{"checked_in":false,"amount":5}}"#), "unconfirmed");
+        assert_eq!(kind("sub2", 200, r#"{"data":{"foo":1}}"#), "unconfirmed");
+        assert_eq!(kind("sub2", 200, r#"{}"#), "unconfirmed");
+        assert_eq!(kind("sub2", 200, r#"{"message":"not already checked in"}"#), "unconfirmed");
+        assert_eq!(kind("sub2", 200, r#"{"message":"尚未签到"}"#), "unconfirmed");
+        assert_eq!(kind("voapi", 200, r#"{"code":1}"#), "unconfirmed");
+        assert_eq!(kind("voapi", 200, r#"{"code":1,"msg":"今日已签到"}"#), "already");
+        assert_eq!(kind("sub2", 200, r#"{"code":0,"data":{"amount":2}}"#), "done");
+        assert_eq!(kind("newapi", 200, r#"{"success":true,"data":{"quota_awarded":5000}}"#), "done");
     }
 
     #[test]

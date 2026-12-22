@@ -7,7 +7,7 @@ use crate::gateway::{
 use crate::http::{
     cancel_all_http, cancel_apk_download, cancel_http_batch, cancel_http_req,
     execute_apk_download_with_progress, execute_download_to_file, execute_http_fetch,
-    ApkDownloadRequest, DownloadToFileRequest, HttpFetchRequest,
+    reset_http_client_pool, ApkDownloadRequest, DownloadToFileRequest, HttpFetchRequest,
 };
 use crate::protocol::{
     build_client_headers_json, parse_checkin_response_json, parse_models_catalog_json,
@@ -147,6 +147,10 @@ pub fn dispatch_invoke_cmd(cmd: &str, payload_json: &str) -> String {
         "gateway_status" => gateway_status_json(),
         "gateway_clear_logs" => gateway_clear_logs_json(),
         "gateway_self_test" => gateway_self_test_json(),
+        "http_reset_pool" => {
+            let cleared = reset_http_client_pool();
+            json!({"ok": true, "cleared": cleared}).to_string()
+        }
         other => json!({"ok": false, "error": format!("unknown rust cmd: {}", other)}).to_string(),
     }
 }

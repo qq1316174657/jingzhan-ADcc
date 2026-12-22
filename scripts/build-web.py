@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """
-MirrorStation (镜站) Deterministic Modular Web Assembler (Phase 2: 4 CSS + 15 JS modules)
-Builds design-final.html from web/src/{head.html, styles/*, body.html, modules/*}.
+MirrorStation (镜站) Deterministic Modular Web Assembler
+Builds design-final.html (build artifact, not stored in repo) from
+web/src/{head.html, styles/*, body.html, modules/*}.
 Zero third-party dependencies — works both standalone and via `npm run build`.
+Modes: default writes design-final.html; --check assembles in memory only;
+--verify compares an existing design-final.html against web/src.
 """
 import hashlib
 import json
@@ -37,7 +40,6 @@ def assemble():
         + "</head>\n"
         + "<body>\n"
         + body
-        + "<!-- MIRROR_MOTION_CORE -->\n"
         + "<script>"
         + js
         + "</script>\n\n"
@@ -49,6 +51,7 @@ def assemble():
 
 
 def main():
+    check_only = "--check" in sys.argv[1:]
     verify_only = "--verify" in sys.argv[1:]
     show_stats = "--stats" in sys.argv[1:]
     out_path, built, cfg = assemble()
@@ -61,6 +64,12 @@ def main():
             for rel in cfg[grp]:
                 txt = read_text(rel)
                 print(f"  {rel:45s} {len(txt.splitlines()):6d} lines  {len(txt.encode('utf-8'))//1024:4d} KB")
+
+    if check_only:
+        # Assemble in memory only: design-final.html is a build artifact,
+        # not stored in the repo. Proves web/src assembles deterministically.
+        print(f"WEB CHECK OK: web/src assembles to {len(built)} chars (sha256={built_sha[:12]})")
+        return
 
     if verify_only:
         if not os.path.isfile(out_path):

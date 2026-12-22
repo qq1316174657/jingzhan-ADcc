@@ -84,6 +84,11 @@
     var chTag = fmtChTag(r);
     var pathN = (Number(r.stepsUsed) || 0) + (Number(r.navUsed) || 0);
     var menuTag = pathN > 0 ? ('经 ' + pathN + ' 步菜单') : ((Number(r.expanded) || 0) > 0 ? '经自动展开菜单' : '');
+    if (r.alreadyHint) {
+      /* P1: 全文/禁用按钮只作提示，不落戳，须状态接口/流水复核 */
+      return { ok: false, alreadyHint: true, kind: 'hint', mode: 'page', chPassed: !!r.chPassed, chMs: r.chMs || 0,
+        text: '页面文案提示今日已签（未核实）· 需状态接口或流水确认', at: Date.now() };
+    }
     if (r.triggerable && r.already) {
       return { ok: true, already: true, kind: 'ok', mode: 'page', chPassed: !!r.chPassed, chMs: r.chMs || 0,
         text: '可正常触发 · ' + (menuTag ? (menuTag + ' · ') : '') + '页面显示今日已签' + chTag, at: Date.now() };
@@ -158,7 +163,7 @@
         pr = { ok: true, kind: 'ok', mode: 'visible', text: '可正常触发 · 签到时将打开可见页自动过验证', at: Date.now() };
       }
       if (!triggerOnly && !overrideCfg) {
-        if (pr.already) markCheckinDone(st);
+        if (pr.already) { var logTrig = await ckConfirmAlreadyByLog(st, 'page_log'); if (!logTrig && pr.ok) markCheckinWired(st); }
         else if (pr.ok) markCheckinWired(st);
       }
       return pr;
@@ -219,8 +224,11 @@
             if (!vr.canCheckIn && st.veloeraCk === false) {
               /* 开关关闭，继续探测页面 */
             } else {
-              if (!triggerOnly) { if (!vr.canCheckIn) markCheckinDone(st); else markCheckinWired(st); }
-              return { ok: true, kind: 'ok', mode: 'api', text: '可正常签到 · 接口直连', at: Date.now() };
+              if (!triggerOnly) {
+                if (!vr.canCheckIn) { var logTrigV = await ckConfirmAlreadyByLog(st, 'veloera_log'); if (!logTrigV) markCheckinWired(st); }
+                else markCheckinWired(st);
+              }
+              return { ok: true, kind: 'ok', mode: 'api', text: vr.canCheckIn ? '可正常签到 · 接口直连' : '当前不可签（未确认已签）· 接口直连', at: Date.now() };
             }
           }
         } else {
@@ -230,8 +238,7 @@
           }
           var gj = parseJsonSafe(g && g.text);
           if (g && g.ok && gj && gj.success !== false && gj.data && gj.data.enabled !== false) {
-            var stO = gj.data.stats || {};
-            var cl = (stO.checked_in_today === true || gj.data.checked_in_today === true);
+            var cl = ckTodayClaimedFromData(gj.data) === true;
             if (!triggerOnly) { if (cl) markCheckinDone(st); else markCheckinWired(st); }
             return { ok: true, kind: 'ok', mode: 'api', text: '可正常签到 · 接口直连', at: Date.now() };
           }
@@ -278,12 +285,13 @@
       if (isReloginCk(st)) advN++;
       if (isVisitCk(st)) advN++;
       if (st.ckNeedVisible) advN++;
+      if (Number(st.ckDelaySec) > 0) advN++;
     }
     var advBadge = document.getElementById('ckCfgAdvBadge');
     if (advBadge) advBadge.textContent = advN ? ('已配置 ' + advN + ' 项') : '路径 · 按钮 · 锚点 · 接口 · 模式';
     var rstRow = document.getElementById('ckCfgResetRow');
     if (rstRow) {
-      var hasCustom = !!(st && (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.visitCk !== undefined || st.ckNeedVisible));
+      var hasCustom = !!(st && (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.visitCk !== undefined || st.ckNeedVisible || Number(st.ckDelaySec) > 0));
       rstRow.style.display = hasCustom ? '' : 'none';
     }
   }
@@ -333,6 +341,11 @@
     if (vsCb) vsCb.checked = isVisitCk(st);
     var visCb = document.getElementById('ckCfgVisible');
     if (visCb) visCb.checked = !!st.ckNeedVisible;
+    var delayEl = document.getElementById('ckCfgDelaySec');
+    if (delayEl) {
+      var curD = Number(st.ckDelaySec) || 0;
+      delayEl.value = curD > 0 ? String(curD) : '';
+    }
     var enCb = document.getElementById('ckCfgEnabled');
     if (enCb) enCb.checked = !isCheckinDisabled(st);
     var hint = document.getElementById('ckCfgBtnHint');
@@ -360,6 +373,7 @@
     var st = ckCfgId ? byId(ckCfgId) : null;
     if (!st || ckTriggerBusy) return;
     ckTriggerBusy = true;
+    try {
     var rawU = document.getElementById('ckCfgUrl').value.trim();
     var btnVal = document.getElementById('ckCfgBtn').value.trim();
     var stepsElT = document.getElementById('ckCfgSteps');
@@ -402,11 +416,14 @@
     var ovVisitCk = vsCbT ? !!vsCbT.checked : isVisitCk(st);
     var visCbT = document.getElementById('ckCfgVisible');
     var ovVisible = visCbT ? !!visCbT.checked : !!st.ckNeedVisible;
+    var delayElT = document.getElementById('ckCfgDelaySec');
+    var ovDelaySec = delayElT ? (parseInt(delayElT.value, 10) || 0) : (Number(st.ckDelaySec) || 0);
+    if (ovDelaySec < 0) ovDelaySec = 0; else if (ovDelaySec > 30) ovDelaySec = 30;
     var enCbT = document.getElementById('ckCfgEnabled');
     var ovDisabled = enCbT ? !enCbT.checked : isCheckinDisabled(st);
     var savedApiU = (st.ckApi && st.ckApi.url) || '';
-    var overrideCfg = (ovUrl || ovSel || ovTxt || ovSteps.length || rawStepsT !== ckCfgStepsOrigStr || rawKwT !== savedKw || ovAnchor || ovApi !== savedApiU || ovRelogin !== isReloginCk(st) || ovVisitCk !== isVisitCk(st) || ovVisible !== !!st.ckNeedVisible || ovDisabled !== isCheckinDisabled(st))
-      ? { url: ovUrl || '', sel: ovSel, text: ovTxt, steps: ovSteps, anchor: ovAnchor, api: ovApi, relogin: ovRelogin, visitCk: ovVisitCk, visible: ovVisible, disabled: ovDisabled } : null;
+    var overrideCfg = (ovUrl || ovSel || ovTxt || ovSteps.length || rawStepsT !== ckCfgStepsOrigStr || rawKwT !== savedKw || ovAnchor || ovApi !== savedApiU || ovRelogin !== isReloginCk(st) || ovVisitCk !== isVisitCk(st) || ovVisible !== !!st.ckNeedVisible || ovDelaySec !== (Number(st.ckDelaySec) || 0) || ovDisabled !== isCheckinDisabled(st))
+      ? { url: ovUrl || '', sel: ovSel, text: ovTxt, steps: ovSteps, anchor: ovAnchor, api: ovApi, relogin: ovRelogin, visitCk: ovVisitCk, visible: ovVisible, delaySec: ovDelaySec, disabled: ovDisabled } : null;
     renderCkCfgTestBox(null, ovDisabled ? '当前已勾选关闭签到…' : (ovRelogin ? '正在检测重登型签到配置…' : '正在只读检测页面与签到按钮（不执行实际签到）…'));
     try {
       var diag = await testCheckinTriggerOne(st, overrideCfg);
@@ -414,6 +431,9 @@
       saveStations();
       renderCkCfgTestBox(diag, '');
       syncCkTriggerViews(st.id);
+    } finally {
+      ckTriggerBusy = false;
+    }
     } finally {
       ckTriggerBusy = false;
     }
@@ -516,6 +536,12 @@
     if (vsCb2) st.visitCk = !!vsCb2.checked;
     var visCb2 = document.getElementById('ckCfgVisible');
     if (visCb2) st.ckNeedVisible = !!visCb2.checked;
+    var delayEl2 = document.getElementById('ckCfgDelaySec');
+    if (delayEl2) {
+      var dSec = parseInt(delayEl2.value, 10);
+      if (isFinite(dSec) && dSec > 0) st.ckDelaySec = Math.min(30, dSec);
+      else delete st.ckDelaySec;
+    }
     var enCb2 = document.getElementById('ckCfgEnabled');
     var wantDis2 = enCb2 ? !enCb2.checked : isCheckinDisabled(st);
     setStationCheckinDisabled(st.id, wantDis2, true);
@@ -535,7 +561,7 @@
   function resetCkCfg() {
     var st = ckCfgId ? byId(ckCfgId) : null;
     if (!st) return;
-    delete st.ckPage; delete st.ckBtnText; delete st.ckBtnSelector; delete st.ckSteps; delete st.ckBtnAnchor; delete st.ckApi; delete st.ckTriggerDiag; delete st.ckNeedVisible; if (st.id !== 'agentrouter') delete st.reloginCk; delete st.visitCk;
+    delete st.ckPage; delete st.ckBtnText; delete st.ckBtnSelector; delete st.ckSteps; delete st.ckBtnAnchor; delete st.ckApi; delete st.ckTriggerDiag; delete st.ckNeedVisible; delete st.ckDelaySec; if (st.id !== 'agentrouter') delete st.reloginCk; delete st.visitCk;
     ckCfgStepsOrigStr = '';
     var stepsEl3 = document.getElementById('ckCfgSteps'); if (stepsEl3) stepsEl3.value = '';
     var stepsHint3 = document.getElementById('ckCfgStepsHint');
@@ -547,6 +573,7 @@
     var rlCb3 = document.getElementById('ckCfgRelogin'); if (rlCb3) rlCb3.checked = isReloginCk(st);
     var vsCb3 = document.getElementById('ckCfgVisit'); if (vsCb3) vsCb3.checked = isVisitCk(st);
     var visCb3 = document.getElementById('ckCfgVisible'); if (visCb3) visCb3.checked = false;
+    var delayEl3 = document.getElementById('ckCfgDelaySec'); if (delayEl3) delayEl3.value = '';
     var enCb3 = document.getElementById('ckCfgEnabled'); if (enCb3) enCb3.checked = true;
     setStationCheckinDisabled(st.id, false, true);
     st.ckFound = null; st.ckTriedAt = null;
@@ -794,6 +821,7 @@
     /* R-36 修复：in-flight 标志在 await 登录前立即置位，防双击双入；
        早退路径逐一清标志 */
     ckSingles[ak] = true;
+    try {
     if (actA) actA._refGen = (Number(actA._refGen) || 0) + 1;
     var cred = getCred(st) || {};
     if (!cred.sessionOk && !cred.webToken) {
@@ -808,10 +836,10 @@
     syncStationBgUi(id);
     try {
       try { await refreshStation(vstC, { fast: true, skipCheckinMark: true, forceBalance: true }); } catch (e0) {}
-      var before = readBalWithBaseline(vstC);
+      var before = readLiveBal(vstC);
       if (isVisitCk(vstC)) {
         tipMsg('正在完成首登/首访签到并核验余额…');
-        var fRes = await ckVisitGrant(vstC, before);
+        var fRes = await ckVisitGrant(vstC, before, { force: force });
         if (byId(id)) commitAcctRunner(vstC);
         syncStationBgUi(id);
         tipMsg((fRes && fRes.text ? fRes.text : '首访签到完成') + ' · ' + acctDisplayName(st, actA));
@@ -820,7 +848,7 @@
       if (isReloginCk(vstC)) {
         if (hasWebLogin()) {
           tipMsg('正在自动退出并重登 GitHub 签到…');
-          var ar = await autoCheckin(vstC);
+          var ar = await autoCheckin(vstC, { force: force });
           if (byId(id)) commitAcctRunner(vstC);
           syncStationBgUi(id);
           if (ar && (ar.kind === 'done' || ar.kind === 'already' || ar.reloginOk)) {
@@ -875,12 +903,22 @@
               syncStationBgUi(id);
               tipMsg('签到成功 · 余额 ' + fmtMoneyDelta(vstC, deltaM));
             } else {
-              vstC.ckWitnessDay = stationTodayStr(vstC);
-              markCheckinDone(vstC);
-              if (byId(id)) commitAcctRunner(vstC, { saveNow: true });
-              runPostLoginChain(vstC);
-              syncStationBgUi(id);
-              tipMsg(before == null && afterM != null ? ('已重登签到（当前余额 ' + fmtMoney(vstC, afterM) + '）') : '已重登（今日已领或余额稍后同步）', 0, 'ok');
+              /* P1: 无进账证据不落今日已签戳，保留可重试 */
+              var logEvM = await verifyReloginCheckinLog(vstC);
+              if (logEvM && logEvM.found) {
+                if (logEvM.amount != null && logEvM.amount > 0) recordCkIncome(vstC, logEvM.amount, 'relogin_log');
+                vstC.ckWitnessDay = stationTodayStr(vstC);
+                markCheckinDone(vstC);
+                if (byId(id)) commitAcctRunner(vstC, { saveNow: true });
+                runPostLoginChain(vstC);
+                syncStationBgUi(id);
+                tipMsg('流水已核实今日签到' + (logEvM.amount ? (' ' + fmtMoneyDelta(vstC, logEvM.amount)) : ''), 0, 'ok');
+              } else {
+                if (byId(id)) commitAcctRunner(vstC, { saveNow: true });
+                runPostLoginChain(vstC);
+                syncStationBgUi(id);
+                tipMsg('已重登但未核实到进账/流水 · 签到未确认，可稍后重试', 0, 'warn');
+              }
             }
           } else {
             if (byId(id)) commitAcctRunner(vstC);
@@ -954,6 +992,9 @@
     } finally {
       delete ckSingles[ak];
       if (byId(id)) syncStationBgUi(id);
+    }
+    } finally {
+      delete ckSingles[ak];
     }
   }
   /* originOf 已统一到 upHttps 旁的 v2.5.2 定义（先升 https 再取源） */
@@ -1080,6 +1121,7 @@
     if (keyBatch.running) { if (!auto) tipMsg('正在获取密钥 · 稍等再刷新'); return; }
     if (connBatch.running) { if (!auto) tipMsg('正在批量检测连通 · 稍等再刷新'); return; }
     refreshing = true;
+    taskKeepAliveAcquire('镜站 · 批量刷新运行中');
     var rCtl = makeBatchAbort();
     _refreshAbort = rCtl;
     clearTimeout(_ovProgHideT); _ovProgHideT = null;
@@ -1091,6 +1133,7 @@
       } finally {
         refreshing = false;
         _refreshAbort = null;
+        taskKeepAliveRelease();
         resetPtrIndicator();
       }
       if (!auto) tipMsg('还没接上任何站 · 在详情页登录或填凭据即可');
@@ -1168,6 +1211,7 @@
       if (_stepUiT) { clearTimeout(_stepUiT); _stepUiT = null; }
       refreshing = false;
       _refreshAbort = null;
+      taskKeepAliveRelease();
       var clearedStuck = false;
       targets.forEach(function (tSt) {
         if (!tSt) return;
@@ -1358,12 +1402,16 @@
       var finish = function (r) {
         if (done) return;
         done = true;
-        if (actT) { clearTimeout(actT); actT = null; }
+        if (actT) { actT.cancel(); actT = null; }
         delete actCallbacks[id];
         resolve(r || {});
       };
       actCallbacks[id] = finish;
-      actT = setTimeout(function () { finish({ timeout: true }); }, 70000);
+      /* 批二: 冻结感知计时 + 超时摘除原生排队项防迟到点击 */
+      actT = freezeAwareTimeout(function () {
+        if (window.MuseBridge && typeof MuseBridge.offscreenCancel === 'function') { try { MuseBridge.offscreenCancel(id); } catch (e) {} }
+        finish({ timeout: true });
+      }, 70000);
       try {
         if (btnHint && hasEx) {
           MuseBridge.webActEx(url, JSON.stringify(btnHint), id);
@@ -1399,12 +1447,15 @@
       var finish = function (r) {
         if (done) return;
         done = true;
-        if (cpT) { clearTimeout(cpT); cpT = null; }
+        if (cpT) { cpT.cancel(); cpT = null; }
         delete copyCallbacks[id];
         resolve(r || {});
       };
       copyCallbacks[id] = finish;
-      cpT = setTimeout(function () { finish({ timeout: true }); }, 60000);
+      cpT = freezeAwareTimeout(function () {
+        if (window.MuseBridge && typeof MuseBridge.offscreenCancel === 'function') { try { MuseBridge.offscreenCancel(id); } catch (e) {} }
+        finish({ timeout: true });
+      }, 60000);
       try { MuseBridge.webCopyKey(url, id); }
       catch (e) { finish({ error: String(e) }); }
     });
@@ -1456,13 +1507,16 @@
       var done = false;
       var wlT = null;
       var armTimer = function (ms) {
-        if (wlT) { clearTimeout(wlT); wlT = null; }
-        wlT = setTimeout(function () { finish({ stage: 'human', reason: 'timeout' }); }, ms);
+        if (wlT) { wlT.cancel(); wlT = null; }
+        wlT = freezeAwareTimeout(function () {
+          if (window.MuseBridge && typeof MuseBridge.offscreenCancel === 'function') { try { MuseBridge.offscreenCancel(id); } catch (e) {} }
+          finish({ stage: 'human', reason: 'timeout' });
+        }, ms);
       };
       var finish = function (r) {
         if (done) return;
         done = true;
-        if (wlT) { clearTimeout(wlT); wlT = null; }
+        if (wlT) { wlT.cancel(); wlT = null; }
         if (activeWebLoginCb === id) { activeWebLoginCb = null; activeWebLoginExtendFn = null; }
         delete loginCallbacks[id];
         resolve(r || {});
@@ -1503,12 +1557,15 @@
       var finish = function (r) {
         if (done) return;
         done = true;
-        if (lsT) { clearTimeout(lsT); lsT = null; }
+        if (lsT) { lsT.cancel(); lsT = null; }
         delete lsCallbacks[id];
         resolve(r || null);
       };
       lsCallbacks[id] = finish;
-      lsT = setTimeout(function () { finish(null); }, 30000);
+      lsT = freezeAwareTimeout(function () {
+        if (window.MuseBridge && typeof MuseBridge.offscreenCancel === 'function') { try { MuseBridge.offscreenCancel(id); } catch (e) {} }
+        finish(null);
+      }, 30000);
       try { MuseBridge.webLs(url, op, pairs ? JSON.stringify(pairs) : '', id); }
       catch (e) { finish(null); }
     });
@@ -1534,13 +1591,16 @@
       var finish = function (r) {
         if (done) return;
         done = true;
-        if (pwT) { clearTimeout(pwT); pwT = null; }
+        if (pwT) { pwT.cancel(); pwT = null; }
         if (activeWebLoginCb === id) activeWebLoginCb = null;
         delete loginCallbacks[id];
         resolve(r || {});
       };
       loginCallbacks[id] = finish;
-      pwT = setTimeout(function () { finish({ stage: 'human', reason: 'timeout' }); }, 40000);
+      pwT = freezeAwareTimeout(function () {
+        if (window.MuseBridge && typeof MuseBridge.offscreenCancel === 'function') { try { MuseBridge.offscreenCancel(id); } catch (e) {} }
+        finish({ stage: 'human', reason: 'timeout' });
+      }, 40000);
       try { MuseBridge.webLoginPw(url, vaultKey, id); }
       catch (e) { finish({ stage: 'human', reason: 'unknown' }); }
     });
@@ -1584,7 +1644,7 @@
       if (sres.unknown) { sawUnknown = true; continue; }
       if (st.checkinStyle !== styles[i]) st.checkinStyle = styles[i];
       if (sres.claimed) markCheckinDone(st);
-      else if (sres.enabled !== false) markCheckinWired(st);
+      else if (sres.enabled !== false) markCheckinWired(st); /* can_check_in=false 不落已签戳 */
       saveStations();
       return;
     }
@@ -1607,34 +1667,106 @@
      与 status 枚举串（signed/done/claimed 等）；有一处对上即算
      证据。evidenced=false＝路由在但形状全不认——不是「未签」证
      据：探针不落 todo/done、动作路径不下「未开启」结论 */
-  function parseCkStatusData(d) {
-    var claimed = false, evidenced = false, enabled = null;
+  /* P1 收紧：今日字段优先于历史/裸字段——checked_in_today=false 时
+     checked_in/claimed/status=signed 等历史信号一律不覆盖今日；
+     can_check_in=false 只说明当前不可签（未开启/冷却/已签皆可能），
+     绝不等同已签；裸 claimed/checked_in 带昨日日期时不算今日。 */
+  function ckFmtDateVal(v) {
+    if (v == null) return '';
+    if (typeof v === 'number' && isFinite(v) && v > 0) {
+      var ms = v > 1e11 ? v : v * 1000;
+      var d = new Date(ms);
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    var m = String(v).match(/(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+    return m ? (m[1] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[3]).padStart(2, '0')) : '';
+  }
+  function parseCkStatusData(d, todayDay) {
+    var todayTrue = false, todayFalse = false, bareTrue = false, bareFalse = false;
+    var statusClaimed = false, statusOpen = false, evidenced = false, enabled = null;
+    var canCheckIn = null, dateStr = '';
+    var todayKeys = ['claimed_today', 'checked_in_today', 'checkedInToday',
+      'signed_today', 'today_signed', 'today_checked', 'checkin_today'];
+    var bareKeys = ['has_checked_in', 'checked_in', 'claimed'];
+    var dateKeys = ['last_checkin_date', 'last_claimed_date', 'checkin_date',
+      'claimed_date', 'last_checkin_at', 'claimed_at', 'checkin_at', 'last_signed_date'];
     function scan(o) {
       if (!o || typeof o !== 'object') return;
-      var keys = ['claimed_today', 'checked_in_today', 'checkedInToday',
-        'signed_today', 'today_signed', 'has_checked_in', 'checked_in', 'claimed'];
-      for (var i = 0; i < keys.length; i++) {
-        if (keys[i] in o) { evidenced = true; if (o[keys[i]] === true) claimed = true; }
+      for (var i = 0; i < todayKeys.length; i++) {
+        if (todayKeys[i] in o) { evidenced = true; if (o[todayKeys[i]] === true) todayTrue = true; else if (o[todayKeys[i]] === false) todayFalse = true; }
+      }
+      for (var j = 0; j < bareKeys.length; j++) {
+        if (bareKeys[j] in o) { evidenced = true; if (o[bareKeys[j]] === true) bareTrue = true; else if (o[bareKeys[j]] === false) bareFalse = true; }
+      }
+      for (var k = 0; k < dateKeys.length; k++) {
+        if (dateKeys[k] in o && o[dateKeys[k]] != null) { var ds = ckFmtDateVal(o[dateKeys[k]]); if (ds && !dateStr) dateStr = ds; }
       }
       if ('enabled' in o) { evidenced = true; enabled = o.enabled !== false; }
       if ('can_check_in' in o) {
         evidenced = true;
-        if (o.can_check_in === true && enabled === null) enabled = true;
+        canCheckIn = o.can_check_in === true ? true : (o.can_check_in === false ? false : null);
+        if (canCheckIn === true && enabled === null) enabled = true;
       }
-      var s = o.status || o.state;
-      if (typeof s === 'string') {
-        var sl = s.toLowerCase();
+      var stt = o.status || o.state;
+      if (typeof stt === 'string') {
+        var sl = stt.toLowerCase();
         if (['signed', 'done', 'claimed', 'checked_in', 'checked-in', 'already', 'completed'].indexOf(sl) >= 0) {
-          evidenced = true; claimed = true;
+          evidenced = true; statusClaimed = true;
         } else if (['unsigned', 'pending', 'not_signed', 'todo', 'available', 'open'].indexOf(sl) >= 0) {
-          evidenced = true;
+          evidenced = true; statusOpen = true;
         }
       }
       if (o.checkin && typeof o.checkin === 'object') scan(o.checkin);
+      if (o.stats && typeof o.stats === 'object') scan(o.stats);
     }
     scan(d);
-    return { evidenced: evidenced, claimed: claimed,
-             enabled: enabled === null ? true : enabled };
+    var dateMismatch = !!(dateStr && todayDay && dateStr !== todayDay);
+    var dateToday = !!(dateStr && todayDay && dateStr === todayDay);
+    var claimed = todayTrue ? true
+      : todayFalse ? false
+      : dateMismatch ? false
+      : (bareTrue || statusClaimed || (dateToday && (bareTrue || statusClaimed)));
+    var unchecked = !!(evidenced && !claimed && canCheckIn !== false &&
+      (todayFalse || dateMismatch || bareFalse || statusOpen || canCheckIn === true));
+    return { evidenced: evidenced, claimed: claimed, unchecked: unchecked,
+             canCheckIn: canCheckIn, enabled: enabled === null ? true : enabled };
+  }
+  /* NewAPI 今日已签：stats.checked_in_today 布尔优先，data 层同名字段
+     只在 stats 缺位时作数——两层 OR 会让历史/陈旧字段覆盖今日 false */
+  function ckTodayClaimedFromData(data) {
+    if (!data || typeof data !== 'object') return null;
+    var stats = (data.stats && typeof data.stats === 'object') ? data.stats : null;
+    if (stats && typeof stats.checked_in_today === 'boolean') return stats.checked_in_today;
+    if (typeof data.checked_in_today === 'boolean') return data.checked_in_today;
+    return null;
+  }
+  /* 提交守卫：force 是用户明确要求重查重签——状态复核在各家族流里
+     先于守卫执行，走到守卫处仍未签时放行并清旧守卫；非 force 照旧拦 */
+  function ckGuardBlocks(st, opts) {
+    if (typeof ckSubmittedUnconfirmed !== 'function' || !ckSubmittedUnconfirmed(st)) return false;
+    if (opts && opts.force) { if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st); return false; }
+    return true;
+  }
+  /* 批量自动重试只许瞬时网络类失败：访问/重登/页面型重复执行会
+     重复访问与重登，未确认/已提交更不许自动重提 */
+  function ckBatchRetryable(r, st) {
+    if (!r || r.kind !== 'fail') return false;
+    if (st && (isVisitCk(st) || isReloginCk(st))) return false;
+    if (r.reloginOk) return false;
+    if (st && typeof ckSubmittedUnconfirmed === 'function' && ckSubmittedUnconfirmed(st)) return false;
+    var t = String(r.text || '');
+    if (/未检测到余额|已返回但未确认|签到未开启|重登|首登|需重登|未触发签到请求|已点击|未确认|封禁|页面|验证|已签/.test(t)) return false;
+    return /网络|超时|连接|接口异常|HTTP 5|暂时|不可用/.test(t);
+  }
+  /* 页面文案/按钮态「已签」只是提示：流水核实到才落戳 */
+  async function ckConfirmAlreadyByLog(st, src) {
+    var logEv = await verifyReloginCheckinLog(st);
+    if (logEv && logEv.found) {
+      if (logEv.amount != null && logEv.amount > 0) recordCkIncome(st, logEv.amount, src || 'page_log');
+      markCheckinDone(st); saveStations();
+      return { kind: 'already', text: '流水已核实今日已签到' };
+    }
+    return null;
   }
   async function sub2CkStatusA(st, cred) {
     var path = '/api/v1/user/checkin';
@@ -1644,14 +1776,17 @@
     if (wafShielded(res)) return { error: 'GET ' + path + ' · 人机盾拦截' };
     if (res.status === 401 || res.status === 403) return { needLogin: true, info: ckHttpInfo('GET ' + path, res) };
     if (!res.ok) return { error: ckHttpInfo('GET ' + path, res) };
-    var d = unwrapData(parseJsonSafe(res.text));
+    var jA = parseJsonSafe(res.text);
+    if (!jA || jA.success === false || (typeof jA.code === 'number' && jA.code !== 0)) return { error: 'GET ' + path + ' · 返回异常' };
+    var d = unwrapData(jA);
     if (!d || typeof d !== 'object') return { error: 'GET ' + path + ' · 返回异常' };
-    var p = parseCkStatusData(d);
+    var p = parseCkStatusData(d, stationTodayStr(st));
     if (!p.evidenced) return { unknown: true };
-    return { enabled: p.enabled, claimed: p.claimed, amount: numOrNull(d.amount) };
+    return { enabled: p.enabled, claimed: p.claimed, unchecked: p.unchecked, canCheckIn: p.canCheckIn, amount: numOrNull(d.amount) };
   }
   async function sub2CkClaimA(st, cred) {
     var path = '/api/v1/user/checkin';
+    if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
     var res = await stationFetcher(st)(originOf(st.apiHost || st.siteUrl || '') + path,
       { method: 'POST', headers: sub2CkHeaders(cred) });
     var rCkS1 = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
@@ -1662,17 +1797,18 @@
     if (rCkS1 && rCkS1.kind === 'done') {
       return { ok: true, amount: rCkS1.amount != null ? Number(rCkS1.amount) : null };
     }
-    if (res.ok) {
-      var j = parseJsonSafe(res.text);
-      var d = (j && j.data && typeof j.data === 'object') ? j.data : (j || {});
-      var amt = numOrNull(d.amount != null ? d.amount
-        : (d.bonus != null ? d.bonus : d.reward));
-      return { ok: true, amount: amt };
+    if (res.status === 409 || ckClaimedText(res.text)) return { already: true };
+    if (res.status === 401 || res.status === 403) {
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
+      return { needLogin: true, info: ckHttpInfo('POST ' + path, res) };
     }
-    if (wafShielded(res)) return { error: 'POST ' + path + ' · 人机盾拦截' };
-    if (res.status === 401 || res.status === 403) return { needLogin: true, info: ckHttpInfo('POST ' + path, res) };
-    if (res.status === 409 || /CLAIMED/i.test(res.text || '')) return { already: true };
-    return { error: ckHttpInfo('POST ' + path, res) };
+    if (res.status === 404 || res.status === 405) {
+      /* POST 404/405 不证明未落账：守卫保留，调用方须状态复核后才许换变体 */
+      return { absent: true, ambiguous404: true, error: ckHttpInfo('POST ' + path, res) };
+    }
+    // Bare 2xx / WAF / 5xx / 429: submission may have landed. Ambiguous:
+    // caller rechecks status only, never re-POSTs or page-clicks.
+    return { ambiguous: true, error: ckHttpInfo('POST ' + path, res) };
   }
   async function sub2CkStatusB(st, cred) {
     var path = '/api/checkin/status';
@@ -1682,25 +1818,22 @@
     if (res.status === 401 || res.status === 403) return { needLogin: true, info: ckHttpInfo('GET ' + path, res) };
     if (!res.ok) return { error: ckHttpInfo('GET ' + path, res) };
     var j = parseJsonSafe(res.text);
+    if (!j || j.success === false || (typeof j.code === 'number' && j.code !== 0)) return { error: 'GET ' + path + ' · 返回异常' };
     var d = (j && j.data && typeof j.data === 'object') ? j.data : null;
     if (!d) return { error: 'GET ' + path + ' · 返回异常' };
-    var p = parseCkStatusData(d);
+    var p = parseCkStatusData(d, stationTodayStr(st));
     if (!p.evidenced) return { unknown: true };
-    return { enabled: p.enabled, claimed: p.claimed, amount: numOrNull(d.amount) };
+    return { enabled: p.enabled, claimed: p.claimed, unchecked: p.unchecked, canCheckIn: p.canCheckIn, amount: numOrNull(d.amount) };
   }
   /* F3（Q6）：「已签」正文识别——B 式领取对齐 A 式：A 式除 409
      外还认正文 CLAIMED；B 式此前只认 409，站方用 200 业务码＋
      文案（already/已签到类）表达已领时会误报失败。命中已签语义
      的正文一律判 already（误报方向是失败提示、非重复入账，但
      识别强度应与 A 式一致） */
-  function ckClaimedText(t) {
-    t = String(t || '');
-    return /CLAIMED/i.test(t) || /already/i.test(t) ||
-      t.indexOf('已签') >= 0 || t.indexOf('已领取') >= 0 ||
-      t.indexOf('重复签到') >= 0;
-  }
+  /* ckClaimedText: strict shared version in 01 (negation-safe) */
   async function sub2CkClaimB(st, cred) {
     var path = '/api/checkin';
+    if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
     var res = await stationFetcher(st)(siteOrigin(st) + path,
       { method: 'POST', headers: sub2CkHeaders(cred) });
     var rCkS2 = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
@@ -1712,28 +1845,39 @@
       return { ok: true, amount: rCkS2.amount != null ? Number(rCkS2.amount) : null };
     }
     var j = parseJsonSafe(res.text);
-    if (res.ok && j && (j.code === 0 || j.code == null)) {
+    if (res.ok && j && j.code === 0) {
       var d = (j.data && typeof j.data === 'object') ? j.data : {};
       return { ok: true, amount: numOrNull(d.amount != null ? d.amount
         : (d.bonus != null ? d.bonus : d.reward)) };
     }
-    if (wafShielded(res)) return { error: 'POST ' + path + ' · 人机盾拦截' };
-    if (res.status === 401 || res.status === 403) return { needLogin: true, info: ckHttpInfo('POST ' + path, res) };
     if (res.status === 409 || ckClaimedText(res.text)) return { already: true };
-    return { error: ckHttpInfo('POST ' + path, res) };
+    if (res.status === 401 || res.status === 403) {
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
+      return { needLogin: true, info: ckHttpInfo('POST ' + path, res) };
+    }
+    if (res.status === 404 || res.status === 405) {
+      /* POST 404/405 不证明未落账：守卫保留，调用方须状态复核后才许换变体 */
+      return { absent: true, ambiguous404: true, error: ckHttpInfo('POST ' + path, res) };
+    }
+    return { ambiguous: true, error: ckHttpInfo('POST ' + path, res) };
   }
   /* 签到页地址：站配了签到页路径（ckPage/checkinPath 非缺省）走
      源＋路径；只粘过深链、没配路径的站（webUrl 在、路径是缺省
      '/'）——用户粘进来的那页就是他要去的页（福利页型），直接开
      网页地址。v2.5.2 深链归一配套 */
   function sub2CkPageUrl(st) {
-    /* v2.5.3：用户教过的签到页（ckPage）最优先——存的是完整
-       URL 就直用，存的是路径就拼站点源 */
-    if (st.ckPage && /^https?:\/\//i.test(st.ckPage)) return st.ckPage;
-    if (st.webUrl && !st.ckPage && (!st.checkinPath || st.checkinPath === '/')) {
-      return st.webUrl;
+    // Same-origin parsed resolution only; cross-origin ckPage/webUrl
+    // (imported or stale) never receives the account session.
+    if (st.ckPage) {
+      var r1 = sameOriginUrlResolve(st, st.ckPage);
+      if (r1) return r1;
     }
-    return siteOrigin(st) + (st.ckPage || st.checkinPath || '/');
+    if (st.webUrl && !st.ckPage && (!st.checkinPath || st.checkinPath === '/')) {
+      var r2 = sameOriginUrlResolve(st, st.webUrl);
+      if (r2) return r2;
+    }
+    var r3 = sameOriginUrlResolve(st, st.checkinPath || '/');
+    return r3 || (siteOrigin(st) + '/');
   }
   /* ================= v2.5.3 签到入口自动发现链（Q 审查裁定形态） =================
      按轮执行、任一轮命中即停，发现结果按站持久化（st.ckFound：
@@ -1925,7 +2069,10 @@
        ckFound 第二（旧版反序且 ckFound 无清除点＝死锁） */
     if (st.ckPage || st.webUrl) return sub2CkPageUrl(st);
     if (st.genStyle === 'chatgpt2api') return siteOrigin(st) + '/checkin';
-    if (st.ckFound && st.ckFound.kind === 'page' && st.ckFound.url) return st.ckFound.url;
+    if (st.ckFound && st.ckFound.kind === 'page' && st.ckFound.url) {
+      var rf = sameOriginUrlResolve(st, st.ckFound.url);
+      if (rf) return rf;
+    }
     if (!st.ckTriedAt || Date.now() - st.ckTriedAt > 24 * 3600 * 1000) {
       var f = await discoverCheckin(st);
       if (f && f.kind === 'page') return f.url;
@@ -1935,9 +2082,10 @@
 
   /* ---------- v3.9.33 签到真实进账底线 + 梯度秒核验 + GitHub 重登专属互斥锁 ---------- */
   function readLiveBal(st) {
-    if (!st || !st.live) return null;
-    var b = effData(st).balance;
-    return (b != null && isFinite(Number(b))) ? Number(b) : null;
+    /* 只认真实拉取的钱包余额：seed/钥额度冒充基线会把任意上涨误记签到 */
+    if (!st || !st.live || st.live.balance == null) return null;
+    var b = Number(st.live.balance);
+    return isFinite(b) ? b : null;
   }
   async function verifyBalanceCredited(st, before, opts) {
     opts = opts || {};
@@ -1945,22 +2093,73 @@
     if (opts.wait1 != null) { if (opts.wait1 > 0) waits.push(opts.wait1); } else waits.push(200);
     if (opts.wait2 != null) { if (opts.wait2 > 0) waits.push(opts.wait2); } else waits.push(900);
     if (opts.wait3 != null && opts.wait3 > 0) waits.push(opts.wait3);
-    var curBal = readLiveBal(st);
-    if (before != null && curBal != null && (curBal - before) > 0.0001) {
-      return { credited: true, delta: curBal - before, after: curBal, rr: 'ok' };
+    if (!waits.length) waits.push(200);
+    /* 不认瞬时差：动作前已发生的充值/并发刷新造成的上涨不是签到进账，
+       必须经动作后刷新确认；有接口金额时差额须与金额同量级，
+       差额远超金额（充值混入）不把整笔上涨记成签到收益 */
+    var expected = (opts.expectedAmt != null && Number(opts.expectedAmt) > 0) ? Number(opts.expectedAmt) : null;
+    function deltaOk(delta) {
+      if (delta == null || !(delta > 0.0001)) return false;
+      if (expected == null) return true;
+      return delta >= expected * 0.5 - 0.0001 && delta <= expected * 2 + 0.01;
     }
-    var lastRr = 'ok', lastAfter = curBal, lastDelta = (before != null && curBal != null) ? (curBal - before) : null;
+    var lastRr = 'ok', lastAfter = readLiveBal(st);
+    var lastDelta = (before != null && lastAfter != null) ? (lastAfter - before) : null;
+    var confirmedOnce = false;
     for (var i = 0; i < waits.length; i++) {
       await sleepMs(waits[i]);
       lastRr = await refreshStation(st, { fast: true, skipCheckinMark: true, forceBalance: true });
       lastAfter = readLiveBal(st);
       lastDelta = (before != null && lastAfter != null) ? (lastAfter - before) : null;
-      if (lastDelta != null && lastDelta > 0.0001) {
+      if (deltaOk(lastDelta)) {
+        if (opts.confirm && !confirmedOnce) {
+          confirmedOnce = true;
+          await sleepMs(350);
+          var rr2 = await refreshStation(st, { fast: true, skipCheckinMark: true, forceBalance: true });
+          var after2 = readLiveBal(st);
+          var delta2 = (before != null && after2 != null) ? (after2 - before) : null;
+          if (deltaOk(delta2)) return { credited: true, delta: delta2, after: after2, rr: rr2 };
+          lastRr = rr2; lastAfter = after2; lastDelta = delta2;
+          continue;
+        }
         return { credited: true, delta: lastDelta, after: lastAfter, rr: lastRr };
       }
       if (lastRr === 'needlogin') break;
     }
-    return { credited: false, delta: lastDelta, after: lastAfter, rr: lastRr };
+    return { credited: false, delta: lastDelta, after: lastAfter, rr: lastRr,
+             deltaConflict: !!(expected != null && lastDelta != null && lastDelta > 0.0001 && !deltaOk(lastDelta)) };
+  }
+
+
+  /* 签到「验证到账」尾巴（各家族共用壳，判定语义不变）：
+     delta 进账优先记账；未见 delta 时用接口金额（quotaAmt=true 时为 quota
+     原始值，verify 后才按 quotaPerUnit 折算，与旧代码顺序一致）；
+     confirmedAllowed=false 时未见 delta 返回 null（recorded 模板）；
+     needLoginCheck=false 保留 tryFamilyApiCheckinOnly 旧行为（不查 needlogin）。 */
+  async function ckCreditedTail(st, before, src, apiAmt, opts) {
+    opts = opts || {};
+    var amt0 = opts.quotaAmt ? ((apiAmt != null && apiAmt > 0) ? (apiAmt / (st.quotaPerUnit || 500000)) : null) : apiAmt;
+    var v = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600, expectedAmt: (amt0 && amt0 > 0) ? amt0 : null });
+    if (opts.needLoginCheck !== false && v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
+    if (v.credited) {
+      recordCkIncome(st, v.delta, src);
+      markCheckinDone(st); saveStations();
+      return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
+    }
+    if (typeof ckBatch !== 'undefined' && ckBatch.stop) return { kind: 'skip', text: '已停止' };
+    var amt = amt0;
+    if (amt && amt > 0) {
+      recordCkIncome(st, amt, src);
+      markCheckinDone(st); saveStations();
+      return { kind: 'done', amtSrc: 'api', text: '签到成功 ' + fmtMoneyDelta(st, amt) + '（余额稍后同步）' };
+    }
+    if (opts.explicit === true || opts.confirmedAllowed === true) {
+      markCheckinDone(st); saveStations();
+      return { kind: 'done', amtSrc: 'confirmed', text: '签到已确认（回执已核，余额稍后更新）' };
+    }
+    // No delta, no amount, no explicit receipt: unconfirmed, no stamp,
+    // no ledger entry. Only status/balance recheck may resolve it.
+    return { kind: 'unconfirmed', text: '提交结果不明确，未见进账，已只查状态未重提' };
   }
 
   var _reloginCkTail = Promise.resolve();
@@ -1977,18 +2176,27 @@
     }
     var styles = st.checkinStyle
       ? [st.checkinStyle, st.checkinStyle === 'a' ? 'b' : 'a'] : ['a', 'b'];
-    var lastInfo = null;
+    var lastInfo = null, variantRetried = false, preStatus = {};
     for (var i = 0; i < styles.length; i++) {
       var style = styles[i];
-      var sres = style === 'a' ? await sub2CkStatusA(st, cred) : await sub2CkStatusB(st, cred);
+      var sres = preStatus[style] || (style === 'a' ? await sub2CkStatusA(st, cred) : await sub2CkStatusB(st, cred));
       if (sres.absent) continue;
       if (sres.needLogin) return { kind: 'expired', text: '登录已失效', action: 'login' };
       if (sres.error) { lastInfo = sres.error; continue; }
       if (st.checkinStyle !== style) { st.checkinStyle = style; saveStations(); }
       if (!sres.unknown && !sres.enabled) { if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st)) break; return { kind: 'fail', text: '该站签到未开启' }; }
-      if (!force && !sres.unknown && sres.claimed) {
+      if (!sres.unknown && sres.claimed) {
         markCheckinDone(st); saveStations();
         return { kind: 'already', text: '今日已领（无新进账）' };
+      }
+      if (sres.unknown) { lastInfo = '签到状态不明'; continue; }
+      if (sres.canCheckIn === false) {
+        /* can_check_in=false 不是已签证据：不落戳、不提交 */
+        if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st)) break;
+        return { kind: 'unconfirmed', text: '当前不可签（未确认已签）· 请打开页面核对', action: 'openpage' };
+      }
+      if (ckGuardBlocks(st, opts)) {
+        return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
       }
       var cres = style === 'a' ? await sub2CkClaimA(st, cred) : await sub2CkClaimB(st, cred);
       if (cres.needLogin) return { kind: 'expired', text: '登录已失效', action: 'login' };
@@ -1997,18 +2205,34 @@
         return { kind: 'already', text: '今日已领（无新进账）' };
       }
       if (cres.ok) {
-        var v = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-        if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
-        if (v.credited) {
-          recordCkIncome(st, v.delta, 'sub2');
+        return await ckCreditedTail(st, before, 'sub2', (cres.amount != null && cres.amount > 0) ? cres.amount : null, { explicit: true });
+      }
+      if (cres.absent) {
+        /* 变体链 POST 404/405：先复核两式状态——任一已签落戳；
+           两式都明确未签才许换下一变体；状态不明绝不重复 POST */
+        var reA = await sub2CkStatusA(st, cred);
+        var reB = await sub2CkStatusB(st, cred);
+        if ((reA && reA.claimed) || (reB && reB.claimed)) {
           markCheckinDone(st); saveStations();
-          return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
+          return { kind: 'already', text: '今日已领（无新进账）' };
         }
-        var apiAmtS = (cres.amount != null && cres.amount > 0) ? cres.amount : null;
-        if (apiAmtS) recordCkIncome(st, apiAmtS, 'sub2');
-        markCheckinDone(st); saveStations();
-        return { kind: 'done', amtSrc: apiAmtS ? 'api' : 'confirmed',
-          text: apiAmtS ? ('签到成功 ' + fmtMoneyDelta(st, apiAmtS) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
+        var otherRes = style === 'a' ? reB : reA;
+        var thisRes = style === 'a' ? reA : reB;
+        if (!variantRetried && i + 1 < styles.length && thisRes && thisRes.unchecked && otherRes && otherRes.unchecked) {
+          variantRetried = true;
+          preStatus[styles[i + 1]] = otherRes;
+          if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
+          continue;
+        }
+        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+      }
+      if (cres.ambiguous) {
+        var reS = style === 'a' ? await sub2CkStatusA(st, cred) : await sub2CkStatusB(st, cred);
+        if (reS && reS.claimed) {
+          markCheckinDone(st); saveStations();
+          return { kind: 'already', text: '今日已领（无新进账）' };
+        }
+        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
       }
       lastInfo = cres.error || lastInfo;
       break;
@@ -2027,6 +2251,9 @@
     }
     var r = await baseFetcher(url, effCkOpts);
     var wafOr503 = r && (wafShielded(r) || (r.status === 503 && !parseJsonSafe(r.text || '')));
+    var _m = String(effCkOpts.method || 'GET').toUpperCase();
+    if (effCkOpts.noResend) return r; /* 领取型 GET 同样不许重发 */
+    if (_m !== 'GET' && _m !== 'HEAD' && !effCkOpts.allowResend) return r;
     if (wafOr503 && hasWebFetch()) {
       var reqOpts = Object.assign({}, opts || {}, { acctKey: acctKeyOf(st) });
       var orgW = siteOrigin(st) || originOf(url);
@@ -2044,35 +2271,46 @@
     }
     return r;
   }
-  async function tryNewApiForkCheckin(st, auth, base, before) {
+  async function tryNewApiForkCheckin(st, auth, base, before, opts) {
     var forkPaths = ['/api/user/check-in', '/api/checkin'];
+    if (ckGuardBlocks(st, opts)) {
+      return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+    }
     for (var fi = 0; fi < forkPaths.length; fi++) {
       var fp = forkPaths[fi];
-      var pf = await ckApiFetch(st, auth.fetcher, base + fp, { method: 'POST', headers: auth.headers, timeoutMs: 9000 });
-      if (!pf || pf.status === 404 || pf.status === 405 || wafShielded(pf)) continue;
-      if (pf.status === 401 || pf.status === 403) return { kind: 'expired', text: '登录已失效', action: 'login' };
-      var pjf = parseJsonSafe(pf.text || '');
-      if (!pjf && pf.status !== 409) continue;
+      if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
+      var pf = await ckApiFetch(st, auth.fetcher, base + fp, { method: 'POST', headers: auth.headers, timeoutMs: 9000, noResend: true });
+      if (pf && (pf.status === 404 || pf.status === 405)) {
+        /* 404/405 不证明未落账：状态明确未签才许试下一变体 */
+        var reF = await ckApiFetch(st, auth.fetcher, base + '/api/user/checkin', { headers: auth.headers, timeoutMs: 6500 });
+        var reFj = parseJsonSafe(reF && reF.text);
+        var reClaimed = (reF && reF.ok && reFj && reFj.success !== false) ? ckTodayClaimedFromData(reFj.data) : null;
+        if (reClaimed === true) {
+          markCheckinDone(st); saveStations();
+          return { kind: 'already', text: '今日已领（无新进账）' };
+        }
+        if (reClaimed === false && fi + 1 < forkPaths.length) {
+          if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
+          continue;
+        }
+        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+      }
+      if (pf && (pf.status === 401 || pf.status === 403) && !wafShielded(pf)) {
+        if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
+        return { kind: 'expired', text: '登录已失效', action: 'login' };
+      }
+      var pjf = parseJsonSafe(pf && pf.text || '');
       var msgF = (pjf && (pjf.message || pjf.msg)) || '';
-      if (pf.status === 409 || /already|claimed|已签|已领|重复签到|明天再来/i.test(String(msgF))) {
+      if (pf && (pf.status === 409 || ckClaimedText(msgF))) {
         markCheckinDone(st); saveStations();
         return { kind: 'already', text: '今日已领（无新进账）' };
       }
-      if (pf.ok && pjf && pjf.success !== false && (pjf.code === undefined || pjf.code === 0)) {
-        var vF = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-        if (vF.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
-        if (vF.credited) {
-          recordCkIncome(st, vF.delta, 'newapi');
-          markCheckinDone(st); saveStations();
-          return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, vF.delta) };
-        }
+      if (pf && pf.ok && pjf && (pjf.success === true || pjf.code === 0)) {
         var qaF = pjf.data ? numOrNull(pjf.data.quota_awarded != null ? pjf.data.quota_awarded : pjf.data.quota) : null;
-        var amtF = (qaF != null && qaF > 0) ? (qaF / (st.quotaPerUnit || 500000)) : null;
-        if (amtF) recordCkIncome(st, amtF, 'newapi');
-        markCheckinDone(st); saveStations();
-        return { kind: 'done', amtSrc: amtF ? 'api' : 'confirmed',
-          text: amtF ? ('签到成功 ' + fmtMoneyDelta(st, amtF) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
+        return await ckCreditedTail(st, before, 'newapi', qaF, { quotaAmt: true, explicit: true });
       }
+      // WAF/5xx/ambiguous: stop the variant chain, never try next POST.
+      return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
     }
     return null;
   }
@@ -2120,16 +2358,20 @@
         } catch (e) {}
       }
       if (st.veloeraCk === false) { if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st)) return ckNewApiPageFallback(st, null, before, opts); return { kind: 'fail', text: '该站签到未开启' }; }
-      if (!force) {
-        markCheckinDone(st); saveStations();
-        return { kind: 'already', text: '今日已领（无新进账）' };
-      }
+      /* can_check_in=false 不等同已签：流水核实到才落戳 */
+      var logVel = await ckConfirmAlreadyByLog(st, 'veloera_log');
+      if (logVel) return logVel;
+      return { kind: 'unconfirmed', text: '当前不可签（未确认已签）· 请打开页面核对', action: 'openpage' };
     }
+    if (ckGuardBlocks(st, opts)) {
+      return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+    }
+    if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
     var p = await ckApiFetch(st, auth.fetcher, base + '/api/user/check_in', { method: 'POST', headers: auth.headers });
     var rCkVel = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
       ? window.MirrorRustCore.parseCheckinResponse('veloera', p.status || 0, p.text || '') : null;
     if (rCkVel && rCkVel.kind === 'waf') {
-      return ckNewApiPageFallback(st, 'POST /api/user/check_in · 人机盾拦截', before, opts);
+      return { kind: 'unconfirmed', text: '提交结果不明确（人机盾），已只查状态未重提', action: 'openpage' };
     }
     if (rCkVel && rCkVel.kind === 'expired') {
       return { kind: 'expired', text: '登录已失效', action: 'login' };
@@ -2139,34 +2381,26 @@
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
     var pj = parseJsonSafe(p.text);
-    if ((rCkVel && rCkVel.kind === 'done') || (p.ok && pj && pj.success !== false && pj.data)) {
-      var v = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-      if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
-      if (v.credited) {
-        recordCkIncome(st, v.delta, 'veloera');
-        markCheckinDone(st); saveStations();
-        return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
-      }
+    if ((rCkVel && rCkVel.kind === 'done') || (p.ok && pj && pj.success === true)) {
       var qaFromR = (rCkVel && rCkVel.quota != null) ? Number(rCkVel.quota) : null;
       var qaV = qaFromR != null ? qaFromR : numOrNull(pj && pj.data && (pj.data.quota_awarded != null ? pj.data.quota_awarded : pj.data.quota));
-      var amtV = (qaV != null && qaV > 0) ? (qaV / (st.quotaPerUnit || 500000)) : null;
-      if (amtV) recordCkIncome(st, amtV, 'veloera');
-      markCheckinDone(st); saveStations();
-      return { kind: 'done', amtSrc: amtV ? 'api' : 'confirmed',
-        text: amtV ? ('签到成功 ' + fmtMoneyDelta(st, amtV) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
+      return await ckCreditedTail(st, before, 'veloera', qaV, { quotaAmt: true, explicit: true });
     }
     var msg = (rCkVel && rCkVel.message) || (pj && pj.message) || '';
-    if (/already|已签到|重复/i.test(msg)) {
+    if (ckClaimedText(msg)) {
       markCheckinDone(st); saveStations();
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
-    if (wafShielded(p)) {
-      return ckNewApiPageFallback(st, 'POST /api/user/check_in · 人机盾拦截', before, opts);
-    }
     if (p.status === 401 || p.status === 403) {
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
       return { kind: 'expired', text: '登录已失效', action: 'login' };
     }
-    return ckNewApiPageFallback(st, 'POST /api/user/check_in · ' + (msg || (p.status ? 'HTTP ' + p.status : '网络错误')), before, opts);
+    var reV = await veloeraCkStatus(st, auth);
+    if (reV && !reV.canCheckIn && !reV.absent && !reV.error && !reV.needLogin) {
+      var logVel2 = await ckConfirmAlreadyByLog(st, 'veloera_log');
+      if (logVel2) return logVel2;
+    }
+    return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提', action: 'openpage' };
   }
   async function ckNewApi(st, cred, before, opts) {
     var force = !!(opts && opts.force);
@@ -2182,7 +2416,7 @@
         st.veloera = true; saveStations();
         return await ckVeloera(st, cred, before, auth, opts);
       }
-      var fk = await tryNewApiForkCheckin(st, auth, base, before);
+      var fk = await tryNewApiForkCheckin(st, auth, base, before, opts);
       if (fk) return fk;
       return ckNewApiPageFallback(st, null, before, opts);
     }
@@ -2197,16 +2431,19 @@
       return ckNewApiPageFallback(st, ckHttpInfo('GET /api/user/checkin', g), before, opts);
     }
     if (gj.data.enabled === false) { if (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st)) return ckNewApiPageFallback(st, null, before, opts); return { kind: 'fail', text: '该站签到未开启' }; }
-    var stats = gj.data.stats || {};
-    if (!force && stats.checked_in_today === true) {
+    if (ckTodayClaimedFromData(gj.data) === true) {
       markCheckinDone(st); saveStations();
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
-    var p = await ckApiFetch(st, auth.fetcher, base + '/api/user/checkin', { method: 'POST', headers: auth.headers });
+    if (ckGuardBlocks(st, opts)) {
+      return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+    }
+    if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
+    var p = await ckApiFetch(st, auth.fetcher, base + '/api/user/checkin', { method: 'POST', headers: auth.headers, noResend: true });
     var rCkNa = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
       ? window.MirrorRustCore.parseCheckinResponse('newapi', p.status || 0, p.text || '') : null;
     if (rCkNa && rCkNa.kind === 'waf' && useSession) {
-      return ckNewApiPageFallback(st, 'POST /api/user/checkin · 人机盾拦截', before, opts);
+      return { kind: 'unconfirmed', text: '提交结果不明确（人机盾），已只查状态未重提', action: 'openpage' };
     }
     if (rCkNa && rCkNa.kind === 'expired' && useSession) {
       return { kind: 'expired', text: '登录已失效', action: 'login' };
@@ -2216,34 +2453,27 @@
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
     var pj = parseJsonSafe(p.text);
-    if ((rCkNa && rCkNa.kind === 'done') || (p.ok && pj && pj.success !== false && pj.data)) {
-      var v = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-      if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
-      if (v.credited) {
-        recordCkIncome(st, v.delta, 'newapi');
-        markCheckinDone(st); saveStations();
-        return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
-      }
+    if ((rCkNa && rCkNa.kind === 'done') || (p.ok && pj && pj.success === true)) {
       var qaFromRust = (rCkNa && rCkNa.quota != null) ? Number(rCkNa.quota) : null;
       var qaN = qaFromRust != null ? qaFromRust : numOrNull(pj && pj.data && (pj.data.quota_awarded != null ? pj.data.quota_awarded : pj.data.quota));
-      var amtN = (qaN != null && qaN > 0) ? (qaN / (st.quotaPerUnit || 500000)) : null;
-      if (amtN) recordCkIncome(st, amtN, 'newapi');
-      markCheckinDone(st); saveStations();
-      return { kind: 'done', amtSrc: amtN ? 'api' : 'confirmed',
-        text: amtN ? ('签到成功 ' + fmtMoneyDelta(st, amtN) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
+      return await ckCreditedTail(st, before, 'newapi', qaN, { quotaAmt: true, explicit: true });
     }
     var msg = (rCkNa && rCkNa.message) || (pj && pj.message) || '';
-    if (/already|已签到|重复/i.test(msg)) {
+    if (ckClaimedText(msg)) {
       markCheckinDone(st); saveStations();
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
-    if (useSession && wafShielded(p)) {
-      return ckNewApiPageFallback(st, 'POST /api/user/checkin · 人机盾拦截', before, opts);
-    }
-    if (useSession && (p.status === 401 || p.status === 403)) {
+    if (useSession && (p.status === 401 || p.status === 403) && !wafShielded(p)) {
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
       return { kind: 'expired', text: '登录已失效', action: 'login' };
     }
-    return ckNewApiPageFallback(st, 'POST /api/user/checkin · ' + (msg || (p.status ? 'HTTP ' + p.status : '网络错误')), before, opts);
+    var reG = await ckApiFetch(st, auth.fetcher, base + '/api/user/checkin', { headers: auth.headers });
+    var reGj = parseJsonSafe(reG && reG.text);
+    if (reG && reG.ok && reGj && reGj.success !== false && ckTodayClaimedFromData(reGj.data) === true) {
+      markCheckinDone(st); saveStations();
+      return { kind: 'already', text: '今日已领（无新进账）' };
+    }
+    return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提', action: 'openpage' };
   }
   async function ckNewApiPageFallback(st, info, before, opts) {
     var b0 = before != null ? before : readLiveBal(st);
@@ -2261,52 +2491,51 @@
     }
     var s = await voapiCkStats(st, cred);
     if (s.needLogin) return { kind: 'expired', text: '登录已失效', action: 'login' };
-    if (!force && s.claimed) {
+    if (s.claimed) {
       markCheckinDone(st); saveStations();
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
     if (s.absent) return ckNewApiPageFallback(st, null, before, opts);
     if (s.error) return ckNewApiPageFallback(st, 'GET /api/check_in/stats · 接口异常', before, opts);
+    if (ckGuardBlocks(st, opts)) {
+      return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+    }
     var fetcher = stationFetcher(st, { skipCheckinMark: true });
     var headers = { 'Authorization': 'Bearer ' + cred.webToken };
+    if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
     var p = await ckApiFetch(st, fetcher, siteOrigin(st) + '/api/check_in', { method: 'POST', headers: headers });
     var rCkVo = (window.MirrorRustCore && typeof window.MirrorRustCore.parseCheckinResponse === 'function')
       ? window.MirrorRustCore.parseCheckinResponse('voapi', p.status || 0, p.text || '') : null;
-    if (rCkVo && rCkVo.kind === 'waf') return ckNewApiPageFallback(st, 'POST /api/check_in · 人机盾拦截', before, opts);
+    if (rCkVo && rCkVo.kind === 'waf') return { kind: 'unconfirmed', text: '提交结果不明确（人机盾），已只查状态未重提', action: 'openpage' };
     if (rCkVo && rCkVo.kind === 'expired') return { kind: 'expired', text: '登录已失效', action: 'login' };
     if (rCkVo && rCkVo.kind === 'already') {
       markCheckinDone(st); saveStations();
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
-    if (wafShielded(p)) return ckNewApiPageFallback(st, 'POST /api/check_in · 人机盾拦截', before, opts);
     if (p.status === 401 || p.status === 403) {
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
       return { kind: 'expired', text: '登录已失效', action: 'login' };
     }
     var pj = parseJsonSafe(p.text);
     if (pj && pj.code === 2) return { kind: 'expired', text: '登录已失效', action: 'login' };
     if (pj && pj.code === 1) {
-      markCheckinDone(st); saveStations();
-      return { kind: 'already', text: '今日已领（无新进账）' };
+      // code=1 alone is not proof of already; recheck stats only.
+      var reS = await voapiCkStats(st, cred);
+      if (reS && reS.claimed) {
+        markCheckinDone(st); saveStations();
+        return { kind: 'already', text: '今日已领（无新进账）' };
+      }
+      return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
     }
     if ((rCkVo && rCkVo.kind === 'done') || (pj && pj.code === 0)) {
-      var v = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-      if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
-      if (v.credited) {
-        recordCkIncome(st, v.delta, 'voapi');
-        markCheckinDone(st); saveStations();
-        return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
-      }
       var voAmt = (rCkVo && rCkVo.amount != null && Number(rCkVo.amount) > 0) ? Number(rCkVo.amount) : null;
-      if (voAmt) recordCkIncome(st, voAmt, 'voapi');
-      markCheckinDone(st); saveStations();
-      return { kind: 'done', amtSrc: voAmt ? 'api' : 'confirmed',
-        text: voAmt ? ('签到成功 ' + fmtMoneyDelta(st, voAmt) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
+      return await ckCreditedTail(st, before, 'voapi', voAmt, { explicit: true });
     }
-    return ckNewApiPageFallback(st, 'POST /api/check_in · ' + ((rCkVo && rCkVo.message) || (pj && pj.msg) || '接口异常'), before, opts);
+    return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提', action: 'openpage' };
   }
 
   /* ---------- 通用「首登 / 首访即领」型签到（v4.1.24：freegg 等每日首登发额站自动执行真退出重登，杜绝假阳性落戳） ---------- */
-  async function ckVisitGrant(st, before) {
+  async function ckVisitGrant(st, before, opts) {
     var org = siteOrigin(st);
     var ak = acctKeyOf(st);
     var visitUrls = [];
@@ -2314,13 +2543,21 @@
     var defP = (st.checkinPath && st.checkinPath.charAt(0) === '/') ? st.checkinPath : '/dashboard/overview';
     if (visitUrls.indexOf(org + defP) < 0) visitUrls.push(org + defP);
     if (visitUrls.indexOf(org + '/keys') < 0) visitUrls.push(org + '/keys');
-    var baseBefore = (before != null && isFinite(Number(before))) ? Number(before) : readBalWithBaseline(st);
+    var baseBefore = (before != null && isFinite(Number(before))) ? Number(before) : readLiveBal(st);
+    if (baseBefore == null) {
+      try { await refreshStation(st, { fast: true, skipCheckinMark: true, forceBalance: true }); } catch (eB0) {}
+      baseBefore = readLiveBal(st);
+    }
+    if (opts && opts.force && checkinToday(st)) {
+      var logForceV = await ckConfirmAlreadyByLog(st, 'visit_log');
+      if (logForceV) return logForceV;
+    }
     /* 阶段 1：优先用当前会话走真实浏览器/会话访问触发首访发额（避免仅拿 SPA 静态壳） */
     var vf = hasWebFetch() ? webFetch : sessionFetch;
     for (var vi = 0; vi < visitUrls.length; vi++) {
       try { await vf(visitUrls[vi], { acctKey: ak, timeoutMs: 7000 }); } catch (e) {}
     }
-    var v = await verifyBalanceCredited(st, baseBefore, { wait1: 260, wait2: 850, wait3: 1400 });
+    var v = await verifyBalanceCredited(st, baseBefore, { wait1: 260, wait2: 850, wait3: 1400, confirm: true });
     if (v.credited) {
       recordCkIncome(st, v.delta, 'visit');
       markCheckinDone(st); saveStations();
@@ -2329,7 +2566,7 @@
     /* 阶段 2：如 freegg 每日首登才发额——仅访问未进账时，自动退出并执行一次完整真实重登触发服务器首登发额 */
     if (hasWebLogin() && st.webLogin) {
       return await runWithReloginCkLock(async function () {
-        var beforeRl = readBalWithBaseline(st);
+        var beforeRl = readLiveBal(st);
         if (beforeRl == null) beforeRl = baseBefore;
         await withOriginWebLock(org, function () { return prepareCleanRelogin(st); });
         var lrV = null;
@@ -2347,22 +2584,23 @@
           for (var vj = 0; vj < visitUrls.length; vj++) {
             try { await vf(visitUrls[vj], { acctKey: ak, timeoutMs: 6500 }); } catch (e2) {}
           }
-          var v2 = await verifyBalanceCredited(st, beforeRl, { wait1: 350, wait2: 1200, wait3: 2200 });
+          var v2 = await verifyBalanceCredited(st, beforeRl, { wait1: 350, wait2: 1200, wait3: 2200, confirm: true });
           if (v2.credited) {
             recordCkIncome(st, v2.delta, 'visit');
             st.ckWitnessDay = stationTodayStr(st);
             markCheckinDone(st); saveStations();
             return { kind: 'done', reloginOk: true, amtSrc: 'delta', text: '首登领额成功 ' + fmtMoneyDelta(st, v2.delta) };
           }
-          if (beforeRl == null && v2.after != null) {
+          /* P1: 无进账/流水证据不落戳（before 为空或刷新 ok 都不算证据） */
+          var logEvV = await verifyReloginCheckinLog(st);
+          if (logEvV && logEvV.found) {
+            if (logEvV.amount != null && logEvV.amount > 0) recordCkIncome(st, logEvV.amount, 'visit_log');
             st.ckWitnessDay = stationTodayStr(st);
             markCheckinDone(st); saveStations();
-            return { kind: 'done', reloginOk: true, amtSrc: 'confirmed', text: '已首登触发（当前余额 ' + fmtMoney(st, v2.after) + '）' };
+            return { kind: 'already', reloginOk: true, amtSrc: 'api', text: '流水已核实今日已签到' };
           }
-          if (v2.rr === 'ok') {
-            st.ckWitnessDay = stationTodayStr(st);
-            markCheckinDone(st); saveStations();
-            return { kind: 'already', reloginOk: true, text: '已真实重登核验（今日首登额度已到账）' };
+          if (v2.rr === 'ok' || (beforeRl == null && v2.after != null)) {
+            return { kind: 'unconfirmed', reloginOk: true, text: '已首登触发但未核实到进账/流水 · 签到未确认，可稍后重试', action: 'relogin' };
           }
           return { kind: 'fail', reloginOk: true, text: '已重登但余额刷新未通 · 请稍后刷新', action: 'relogin' };
         }
@@ -2377,24 +2615,11 @@
     return { kind: 'manual', text: '访问未检测到新进账 · 请退出重登触发首登额度', action: 'relogin' };
   }
 
-  function ckAmtFromText(text, st) {
-    if (!text) return null;
-    var m = String(text).match(/(?:\+|获得|奖励|领取|到账|赠送)\s*([$¥€])?\s*([0-9]+(?:\.[0-9]+)?)\s*(额度|美元|元|刀|USD|CNY|人民币)?/i);
-    if (!m) return null;
-    var n = parseFloat(m[2]);
-    if (!(n > 0)) return null;
-    var sym = m[1] || '', unit = m[3] || '';
-    var c = dispCur(st);
-    if (sym === '¥' || unit === '元' || unit === 'CNY' || unit === '人民币') {
-      return c.rate > 0 ? n / c.rate : n;
-    }
-    if (sym === '$' || sym === '€' || unit === '美元' || unit === '刀' || unit === 'USD') return n;
-    if (st.dispType === 'CNY' || st.dispType === 'CUSTOM') return c.rate > 0 ? n / c.rate : n;
-    return n;
-  }
   var AMT_CONFLICT_RATIO = 2;
   function saveRecordedCkApi(st, req) {
     if (!st || !req || !req.url || !/^https?:\/\//i.test(req.url)) return;
+    var _recOrg = originOf(req.url);
+    if (!_recOrg || (_recOrg !== siteOrigin(st) && !(st.apiHost && _recOrg === originOf(st.apiHost)))) return;
     if (st.ckApi && st.ckApi.custom) return;
     var rec = {
       url: String(req.url),
@@ -2445,7 +2670,11 @@
     var hay = String(rawText || '').toLowerCase();
     return parts.some(function (tok) { return hay.indexOf(tok) >= 0; });
   }
-  async function tryRecordedCkApi(st, cred, before) {
+  function ckCustomOkExplicitPath(rule) {
+    var r = String(rule || '').trim();
+    return r.indexOf('=') > 0 && r.indexOf('|') < 0;
+  }
+  async function tryRecordedCkApi(st, cred, before, opts) {
     if (!st || !st.ckApi || !st.ckApi.url) return null;
     try {
       var isCustomTpl = !!st.ckApi.custom;
@@ -2456,10 +2685,10 @@
       var u = renderCkTpl(st.ckApi.url, tplVars).trim();
       if (!/^https?:\/\//i.test(u)) return null;
       var sameOrg = originOf(u) === siteOrigin(st) || (st.apiHost && originOf(u) === originOf(st.apiHost));
-      if (!sameOrg && !isCustomTpl) return null;
-      var fetcher = sameOrg
-        ? stationFetcher(st, { skipCheckinMark: true })
-        : function (targetUrl, fOpts) { return bridgeCall('httpFetch', targetUrl, Object.assign({ method: 'GET', timeoutMs: 12000 }, fOpts || {})); };
+      // Cross-origin recorded/custom templates are rejected outright:
+      // credential template variables must never leave the station origin.
+      if (!sameOrg) return null;
+      var fetcher = stationFetcher(st, { skipCheckinMark: true });
       if (sameOrg && stationFamily(st) === 'newapi' && !cred.webToken) {
         try { await refreshNewApiSession(st, cred, siteOrigin(st), fetcher); tplVars = buildCkTplVars(st, cred); } catch (e0) {}
       }
@@ -2487,34 +2716,48 @@
         if (st.ckApi.ct) hd['Content-Type'] = st.ckApi.ct;
         else if (effBody) hd['Content-Type'] = 'application/json';
       }
-      var reqOpts = { method: effMethod, headers: hd, timeoutMs: 12000 };
+      var reqOpts = { method: effMethod, headers: hd, timeoutMs: 12000, noResend: true };
       if (effMethod !== 'GET') reqOpts.body = effBody;
-      var r = sameOrg ? await ckApiFetch(st, fetcher, u, reqOpts) : await fetcher(u, reqOpts);
-      if (!r || !r.status || wafShielded(r) || r.status === 401 || r.status === 403 || r.status === 404 || r.status >= 500) return null;
+      /* 自定义/录制领取不分方法：GET 领取同样上守卫，防重复领 */
+      if (ckGuardBlocks(st, opts)) {
+        return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+      }
+      if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
+      var r = await ckApiFetch(st, fetcher, u, reqOpts);
+      if (r && (r.status === 404 || r.status === 405)) {
+        /* 404/405 不证明未落账：不回落家族/页面重复提交 */
+        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+      }
+      if (r && (r.status === 401 || r.status === 403) && !wafShielded(r)) {
+        if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
+        return { kind: 'expired', text: '登录已失效', action: 'login' };
+      }
+      if (!r || !r.status || wafShielded(r) || r.status >= 500 || r.status === 429 || r.status === 408) {
+        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+      }
       var j = parseJsonSafe(r.text || '');
       var customOk = isCustomTpl && st.ckApi.okMatch ? matchCustomCkOkRule(st.ckApi.okMatch, j, r.text || '') : null;
       if (!j && r.status !== 409 && customOk !== true) return null;
       var msg = (j && (j.message || j.msg || (j.error && j.error.message))) || '';
       var bStr = String(msg || r.text || '').slice(0, 300);
-      if (r.status === 409 || /already|claimed|已签|已领|已补满|已满|重复签到|明天再来|明日再来/i.test(bStr)) {
+      if (r.status === 409 || ckClaimedText(bStr)) {
         markCheckinDone(st); saveStations();
         return { kind: 'already', text: '今日已领（无新进账）' };
       }
-      if (!r.ok) return null;
-      if (customOk === false) return null;
-      if (customOk !== true && j && (j.success === false || (typeof j.code === 'number' && j.code !== 0))) return null;
-      var v = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-      if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
-      if (v.credited) {
-        recordCkIncome(st, v.delta, 'recorded');
-        markCheckinDone(st); saveStations();
-        return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
+      if (!r.ok) return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+      if (customOk === false) return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+      /* 子串 okMatch 命中不许覆盖失败信封：success:false/code!=0 或
+         失败文案一律未确认；只有用户显式 path=value 规则才可例外 */
+      var envelopeFailed = !!(j && (j.success === false || (typeof j.code === 'number' && j.code !== 0)));
+      var failureText = /失败|未成功|success\s*[:=]\s*false|"success"\s*:\s*false/i.test(String(r.text || ''));
+      if ((envelopeFailed || failureText) && !ckCustomOkExplicitPath(st.ckApi.okMatch)) {
+        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
       }
-      if (customOk === true || (j && (j.success === true || j.code === 0))) {
-        markCheckinDone(st); saveStations();
-        return { kind: 'done', amtSrc: 'confirmed', text: '签到已确认（余额稍后更新）' };
+      if (customOk !== true && envelopeFailed) {
+        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
       }
-      return null;
+      return await ckCreditedTail(st, before, 'recorded', null,
+        { confirmedAllowed: customOk === true || !!(j && (j.success === true || j.code === 0)) });
     } catch (e) { return null; }
   }
   function fmtChTag(r) {
@@ -2522,7 +2765,13 @@
     var ms = Number(r.chMs) || 0;
     return ms >= 100 ? ('（已过验证 ' + (ms / 1000).toFixed(1) + 's）') : '（已过验证）';
   }
-  async function runVisibleCheckinRelay(st, url, before) {
+  async function runVisibleCheckinRelay(st, url, before, opts) {
+    url = sameOriginUrlResolve(st, url) || url;
+    /* fromPageAct：同一轮 ckPageAct 已标记后转入的延续，不被自己的防重标记拦死 */
+    if (!(opts && opts.fromPageAct) && ckGuardBlocks(st, opts)) {
+      return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+    }
+    if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
     var root = st._parentSt || st;
     var acct = st._acctRef || activeAcctOf(root);
     var ak = acctKeyOf(root, acct);
@@ -2534,10 +2783,12 @@
       return await openWebNative(url, 'autock', acctDisplayName(root, acct) + ' · 安全验证签到', btnHint, ak);
     });
     if (wres && wres.cancelled) {
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
       return { kind: 'skip', text: '已停止' };
     }
     if (wres && wres.browser) {
-      return { kind: 'verify', text: '需完成安全验证', action: 'verify', verifyUrl: url };
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
+      if (typeof ckClearSubmitGuard==='function') ckClearSubmitGuard(st); return { kind: 'verify', text: '需完成安全验证', action: 'verify', verifyUrl: url };
     }
     if (saveTaughtCkPage(root, wres)) tipMsg(describeTaughtCk(root, wres) + ' · 已保存', 2800);
     var ckr = (wres && wres.ckResult) || null;
@@ -2555,9 +2806,23 @@
       return { kind: 'done', amtSrc: 'delta', chPassed: !!(ckr && ckr.chPassed), chMs: (ckr && ckr.chMs) || 0,
         text: '签到成功 ' + fmtMoneyDelta(st, v.delta) + chTag };
     }
+    if (ckr && ckr.alreadyHint) {
+      var logEvR = await verifyReloginCheckinLog(st);
+      if (logEvR && logEvR.found) {
+        if (logEvR.amount != null && logEvR.amount > 0) recordCkIncome(st, logEvR.amount, 'relay_log');
+        markCheckinDone(st); saveStations();
+        return { kind: 'already', chPassed: !!ckr.chPassed, text: '流水已核实今日已签到' + chTag };
+      }
+      return { kind: 'unconfirmed', chPassed: !!ckr.chPassed, text: '页面文案提示已签但未核实到流水 · 签到未确认', action: 'openpage' };
+    }
     if (ckr && ckr.already) {
-      markCheckinDone(st); saveStations();
-      return { kind: 'already', chPassed: !!ckr.chPassed, text: '今日已领（无新进账）' + chTag };
+      if (ckr.netAlready && ckClaimedText(ckr.text)) {
+        markCheckinDone(st); saveStations();
+        return { kind: 'already', chPassed: !!ckr.chPassed, text: '今日已领（无新进账）' + chTag };
+      }
+      var logVis = await ckConfirmAlreadyByLog(st, 'relay_log');
+      if (logVis) { logVis.chPassed = !!ckr.chPassed; logVis.text += chTag; return logVis; }
+      return { kind: 'unconfirmed', chPassed: !!ckr.chPassed, text: '页面文案提示已签但未核实到流水 · 签到未确认', action: 'openpage' };
     }
     if (ckr && ckr.clicked && (ckr.netOk || ckr.successHint)) {
       if (ckr.chPassed) {
@@ -2567,13 +2832,16 @@
       }
       var rAmt = (ckr.netQuota != null && ckr.netQuota > 0) ? (ckr.netQuota / (st.quotaPerUnit || 500000))
         : ((ckr.netAmt != null && ckr.netAmt > 0) ? ckr.netAmt : null);
-      if (rAmt) recordCkIncome(st, rAmt, 'relay');
+      if (!rAmt) {
+        return { kind: 'unconfirmed', chPassed: !!ckr.chPassed, text: '已点击但未见进账或金额回执 · 签到未确认', action: 'openpage' };
+      }
+      recordCkIncome(st, rAmt, 'relay');
       markCheckinDone(st); saveStations();
-      return { kind: 'done', amtSrc: rAmt ? 'api' : 'confirmed', chPassed: !!ckr.chPassed, chMs: ckr.chMs || 0,
-        text: (rAmt ? ('签到成功 ' + fmtMoneyDelta(st, rAmt) + '（余额稍后同步）') : '签到已确认（余额稍后更新）') + chTag };
+      return { kind: 'done', amtSrc: 'api', chPassed: !!ckr.chPassed, chMs: ckr.chMs || 0,
+        text: ('签到成功 ' + fmtMoneyDelta(st, rAmt) + '（余额稍后同步）') + chTag };
     }
     if (wres && !wres.ok) {
-      return { kind: 'verify', text: '需打开签到页完成安全验证', action: 'verify', verifyUrl: url };
+      if (typeof ckClearSubmitGuard==='function') ckClearSubmitGuard(st); return { kind: 'verify', text: '需打开签到页完成安全验证', action: 'verify', verifyUrl: url };
     }
     return { kind: 'fail', text: '已返回但未确认签到成功 · 请点详情页核对', action: 'openpage', verifyUrl: url };
   }
@@ -2590,45 +2858,45 @@
           if (sres.needLogin) return { kind: 'expired', text: '登录已失效', action: 'login' };
           if (st.checkinStyle !== style) { st.checkinStyle = style; saveStations(); }
           if (!sres.unknown && !sres.enabled) return null;
-          if (!force && !sres.unknown && sres.claimed) {
+          if (!sres.unknown && sres.claimed) {
             markCheckinDone(st); saveStations();
             return { kind: 'already', text: '今日已领（无新进账）' };
+          }
+          if (sres.unknown) continue;
+          if (sres.canCheckIn === false) return { kind: 'unconfirmed', text: '当前不可签（未确认已签）· 请打开页面核对', action: 'openpage' };
+          if (ckGuardBlocks(st, opts)) {
+            return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
           }
           var cres = style === 'a' ? await sub2CkClaimA(st, cred) : await sub2CkClaimB(st, cred);
           if (cres.needLogin) return { kind: 'expired', text: '登录已失效', action: 'login' };
           if (cres.already) { markCheckinDone(st); saveStations(); return { kind: 'already', text: '今日已领（无新进账）' }; }
           if (cres.ok) {
-            var v = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-            if (v.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
-            if (v.credited) {
-              recordCkIncome(st, v.delta, 'sub2');
-              markCheckinDone(st); saveStations();
-              return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, v.delta) };
-            }
-            var sAmtF = (cres.amount != null && cres.amount > 0) ? cres.amount : null;
-            if (sAmtF) recordCkIncome(st, sAmtF, 'sub2');
-            markCheckinDone(st); saveStations();
-            return { kind: 'done', amtSrc: sAmtF ? 'api' : 'confirmed', text: sAmtF ? ('签到成功 ' + fmtMoneyDelta(st, sAmtF) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
+            return await ckCreditedTail(st, before, 'sub2', (cres.amount != null && cres.amount > 0) ? cres.amount : null, { explicit: true });
           }
+          if (cres.absent || cres.ambiguous) return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
           break;
         }
       } else if (fam === 'voapi' && cred.webToken) {
         var vs = await voapiCkStats(st, cred);
         if (vs && !vs.absent && !vs.error) {
           if (vs.needLogin) return { kind: 'expired', text: '登录已失效', action: 'login' };
-          if (!force && vs.claimed) { markCheckinDone(st); saveStations(); return { kind: 'already', text: '今日已领（无新进账）' }; }
+          if (vs.claimed) { markCheckinDone(st); saveStations(); return { kind: 'already', text: '今日已领（无新进账）' }; }
+          if (ckGuardBlocks(st, opts)) {
+            return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+          }
+          if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
           var pV = await ckApiFetch(st, stationFetcher(st, { skipCheckinMark: true }), siteOrigin(st) + '/api/check_in', { method: 'POST', headers: { 'Authorization': 'Bearer ' + cred.webToken } });
-          if (pV && !wafShielded(pV) && (pV.status === 401 || pV.status === 403)) return { kind: 'expired', text: '登录已失效', action: 'login' };
+          if (pV && !wafShielded(pV) && (pV.status === 401 || pV.status === 403)) {
+            if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
+            return { kind: 'expired', text: '登录已失效', action: 'login' };
+          }
           var pjV = parseJsonSafe(pV && pV.text);
           if (pjV && pjV.code === 2) return { kind: 'expired', text: '登录已失效', action: 'login' };
-          if (pjV && pjV.code === 1) { markCheckinDone(st); saveStations(); return { kind: 'already', text: '今日已领（无新进账）' }; }
+          if (pjV && pjV.code === 1) return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
           if (pjV && pjV.code === 0) {
-            var vV = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-            if (vV.rr === 'needlogin') return { kind: 'expired', text: '登录已失效', action: 'login' };
-            if (vV.credited) { recordCkIncome(st, vV.delta, 'voapi'); markCheckinDone(st); saveStations(); return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, vV.delta) }; }
-            markCheckinDone(st); saveStations();
-            return { kind: 'done', amtSrc: 'confirmed', text: '签到已确认（余额稍后更新）' };
+            return await ckCreditedTail(st, before, 'voapi', null, { explicit: true });
           }
+          return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
         }
       } else {
         var useS = !(cred.token && cred.userId);
@@ -2639,19 +2907,27 @@
           var vSt = await veloeraCkStatus(st, auth);
           if (vSt && vSt.needLogin) return { kind: 'expired', text: '登录已失效', action: 'login' };
           if (vSt && !vSt.absent && !vSt.error) {
-            if (!force && !vSt.canCheckIn && st.veloeraCk !== false) {
-              markCheckinDone(st); saveStations();
-              return { kind: 'already', text: '今日已领（无新进账）' };
+            if (!vSt.canCheckIn && st.veloeraCk !== false) {
+              var logVF = await ckConfirmAlreadyByLog(st, 'veloera_log');
+              if (logVF) return logVF;
+              return { kind: 'unconfirmed', text: '当前不可签（未确认已签）· 请打开页面核对', action: 'openpage' };
             }
-            if (vSt.canCheckIn || force) {
+            if (vSt.canCheckIn) {
+              if (ckGuardBlocks(st, opts)) {
+                return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+              }
+              if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
               var pVl = await ckApiFetch(st, auth.fetcher, base + '/api/user/check_in', { method: 'POST', headers: auth.headers });
               var pjVl = parseJsonSafe(pVl && pVl.text);
-              if (pVl && pVl.ok && pjVl && pjVl.success !== false && pjVl.data) {
-                var vVl = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-                if (vVl.credited) { recordCkIncome(st, vVl.delta, 'veloera'); markCheckinDone(st); saveStations(); return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, vVl.delta) }; }
-                markCheckinDone(st); saveStations();
-                return { kind: 'done', amtSrc: 'confirmed', text: '签到已确认（余额稍后更新）' };
+              if (pVl && pVl.ok && pjVl && pjVl.success === true) {
+                var qaVl = numOrNull(pjVl.data && (pjVl.data.quota_awarded != null ? pjVl.data.quota_awarded : pjVl.data.quota));
+                return await ckCreditedTail(st, before, 'veloera', qaVl, { quotaAmt: true, explicit: true, needLoginCheck: false });
               }
+              if (ckClaimedText((pjVl && pjVl.message) || '')) {
+                markCheckinDone(st); saveStations();
+                return { kind: 'already', text: '今日已领（无新进账）' };
+              }
+              return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
             }
           }
         } else {
@@ -2660,17 +2936,20 @@
             var vsF = await veloeraCkStatus(st, auth);
             if (vsF && !vsF.absent && !vsF.error) {
               st.veloera = true; saveStations();
-              if (!force && !vsF.canCheckIn && st.veloeraCk !== false) { markCheckinDone(st); saveStations(); return { kind: 'already', text: '今日已领（无新进账）' }; }
+              if (!vsF.canCheckIn && st.veloeraCk !== false) { var logVF2 = await ckConfirmAlreadyByLog(st, 'veloera_log'); if (logVF2) return logVF2; return { kind: 'unconfirmed', text: '当前不可签（未确认已签）· 请打开页面核对', action: 'openpage' }; }
+              if (ckGuardBlocks(st, opts)) {
+                return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+              }
+              if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
               var pVf = await ckApiFetch(st, auth.fetcher, base + '/api/user/check_in', { method: 'POST', headers: auth.headers });
               var pjVf = parseJsonSafe(pVf && pVf.text);
-              if (pVf && pVf.ok && pjVf && pjVf.success !== false && pjVf.data) {
-                var vVf = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-                if (vVf.credited) { recordCkIncome(st, vVf.delta, 'veloera'); markCheckinDone(st); saveStations(); return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, vVf.delta) }; }
-                markCheckinDone(st); saveStations();
-                return { kind: 'done', amtSrc: 'confirmed', text: '签到已确认（余额稍后更新）' };
+              if (pVf && pVf.ok && pjVf && pjVf.success === true) {
+                var qaVf = numOrNull(pjVf.data && (pjVf.data.quota_awarded != null ? pjVf.data.quota_awarded : pjVf.data.quota));
+                return await ckCreditedTail(st, before, 'veloera', qaVf, { quotaAmt: true, explicit: true, needLoginCheck: false });
               }
+              return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
             } else {
-              var fkO = await tryNewApiForkCheckin(st, auth, base, before);
+              var fkO = await tryNewApiForkCheckin(st, auth, base, before, opts);
               if (fkO) return fkO;
             }
           }
@@ -2679,27 +2958,26 @@
           }
           var gj = parseJsonSafe(g && g.text);
           if (g && g.ok && gj && gj.success !== false && gj.data && gj.data.enabled !== false) {
-            var stO = gj.data.stats || {};
-            if (!force && (stO.checked_in_today === true || gj.data.checked_in_today === true)) {
+            if (ckTodayClaimedFromData(gj.data) === true) {
               markCheckinDone(st); saveStations();
               return { kind: 'already', text: '今日已领（无新进账）' };
             }
+            if (ckGuardBlocks(st, opts)) {
+              return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+            }
+            if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
             var pN = await ckApiFetch(st, auth.fetcher, base + '/api/user/checkin', { method: 'POST', headers: auth.headers });
             var pjN = parseJsonSafe(pN && pN.text);
-            if (pN && pN.ok && pjN && pjN.success !== false && pjN.data) {
-              var vN = await verifyBalanceCredited(st, before, { wait1: 200, wait2: 900, wait3: 1600 });
-              if (vN.credited) { recordCkIncome(st, vN.delta, 'newapi'); markCheckinDone(st); saveStations(); return { kind: 'done', amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, vN.delta) }; }
-              var qaN2 = numOrNull(pjN.data.quota_awarded != null ? pjN.data.quota_awarded : pjN.data.quota);
-              var amtN2 = (qaN2 != null && qaN2 > 0) ? (qaN2 / (st.quotaPerUnit || 500000)) : null;
-              if (amtN2) recordCkIncome(st, amtN2, 'newapi');
-              markCheckinDone(st); saveStations();
-              return { kind: 'done', amtSrc: amtN2 ? 'api' : 'confirmed', text: amtN2 ? ('签到成功 ' + fmtMoneyDelta(st, amtN2) + '（余额稍后同步）') : '签到已确认（余额稍后更新）' };
+            if (pN && pN.ok && pjN && pjN.success === true) {
+              var qaN2 = numOrNull(pjN.data && (pjN.data.quota_awarded != null ? pjN.data.quota_awarded : pjN.data.quota));
+              return await ckCreditedTail(st, before, 'newapi', qaN2, { quotaAmt: true, explicit: true, needLoginCheck: false });
             }
             var msgN = (pjN && pjN.message) || '';
-            if (/already|已签到|重复/i.test(msgN)) {
+            if (ckClaimedText(msgN)) {
               markCheckinDone(st); saveStations();
               return { kind: 'already', text: '今日已领（无新进账）' };
             }
+            return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
           }
         }
       }
@@ -2708,6 +2986,12 @@
   }
   async function ckPageAct(st, url, before, opts) {
     if (!hasWebAct()) return null;
+    url = sameOriginUrlResolve(st, url);
+    if (!url) return { kind: 'manual', text: '签到页不在本站域名，已拦截', action: 'openpage' };
+    if (ckGuardBlocks(st, opts)) {
+      return { kind: 'unconfirmed', text: '已提交待确认，只查状态未重提' };
+    }
+    if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
     var btnHint = buildCkHint(st);
     var res = await withOriginWebLock(siteOrigin(st), async function () {
       switchNativeAcctSession(st);
@@ -2715,37 +2999,51 @@
       return await webActNative(url, btnHint);
     });
     if (!res || res.cancelled) {
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
       return { kind: 'skip', text: '已停止' };
     }
     if (res.error || res.timeout) {
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
       return { kind: 'fail', text: '自动签到超时或异常', action: 'openpage' };
     }
     if (res.needLogin) {
+      if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
       return { kind: 'expired', text: '登录已失效', action: 'login' };
     }
     var relayUrl = (res.href && /^https?:\/\//i.test(res.href)) ? res.href : url;
     if (res.challenge) {
       if (opts && opts.allowVisibleRelay && hasWebBridge()) {
-        return await runVisibleCheckinRelay(st, relayUrl, before);
+        return await runVisibleCheckinRelay(st, relayUrl, before, { fromPageAct: true });
       }
-      return { kind: 'verify', text: '需打开签到页自动过验证', action: 'verify', verifyUrl: relayUrl };
+      if (typeof ckClearSubmitGuard==='function') ckClearSubmitGuard(st); return { kind: 'verify', text: '需打开签到页自动过验证', action: 'verify', verifyUrl: relayUrl };
     }
     var chTag = fmtChTag(res);
     if (res.netErr && !res.netOk && !res.already && !res.netAlready) {
       if (/turnstile|captcha|安全验证|人机/i.test(String(res.netErr))) {
         if (opts && opts.allowVisibleRelay && hasWebBridge()) {
-          return await runVisibleCheckinRelay(st, relayUrl, before);
+          return await runVisibleCheckinRelay(st, relayUrl, before, { fromPageAct: true });
         }
-        return { kind: 'verify', text: '需打开签到页自动过验证', action: 'verify', verifyUrl: relayUrl };
+        if (typeof ckClearSubmitGuard==='function') ckClearSubmitGuard(st); return { kind: 'verify', text: '需打开签到页自动过验证', action: 'verify', verifyUrl: relayUrl };
       }
       return { kind: 'fail', text: '签到失败 · ' + String(res.netErr).slice(0, 28), action: 'openpage' };
+    }
+    if (res.alreadyHint && !res.clicked) {
+      var logEvP = await verifyReloginCheckinLog(st);
+      if (logEvP && logEvP.found) {
+        if (logEvP.amount != null && logEvP.amount > 0) recordCkIncome(st, logEvP.amount, 'page_log');
+        markCheckinDone(st); saveStations();
+        return { kind: 'already', text: '流水已核实今日已签到' + chTag };
+      }
+      return { kind: 'unconfirmed', text: '页面文案提示已签但未核实到流水 · 签到未确认，请打开页面确认', action: 'openpage' };
     }
     if ((res.already || res.netAlready) && !res.clicked) {
       if (res.text === 'page-text') {
         return { kind: 'manual', text: '未找到可点按钮 · 请打开页面确认', action: 'openpage' };
       }
-      markCheckinDone(st); saveStations();
-      return { kind: 'already', text: '页面显示已领（无新进账）' + chTag };
+      /* 按钮文案/额度为零等页面信号不落戳：流水核实才算已签 */
+      var logPage = await ckConfirmAlreadyByLog(st, 'page_log');
+      if (logPage) { logPage.text += chTag; return logPage; }
+      return { kind: 'unconfirmed', text: '页面文案提示已签但未核实到流水 · 签到未确认，请打开页面确认', action: 'openpage' };
     }
     if (res.clicked) {
       var v = await verifyBalanceCredited(st, before, { wait1: 280, wait2: 1000, wait3: 1800 });
@@ -2759,27 +3057,36 @@
           text: '签到成功 ' + fmtMoneyDelta(st, v.delta) + chTag };
       }
       if ((res.netAlready || res.already) && !res.netOk && !res.successHint) {
-        markCheckinDone(st); saveStations();
-        return { kind: 'already', text: '今日已领（无新进账）' + chTag };
+        if (res.netAlready && ckClaimedText(res.text)) {
+          markCheckinDone(st); saveStations();
+          return { kind: 'already', text: '今日已领（无新进账）' + chTag };
+        }
+        var logPage2 = await ckConfirmAlreadyByLog(st, 'page_log');
+        if (logPage2) { logPage2.text += chTag; return logPage2; }
+        return { kind: 'unconfirmed', text: '页面文案提示已签但未核实到流水 · 签到未确认，请打开页面确认', action: 'openpage' };
       }
       if (res.netOk || res.successHint) {
         if (res.chPassed && st.ckApi && !st.ckApi.custom) { delete st.ckApi; if (st._parentSt) delete st._parentSt.ckApi; }
         else if (res.netReq && !res.chPassed) saveRecordedCkApi(st, res.netReq);
         var pAmt = (res.netQuota != null && res.netQuota > 0) ? (res.netQuota / (st.quotaPerUnit || 500000))
           : ((res.netAmt != null && res.netAmt > 0) ? res.netAmt : null);
-        if (pAmt) recordCkIncome(st, pAmt, 'page');
+        if (!pAmt) {
+          return { kind: 'unconfirmed', chPassed: !!res.chPassed, text: '已点击但未见进账或金额回执 · 签到未确认', action: 'openpage' };
+        }
+        recordCkIncome(st, pAmt, 'page');
         markCheckinDone(st); saveStations();
-        return { kind: 'done', amtSrc: pAmt ? 'api' : 'confirmed', chPassed: !!res.chPassed, chMs: res.chMs || 0,
-          text: (pAmt ? ('签到成功 ' + fmtMoneyDelta(st, pAmt) + '（余额稍后同步）') : '签到已确认（余额稍后更新）') + chTag };
+        return { kind: 'done', amtSrc: 'api', chPassed: !!res.chPassed, chMs: res.chMs || 0,
+          text: ('签到成功 ' + fmtMoneyDelta(st, pAmt) + '（余额稍后同步）') + chTag };
       }
       var maybeTurnstile = !!(res.challenge || /turnstile|安全验证|captcha|人机验证/i.test(String(res.text || '') + ' ' + String(res.netErr || '')));
       if (hasWebBridge() && (maybeTurnstile || st.ckNeedVisible)) {
         if (opts && opts.allowVisibleRelay) {
-          return await runVisibleCheckinRelay(st, relayUrl, before);
+          return await runVisibleCheckinRelay(st, relayUrl, before, { fromPageAct: true });
         }
-        return { kind: 'verify', text: '需打开签到页过安全验证', action: 'verify', verifyUrl: relayUrl };
+        if (typeof ckClearSubmitGuard==='function') ckClearSubmitGuard(st); return { kind: 'verify', text: '需打开签到页过安全验证', action: 'verify', verifyUrl: relayUrl };
       }
       if (res.netHits === 0) {
+        if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
         return { kind: 'fail', text: '未触发签到请求 · 可点详情页重新指定按钮', action: 'openpage' };
       }
       return { kind: 'fail', text: '已点击但未确认签到成功 · 请核对页面', action: 'openpage' };
@@ -2791,8 +3098,93 @@
     return { kind: 'manual', text: '未找到签到入口 · 可在详情页设置签到页', action: 'openpage' };
   }
 
+  /* 核验 AgentRouter / NewAPI 今日真实签到流水（type=4 且含 签到/check-in）
+     P1 修复：先刷新会话并带 webAccessToken；分页查（消费多时签到行不在
+     第一页）；查询窗口按站时钟偏移折算、逐行校验行时间属本站今日；
+     币种与站显示币种不一致时只认已签不记金额（¥ 不按美元记）；
+     同一行流水同日只记一次（防重复记账累加）。 */
+  async function verifyReloginCheckinLog(st) {
+    try {
+      var org = siteOrigin(st);
+      if (!org) return null;
+      var fetcher = stationFetcher(st, { skipCheckinMark: true });
+      if (typeof refreshNewApiSession === 'function') {
+        try { await refreshNewApiSession(st, getCred(st) || {}, org, fetcher); } catch (eRef) {}
+      }
+      var cred = getCred(st) || {};
+      var hd = {};
+      var bearer = cred.webAccessToken || cred.webToken || cred.token || '';
+      if (bearer) hd['Authorization'] = 'Bearer ' + bearer;
+      var uid = cred.userId || cred.webUserId;
+      if (uid) {
+        hd['New-Api-User'] = String(uid);
+        if (st.veloera) hd['Veloera-User'] = String(uid);
+      }
+      var offMs = (typeof stationClockOffsetMs === 'function') ? stationClockOffsetMs(st) : 0;
+      var srvNow = new Date(Date.now() + offMs);
+      var mid = new Date(srvNow.getFullYear(), srvNow.getMonth(), srvNow.getDate());
+      var fromSec = Math.floor((mid.getTime() - offMs) / 1000);
+      var queryFrom = fromSec - 12 * 3600;
+      var toSec = Math.floor(Date.now() / 1000) + 300;
+      var todayD = stationTodayStr(st);
+      for (var page = 1; page <= 5; page++) {
+        var url = org + '/api/log/self?p=' + page + '&page_size=50&type=0&start_timestamp=' + queryFrom + '&end_timestamp=' + toSec;
+        var r = await fetcher(url, { headers: hd, timeoutMs: 8000 });
+        if (!r || !r.ok || wafShielded(r)) return page === 1 ? null : { found: false };
+        var j = parseJsonSafe(r.text || '');
+        if (!j || j.success === false) return page === 1 ? null : { found: false };
+        var items = (j.data && Array.isArray(j.data.items)) ? j.data.items : (Array.isArray(j.data) ? j.data : []);
+        if (!items.length) return { found: false };
+        var oldestSec = null;
+        for (var i = 0; i < items.length; i++) {
+          var row = items[i];
+          if (!row) continue;
+          var rowSec = Number(row.created_at != null ? row.created_at : (row.createdAt != null ? row.createdAt : (row.timestamp != null ? row.timestamp : row.time)));
+          if (isFinite(rowSec) && rowSec > 1e11) rowSec = Math.floor(rowSec / 1000);
+          if (isFinite(rowSec) && rowSec > 0 && (oldestSec == null || rowSec < oldestSec)) oldestSec = rowSec;
+          if (Number(row.type) !== 4) continue;
+          var content = String(row.content || '');
+          if (!/签到|check[- ]?in/i.test(content)) continue;
+          /* 失败/撤销/扣除类流水不算已签证据 */
+          if (/失败|未成功|未发放|撤销|退回|扣除|过期|失效|fail|error|revoked|refund|expired|deduct/i.test(content)) continue;
+          if (uid && row.user_id != null && String(row.user_id) !== String(uid)) continue;
+          if (uid && row.userId != null && String(row.userId) !== String(uid)) continue;
+          if (!isFinite(rowSec) || rowSec <= 0) continue;
+          if (stationDayAt(st, rowSec * 1000) !== todayD) continue;
+          var m = content.match(/([¥￥＄$])\s*([0-9]+(?:\.[0-9]+)?)/);
+          var amt = null;
+          if (m && isFinite(parseFloat(m[2]))) {
+            var symCur = (m[1] === '¥' || m[1] === '￥') ? 'CNY' : 'USD';
+            var dc = (typeof dispCur === 'function') ? dispCur(st) : { key: 'USD', rate: 1 };
+            var dispKey = dc.displayKey || dc.key;
+            if (symCur === dispKey) amt = parseFloat(m[2]) / (dc.rate > 0 ? dc.rate : 1);
+            else if (symCur === 'CNY' && (st.voCurrency === 'CNY' || st.nativeCurrency === 'CNY')) amt = parseFloat(m[2]);
+            /* 币种对不上：amt 保持 null，只认已签不记金额 */
+          } else if (Number(row.quota) > 0 && (!dispCur || dispCur(st).key === 'USD')) {
+            amt = Number(row.quota) / (st.quotaPerUnit || 500000);
+          }
+          /* 须有正向证据：金额/quota 为正，或成功/奖励类文案 */
+          var hasPositive = (amt != null && amt > 0) || Number(row.quota) > 0 ||
+            /成功|已签到|奖励|获得|发放|到账|credited|reward|bonus/i.test(content);
+          if (!hasPositive) continue;
+          var rowKey = todayD + '|' + (row.id != null ? String(row.id) : (rowSec + '|' + content.slice(0, 60)));
+          if (st._ckLogSeenKey === rowKey) {
+            return { found: true, amount: null, duplicate: true, content: content.slice(0, 120) };
+          }
+          st._ckLogSeenKey = rowKey;
+          return { found: true, amount: amt, content: content.slice(0, 120) };
+        }
+        if (items.length < 50) return { found: false };
+        if (oldestSec != null && oldestSec < queryFrom) return { found: false };
+      }
+      return { found: false };
+    } catch (e) {
+      return null;
+    }
+  }
+
   /* ---------- 单站自动签到调度 ---------- */
-  async function autoCheckin(st, opts) {
+  async function autoCheckinInner(st, opts) {
     if (typeof isAcctBanned === 'function' && isAcctBanned(st)) {
       var brCk = typeof acctBanReasonOf === 'function' ? acctBanReasonOf(st) : '';
       return { kind: 'err', text: brCk ? ('账号已封禁 · ' + brCk) : '账号已被封禁' };
@@ -2801,8 +3193,14 @@
     if (isCheckinDisabled(st)) {
       return { kind: 'skip', skipped: true, text: '已关签到 · 已跳过' };
     }
-    if (!force && checkinToday(st)) {
+    if (checkinToday(st) && !force) {
       return { kind: 'already', skipped: true, text: '今日已签 · 已跳过' };
+    }
+    /* force 重签必须真重查：重登型先核流水，流水证实才算已签；
+       其余家族走状态接口复核（claimed 落戳、未签才提交） */
+    if (force && checkinToday(st) && isReloginCk(st)) {
+      var logForceR = await ckConfirmAlreadyByLog(st, 'relogin_log');
+      if (logForceR) return logForceR;
     }
     if (isReloginCk(st)) {
       if (hasWebLogin() && st.webLogin) {
@@ -2811,7 +3209,7 @@
           if (hasSessionCred(credPre)) {
             try { await refreshStation(st, { fast: true, skipCheckinMark: true, forceBalance: true }); } catch (e) {}
           }
-          var beforeA = readBalWithBaseline(st);
+          var beforeA = readLiveBal(st);
           var lrA = null;
           await withOriginWebLock(siteOrigin(st), function () { return prepareCleanRelogin(st); });
           if (st.reloginMode === 'password' && st.hasPw && hasWebLoginPw()) {
@@ -2825,24 +3223,33 @@
             }
           }
           if (lrA && lrA.ok) {
-            var vA = await verifyBalanceCredited(st, beforeA, { wait1: 250, wait2: 1000, wait3: 1900 });
+            var vA = await verifyBalanceCredited(st, beforeA, { wait1: 300, wait2: 1100, wait3: 2000 });
             if (vA.credited) {
               recordCkIncome(st, vA.delta, 'relogin');
               st.ckWitnessDay = stationTodayStr(st);
               markCheckinDone(st); saveStations();
               return { kind: 'done', reloginOk: true, amtSrc: 'delta', text: '签到成功 ' + fmtMoneyDelta(st, vA.delta) };
             }
-            if (beforeA == null && vA.after != null) {
+            // Cross-check today's server log (/api/log/self type=4) for authentic AgentRouter/NewAPI check-in receipt
+            var logEv = await verifyReloginCheckinLog(st);
+            if (logEv && logEv.found) {
+              if (logEv.amount != null && logEv.amount > 0) recordCkIncome(st, logEv.amount, 'relogin_log');
               st.ckWitnessDay = stationTodayStr(st);
               markCheckinDone(st); saveStations();
-              return { kind: 'done', reloginOk: true, amtSrc: 'confirmed', text: '已重登签到（当前余额 ' + fmtMoney(st, vA.after) + '）' };
+              return {
+                kind: logEv.amount != null ? 'done' : 'already',
+                reloginOk: true,
+                amtSrc: logEv.amount != null ? 'api' : 'confirmed',
+                text: logEv.amount != null
+                  ? ('流水已核实今日签到 ' + fmtMoneyDelta(st, logEv.amount))
+                  : '流水已核实今日已签到'
+              };
             }
-            if (vA.rr === 'ok' || (getCred(st) || {}).sessionOk || lrA.ok) {
-              st.ckWitnessDay = stationTodayStr(st);
-              markCheckinDone(st); saveStations();
-              return { kind: 'already', reloginOk: true, text: '已重登（今日已领或余额稍后同步）' };
+            if (vA.rr === 'ok') {
+              /* P1: 刷新 ok 但无进账/流水证据 -> unconfirmed，不落戳允许重试 */
+              return { kind: 'unconfirmed', reloginOk: true, text: '已重登但未核实到进账/流水 · 签到未确认，可稍后重试', action: 'relogin' };
             }
-            return { kind: 'fail', reloginOk: true, text: '已重登但余额刷新失败 · 请稍后刷新', action: 'relogin' };
+            return { kind: 'fail', reloginOk: true, text: '已重登但未能核实余额与签到流水（可能被 WAF 拦截，请核对代理或稍后刷新）', action: 'relogin' };
           }
           if (lrA && lrA.human) {
             var why = st.reloginBlockText ? ('需重登 · ' + st.reloginBlockText) : '需重新登录签到';
@@ -2869,7 +3276,7 @@
     if (!hasToken && !hasSession) {
       return { kind: 'nologin', text: '未登录', action: st.webLogin ? 'login' : null };
     }
-    var liveFresh = !!(st.live && st.live.balance != null && st.live.updatedAt && (Date.now() - st.live.updatedAt < 120000));
+    var liveFresh = !!(st.live && st.live.balance != null && st.live.updatedAt && (Date.now() - st.live.updatedAt < 20000));
     if (!liveFresh) {
       var preR = await refreshStation(st, { fast: true, skipCheckinMark: true, forceBalance: true });
       if (preR === 'needlogin') {
@@ -2894,7 +3301,7 @@
       var ckRes;
       if (customPageFirst) {
         var triedFamilyApi = false;
-        ckRes = st.ckApi ? await tryRecordedCkApi(st, cred, before) : null;
+        ckRes = st.ckApi ? await tryRecordedCkApi(st, cred, before, opts) : null;
         if (!ckRes && !hasUserCustomPage && !st.ckNeedVisible) {
           triedFamilyApi = true;
           ckRes = await tryFamilyApiCheckinOnly(st, cred, before, opts);
@@ -2919,7 +3326,7 @@
         }
         if (!ckRes) ckRes = { kind: 'manual', text: '需本人打开页面签到', action: 'openpage' };
       }
-      else if (isVisitCk(st)) ckRes = await ckVisitGrant(st, before);
+      else if (isVisitCk(st)) ckRes = await ckVisitGrant(st, before, opts);
       else if (st.adapterResolved === 'generic') ckRes = await ckGenericWeb(st, cred, before, opts);
       else if (st.adapterResolved === 'voapi') ckRes = await ckVoapi(st, cred, before, opts);
       else {
@@ -2931,16 +3338,18 @@
         var rc1 = null;
         try { rc1 = await recoverStationLogin(st); } catch (e) {}
         if (rc1 && rc1.ok) {
+          if (checkinToday(st)) return { kind: 'already', text: '今日已签 · 已跳过' };
           try { await refreshStation(st, { fast: true, skipCheckinMark: true, forceBalance: true }); } catch (eB) {}
+          if (checkinToday(st)) return { kind: 'already', text: '今日已签 · 已跳过' };
           var cred2 = getCred(st) || {};
           var before2 = readLiveBal(st);
           if (before2 == null) before2 = before;
           if (customPageFirst) {
-            var retryApi = st.ckApi ? await tryRecordedCkApi(st, cred2, before2) : null;
+            var retryApi = st.ckApi ? await tryRecordedCkApi(st, cred2, before2, opts) : null;
             var retryUrl = st.ckPage ? sub2CkPageUrl(st) : await ckPageUrlResolved(st);
             return retryApi || (await ckPageAct(st, retryUrl, before2, opts)) || ckRes;
           }
-          if (isVisitCk(st)) return await ckVisitGrant(st, before2);
+          if (isVisitCk(st)) return await ckVisitGrant(st, before2, opts);
           if (st.adapterResolved === 'generic') return await ckGenericWeb(st, cred2, before2, opts);
           if (st.adapterResolved === 'voapi') return await ckVoapi(st, cred2, before2, opts);
           var isSub2b = st.type === 'webview' || st.adapterResolved === 'sub2';
@@ -2954,6 +3363,23 @@
     }
   }
 
+
+  /* 跨午夜护栏：动作跨日完成时落的新日戳不可信（奖励可能属昨日），
+     戳退回起始日、结果报未确认，今日由状态复核定案，绝不假已签 */
+  async function autoCheckin(st, opts) {
+    var startDay = stationTodayStr(st);
+    var r = await autoCheckinInner(st, opts);
+    var nowDay = stationTodayStr(st);
+    if (nowDay !== startDay && st && st.checkin === 'done' && st.checkinDay === nowDay) {
+      st.checkinDay = startDay;
+      if (st.ckWitnessDay === nowDay) st.ckWitnessDay = startDay;
+      saveStations();
+      if (r && (r.kind === 'done' || r.kind === 'already')) {
+        return { kind: 'unconfirmed', text: '跨午夜完成，今日签到需重新核验', action: 'openpage' };
+      }
+    }
+    return r;
+  }
 
   /* ================= v3.9.0 实时签到状态检测（框内原地 Q 弹进度条 + 全站单一数据源联动） ================= */
   var ckStatBatch = { running: false, done: 0, total: 0, curLabel: '', lastAt: 0 };
@@ -3019,139 +3445,6 @@
                (ckStatBatch.lastAt ? ('<span class="meta-chip">' + fmtTime(ckStatBatch.lastAt) + '</span>') : ''))
             : ('<span class="meta-chip">点卡片检测触发</span>')));
       subR.innerHTML = metaSubRowHtml(infoS, 'openCkHub()', '查看各站签到触发明细');
-    }
-  }
-  async function probeCheckinStatusOne(st) {
-    if (isCheckinDisabled(st)) return { kind: 'off' };
-    var cred = getCred(st) || {};
-    var hasToken = st.type === 'newapi' && cred.token && cred.userId;
-    var hasSession = !!(cred.sessionOk || cred.webToken);
-    if (!hasToken && !hasSession) {
-      return { kind: 'nologin' };
-    }
-    /* 已自定义签到页/按钮且今日未签：走真页只读探针同步核验状态与可触发性 */
-    if (!checkinToday(st) && hasWebAct() && !isVisitCk(st) && hasCustomCheckinPage(st)) {
-      var prUrl0 = st.ckPage ? sub2CkPageUrl(st) : await ckPageUrlResolved(st);
-      var pr0 = await dryProbeCheckinPage(st, prUrl0, st.ckBtnSelector || '', st.ckBtnText || '', st.ckSteps || [], st.ckBtnAnchor || null);
-      if (st.ckNeedVisible && pr0 && pr0.kind === 'challenge') {
-        pr0 = { ok: true, kind: 'ok', mode: 'visible', text: '可正常触发 · 签到时将打开可见页自动过验证', at: Date.now() };
-      }
-      st.ckTriggerDiag = pr0;
-      if (pr0.kind === 'expired') { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
-      if (pr0.already) { markCheckinDone(st); return { kind: 'done' }; }
-      if (pr0.ok) { markCheckinWired(st); return { kind: 'todo' }; }
-      return { kind: 'fail' };
-    }
-    if (isReloginCk(st)) {
-      if (checkinToday(st)) return { kind: 'done' };
-      markCheckinWired(st);
-      return { kind: 'todo' };
-    }
-    if (isVisitCk(st)) {
-      if (checkinToday(st)) return { kind: 'done' };
-      markCheckinWired(st);
-      return { kind: 'todo' };
-    }
-    try {
-      if (st.adapterResolved === 'generic') {
-        if (st.genStyle === 'chatgpt2api') {
-          var gsP = await genericCkStats(st, cred);
-          if (gsP.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
-          if (!gsP.absent && !gsP.error) {
-            if (gsP.claimed) { markCheckinDone(st); return { kind: 'done' }; }
-            markCheckinWired(st);
-            return { kind: 'todo' };
-          }
-        }
-        if (checkinToday(st)) return { kind: 'done' };
-        markCheckinWired(st);
-        return { kind: 'todo' };
-      }
-      if (st.adapterResolved === 'voapi') {
-        var vs = await voapiCkStats(st, cred);
-        if (vs.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
-        if (vs.absent) {
-          if (checkinToday(st)) return { kind: 'done' };
-          markCheckinWired(st);
-          return { kind: 'todo' };
-        }
-        if (vs.error) return { kind: 'fail' };
-        if (vs.claimed) { markCheckinDone(st); return { kind: 'done' }; }
-        markCheckinWired(st);
-        return { kind: 'todo' };
-      }
-      var isSub2 = st.type === 'webview' || st.adapterResolved === 'sub2';
-      if (isSub2) {
-        var styles = st.checkinStyle ? [st.checkinStyle, st.checkinStyle === 'a' ? 'b' : 'a'] : ['a', 'b'];
-        for (var i = 0; i < styles.length; i++) {
-          var sres = styles[i] === 'a' ? await sub2CkStatusA(st, cred) : await sub2CkStatusB(st, cred);
-          if (!sres || sres.absent) continue;
-          if (sres.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
-          if (sres.error || sres.unknown) continue;
-          if (st.checkinStyle !== styles[i]) st.checkinStyle = styles[i];
-          if (!sres.enabled) { if (!checkinToday(st)) st.checkin = 'off'; return { kind: 'off' }; }
-          if (sres.claimed) { markCheckinDone(st); return { kind: 'done' }; }
-          markCheckinWired(st);
-          return { kind: 'todo' };
-        }
-        if (checkinToday(st)) return { kind: 'done' };
-        markCheckinWired(st);
-        return { kind: 'todo' };
-      }
-      var useSession = !(cred.token && cred.userId);
-      var auth = await newApiCkAuth(st, cred, useSession);
-      if (useSession && auth.expired) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
-      if (st.veloera) {
-        var vr = await veloeraCkStatus(st, auth);
-        if (vr.needLogin) { syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效' }); return { kind: 'expired' }; }
-        if (vr.absent) {
-          if (checkinToday(st)) return { kind: 'done' };
-          markCheckinWired(st);
-          return { kind: 'todo' };
-        }
-        if (vr.error) return { kind: 'fail' };
-        if (!vr.canCheckIn) {
-          if (st.veloeraCk === false) { if (!checkinToday(st)) st.checkin = 'off'; return { kind: 'off' }; }
-          markCheckinDone(st);
-          return { kind: 'done' };
-        }
-        markCheckinWired(st);
-        return { kind: 'todo' };
-      }
-      var g = await auth.fetcher(siteOrigin(st) + '/api/user/checkin', { headers: auth.headers, timeoutMs: 9000 });
-      if (g.status === 404) {
-        var vs2 = await veloeraCkStatus(st, auth);
-        if (!vs2.absent && !vs2.error && !vs2.needLogin) {
-          st.veloera = true;
-          if (!vs2.canCheckIn) { markCheckinDone(st); return { kind: 'done' }; }
-          markCheckinWired(st);
-          return { kind: 'todo' };
-        }
-        if (checkinToday(st)) return { kind: 'done' };
-        markCheckinWired(st);
-        return { kind: 'todo' };
-      }
-      if (useSession && wafShielded(g)) {
-        return checkinToday(st) ? { kind: 'done' } : { kind: 'fail' };
-      }
-      if (useSession && (g.status === 401 || g.status === 403)) {
-        syncAcctLoginState(st, 'expired', { text: '签到核验登录已失效 (' + g.status + ')' });
-        return { kind: 'expired' };
-      }
-      var gj = parseJsonSafe(g.text);
-      if (!g.ok || !gj || gj.success === false || !gj.data) {
-        return checkinToday(st) ? { kind: 'done' } : { kind: 'fail' };
-      }
-      if (gj.data.enabled === false) { if (!checkinToday(st)) st.checkin = 'off'; return { kind: 'off' }; }
-      var stObj = gj.data.stats || {};
-      if (stObj.checked_in_today === true || gj.data.checked_in_today === true) {
-        markCheckinDone(st);
-        return { kind: 'done' };
-      }
-      markCheckinWired(st);
-      return { kind: 'todo' };
-    } catch (e) {
-      return { kind: 'fail' };
     }
   }
   function stopCheckinStatusBatch() {
@@ -3248,7 +3541,7 @@ function ckSetRight(row, html) {
       while (next < groups.length) {
         var grp = groups[next++];
         for (var j = 0; j < grp.length; j++) {
-          await fn(grp[j]);
+          try { await fn(grp[j]); } catch (ePool) { /* 单站异常不拖死整批 */ }
         }
       }
     }
@@ -3394,8 +3687,9 @@ function syncCkUi() {
   function stopCheckinAll() {
     if (!ckBatch.running) return;
     ckBatch.stop = true;
+    if (typeof bumpCkAbort === 'function') bumpCkAbort();
     if (ckBatch.abort) ckBatch.abort.stop();
-    cancelNativeActiveOps({ webAct: true, http: true, closeWeb: true });
+    cancelNativeActiveOps({ webAct: true, http: true, closeWeb: true, force: true });
     cancelNativeWebLogin(activeWebLoginCb);
     buildBatchAcctRows().forEach(function (r) {
       if (r.head) return;
@@ -3423,9 +3717,14 @@ function syncCkUi() {
         try { await refreshStation(vstV, { fast: true, skipCheckinMark: true, forceBalance: true }); } catch (e0) {}
         beforeV = readLiveBal(vstV);
       }
+      if (ckSingles[rk] || ckActiveAccts[rk]) { tipMsg('当前账号正在签到中 · 稍等'); return; }
+      ckActiveAccts[rk] = true;
       ckBatch.per[rk] = { phase: 'doing' };
       renderCkList();
-      var vr = await runVisibleCheckinRelay(vstV, vUrl, beforeV);
+      var vr;
+      try { vr = await runVisibleCheckinRelay(vstV, vUrl, beforeV); }
+      catch (eVr) { vr = { kind: 'fail', text: '签到异常' }; }
+      finally { delete ckActiveAccts[rk]; }
       commitAcctRunner(vstV);
       ckBatch.per[rk] = { phase: 'done', kind: vr.kind, text: vr.text, action: vr.action || null, verifyUrl: vr.verifyUrl || vUrl };
       syncStationBgUi(id);
@@ -3459,7 +3758,9 @@ function syncCkUi() {
     if (modelsBatch.running) { if (!silent) tipMsg('正在拉取模型 · 稍等再签到'); return; }
     if (reloginBatch.running) { if (!silent) tipMsg('正在重登恢复 · 稍等再签到'); return; }
     var ctl = makeBatchAbort();
+    var batchDay = todayStr();
     ckBatch = { running: true, stop: false, abort: ctl, silent: !!silent, mode: mode, per: {} };
+    taskKeepAliveAcquire('镜站 · 批量签到运行中');
     if (!silent) openCkOverlay();
     syncCkUi();
     var okN = 0, alreadyN = 0, skipN = 0, failN = 0;
@@ -3467,6 +3768,7 @@ function syncCkUi() {
     var taskRows = buildBatchAcctRows().filter(function (r) { return !r.head && !isCheckinDisabled(r.st, r.acct) && !(typeof isAcctBanned === 'function' && isAcctBanned(r.st, r.acct)); });
     if (!taskRows.length) {
       ckBatch.running = false; ckBatch.abort = null; syncCkUi();
+      taskKeepAliveRelease();
       if (!silent) { closeCkOverlay(); tipMsg('暂无开启签到的站点'); }
       return;
     }
@@ -3499,7 +3801,7 @@ function syncCkUi() {
         try {
           try { r = await ctl.race(autoCheckin(vst, { force: mode === 'all' })); }
           catch (e) { r = { kind: 'fail', text: '签到异常' }; }
-          if (r && r.kind === 'fail' && !ckBatch.stop && !ctl.stopped && !/未检测到余额|已返回但未确认|签到未开启|重登校验未通过|重登超时|需重登|未触发签到请求|已点击但未确认|账号已封禁|账号已被封禁/i.test(r.text || '')) {
+          if (ckBatchRetryable(r, vst) && !ckBatch.stop && !ctl.stopped) {
             var waited = await ctl.race(sleepMs(900));
             if (waited !== BATCH_ABORTED && !ckBatch.stop && !ctl.stopped) {
               try { r = await ctl.race(autoCheckin(vst, { force: mode === 'all' })); }
@@ -3533,7 +3835,11 @@ function syncCkUi() {
         ckBatch.per[vq.rk] = { phase: 'doing' };
         renderCkList();
         var vstV = makeAcctRunner(vq.st, vq.acct);
-        var vr = await ctl.race(runVisibleCheckinRelay(vstV, vq.url, vq.before));
+        ckActiveAccts[vq.rk] = true;
+        var vr;
+        try { vr = await ctl.race(runVisibleCheckinRelay(vstV, vq.url, vq.before)); }
+        catch (eVq) { vr = { kind: 'fail', text: '签到异常' }; }
+        finally { delete ckActiveAccts[vq.rk]; }
         if (vr === BATCH_ABORTED || ckBatch.stop || ctl.stopped) {
           ckBatch.per[vq.rk] = { phase: 'done', kind: 'skip', text: '已停止' };
           renderCkList();
@@ -3549,10 +3855,17 @@ function syncCkUi() {
       ckBatch.running = false;
       ckBatch.abort = null;
       syncCkUi();
+      taskKeepAliveRelease();
       flushQueuedShortcut();
     }
     if (ckBatch.stop || ctl.stopped) return;
-    if (!ckBatch.stop) writeDailyCk(silent ? 'auto' : 'manual', silent ? dailySummaryText() : '');
+    if (!ckBatch.stop) {
+      var allSettled = taskRows.every(function (tr2) {
+        var e2 = ckBatch.per[tr2.key];
+        return e2 && e2.phase === 'done' && (e2.kind === 'done' || e2.kind === 'already' || e2.kind === 'skip');
+      });
+      writeDailyCk(silent ? 'auto' : 'manual', silent ? dailySummaryText() : '', { day: batchDay, complete: allSettled });
+    }
     if (silent) return;
     var parts = [];
     var freshAlready = Math.max(0, alreadyN - skipN);
