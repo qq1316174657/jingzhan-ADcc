@@ -16,6 +16,8 @@ rust-core/target/
 # Web build cache
 web/node_modules/
 web/dist/
+web/dist-core/
+design-final.html
 
 # OS / Editor files
 .DS_Store

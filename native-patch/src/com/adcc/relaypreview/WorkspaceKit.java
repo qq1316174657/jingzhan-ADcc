@@ -126,9 +126,6 @@ public final class WorkspaceKit {
     // handle identity is the generation token. Events are only emitted while
     // the handle is still the registered one for its streamId, so a replaced
     // task can never emit chunk/done/error into the new task's stream.
-    private static final ThreadPoolExecutor STREAM_POOL = new ThreadPoolExecutor(
-            4, 8, 60L, TimeUnit.SECONDS, new ArrayBlockingQueue<Runnable>(32),
-            new ThreadPoolExecutor.AbortPolicy());
     private static final ThreadPoolExecutor SHELL_POOL = new ThreadPoolExecutor(
             2, 4, 60L, TimeUnit.SECONDS, new ArrayBlockingQueue<Runnable>(16),
             new ThreadPoolExecutor.AbortPolicy());
@@ -196,8 +193,22 @@ public final class WorkspaceKit {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
     }
 
+    /* 批一: 取消墓碑。排队中的 Full HTTP 还没进 ACTIVE_FULL_HTTP,
+       此前 cancel 是空操作, 任务出队后照样发付费请求。墓碑让
+       httpRequestFull 启动时先查: 被取消过就直接回 cancelled。 */
+    private static final ConcurrentHashMap<String, Long> FULL_HTTP_CANCELLED =
+            new ConcurrentHashMap<String, Long>();
+
     public static void cancelHttpRequestFull(String reqId) {
         if (reqId == null || reqId.length() == 0) return;
+        long now = System.currentTimeMillis();
+        FULL_HTTP_CANCELLED.put(reqId, now);
+        if (FULL_HTTP_CANCELLED.size() > 512) {
+            for (java.util.Map.Entry<String, Long> e : FULL_HTTP_CANCELLED.entrySet()) {
+                if (now - e.getValue().longValue() > 600000L) FULL_HTTP_CANCELLED.remove(e.getKey(), e.getValue());
+            }
+            if (FULL_HTTP_CANCELLED.size() > 1024) FULL_HTTP_CANCELLED.clear();
+        }
         RustCoreBridge.httpCancelReq(reqId);
         FullHttpHandle h = ACTIVE_FULL_HTTP.remove(reqId);
         if (h != null) h.cancelled.set(true);
@@ -1116,6 +1127,271 @@ public final class WorkspaceKit {
         }
     }
 
+    /** P0: 多实体查询须命中足够实体（至少半数，3 个实体至少 2 个），
+     *  只命中 1 个专有实体不得放行。2 个实体时允许 1 个：中文复合词
+     *  常被切成两半（如“小米/汽车”），命中一半仍可能真相关，另有分数门槛兜底。 */
+    static int requiredEntityHits(int entityCount) {
+        if (entityCount <= 1) return entityCount;
+        return (entityCount + 1) / 2;
+    }
+
+    private static String cleanPlaceName(String v) {
+        return (v == null ? "" : v).replaceAll("[省市县区\\s]+", "").toLowerCase(Locale.US);
+    }
+
+    private static boolean containsCjk(String v) {
+        if (v == null) return false;
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        }
+        return false;
+    }
+
+    private static final Set<String> WEATHER_PHENOMENON_TOKENS = new HashSet<String>(Arrays.asList(
+            "暴雨", "大雨", "中雨", "小雨", "雷雨", "阵雨", "降雪", "大雪", "中雪", "小雪",
+            "台风", "高温", "低温", "寒潮", "雾霾", "冰雹", "霜冻", "干旱", "洪水"));
+
+    /** 查询里位于地名之前的上级行政区划词（如“湖北黄冈浠水”对“浠水”给出
+     *  湖北/黄冈）。地名之后的天气现象词（“浠水暴雨”）不算行政区。 */
+    private static List<String> extraAdminTokens(String query, String placeClean) {
+        List<String> extra = new ArrayList<String>();
+        if (query == null || placeClean == null || placeClean.length() < 2) return extra;
+        String qCompact = cleanPlaceName(query);
+        int placeIdx = qCompact.indexOf(placeClean);
+        if (placeIdx < 0) return extra;
+        QueryProfile prof = buildQueryProfile(query);
+        for (String tok : prof.specificEntities) {
+            if (tok.length() < 2 || !containsCjk(tok)) continue;
+            if (GENERIC_TOPIC_TOKENS.contains(tok) || WEATHER_PHENOMENON_TOKENS.contains(tok)) continue;
+            if (placeClean.contains(tok) || tok.contains(placeClean)) continue;
+            int ti = qCompact.indexOf(tok);
+            if (ti < 0 || ti >= placeIdx) continue;
+            if (!extra.contains(tok)) extra.add(tok);
+        }
+        return extra;
+    }
+
+    /** P0: Open-Meteo 同名外地不得直出。查询带上级行政区时，地理编码结果的
+     *  admin1/2/3 必须对上：与地名本身相同的 admin（如辽宁朝阳的 admin2=朝阳市）
+     *  不算对上；有几个可核对的上级区划，就须对上几个（至多查到查询给出的层级数）。
+     *  无上级区划信息可核对时不直出，退回网页搜索。 */
+    static boolean isOpenMeteoGeoEligible(String query, String candName, String name,
+                                          String admin1, String admin2, String admin3) {
+        String qCompact = cleanPlaceName(query);
+        String nClean = cleanPlaceName(name);
+        String candClean = cleanPlaceName(candName);
+        if (nClean.length() < 2) return false;
+        boolean nameHit = qCompact.contains(nClean);
+        List<String> admins = new ArrayList<String>();
+        for (String a : new String[]{admin1, admin2, admin3}) {
+            String ac = cleanPlaceName(a);
+            if (ac.length() < 2) continue;
+            if (ac.equals(nClean) || nClean.contains(ac) || ac.contains(nClean)) continue;
+            if (!admins.contains(ac)) admins.add(ac);
+        }
+        boolean adminAnyHit = false;
+        int adminHits = 0;
+        for (String ac : admins) {
+            if (qCompact.contains(ac)) { adminAnyHit = true; adminHits++; }
+        }
+        boolean baseEligible = nameHit || (adminAnyHit && nClean.equals(candClean));
+        if (!baseEligible) return false;
+        List<String> extra = extraAdminTokens(query, nClean);
+        if (extra.isEmpty()) return true;
+        if (admins.isEmpty()) return false;
+        int required = Math.min(extra.size(), admins.size());
+        return adminHits >= required;
+    }
+
+    /** P0: wttr.in 地区校验。areaName 为空（或过短）一律不通过——旧逻辑
+     *  cand.contains("") 恒真，空 area 靠 region 就能绕过校验冒充目标地。
+     *  查询带上级行政区时 region 必须与查询对上且不同于地名本身。 */
+    static boolean isWttrAreaVerified(String query, String cand, String areaName,
+                                      String areaRegion, String areaCountry) {
+        String areaClean = cleanPlaceName(areaName);
+        String candClean = cleanPlaceName(cand);
+        if (areaClean.length() < 2 || candClean.length() < 2) return false;
+        boolean nameMatch = areaClean.equals(candClean)
+                || areaClean.contains(candClean) || candClean.contains(areaClean);
+        if (!nameMatch) return false;
+        List<String> extra = extraAdminTokens(query, areaClean);
+        if (extra.isEmpty()) {
+            // 查询地名可能比 area 更细（如候选为上级地名），再按候选词核一次
+            extra = extraAdminTokens(query, candClean);
+            if (extra.isEmpty()) return true;
+        }
+        String regionClean = cleanPlaceName(areaRegion);
+        if (regionClean.length() < 2 || regionClean.equals(areaClean)) return false;
+        return cleanPlaceName(query).contains(regionClean);
+    }
+
+    /** P0: 引擎直出卡校验与正文结果同一口径，须命中足够实体，不能只验 1 个词；
+     *  无专有实体时按核心词同样要求，不再无条件放行。 */
+    static boolean instantAnswerVerified(String query, String answer) {
+        if (answer == null || answer.trim().length() < 12) return false;
+        QueryProfile prof = buildQueryProfile(query == null ? "" : query);
+        String ansLow = answer.toLowerCase(Locale.US);
+        List<String> entities = !prof.specificEntities.isEmpty() ? prof.specificEntities : prof.coreEntities;
+        if (entities.isEmpty()) return false;
+        int hits = 0;
+        for (String e : entities) if (searchTokenHit(ansLow, e)) hits++;
+        return hits >= requiredEntityHits(entities.size());
+    }
+
+
+    /** P1 子串无词边界：英文/数字词须词边界命中（ai 不得命中 said/openai，
+     *  cat 不得命中 category）；中文无词边界概念，保持子串。URL 里的
+     *  连字符/点/斜杠都算边界（ai-tools、github.com 正常命中）。 */
+    static boolean searchTokenHit(String hayLow, String tok) {
+        if (hayLow == null || tok == null || tok.length() == 0) return false;
+        if (containsCjk(tok)) return hayLow.contains(tok);
+        int from = 0;
+        while (from < hayLow.length()) {
+            int i = hayLow.indexOf(tok, from);
+            if (i < 0) return false;
+            int j = i + tok.length();
+            boolean prevOk = i == 0 || !isAsciiAlnum(hayLow.charAt(i - 1));
+            boolean nextOk = j >= hayLow.length() || !isAsciiAlnum(hayLow.charAt(j));
+            if (prevOk && nextOk) return true;
+            from = i + 1;
+        }
+        return false;
+    }
+
+    private static boolean isAsciiAlnum(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    }
+
+    /** P1 site: 约束须按主机名边界核对：site:github.com 不得命中
+     *  notgithub.com 或 github.com.evil.com（子串匹配两者都放行）。 */
+    static boolean siteConstraintMatches(String urlLow, String siteConstraint) {
+        if (urlLow == null || siteConstraint == null || siteConstraint.length() == 0) return false;
+        String want = siteConstraint.trim().toLowerCase(Locale.US);
+        int slash = want.indexOf('/');
+        if (slash >= 0) want = want.substring(0, slash);
+        int colon = want.indexOf(':');
+        if (colon >= 0) want = want.substring(0, colon);
+        if (want.length() == 0) return false;
+        String host = urlLow;
+        int scheme = host.indexOf("://");
+        if (scheme >= 0) host = host.substring(scheme + 3);
+        int end = host.length();
+        for (char sep : new char[]{'/', '?', '#', ':'}) {
+            int k = host.indexOf(sep);
+            if (k >= 0 && k < end) end = k;
+        }
+        host = host.substring(0, end);
+        return host.equals(want) || host.endsWith("." + want);
+    }
+
+    /** P1 日期锚点：原生搜索结果自带 today，不再只靠 JS 后加（截断会丢）。 */
+    static String searchTodayStr() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        return String.format(Locale.US, "%04d-%02d-%02d",
+                c.get(java.util.Calendar.YEAR),
+                c.get(java.util.Calendar.MONTH) + 1,
+                c.get(java.util.Calendar.DAY_OF_MONTH));
+    }
+
+    private static String dateStrOffsetDays(int offset) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.add(java.util.Calendar.DAY_OF_MONTH, offset);
+        return String.format(Locale.US, "%04d-%02d-%02d",
+                c.get(java.util.Calendar.YEAR),
+                c.get(java.util.Calendar.MONTH) + 1,
+                c.get(java.util.Calendar.DAY_OF_MONTH));
+    }
+
+    /** P1 天气日期语义：解析查询问的是哪一天（相对今天的偏移）。
+     *  返回 null=未指定/范围类；负数=历史日期（预报源答不了，不得直出实况冒充）。 */
+    static Integer weatherTargetOffsetDays(String q) {
+        if (q == null) return null;
+        String s = q.trim();
+        // 显式日期 yyyy年m月d日 / yyyy-m-d / m月d日
+        Matcher ym = Pattern.compile("(20\\d{2})\\s*[年/-]\\s*(\\d{1,2})\\s*[月/-]\\s*(\\d{1,2})").matcher(s);
+        Matcher md = Pattern.compile("(?<!\\d)(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号]").matcher(s);
+        Integer explicit = null;
+        if (ym.find()) {
+            explicit = dayOffsetOf(Integer.parseInt(ym.group(1)),
+                    Integer.parseInt(ym.group(2)), Integer.parseInt(ym.group(3)));
+        } else if (md.find()) {
+            int y = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
+            explicit = dayOffsetOf(y, Integer.parseInt(md.group(1)), Integer.parseInt(md.group(2)));
+            // 12 月问 1 月多半指明年 1 月；偏移 < -180 时按明年算
+            if (explicit != null && explicit < -180) {
+                explicit = dayOffsetOf(y + 1, Integer.parseInt(md.group(1)), Integer.parseInt(md.group(2)));
+            }
+        }
+        if (explicit != null) return explicit;
+        String low = s.toLowerCase(Locale.US);
+        if (s.contains("大后天")) return 3;
+        if (s.contains("后天")) return 2;
+        if (s.contains("明天") || s.contains("明日") || low.contains("tomorrow")) return 1;
+        if (s.contains("昨天") || s.contains("昨日") || low.contains("yesterday")) return -1;
+        if (s.contains("前天")) return -2;
+        if (s.contains("今天") || s.contains("今日") || low.contains("today")) return 0;
+        return null;
+    }
+
+    private static Integer dayOffsetOf(int y, int m, int d) {
+        try {
+            java.util.Calendar t = java.util.Calendar.getInstance();
+            t.set(java.util.Calendar.HOUR_OF_DAY, 0);
+            t.set(java.util.Calendar.MINUTE, 0);
+            t.set(java.util.Calendar.SECOND, 0);
+            t.set(java.util.Calendar.MILLISECOND, 0);
+            java.util.Calendar c = java.util.Calendar.getInstance();
+            c.setLenient(false);
+            c.set(y, m - 1, d, 0, 0, 0);
+            c.set(java.util.Calendar.MILLISECOND, 0);
+            long diff = c.getTimeInMillis() - t.getTimeInMillis();
+            return (int) Math.round(diff / 86400000.0);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 天气范围天数（未来一周/7天/未来几天），未指定返回 0。 */
+    static int weatherRangeDays(String q) {
+        if (q == null) return 0;
+        Matcher m = Pattern.compile("(\\d{1,2})\\s*天").matcher(q);
+        if (m.find()) {
+            int n = Integer.parseInt(m.group(1));
+            if (n >= 2 && n <= 16) return n;
+        }
+        if (q.contains("一周") || q.contains("7天") || q.contains("七天") || q.contains("本周") || q.contains("这周")) return 7;
+        if (q.contains("未来几天") || q.contains("近几天")) return 5;
+        return 0;
+    }
+
+    /** 天气结果日期语义标注：问明天就明说只看明天那行，别拿实况冒充。 */
+    private static String weatherDateNote(String q) {
+        Integer off = weatherTargetOffsetDays(q);
+        int range = weatherRangeDays(q);
+        if (off != null && off > 0) {
+            return "【查询日期】用户问的是" + dateStrOffsetDays(off)
+                    + "（相对今天 " + searchTodayStr() + " 的第 " + off + " 天），"
+                    + "请只用下方预报中该日期一行作答，不要拿当前实况或今天的预报冒充。";
+        }
+        if (off != null && off == 0) {
+            return "【查询日期】用户问的是今天 " + searchTodayStr() + "，实况与今日预报可直接作答。";
+        }
+        if (range > 0) {
+            return "【查询日期】用户问的是未来 " + range + " 天（今天 " + searchTodayStr()
+                    + " 起），请按下方逐日预报作答；预报未覆盖的日期如实说明，不要编造。";
+        }
+        return "【查询日期】今天是 " + searchTodayStr() + "，下方实况为当前时刻、预报自今日起逐日列出。";
+    }
+
+    /** P1 首引擎弱结果截断判定：结果太少或最佳分太低时继续下一引擎合并，
+     *  不再首个引擎出 1 条弱结果就截断整条链。 */
+    static boolean searchNeedsMore(int resultCount, int cap, double bestScore) {
+        if (resultCount <= 0) return true;
+        if (resultCount < Math.min(cap, 3)) return true;
+        return bestScore < 0.45;
+    }
+
     private static ScoredSearchItem evaluateSearchCandidate(String query, QueryProfile prof,
                                                             String title, String snippet, String url,
                                                             int origIdx) {
@@ -1126,7 +1402,12 @@ public final class WorkspaceKit {
         String hay = tLow + " " + uLow + " " + sLow;
 
         if (uLow.contains("bing.com/ck/a") || uLow.contains("bing.com/aclick")) return null;
-        if (prof.siteConstraint.length() > 0 && !uLow.contains(prof.siteConstraint)) return null;
+        if (prof.siteConstraint.length() > 0 && !siteConstraintMatches(uLow, prof.siteConstraint)) return null;
+        // P1 空画像零门控：查询只剩停用词/日期（如「今天最新」「2026」）时
+        // 此前默认 0.5 分放行任意结果。无实体可核对一律不放行（纯 site: 约束除外，
+        // 上面已按主机名核过）。
+        if (prof.coreEntities.isEmpty() && prof.specificEntities.isEmpty()
+                && prof.siteConstraint.length() == 0) return null;
         if ((uLow.contains("support.microsoft.com") || uLow.contains("bing.com/rewards"))
                 && !qLow.contains("microsoft") && !qLow.contains("windows") && !qLow.contains("微软")
                 && !qLow.contains("bing") && !qLow.contains("office") && !qLow.contains("edge")) {
@@ -1138,9 +1419,9 @@ public final class WorkspaceKit {
         double weightedHits = 0.0;
 
         for (String tok : prof.coreEntities) {
-            boolean inT = tLow.contains(tok);
-            boolean inU = uLow.contains(tok);
-            boolean inS = sLow.contains(tok);
+            boolean inT = searchTokenHit(tLow, tok);
+            boolean inU = searchTokenHit(uLow, tok);
+            boolean inS = searchTokenHit(sLow, tok);
             if (inT || inU || inS) {
                 coreHits++;
                 if (inT) weightedHits += 1.0;
@@ -1149,22 +1430,25 @@ public final class WorkspaceKit {
             }
         }
         for (String sp : prof.specificEntities) {
-            if (hay.contains(sp)) specificHits++;
+            if (searchTokenHit(hay, sp)) specificHits++;
         }
 
-        // 硬核实体门控：
-        // 1) 若查询包含专有实体词（如 湖北/黄冈/浠水），结果必须至少命中 1 个专有实体词！
-        //    彻底杜绝仅靠“2026年11月3日”或“亚马逊海外购”混入！
-        if (!prof.specificEntities.isEmpty() && specificHits == 0) {
+        // 硬核实体门控（P0 修复）：
+        // 1) 查询包含多个专有实体词（如 湖北/黄冈/浠水）时，结果须命中足够实体
+        //    （至少半数、3 个至少 2 个），只命中 1 个（如仅“湖北”）不得放行，
+        //    杜绝仅靠日期或单个地名混入无关页。
+        if (!prof.specificEntities.isEmpty()
+                && specificHits < requiredEntityHits(prof.specificEntities.size())) {
             return null;
         }
-        // 2) 若无专有实体词但有核心词，必须至少命中 1 个核心词
-        if (prof.specificEntities.isEmpty() && !prof.coreEntities.isEmpty() && coreHits == 0) {
+        // 2) 若无专有实体词但有核心词，同样须命中足够核心词
+        if (prof.specificEntities.isEmpty() && !prof.coreEntities.isEmpty()
+                && coreHits < requiredEntityHits(prof.coreEntities.size())) {
             return null;
         }
 
         double denom = Math.max(1.0, (double) prof.coreEntities.size());
-        double score = prof.coreEntities.isEmpty() ? 0.5 : (weightedHits / denom);
+        double score = prof.coreEntities.isEmpty() ? 0.6 : (weightedHits / denom);
         if (specificHits > 0 && !prof.specificEntities.isEmpty()) {
             score += 0.30 * ((double) specificHits / (double) prof.specificEntities.size());
         }
@@ -1190,7 +1474,8 @@ public final class WorkspaceKit {
         }
     }
 
-    private static void rankAndAppendCandidates(List<ScoredSearchItem> cands, int cap, double minScore, JSONArray results) {
+    /** 返回本批实际追加的最佳分（无追加返回 -1）；跨引擎合并时按 URL 去重。 */
+    private static double rankAndAppendCandidates(List<ScoredSearchItem> cands, int cap, double minScore, JSONArray results) {
         Collections.sort(cands, new Comparator<ScoredSearchItem>() {
             @Override public int compare(ScoredSearchItem a, ScoredSearchItem b) {
                 if (b.specificHits != a.specificHits) return b.specificHits - a.specificHits;
@@ -1198,11 +1483,21 @@ public final class WorkspaceKit {
                 return cmp != 0 ? cmp : (a.origIdx - b.origIdx);
             }
         });
+        Set<String> have = new HashSet<String>();
+        for (int i = 0; i < results.length(); i++) {
+            JSONObject o = results.optJSONObject(i);
+            if (o != null) have.add(o.optString("url", ""));
+        }
+        double best = -1;
         for (int i = 0; i < cands.size() && results.length() < cap; i++) {
             ScoredSearchItem sc = cands.get(i);
             if (sc.score < minScore) continue;
+            String u = sc.item.optString("url", "");
+            if (u.length() > 0 && !have.add(u)) continue;
             results.put(sc.item);
+            if (sc.score > best) best = sc.score;
         }
+        return best;
     }
 
     /** 供 MainActivity 离屏 Chromium WebView 搜索结果复用的统一实体门控 + 投毒过滤 */
@@ -1236,19 +1531,16 @@ public final class WorkspaceKit {
 
             // 整页反爬投毒检测：页面有 >=3 条结果但核心实体命中不足 25%，整页作废
             boolean poisoned = rawValidCount >= 3 && (cands.size() * 4 < rawValidCount);
+            double wvBestScore = -1;
             if (!poisoned) {
-                rankAndAppendCandidates(cands, cap, 0.18, results);
+                wvBestScore = rankAndAppendCandidates(cands, cap, 0.18, results);
             }
 
-            // 若 WebView 抓到引擎置顶直出卡片（如天气卡/知识卡），且包含核心实体词，放首位
+            // 若 WebView 抓到引擎置顶直出卡片（如天气卡/知识卡），须与正文结果
+            // 同一口径验够实体（P0：不能只验 1 个词就放首位冒充答案）
             String cleanAns = instantAnswer == null ? "" : decodeHtmlEntities(instantAnswer).trim();
             if (cleanAns.length() >= 12) {
-                String ansLow = cleanAns.toLowerCase(Locale.US);
-                boolean ansHit = prof.specificEntities.isEmpty();
-                for (String sp : prof.specificEntities) {
-                    if (ansLow.contains(sp)) { ansHit = true; break; }
-                }
-                if (ansHit) {
+                if (instantAnswerVerified(q, cleanAns)) {
                     JSONArray withAns = new JSONArray();
                     JSONObject ansObj = new JSONObject();
                     ansObj.put("title", "搜索引擎实时摘要：" + q);
@@ -1259,10 +1551,13 @@ public final class WorkspaceKit {
                         withAns.put(results.get(ri));
                     }
                     results = withAns;
+                    wvBestScore = Math.max(wvBestScore, 0.9);
                 }
             }
 
             out.put("ok", results.length() > 0);
+            out.put("today", searchTodayStr());
+            out.put("weak", results.length() > 0 && searchNeedsMore(results.length(), cap, wvBestScore));
             out.put("engine", results.length() > 0 ? (engineName == null ? "webview" : engineName) : "");
             out.put("poisoned", poisoned);
             out.put("degraded", false);
@@ -1494,7 +1789,9 @@ public final class WorkspaceKit {
             JSONArray details = pred != null ? pred.optJSONArray("detail") : null;
             if (details != null && details.length() > 0) {
                 desc.append("【未来预报】");
-                for (int i = 0; i < Math.min(5, details.length()); i++) {
+                Integer wOff = weatherTargetOffsetDays(q);
+                int wantRows = Math.max(5, Math.max(weatherRangeDays(q), (wOff != null && wOff > 0) ? wOff + 1 : 0));
+                for (int i = 0; i < Math.min(Math.min(wantRows, 10), details.length()); i++) {
                     JSONObject d = details.optJSONObject(i);
                     if (d == null) continue;
                     if (i > 0) desc.append("；");
@@ -1522,12 +1819,13 @@ public final class WorkspaceKit {
             JSONObject item = new JSONObject();
             item.put("title", placeLabel + " 实时天气与未来预报（中央气象台官方实况）");
             item.put("url", "https://www.nmc.cn/publish/forecast/" + bestStation.optString("url", ""));
-            item.put("snippet", desc.toString());
+            item.put("snippet", weatherDateNote(q) + desc.toString());
 
             JSONArray results = new JSONArray();
             results.put(item);
             JSONObject out = new JSONObject();
             out.put("ok", true);
+            out.put("today", searchTodayStr());
             out.put("engine", "nmc");
             out.put("degraded", false);
             out.put("sourceNote", "");
@@ -1542,6 +1840,10 @@ public final class WorkspaceKit {
 
     private static JSONObject tryFetchWeatherDirect(Context ctx, String q) {
         if (!isDirectWeatherQuery(q)) return null;
+        // P1 天气日期语义：历史日期预报源答不了，退回网页搜索，
+        // 绝不拿今天实况冒充昨天；太远的未来（>10 天）同样不直出。
+        Integer wOff0 = weatherTargetOffsetDays(q);
+        if (wOff0 != null && (wOff0 < 0 || wOff0 > 10)) return null;
         try {
             List<String> placeCands = buildWeatherPlaceCandidates(q);
             if (placeCands.isEmpty()) return null;
@@ -1575,12 +1877,19 @@ public final class WorkspaceKit {
                         String a1Clean = a1.replaceAll("[省市县区\\s]+", "").toLowerCase(Locale.US);
                         String a2Clean = a2.replaceAll("[省市县区\\s]+", "").toLowerCase(Locale.US);
                         String a3Clean = a3.replaceAll("[省市县区\\s]+", "").toLowerCase(Locale.US);
-                        if (nClean.length() >= 2 && qCompact.contains(nClean)) sc += 30;
+                        boolean nameHit = nClean.length() >= 2 && qCompact.contains(nClean);
+                        boolean adminHit = (a1Clean.length() >= 2 && qCompact.contains(a1Clean))
+                                || (a2Clean.length() >= 2 && qCompact.contains(a2Clean))
+                                || (a3Clean.length() >= 2 && qCompact.contains(a3Clean));
+                        if (nameHit) sc += 30;
                         if (a1Clean.length() >= 2 && qCompact.contains(a1Clean)) sc += 25;
                         if (a2Clean.length() >= 2 && qCompact.contains(a2Clean)) sc += 25;
                         if (a3Clean.length() >= 2 && qCompact.contains(a3Clean)) sc += 20;
                         if ("CN".equalsIgnoreCase(cc) && Pattern.compile("[\\u4e00-\\u9fff]").matcher(q).find()) sc += (ci <= 1 ? 18 : 12);
-                        if (sc > bestGeoScore) {
+                        // P0 行政区校验：同名外地（如查北京朝阳返回辽宁朝阳）
+                        // 仅靠地名命中+CN 加分不得直出，上级区划必须对上。
+                        boolean eligible = isOpenMeteoGeoEligible(q, candName, name, a1, a2, a3);
+                        if (eligible && sc > bestGeoScore) {
                             bestGeoScore = sc;
                             bestGeo = g;
                         }
@@ -1588,16 +1897,19 @@ public final class WorkspaceKit {
                     if (bestGeo != null && bestGeoScore >= 55) break;
                 } catch (Exception ignoredGeo) {}
             }
-            if (bestGeo == null || bestGeoScore < 15) return tryFetchWeatherWttr(ctx, q);
+            if (bestGeo == null || bestGeoScore < 30) return tryFetchWeatherWttr(ctx, q);
 
             double lat = bestGeo.optDouble("latitude", Double.NaN);
             double lon = bestGeo.optDouble("longitude", Double.NaN);
             if (Double.isNaN(lat) || Double.isNaN(lon)) return null;
 
+            Integer wOff1 = weatherTargetOffsetDays(q);
+            int fcDays = Math.max(5, Math.max(weatherRangeDays(q), (wOff1 != null && wOff1 > 0) ? wOff1 + 1 : 0));
+            fcDays = Math.min(fcDays, 10);
             String fcUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
                     + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m"
                     + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-                    + "&timezone=auto&forecast_days=5";
+                    + "&timezone=auto&forecast_days=" + fcDays;
             String fcTxt = httpGetText(ctx, fcUrl, DESKTOP_UA, "zh-CN,zh;q=0.9", 9000);
             JSONObject fj = new JSONObject(fcTxt);
             JSONObject cur = fj.optJSONObject("current");
@@ -1638,7 +1950,7 @@ public final class WorkspaceKit {
                 JSONArray pprob = daily.optJSONArray("precipitation_probability_max");
                 if (times != null && times.length() > 0) {
                     desc.append("【未来预报】");
-                    for (int i = 0; i < Math.min(5, times.length()); i++) {
+                    for (int i = 0; i < Math.min(fcDays, times.length()); i++) {
                         if (i > 0) desc.append("；");
                         desc.append(times.optString(i, "")).append(" ")
                                 .append(wcodes != null ? wmoWeatherCodeZh(wcodes.optInt(i, -1)) : "")
@@ -1654,14 +1966,15 @@ public final class WorkspaceKit {
             }
 
             JSONObject item = new JSONObject();
-            item.put("title", placeLabel + " 实时天气与5日预报（Open-Meteo 气象实况）");
+            item.put("title", placeLabel + " 实时天气与" + fcDays + "日预报（Open-Meteo 气象实况）");
             item.put("url", "https://open-meteo.com/en/docs#latitude=" + lat + "&longitude=" + lon);
-            item.put("snippet", desc.toString());
+            item.put("snippet", weatherDateNote(q) + desc.toString());
 
             JSONArray results = new JSONArray();
             results.put(item);
             JSONObject out = new JSONObject();
             out.put("ok", true);
+            out.put("today", searchTodayStr());
             out.put("engine", "open-meteo");
             out.put("degraded", false);
             out.put("sourceNote", "");
@@ -1675,6 +1988,9 @@ public final class WorkspaceKit {
     }
 
     private static JSONObject tryFetchWeatherWttr(Context ctx, String q) {
+        // wttr 只给 3 日预报：问后天以后/未来一周时它覆盖不了，不直出冒充
+        Integer wOff2 = weatherTargetOffsetDays(q);
+        if ((wOff2 != null && wOff2 > 2) || weatherRangeDays(q) > 3) return null;
         try {
             List<String> placeCands = buildWeatherPlaceCandidates(q);
             if (placeCands.isEmpty()) return null;
@@ -1685,6 +2001,24 @@ public final class WorkspaceKit {
                     String txt = httpGetText(ctx, url, DESKTOP_UA, "zh-CN,zh;q=0.9,en;q=0.8", 8500);
                     if (txt == null || !txt.trim().startsWith("{")) continue;
                     JSONObject j = new JSONObject(txt);
+                    // Verify the returned nearest_area matches the candidate;
+                    // wttr silently falls back to a different place otherwise.
+                    String areaName = "", areaRegion = "", areaCountry = "";
+                    JSONArray naArr = j.optJSONArray("nearest_area");
+                    if (naArr != null && naArr.length() > 0 && naArr.optJSONObject(0) != null) {
+                        JSONObject na = naArr.optJSONObject(0);
+                        JSONArray an = na.optJSONArray("areaName");
+                        if (an != null && an.length() > 0 && an.optJSONObject(0) != null) areaName = an.optJSONObject(0).optString("value", "");
+                        JSONArray rg = na.optJSONArray("region");
+                        if (rg != null && rg.length() > 0 && rg.optJSONObject(0) != null) areaRegion = rg.optJSONObject(0).optString("value", "");
+                        JSONArray co = na.optJSONArray("country");
+                        if (co != null && co.length() > 0 && co.optJSONObject(0) != null) areaCountry = co.optJSONObject(0).optString("value", "");
+                    }
+                    // P0：areaName 为空不得绕过（旧逻辑 cand.contains("") 恒真），
+                    // 且查询带上级行政区时 region 必须对上，防同名外地冒充。
+                    if (!isWttrAreaVerified(q, cand, areaName, areaRegion, areaCountry)) continue;
+                    String verifiedPlace = (areaRegion.length() > 0 && !areaRegion.equals(areaName))
+                            ? areaRegion + " " + areaName : areaName;
                     JSONArray ccArr = j.optJSONArray("current_condition");
                     JSONArray wArr = j.optJSONArray("weather");
                     if ((ccArr == null || ccArr.length() == 0) && (wArr == null || wArr.length() == 0)) continue;
@@ -1723,13 +2057,14 @@ public final class WorkspaceKit {
                         desc.append("。");
                     }
                     JSONObject item = new JSONObject();
-                    item.put("title", cand + " 实时天气与3日预报（wttr.in 气象实况）");
+                    item.put("title", verifiedPlace + " 实时天气与3日预报（wttr.in 气象实况）");
                     item.put("url", "https://wttr.in/" + URLEncoder.encode(cand, "UTF-8") + "?lang=zh");
-                    item.put("snippet", desc.toString());
+                    item.put("snippet", weatherDateNote(q) + desc.toString());
                     JSONArray results = new JSONArray();
                     results.put(item);
                     JSONObject out = new JSONObject();
                     out.put("ok", true);
+                    out.put("today", searchTodayStr());
                     out.put("engine", "wttr.in");
                     out.put("degraded", false);
                     out.put("sourceNote", "");
@@ -1799,12 +2134,55 @@ public final class WorkspaceKit {
         return k != null && k.length() > 0;
     }
 
+    /** P0: 全引擎失败不得谎称“未检索到”。没有任何引擎成功返回（请求失败/
+     *  反爬投毒拦截）时是检索失败，不能据此判断网上没有相关信息；部分引擎
+     *  失败、其余正常返回无高相关时，如实标注部分失败。 */
+    static boolean isAllEnginesFailed(int enginesResponded, int enginesFailed) {
+        return enginesResponded == 0 && enginesFailed > 0;
+    }
+
+    static String emptySearchError(int enginesResponded, int enginesFailed, String failedDetail) {
+        String detail = failedDetail == null ? "" : failedDetail.trim();
+        if (isAllEnginesFailed(enginesResponded, enginesFailed)) {
+            return "检索失败：所有搜索源均未成功返回"
+                    + (detail.length() > 0 ? "（" + detail + "）" : "")
+                    + "，未能完成检索，不能据此判断网上没有相关信息，请稍后重试或检查网络/代理";
+        }
+        if (enginesFailed > 0) {
+            return "未检索到高相关实时网页（部分搜索源请求失败："
+                    + (detail.length() > 0 ? detail : "见 sourceNote")
+                    + "），可精简关键词重试或使用 fetch_url 直读";
+        }
+        return "未检索到高相关实时网页，请精简关键词、更换英文原词或使用 fetch_url 直读";
+    }
+
     public static JSONObject webSearch(Context ctx, String query, int maxResults, String webUa) {
         return webSearch(ctx, query, maxResults, webUa, "auto", "any");
     }
 
+    /* 批二·搜索超 125s：JS 桥 guard 125s, 旧链 Tavily15+天气+360/12
+       +DDG12+Bing12×2+Wiki10 串行 + WebView 兜底 3×15 + wsIoPool
+       排队, 最坏远超 guard, JS 判超时而原生还在跑。现全链共享总
+       deadline: 引擎链 70s 内, 每引擎只拿剩余预算, 预算不足跳过并
+       如实 degraded; 兜底由 MainActivity 按同一 deadline 截断。 */
+    public static final long SEARCH_BUDGET_MS = 70000L;
+    private static long searchBudgetLeft(long deadlineAt) {
+        return deadlineAt - System.currentTimeMillis();
+    }
+    private static int searchEngineTimeout(long deadlineAt, int wantMs) {
+        long left = searchBudgetLeft(deadlineAt) - 2000L;
+        if (left < 3000L) return 0;
+        return (int) Math.min(wantMs, left);
+    }
+
     public static JSONObject webSearch(Context ctx, String query, int maxResults, String webUa,
                                        String langHint, String freshness) {
+        return webSearch(ctx, query, maxResults, webUa, langHint, freshness,
+                System.currentTimeMillis() + SEARCH_BUDGET_MS);
+    }
+
+    public static JSONObject webSearch(Context ctx, String query, int maxResults, String webUa,
+                                       String langHint, String freshness, long deadlineAt) {
         JSONObject out = new JSONObject();
         int cap = (maxResults <= 0 || maxResults > 12) ? 6 : maxResults;
         try {
@@ -1816,15 +2194,41 @@ public final class WorkspaceKit {
             JSONArray results = new JSONArray();
             String engine = "";
             StringBuilder attempted = new StringBuilder();
+            StringBuilder failedDetail = new StringBuilder();
+            int enginesResponded = 0;
+            int enginesFailed = 0;
             boolean tavilyConfigured = false;
+            // P1 首引擎弱结果截断：跟踪最佳分，结果少/分低时继续下一引擎合并
+            double bestScore = -1;
+            // P1 空画像：无实体可核对时不跑引擎、不放行任意结果，如实要求补实体词
+            if (prof.coreEntities.isEmpty() && prof.specificEntities.isEmpty()
+                    && prof.siteConstraint.length() == 0) {
+                out.put("ok", false);
+                out.put("engine", "");
+                out.put("today", searchTodayStr());
+                out.put("degraded", false);
+                out.put("sourceNote", "搜索词缺少可核对的实体词（只剩日期/停用词），未执行检索");
+                out.put("query", q);
+                out.put("count", 0);
+                out.put("results", results);
+                out.put("searchFailed", false);
+                out.put("error", "搜索词缺少可核对的实体词，请保留具体地名/名称/版本/错误码等核心词后重试（不要只搜日期或「最新」）");
+                return out;
+            }
 
             // 1) Optional Tavily AI Search API if user configured key
             String tavilyKey = MirrorNativeKit.vaultRead(ctx, "sys:tavily_key");
-            if (tavilyKey != null && tavilyKey.length() > 5 && RustCoreBridge.isAvailable()) {
+            if (tavilyKey != null && tavilyKey.length() > 5 && RustCoreBridge.isAvailable()
+                    && searchBudgetLeft(deadlineAt) > 18000L) {
                 tavilyConfigured = true;
                 try {
                     JSONObject tResp = RustCoreBridge.tavilySearch(ctx, tavilyKey, q, cap, freshness);
-                    if (tResp.optBoolean("ok", false)) {
+                    if (!tResp.optBoolean("ok", false)) {
+                        enginesFailed++;
+                        String fd = "tavily请求失败(HTTP " + tResp.optInt("status", 0) + ") ";
+                        attempted.append(fd); failedDetail.append(fd);
+                    } else {
+                        enginesResponded++;
                         JSONObject j = new JSONObject(tResp.optString("text", "{}"));
                         JSONArray arr = j.optJSONArray("results");
                         if (arr != null) {
@@ -1838,32 +2242,42 @@ public final class WorkspaceKit {
                                 ScoredSearchItem sc = evaluateSearchCandidate(q, prof, t, sn, u, i);
                                 if (sc != null) cands.add(sc);
                             }
-                            rankAndAppendCandidates(cands, cap, 0.12, results);
-                            if (results.length() > 0) engine = "tavily";
+                            double bT = rankAndAppendCandidates(cands, cap, 0.12, results);
+                            if (bT >= 0) { bestScore = Math.max(bestScore, bT); engine = "tavily"; }
                         }
                     }
-                } catch (Exception ignored) {}
+                } catch (Exception eTav) {
+                    enginesFailed++;
+                    String fd = "tavily请求失败(" + eTav.getClass().getSimpleName() + ") ";
+                    attempted.append(fd); failedDetail.append(fd);
+                }
             }
 
-            if (tavilyConfigured && results.length() == 0) attempted.append("tavily无高相关结果 ");
+            if (tavilyConfigured && engine.length() == 0 && attempted.indexOf("tavily请求失败") < 0) attempted.append("tavily无高相关结果 ");
 
             // 2) Direct structured weather resolver (Open-Meteo) — 零密钥直出实时温湿度与 5 日预报，绕过一切搜索引擎反爬与天气站 JS 空壳
-            if (results.length() == 0 && isDirectWeatherQuery(q)) {
-                JSONObject wDirect = tryFetchWeatherDirect(ctx, q);
-                if (wDirect != null && wDirect.optBoolean("ok", false)) {
-                    return wDirect;
+            if (searchNeedsMore(results.length(), cap, bestScore) && isDirectWeatherQuery(q)
+                    && searchBudgetLeft(deadlineAt) > 20000L) {
+                Integer wOffW = weatherTargetOffsetDays(q);
+                if (wOffW != null && wOffW < 0) {
+                    attempted.append("历史天气不走直连预报、转网页搜索 ");
+                } else {
+                    JSONObject wDirect = tryFetchWeatherDirect(ctx, q);
+                    if (wDirect != null && wDirect.optBoolean("ok", false)) {
+                        return wDirect;
+                    }
+                    attempted.append("直连气象源无响应 ");
                 }
-                attempted.append("直连气象源无响应 ");
             }
 
             // 3) 360 Search (www.so.com) — 国内中文检索干净直出（无 Bing TLS 反爬缓存投毒）
-            if (results.length() == 0 && !intl) {
+            if (searchNeedsMore(results.length(), cap, bestScore) && !intl) {
                 try {
                     String soUrl = "https://www.so.com/s?ie=utf-8&q=" + URLEncoder.encode(q, "UTF-8");
                     if ("day".equalsIgnoreCase(freshness)) soUrl += "&adv_t=d";
                     else if ("week".equalsIgnoreCase(freshness)) soUrl += "&adv_t=w";
                     else if ("month".equalsIgnoreCase(freshness)) soUrl += "&adv_t=m";
-                    String html = httpGetText(ctx, soUrl, DESKTOP_UA, "zh-CN,zh;q=0.9", 12000);
+                    int _t360 = searchEngineTimeout(deadlineAt, 12000); if (_t360 <= 0) throw new SocketTimeoutException("search budget"); String html = httpGetText(ctx, soUrl, DESKTOP_UA, "zh-CN,zh;q=0.9", _t360);
                     String[] blocks = html.split("(?is)<li[^>]*class=\"[^\"]*res-list[^\"]*\"[^>]*>");
                     Pattern h3P = Pattern.compile("(?is)<h3[^>]*class=\"[^\"]*res-title[^\"]*\"[^>]*>\\s*<a([^>]*)>(.*?)</a>");
                     Pattern mdurlP = Pattern.compile("(?is)data-mdurl=\"([^\"]+)\"");
@@ -1892,25 +2306,32 @@ public final class WorkspaceKit {
                         if (sc != null) cands.add(sc);
                     }
                     boolean poisoned360 = rawParsed >= 3 && (cands.size() * 4 < rawParsed);
-                    if (!poisoned360) {
-                        rankAndAppendCandidates(cands, cap, minRelScore, results);
-                        if (results.length() > 0) engine = "360";
+                    if (poisoned360) {
+                        enginesFailed++;
+                        attempted.append("360反爬返回无关缓存已拦截 ");
+                        failedDetail.append("360反爬返回无关缓存已拦截 ");
+                    } else {
+                        enginesResponded++;
+                        double b360 = rankAndAppendCandidates(cands, cap, minRelScore, results);
+                        if (b360 >= 0) { bestScore = Math.max(bestScore, b360); engine = engine.length() == 0 ? "360" : engine + "+360"; }
                     }
                 } catch (Exception e360) {
-                    attempted.append("360请求失败(").append(e360 instanceof SocketTimeoutException ? "超时" : e360.getClass().getSimpleName()).append(") ");
+                    enginesFailed++;
+                    String fd = "360请求失败(" + (e360 instanceof SocketTimeoutException ? "超时" : e360.getClass().getSimpleName()) + ") ";
+                    attempted.append(fd); failedDetail.append(fd);
                 }
             }
 
-            if (results.length() == 0 && !intl && attempted.indexOf("360请求失败") < 0) attempted.append("360无高相关结果 ");
+            if (!intl && engine.indexOf("360") < 0 && attempted.indexOf("360请求失败") < 0 && attempted.indexOf("360反爬") < 0 && searchNeedsMore(results.length(), cap, bestScore)) attempted.append("360无高相关结果 ");
 
             // 4) DuckDuckGo HTML (英文/国际/代理环境干净结果)
-            if (results.length() == 0) {
+            if (searchNeedsMore(results.length(), cap, bestScore)) {
                 try {
                     String ddgUrl = "https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(q, "UTF-8");
                     if ("day".equalsIgnoreCase(freshness)) ddgUrl += "&df=d";
                     else if ("week".equalsIgnoreCase(freshness)) ddgUrl += "&df=w";
                     else if ("month".equalsIgnoreCase(freshness)) ddgUrl += "&df=m";
-                    String html = httpGetText(ctx, ddgUrl, DESKTOP_UA, intl ? "en-US,en;q=0.9" : "zh-CN,zh;q=0.9,en;q=0.8", 12000);
+                    int _tDdg = searchEngineTimeout(deadlineAt, 12000); if (_tDdg <= 0) throw new SocketTimeoutException("search budget"); String html = httpGetText(ctx, ddgUrl, DESKTOP_UA, intl ? "en-US,en;q=0.9" : "zh-CN,zh;q=0.9,en;q=0.8", _tDdg);
                     String[] blocks = html.split("(?is)<div[^>]*class=\"[^\"]*result\\b[^\"]*results_links[^\"]*\"[^>]*>");
                     Pattern aP = Pattern.compile("(?is)<a[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>");
                     Pattern sP = Pattern.compile("(?is)class=\"[^\"]*result__snippet[^\"]*\"[^>]*>(.*?)</(?:a|div|span)>");
@@ -1932,19 +2353,26 @@ public final class WorkspaceKit {
                         if (sc != null) cands.add(sc);
                     }
                     boolean poisonedDdg = rawParsed >= 3 && (cands.size() * 4 < rawParsed);
-                    if (!poisonedDdg) {
-                        rankAndAppendCandidates(cands, cap, minRelScore, results);
-                        if (results.length() > 0) engine = "duckduckgo";
+                    if (poisonedDdg) {
+                        enginesFailed++;
+                        attempted.append("duckduckgo反爬返回无关缓存已拦截 ");
+                        failedDetail.append("duckduckgo反爬返回无关缓存已拦截 ");
+                    } else {
+                        enginesResponded++;
+                        double bD = rankAndAppendCandidates(cands, cap, minRelScore, results);
+                        if (bD >= 0) { bestScore = Math.max(bestScore, bD); engine = engine.length() == 0 ? "duckduckgo" : engine + "+duckduckgo"; }
                     }
                 } catch (Exception eddg) {
-                    attempted.append("duckduckgo请求失败(").append(eddg instanceof SocketTimeoutException ? "超时" : eddg.getClass().getSimpleName()).append(") ");
+                    enginesFailed++;
+                    String fd = "duckduckgo请求失败(" + (eddg instanceof SocketTimeoutException ? "超时" : eddg.getClass().getSimpleName()) + ") ";
+                    attempted.append(fd); failedDetail.append(fd);
                 }
             }
 
-            if (results.length() == 0 && attempted.indexOf("duckduckgo请求失败") < 0) attempted.append("duckduckgo无高相关结果 ");
+            if (engine.indexOf("duckduckgo") < 0 && attempted.indexOf("duckduckgo请求失败") < 0 && attempted.indexOf("duckduckgo反爬") < 0 && searchNeedsMore(results.length(), cap, bestScore)) attempted.append("duckduckgo无高相关结果 ");
 
             // 5) Bing HTTP (严检模式：带硬核实体门控 + 整页反爬随机缓存投毒熔断，彻底杜绝返回 amazon.cn 等无关结果)
-            if (results.length() == 0) {
+            if (searchNeedsMore(results.length(), cap, bestScore)) {
                 String[] bingUrls = intl
                         ? new String[]{
                             "https://www.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(10, cap + 4) + "&ensearch=1&setlang=en" + bingFreshnessParam(freshness),
@@ -1954,11 +2382,13 @@ public final class WorkspaceKit {
                             "https://cn.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(10, cap + 4) + "&setlang=zh-Hans" + bingFreshnessParam(freshness)
                         };
                 String acceptLang = intl ? "en-US,en;q=0.9,zh-CN;q=0.6" : "zh-CN,zh;q=0.9,en;q=0.8";
+                boolean bingResponded = false;
+                boolean bingFailed = false;
                 Pattern blockP = Pattern.compile("(?is)<li[^>]*class=\"[^\"]*b_algo[^\"]*\"[^>]*>(.*?)</li>");
                 Pattern linkP = Pattern.compile("(?is)<h2[^>]*>\\s*<a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>");
-                for (int bi = 0; bi < bingUrls.length && results.length() == 0; bi++) {
+                for (int bi = 0; bi < bingUrls.length && searchNeedsMore(results.length(), cap, bestScore); bi++) {
                     try {
-                        String html = httpGetText(ctx, bingUrls[bi], DESKTOP_UA, acceptLang, 12000);
+                        int _tBing = searchEngineTimeout(deadlineAt, 12000); if (_tBing <= 0) break; String html = httpGetText(ctx, bingUrls[bi], DESKTOP_UA, acceptLang, _tBing);
                         Matcher bm = blockP.matcher(html);
                         Set<String> seen = new HashSet<String>();
                         List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
@@ -1980,18 +2410,27 @@ public final class WorkspaceKit {
                         // 关键防护：Bing 对 Java TLS 反爬会返回 200 OK 的随机缓存页（如亚马逊），命中率 <25% 整页作废！
                         boolean poisonedBing = rawParsed >= 3 && (cands.size() * 4 < rawParsed);
                         if (poisonedBing) {
+                            bingFailed = true;
                             attempted.append("bing反爬返回无关缓存已拦截 ");
+                            failedDetail.append("bing反爬返回无关缓存已拦截 ");
                             continue;
                         }
-                        rankAndAppendCandidates(cands, cap, minRelScore, results);
-                        if (results.length() > 0) engine = intl && bi == 0 ? "bing-global" : "bing";
+                        bingResponded = true;
+                        double bB = rankAndAppendCandidates(cands, cap, minRelScore, results);
+                        if (bB >= 0) { bestScore = Math.max(bestScore, bB); String be = intl && bi == 0 ? "bing-global" : "bing"; engine = engine.length() == 0 ? be : engine + "+" + be; }
                     } catch (Exception ebing) {
-                        if (bi == bingUrls.length - 1) attempted.append("bing请求失败(").append(ebing instanceof SocketTimeoutException ? "超时" : ebing.getClass().getSimpleName()).append(") ");
+                        bingFailed = true;
+                        if (bi == bingUrls.length - 1) {
+                            String fd = "bing请求失败(" + (ebing instanceof SocketTimeoutException ? "超时" : ebing.getClass().getSimpleName()) + ") ";
+                            attempted.append(fd); failedDetail.append(fd);
+                        }
                     }
                 }
+                if (bingResponded) enginesResponded++;
+                else if (bingFailed) enginesFailed++;
             }
 
-            if (results.length() == 0 && attempted.indexOf("bing请求失败") < 0) attempted.append("bing无高相关结果 ");
+            if (engine.indexOf("bing") < 0 && attempted.indexOf("bing请求失败") < 0 && attempted.indexOf("bing反爬") < 0 && searchNeedsMore(results.length(), cap, bestScore)) attempted.append("bing无高相关结果 ");
 
             // 6) Wikipedia API fallback — 仅限纯百科概念词且必须通过硬核实体门控与高分阈值
             if (results.length() == 0 && isEncyclopedicQuery(q)) {
@@ -1999,10 +2438,15 @@ public final class WorkspaceKit {
                     String wikiHost = intl ? "en.wikipedia.org" : "zh.wikipedia.org";
                     String api = "https://" + wikiHost + "/w/api.php?action=query&list=search&srsearch="
                             + URLEncoder.encode(q, "UTF-8") + "&utf8=1&format=json&srlimit=" + cap;
-                    String jsonTxt = httpGetText(ctx, api, DESKTOP_UA, intl ? "en-US,en;q=0.9" : "zh-CN,zh;q=0.9", 10000);
+                    int _tWiki = searchEngineTimeout(deadlineAt, 10000); if (_tWiki <= 0) throw new SocketTimeoutException("search budget"); String jsonTxt = httpGetText(ctx, api, DESKTOP_UA, intl ? "en-US,en;q=0.9" : "zh-CN,zh;q=0.9", _tWiki);
                     JSONObject j = new JSONObject(jsonTxt);
                     JSONArray sArr = j.optJSONObject("query") != null ? j.optJSONObject("query").optJSONArray("search") : null;
-                    if (sArr != null) {
+                    if (sArr == null) {
+                        enginesFailed++;
+                        attempted.append("wikipedia返回异常 ");
+                        failedDetail.append("wikipedia返回异常 ");
+                    } else {
+                        enginesResponded++;
                         List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
                         for (int i = 0; i < sArr.length(); i++) {
                             JSONObject it = sArr.optJSONObject(i); if (it == null) continue;
@@ -2013,20 +2457,33 @@ public final class WorkspaceKit {
                             ScoredSearchItem sc = evaluateSearchCandidate(q, prof, t, sn, u, i);
                             if (sc != null) cands.add(sc);
                         }
-                        rankAndAppendCandidates(cands, cap, 0.45, results);
-                        if (results.length() > 0) engine = "wikipedia";
+                        double bW = rankAndAppendCandidates(cands, cap, 0.45, results);
+                        if (bW >= 0) { bestScore = Math.max(bestScore, bW); engine = "wikipedia"; }
                     }
-                } catch (Exception ignored) {}
+                } catch (Exception eWiki) {
+                    enginesFailed++;
+                    String fd = "wikipedia请求失败(" + (eWiki instanceof SocketTimeoutException ? "超时" : eWiki.getClass().getSimpleName()) + ") ";
+                    attempted.append(fd); failedDetail.append(fd);
+                }
             }
 
             out.put("ok", results.length() > 0);
             out.put("engine", engine);
+            out.put("today", searchTodayStr());
+            out.put("weak", results.length() > 0 && searchNeedsMore(results.length(), cap, bestScore));
             String failedSources = attempted.toString().trim();
-            boolean degraded = failedSources.length() > 0 || "wikipedia".equals(engine);
+            boolean budgetCut = searchBudgetLeft(deadlineAt) <= 3000L;
+            if (budgetCut && attempted.indexOf("搜索预算") < 0) attempted.append("搜索总预算已用完、后续引擎未跑 ");
+            boolean degraded = budgetCut || enginesFailed > 0 || "wikipedia".equals(engine)
+                    || (results.length() == 0 && failedSources.length() > 0);
             out.put("degraded", degraded);
             if (results.length() > 0 && degraded) {
                 out.put("sourceNote", "搜索源已降级：" + (failedSources.length() > 0 ? (failedSources + "，") : "")
                         + "实际来源 " + engine + ("wikipedia".equals(engine) ? "（仅百科词条参考，非实时网页）" : ""));
+            } else if (results.length() > 0 && failedSources.indexOf("历史天气") >= 0) {
+                out.put("sourceNote", "历史天气不走直连预报，以下为网页搜索结果，请按日期核对");
+            } else if (results.length() == 0 && isAllEnginesFailed(enginesResponded, enginesFailed)) {
+                out.put("sourceNote", "检索失败：所有搜索源均未成功返回（" + failedSources + "），不能据此判断网上没有相关信息");
             } else if (results.length() == 0) {
                 out.put("sourceNote", "未命中高相关实时网页（" + (failedSources.length() > 0 ? failedSources : "无匹配结果") + "）");
             } else {
@@ -2035,7 +2492,10 @@ public final class WorkspaceKit {
             out.put("query", q);
             out.put("count", results.length());
             out.put("results", results);
-            if (results.length() == 0) out.put("error", "未检索到高相关实时网页，请精简关键词、更换英文原词或使用 fetch_url 直读");
+            out.put("enginesResponded", enginesResponded);
+            out.put("enginesFailed", enginesFailed);
+            out.put("searchFailed", results.length() == 0 && isAllEnginesFailed(enginesResponded, enginesFailed));
+            if (results.length() == 0) out.put("error", emptySearchError(enginesResponded, enginesFailed, failedDetail.toString()));
         } catch (Exception e) {
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
         }
@@ -2063,7 +2523,9 @@ public final class WorkspaceKit {
             if (query == null || query.trim().length() == 0) throw new Exception("搜图关键词不能为空");
             if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
             String q = query.trim();
-            return RustCoreBridge.searchImages(ctx, q, cap, isInternationalOrTechQuery(q, "auto"));
+            JSONObject imgOut = RustCoreBridge.searchImages(ctx, q, cap, isInternationalOrTechQuery(q, "auto"));
+            if (imgOut != null && !imgOut.has("today")) imgOut.put("today", searchTodayStr());
+            return imgOut;
         } catch (Exception e) {
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
             return out;
@@ -2931,11 +3393,20 @@ public final class WorkspaceKit {
 
     public static JSONObject importZipToWorkspace(Context ctx, Uri zipUri, String displayName) {
         JSONObject out = new JSONObject();
-        String id = "zip_" + Long.toString(System.currentTimeMillis(), 36);
+        // P1 ZIP 暂存回滚：此前直解到目标目录，同毫秒 ID 碰撞时失败会
+        // deleteRecursive 掉既有工作区，半途失败也留半成品。现先解到
+        // 暂存目录，全部成功才改名落位+写索引；任一步失败只清暂存，
+        // 索引写后核对不到则回滚已落位目录，绝不碰既有工作区。
+        String id = "zip_" + Long.toString(System.currentTimeMillis(), 36)
+                + "_" + Long.toString(Math.abs(new SecureRandom().nextLong() % 46656L), 36);
         File targetDir = getPrivateWsDir(ctx, id);
+        File stagingDir = new File(getWorkspacesRoot(ctx), ".staging-" + sanitizeId(id));
+        boolean moved = false;
         try {
             if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载，无法解压工程包");
-            if (!targetDir.exists()) targetDir.mkdirs();
+            if (targetDir.exists()) throw new Exception("工作区目录已存在，已取消导入以免覆盖");
+            deleteRecursive(stagingDir);
+            if (!stagingDir.mkdirs() && !stagingDir.exists()) throw new Exception("无法创建导入暂存目录");
             InputStream rawIn = ctx.getContentResolver().openInputStream(zipUri);
             if (rawIn == null) throw new Exception("无法读取所选 ZIP 文件");
             int fileCount;
@@ -2945,22 +3416,35 @@ public final class WorkspaceKit {
                 try {
                     byte[] tbuf = new byte[16384];
                     int tn;
-                    while ((tn = rawIn.read(tbuf)) != -1) { tfos.write(tbuf, 0, tn); }
+                    long copied = 0;
+                    while ((tn = rawIn.read(tbuf)) != -1) {
+                        copied += tn;
+                        if (copied > MAX_ZIP_IMPORT_BYTES) {
+                            throw new Exception("ZIP 文件超过 " + (MAX_ZIP_IMPORT_BYTES / 1024 / 1024) + "MB 上限，已取消导入");
+                        }
+                        tfos.write(tbuf, 0, tn);
+                    }
                     tfos.flush();
                 } finally {
                     try { tfos.close(); } catch (Exception ignored) {}
                     try { rawIn.close(); } catch (Exception ignored) {}
                 }
                 JSONObject rz = RustCoreBridge.wsZipExtract(
-                        tmpZip.getAbsolutePath(), targetDir.getAbsolutePath(),
+                        tmpZip.getAbsolutePath(), stagingDir.getAbsolutePath(),
                         MAX_ZIP_IMPORT_FILES, MAX_ZIP_IMPORT_BYTES);
                 if (!rz.optBoolean("ok", false)) {
                     throw new Exception(rz.optString("error", "Rust ZIP 解压失败"));
                 }
                 fileCount = rz.optInt("fileCount", 0);
+                if (fileCount <= 0) throw new Exception("ZIP 内没有可导入的文件，已取消导入");
             } finally {
                 try { tmpZip.delete(); } catch (Exception ignored) {}
             }
+            // 暂存全部成功后才落位（同文件系统改名，原子）
+            if (!stagingDir.renameTo(targetDir)) {
+                throw new Exception("导入落位失败，已回滚暂存文件");
+            }
+            moved = true;
             String wsNameR = (displayName != null && displayName.trim().length() > 0)
                     ? displayName.trim().replaceAll("(?i)\\.zip$", "") : "导入工程";
             JSONObject metaR = new JSONObject();
@@ -2969,13 +3453,22 @@ public final class WorkspaceKit {
             metaR.put("createdAt", System.currentTimeMillis());
             synchronized (WS_LOCK) {
                 JSONArray arrR = readIndexArr(ctx); arrR.put(metaR); saveIndexArr(ctx, arrR);
+                // saveIndexArr 吞异常：回读核对，写不进去就回滚落位目录
+                boolean indexed = false;
+                JSONArray verify = readIndexArr(ctx);
+                for (int i = 0; i < verify.length(); i++) {
+                    JSONObject o = verify.optJSONObject(i);
+                    if (o != null && id.equals(o.optString("id", ""))) { indexed = true; break; }
+                }
+                if (!indexed) throw new Exception("工作区索引写入失败，已回滚导入");
                 String safeZipR = sanitizeId(id);
                 DELETED_WS_IDS.remove(safeZipR);
                 WS_ARCHIVE_GEN.put(safeZipR, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
             }
             out.put("ok", true); out.put("workspace", metaR); out.put("fileCount", fileCount);
         } catch (Exception e) {
-            deleteRecursive(targetDir);
+            deleteRecursive(stagingDir);
+            if (moved) deleteRecursive(targetDir);
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
         }
         return out;
@@ -3013,7 +3506,7 @@ public final class WorkspaceKit {
                 zipSafDir(ctx.getContentResolver(), treeUri, DocumentsContract.getTreeDocumentId(treeUri), "", zos, 0, new int[]{0});
             }
             zos.finish(); zos.flush();
-        } finally { try { zos.close(); } catch (Exception ignored) {} }
+        } finally { zos.close(); }
     }
 
     private static void zipSafDir(ContentResolver cr, Uri treeUri, String parentDocId, String prefix, ZipOutputStream zos, int depth, int[] fileCounter) throws Exception {
@@ -3757,6 +4250,14 @@ public final class WorkspaceKit {
 
     public static JSONObject connectorApiFetch(Context ctx, String provider, String baseUrl,
                                                String pathOrUrl, String method, String body, String webUa) {
+        return connectorApiFetch(ctx, provider, baseUrl, pathOrUrl, method, body, webUa, 28000);
+    }
+    /* 批二·连接器下载超时：旧固定 28s, 仓库 contents/blob 大文件慢网
+       必超时且 JS 32s 先放弃、原生继续跑。timeoutMs 参数化(钳制
+       5s..120s), 下载类路径 JS 给 90s。令牌源绑定/HTTPS 不变。 */
+    public static JSONObject connectorApiFetch(Context ctx, String provider, String baseUrl,
+                                               String pathOrUrl, String method, String body, String webUa,
+                                               int timeoutMs) {
         JSONObject res = new JSONObject();
         try {
             String p = provider == null ? "github" : provider.trim().toLowerCase(Locale.US);
@@ -3813,13 +4314,14 @@ public final class WorkspaceKit {
             }
             JSONObject rConn = RustCoreBridge.httpFetchEx(
                     ctx, "conn-" + System.nanoTime(), reqUrl, m, cHdrs, curBody,
-                    28000, 8 * 1024 * 1024, 3, false, true, false, false, "", webUa);
+                    Math.max(5000, Math.min(120000, timeoutMs)), 8 * 1024 * 1024, 3, false, true, false, false, "", webUa);
             String rErr = rConn.optString("error", "");
             if (rErr.length() > 0) throw new Exception(rErr);
             int rCode = rConn.optInt("status", 0);
             res.put("ok", rCode >= 200 && rCode < 300);
             res.put("status", rCode);
             res.put("body", rConn.optString("text", ""));
+            res.put("truncated", rConn.optBoolean("truncated", false));
         } catch (Exception e) {
             try { res.put("ok", false); res.put("status", 0); res.put("error", MirrorNativeKit.redact(e.getMessage() != null ? e.getMessage() : String.valueOf(e))); } catch (Exception ignored) {}
         }
@@ -3877,6 +4379,13 @@ public final class WorkspaceKit {
                                              String headersJson, String body,
                                              int timeoutMs, String webUa, String reqId) {
         JSONObject out = new JSONObject();
+        if (reqId != null && reqId.length() > 0 && FULL_HTTP_CANCELLED.remove(reqId) != null) {
+            try {
+                out.put("ok", false); out.put("status", 0); out.put("cancelled", true);
+                out.put("isNetworkErr", false); out.put("error", "已停止");
+            } catch (Exception ignored) {}
+            return out;
+        }
         FullHttpHandle fh = (reqId != null && reqId.length() > 0) ? new FullHttpHandle() : null;
         if (fh != null) ACTIVE_FULL_HTTP.put(reqId, fh);
         try {
@@ -3913,6 +4422,11 @@ public final class WorkspaceKit {
             String rRa = rFull.optString("retryAfter", "");
             if (rRa.length() > 0) out.put("retryAfter", rRa);
             out.put("body", rFull.optString("text", ""));
+            /* 批二·截断透传：Rust 已有 truncated/sse_incomplete, 此前
+               在此被吞, JS 画图把截断 b64(头合法)当成功图。透传给 JS,
+               画图侧据此按结果不确定处理(防双扣, 不自动重试)。 */
+            out.put("truncated", rFull.optBoolean("truncated", false));
+            out.put("sseIncomplete", rFull.optString("sseIncomplete", ""));
             return out;
         } catch (Exception e) {
             try {
@@ -4089,6 +4603,39 @@ public final class WorkspaceKit {
         meta.put("size", jpegBytes.length);
         meta.put("thumb", encodeThumbDataUri(bmp));
         return meta;
+    }
+
+    /* 批二·画图外链图落盘：生成接口回外链 URL 时此前只存链接,
+       链接过期即丢图且不能作改图参考。此处原生下载(SSRF 公网校验
+       + 20MB/30s 上限)后复用 dataUri 落盘(解码校验+缩略图)。
+       下载失败如实回 error, JS 保留外链并明示。 */
+    public static JSONObject saveUrlAsAttachment(Context ctx, String url, String dispName, String webUa) {
+        JSONObject out = new JSONObject();
+        File tmp = null;
+        try {
+            if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) throw new Exception("仅支持 http/https 图片链接");
+            validatePublicUrl(ctx, url.trim());
+            if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
+            tmp = File.createTempFile("jz_img_", ".bin", ctx.getCacheDir());
+            JSONObject rDl = RustCoreBridge.downloadToFile(ctx, url.trim(), tmp.getAbsolutePath(),
+                    webUa, null, 20L * 1024L * 1024L, 30000, "");
+            if (!rDl.optBoolean("ok", false)) throw new Exception(rDl.optString("error", "图片下载失败"));
+            byte[] bytes = new byte[(int) Math.min(tmp.length(), 20L * 1024L * 1024L)];
+            FileInputStream fis = new FileInputStream(tmp);
+            try {
+                int off = 0, n;
+                while (off < bytes.length && (n = fis.read(bytes, off, bytes.length - off)) > 0) off += n;
+                if (off < bytes.length) throw new Exception("图片下载不完整");
+            } finally { try { fis.close(); } catch (Exception ignored) {} }
+            String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+            return saveDataUriAsAttachment(ctx, "data:image/jpeg;base64," + b64, dispName);
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("error", MirrorNativeKit.redact(e.getMessage() != null ? e.getMessage() : String.valueOf(e))); }
+            catch (Exception ignored) {}
+            return out;
+        } finally {
+            if (tmp != null) { try { tmp.delete(); } catch (Exception ignored) {} }
+        }
     }
 
     public static JSONObject saveDataUriAsAttachment(Context ctx, String dataUri, String dispName) {
@@ -4375,6 +4922,45 @@ public final class WorkspaceKit {
         return "application/octet-stream";
     }
 
+    /* 批一: 导出真实性。MediaStore 同名时系统自动改名(name (1).json),
+       此前回报原名用户打开旧文件; close 失败被吞仍报成功留半成品。
+       现 IS_PENDING=1 写入、close 成功才发布、回报实际 DISPLAY_NAME;
+       旧系统 createNewFile 原子占名不截断已有文件。 */
+    public static String actualDisplayName(Context ctx, Uri uri, String fallback) {
+        Cursor c = null;
+        try {
+            c = ctx.getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && n.length() > 0) return n;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) try { c.close(); } catch (Exception ignored) {}
+        }
+        return fallback;
+    }
+
+    public static void publishPendingDownload(Context ctx, Uri uri) {
+        try {
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            ctx.getContentResolver().update(uri, cv, null, null);
+        } catch (Exception ignored) {}
+    }
+
+    public static File createUniqueFile(File dir, String name) throws Exception {
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int seq = 0; seq < 999; seq++) {
+            File f = new File(dir, seq == 0 ? name : stem + " (" + seq + ")" + ext);
+            if (f.createNewFile()) return f;
+        }
+        throw new Exception("下载目录同名文件过多，无法创建新文件");
+    }
+
     public static JSONObject saveBytesToDownloads(Context ctx, String filename, String mimeType, byte[] bytes) {
         JSONObject out = new JSONObject();
         try {
@@ -4412,43 +4998,42 @@ public final class WorkspaceKit {
                 cv.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
                 cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
                 cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
                 Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
                 if (uri == null) throw new Exception("无法在系统下载目录创建文件");
-                OutputStream os = ctx.getContentResolver().openOutputStream(uri);
-                if (os == null) {
-                    try { ctx.getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
-                    throw new Exception("无法打开下载目录输出流");
-                }
                 try {
-                    os.write(bytes);
-                    os.flush();
+                    OutputStream os = ctx.getContentResolver().openOutputStream(uri);
+                    if (os == null) throw new Exception("无法打开下载目录输出流");
+                    try {
+                        os.write(bytes);
+                        os.flush();
+                    } finally {
+                        os.close();
+                    }
                 } catch (Exception wEx) {
                     try { ctx.getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
                     throw wEx;
-                } finally {
-                    try { os.close(); } catch (Exception ignored) {}
                 }
+                publishPendingDownload(ctx, uri);
+                String actualName = actualDisplayName(ctx, uri, safeName);
                 out.put("ok", true);
-                out.put("filename", safeName);
-                out.put("path", "Download/" + safeName);
+                out.put("filename", actualName);
+                out.put("path", "Download/" + actualName);
             } else {
                 File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
                 if (dir == null || (!dir.exists() && !dir.mkdirs())) throw new Exception("无法访问系统下载目录");
-                File target = new File(dir, safeName);
-                int seq = 1;
-                int dot = safeName.lastIndexOf('.');
-                String stem = dot > 0 ? safeName.substring(0, dot) : safeName;
-                String ext = dot > 0 ? safeName.substring(dot) : "";
-                while (target.exists() && seq < 999) {
-                    target = new File(dir, stem + "(" + seq + ")" + ext);
-                    seq++;
-                }
-                FileOutputStream fos = new FileOutputStream(target);
+                File target = createUniqueFile(dir, safeName);
                 try {
-                    fos.write(bytes);
-                    fos.flush();
-                } finally {
-                    try { fos.close(); } catch (Exception ignored) {}
+                    FileOutputStream fos = new FileOutputStream(target);
+                    try {
+                        fos.write(bytes);
+                        fos.flush();
+                    } finally {
+                        fos.close();
+                    }
+                } catch (Exception wEx) {
+                    try { target.delete(); } catch (Exception ignored) {}
+                    throw wEx;
                 }
                 out.put("ok", true);
                 out.put("filename", target.getName());
@@ -4496,55 +5081,52 @@ public final class WorkspaceKit {
                 values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, safeName);
                 values.put(android.provider.MediaStore.Downloads.MIME_TYPE, effMime);
                 values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
                 Uri uri = ctx.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (uri == null) throw new Exception("无法创建下载目录文件");
-                OutputStream os = ctx.getContentResolver().openOutputStream(uri);
-                if (os == null) throw new Exception("无法写入下载文件");
                 try {
-                    byte[] buf = new byte[16384]; int n; long total = 0L;
-                    while ((n = is.read(buf)) != -1) {
-                        total += n;
-                        if (total > maxBytes) throw new Exception("文件超过 " + (maxBytes / (1024 * 1024)) + "MB 限制");
-                        os.write(buf, 0, n);
+                    OutputStream os = ctx.getContentResolver().openOutputStream(uri);
+                    if (os == null) throw new Exception("无法写入下载文件");
+                    try {
+                        byte[] buf = new byte[16384]; int n; long total = 0L;
+                        while ((n = is.read(buf)) != -1) {
+                            total += n;
+                            if (total > maxBytes) throw new Exception("文件超过 " + (maxBytes / (1024 * 1024)) + "MB 限制");
+                            os.write(buf, 0, n);
+                        }
+                        os.flush();
+                    } finally {
+                        os.close();
                     }
-                    os.flush();
                 } catch (Exception ex) {
-                    try { os.close(); } catch (Exception ignored) {}
                     try { ctx.getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
                     throw ex;
-                } finally {
-                    try { os.close(); } catch (Exception ignored) {}
                 }
+                publishPendingDownload(ctx, uri);
+                String actualName = actualDisplayName(ctx, uri, safeName);
                 out.put("ok", true);
-                out.put("filename", safeName);
-                out.put("path", "Download/" + safeName);
+                out.put("filename", actualName);
+                out.put("path", "Download/" + actualName);
             } else {
                 File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
                 if (dir == null || (!dir.exists() && !dir.mkdirs())) throw new Exception("无法访问系统下载目录");
-                File target = new File(dir, safeName);
-                int seq = 1;
-                int dot = safeName.lastIndexOf('.');
-                String stem = dot > 0 ? safeName.substring(0, dot) : safeName;
-                String ext = dot > 0 ? safeName.substring(dot) : "";
-                while (target.exists() && seq < 999) {
-                    target = new File(dir, stem + "(" + seq + ")" + ext);
-                    seq++;
-                }
-                FileOutputStream fos = new FileOutputStream(target);
+                File target = createUniqueFile(dir, safeName);
                 try {
-                    byte[] buf = new byte[16384]; int n; long total = 0L;
-                    while ((n = is.read(buf)) != -1) {
-                        total += n;
-                        if (total > maxBytes) throw new Exception("文件超过 " + (maxBytes / (1024 * 1024)) + "MB 限制");
-                        fos.write(buf, 0, n);
+                    FileOutputStream fos = new FileOutputStream(target);
+                    try {
+                        byte[] buf = new byte[16384]; int n; long total = 0L;
+                        while ((n = is.read(buf)) != -1) {
+                            total += n;
+                            if (total > maxBytes) throw new Exception("文件超过 " + (maxBytes / (1024 * 1024)) + "MB 限制");
+                            fos.write(buf, 0, n);
+                        }
+                        fos.flush();
+                    } finally {
+                        fos.close();
                     }
-                    fos.flush();
                 } catch (Exception ex) {
-                    try { fos.close(); } catch (Exception ignored) {}
                     try { target.delete(); } catch (Exception ignored) {}
                     throw ex;
-                } finally {
-                    try { fos.close(); } catch (Exception ignored) {}
                 }
                 out.put("ok", true);
                 out.put("filename", target.getName());

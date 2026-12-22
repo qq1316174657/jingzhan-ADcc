@@ -1,4 +1,4 @@
-# 镜站（v4.1.14）移动端 Rust + Web + SQLite 全栈架构说明（Phase 8 终极全量收官版）
+# 镜站（v4.1.15）移动端 Rust + Web + SQLite 全栈架构说明（Phase 8 终极全量收官版）
 
 ## 一、三层架构 100% 落地总览
 
@@ -22,3 +22,13 @@ cargo test --locked --manifest-path rust-core/Cargo.toml
 chmod +x build-rust-web-apk.sh build-native-apk.sh scripts/build-web.py scripts/impeccable-ui-audit.py
 RUST_ABIS="arm64-v8a armeabi-v7a" ./build-rust-web-apk.sh
 ```
+
+## 三、精简未做项（2026-12-22 阶段2标注，待用户拍板）
+
+- `design-final.html` 为构建产物，不入仓：打包链（build-rust-web-apk.sh / build-native-apk.sh / prebuild）均先由 `scripts/build-web.py` 从 `web/src` 生成；浏览器预览先跑一次该脚本。
+- 三层 CSS 覆盖拍平（04+05+06）：级联顺序即视觉定版，需逐页真机回归，未做。
+- 双动效引擎退役（YouthMotion 16+05 / DemoMotion 18+06）：真机手感定版后再退役一套，未做。
+- ov-ticker 提醒栏被 06 层 `display:none` 整功能关闭，样式与 JS 更新保留；是否永久删除待拍板。
+- core TS 影子实现保留作 typecheck 门禁（见 `web/src/core/index.ts` 注释），去留待拍板。
+- 后台签到 Rust bg_engine 未接线：与 Java 版不等价（缺 token 刷新/凭据回写、visit 型假已签风险等，详见 `MirrorNativeKit.bgSyncAccountViaRust` 注释），补齐对等后才可切换并删 Java 旧实现。
+- 网关三 handler 骨架不抽：防双扣语义不同；工作区 FS 本地 Java 兜底保留（Rust 库加载失败时可用，SAF 分支必需）；Main/Login 内嵌 JS 同源段未抽（登录态敏感，收益约 53 行）。

@@ -533,6 +533,29 @@ public final class MirrorNativeKit {
         return prefix + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
     }
 
+    /** Keystore AES-GCM encrypt; format/prefix/AAD supplied by caller (unchanged on disk). */
+    private static String encryptWithKeystoreKey(String plain, String prefix, String aad) throws Exception {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, vaultKey());
+        if (aad != null) c.updateAAD(aad.getBytes("UTF-8"));
+        byte[] iv = c.getIV();
+        byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
+        return prefix + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+    }
+
+    /** AES-GCM decrypt of "ivB64:ctB64" payload; key source/AAD supplied by caller. */
+    private static String decryptGcmPayload(Context ctx, String payload, boolean isSw, String aad) throws Exception {
+        int idx = payload.indexOf(':');
+        if (idx < 0) return null;
+        byte[] iv = Base64.decode(payload.substring(0, idx), Base64.NO_WRAP);
+        byte[] ct = Base64.decode(payload.substring(idx + 1), Base64.NO_WRAP);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        SecretKey key = isSw ? softwareFallbackKey(ctx) : vaultKey();
+        c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        if (aad != null) c.updateAAD(aad.getBytes("UTF-8"));
+        return new String(c.doFinal(ct), "UTF-8");
+    }
+
     public static String encryptPrefValue(Context ctx, String plain) {
         if (plain == null) return null;
         if (plain.length() == 0) return "";
@@ -541,11 +564,7 @@ public final class MirrorNativeKit {
             if (!shouldSkipKeystore()) {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     try {
-                        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                        c.init(Cipher.ENCRYPT_MODE, vaultKey());
-                        byte[] iv = c.getIV();
-                        byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
-                        String out = ENC_PREFIX + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+                        String out = encryptWithKeystoreKey(plain, ENC_PREFIX, null);
                         if (vaultEncBrokenDiagLogged) {
                             vaultEncBrokenDiagLogged = false;
                             vaultKeystoreSkipUntilMs = 0L;
@@ -582,14 +601,7 @@ public final class MirrorNativeKit {
         synchronized (VAULT_LOCK) {
             try {
                 String body = stored.substring(isSw ? ENC_SW_PREFIX.length() : ENC_PREFIX.length());
-                int idx = body.indexOf(':');
-                if (idx < 0) return null;
-                byte[] iv = Base64.decode(body.substring(0, idx), Base64.NO_WRAP);
-                byte[] ct = Base64.decode(body.substring(idx + 1), Base64.NO_WRAP);
-                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                SecretKey key = isSw ? softwareFallbackKey(ctx) : vaultKey();
-                c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
-                return new String(c.doFinal(ct), "UTF-8");
+                return decryptGcmPayload(ctx, body, isSw, null);
             } catch (Exception e) {
                 if (ctx != null) {
                     appendDiagLogEx(ctx, "ERR", "vault", "pref-dec", 0, "存储解密失败: " + formatThrowableBrief(e), false);
@@ -637,6 +649,36 @@ public final class MirrorNativeKit {
         }
     }
 
+    /** Synchronous-commit variant: apply() can lose the value if the
+     *  process is killed right after (login-result stash). */
+    public static boolean storePutSync(Context ctx, String key, String value) {
+        if (ctx == null || key == null) return false;
+        synchronized (STORE_LOCK) {
+            try {
+                String enc = value == null ? null : encryptPrefValue(ctx, value);
+                boolean ok = ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
+                        .edit().putString(key, enc).commit();
+                if (ok) STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
+                return ok;
+            } catch (Exception e) {
+                appendDiagLogEx(ctx, "ERR", "vault", "storePutSync:" + key, 0, formatThrowableBrief(e), false);
+                return false;
+            }
+        }
+    }
+
+    public static boolean storeDelSync(Context ctx, String key) {
+        if (ctx == null || key == null) return false;
+        synchronized (STORE_LOCK) {
+            try {
+                boolean ok = ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
+                        .edit().remove(key).commit();
+                if (ok) STORE_MEM_CACHE.put(key, STORE_NULL_SENTINEL);
+                return ok;
+            } catch (Exception e) { return false; }
+        }
+    }
+
     public static String storeGet(Context ctx, String key) {
         if (ctx == null || key == null) return null;
         String cached = STORE_MEM_CACHE.get(key);
@@ -657,12 +699,128 @@ public final class MirrorNativeKit {
         }
     }
 
+    /* 流畅度：批量穿桥。keysJson = ["k1","k2"]，返回 {"k1":"v","k2":null}；
+       一次 JNI + 一把锁取回全部凭据，代替冷渲染逐站 storeGet。 */
+    // Shared foreground/background token-refresh lock registry, keyed by
+    // refresh-endpoint origin + account. Entries expire so a crashed holder
+    // cannot deadlock refresh forever.
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> REFRESH_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+
+    public static boolean acquireRefreshLock(String key, long ttlMs) {
+        if (key == null || key.length() == 0) return true;
+        long now = System.currentTimeMillis();
+        long until = now + Math.max(1000L, ttlMs);
+        Long cur = REFRESH_LOCKS.putIfAbsent(key, until);
+        if (cur == null) return true;
+        if (cur.longValue() <= now && REFRESH_LOCKS.replace(key, cur, until)) return true;
+        return false;
+    }
+
+    public static void releaseRefreshLock(String key) {
+        if (key != null) REFRESH_LOCKS.remove(key);
+    }
+
+    public static boolean isRefreshLocked(String key) {
+        if (key == null) return false;
+        Long cur = REFRESH_LOCKS.get(key);
+        return cur != null && cur.longValue() > System.currentTimeMillis();
+    }
+
+    public static String storeGetBatch(Context ctx, String keysJson) {
+        if (ctx == null || keysJson == null) return null;
+        try {
+            JSONArray keys = new JSONArray(keysJson);
+            JSONObject out = new JSONObject();
+            for (int i = 0; i < keys.length(); i++) {
+                String k = keys.optString(i, null);
+                if (k == null || k.length() == 0) continue;
+                String v = storeGet(ctx, k);
+                out.put(k, v == null ? JSONObject.NULL : v);
+            }
+            return out.toString();
+        } catch (Exception e) {
+            appendDiagLogEx(ctx, "ERR", "vault", "storeGetBatch", 0, formatThrowableBrief(e), false);
+            return null; // JS must fall back per-key, never cache {} as all-null
+        }
+    }
+
+    /* 流畅度：批量写入。mapJson = {"k":"v"}，单次 SharedPreferences edit 提交。 */
+    public static boolean storePutBatch(Context ctx, String mapJson) {
+        if (ctx == null || mapJson == null) return false;
+        synchronized (STORE_LOCK) {
+            try {
+                JSONObject map = new JSONObject(mapJson);
+                SharedPreferences.Editor ed = ctx.getApplicationContext()
+                        .getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE).edit();
+                Iterator<String> it = map.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    Object v = map.opt(k);
+                    String val = (v == null || v == JSONObject.NULL) ? null : String.valueOf(v);
+                    ed.putString(k, val == null ? null : encryptPrefValue(ctx, val));
+                    STORE_MEM_CACHE.put(k, val == null ? STORE_NULL_SENTINEL : val);
+                }
+                ed.apply();
+                return true;
+            } catch (Exception e) {
+                appendDiagLogEx(ctx, "ERR", "vault", "storePutBatch", 0, formatThrowableBrief(e), false);
+                return false;
+            }
+        }
+    }
+
     public static void storeDel(Context ctx, String key) {
         if (ctx == null || key == null) return;
         synchronized (STORE_LOCK) {
             ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
                     .edit().remove(key).apply();
             STORE_MEM_CACHE.put(key, STORE_NULL_SENTINEL);
+        }
+    }
+
+    private static boolean credValEq(Object a, Object b) {
+        if (a == null || a == JSONObject.NULL) return b == null || b == JSONObject.NULL;
+        if (b == null || b == JSONObject.NULL) return false;
+        return String.valueOf(a).equals(String.valueOf(b));
+    }
+
+    /** CAS variant: a field is only updated/removed when the stored value
+     *  still equals the snapshot the background run started from (or already
+     *  equals the new value). Foreground rotation in between wins. */
+    public static void patchStoreCredFieldsCas(Context ctx, String credKey, JSONObject updates,
+                                               String[] removals, JSONObject expected) {
+        if (ctx == null || credKey == null || credKey.length() == 0) return;
+        synchronized (STORE_LOCK) {
+            try {
+                String curRaw = storeGet(ctx, credKey);
+                JSONObject cur = (curRaw != null && curRaw.length() > 2) ? new JSONObject(curRaw) : new JSONObject();
+                if (updates != null) {
+                    Iterator<String> it = updates.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        Object newVal = updates.get(k);
+                        Object curVal = cur.has(k) ? cur.opt(k) : null;
+                        if (expected != null) {
+                            Object expVal = expected.has(k) ? expected.opt(k) : null;
+                            if (!credValEq(curVal, expVal) && !credValEq(curVal, newVal)) continue;
+                        }
+                        cur.put(k, newVal);
+                    }
+                }
+                if (removals != null) {
+                    for (String rk : removals) {
+                        if (rk == null) continue;
+                        if (expected != null) {
+                            Object curVal = cur.has(rk) ? cur.opt(rk) : null;
+                            Object expVal = expected.has(rk) ? expected.opt(rk) : null;
+                            if (!credValEq(curVal, expVal)) continue;
+                        }
+                        cur.remove(rk);
+                    }
+                }
+                storePut(ctx, credKey, cur.toString());
+            } catch (Exception ignored) {}
         }
     }
 
@@ -697,12 +855,7 @@ public final class MirrorNativeKit {
             if (!preferStableSw && !shouldSkipKeystore()) {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     try {
-                        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                        c.init(Cipher.ENCRYPT_MODE, vaultKey());
-                        c.updateAAD(aad.getBytes("UTF-8"));
-                        byte[] iv = c.getIV();
-                        byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
-                        String stored = "v2:" + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+                        String stored = encryptWithKeystoreKey(plain, "v2:", aad);
                         ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
                                 .edit().putString(key, stored).apply();
                         return true;
@@ -738,17 +891,7 @@ public final class MirrorNativeKit {
                 boolean isSw = stored.startsWith("v2sw:");
                 boolean hasAad = isSw || stored.startsWith("v2:");
                 String payload = isSw ? stored.substring(5) : (stored.startsWith("v2:") ? stored.substring(3) : stored);
-                int idx = payload.indexOf(':');
-                if (idx < 0) return null;
-                byte[] iv = Base64.decode(payload.substring(0, idx), Base64.NO_WRAP);
-                byte[] ct = Base64.decode(payload.substring(idx + 1), Base64.NO_WRAP);
-                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-                SecretKey sk = isSw ? softwareFallbackKey(ctx) : vaultKey();
-                c.init(Cipher.DECRYPT_MODE, sk, new GCMParameterSpec(128, iv));
-                if (hasAad) {
-                    c.updateAAD(("vault:" + key).getBytes("UTF-8"));
-                }
-                return new String(c.doFinal(ct), "UTF-8");
+                return decryptGcmPayload(ctx, payload, isSw, hasAad ? ("vault:" + key) : null);
             } catch (Exception e) {
                 cachedVaultKey = null;
                 appendDiagLogEx(ctx, "ERR", "vault", key, 0, "加密存储解密失败: " + formatThrowableBrief(e), false);
@@ -935,15 +1078,15 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.1.14";
+        return "4.1.15";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.1.14");
-            o.put("versionCode", 4114);
-            o.put("apiLevel", 4114);
+            o.put("versionName", "4.1.15");
+            o.put("versionCode", 4115);
+            o.put("apiLevel", 4115);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -1725,208 +1868,10 @@ public final class MirrorNativeKit {
         }
     }
 
-    private static boolean looksLikeHtml(String text) {
-        if (text == null) return false;
-        String t = text.trim().toLowerCase(Locale.US);
-        return t.startsWith("<!doctype") || t.startsWith("<html") || t.startsWith("<head") || t.startsWith("<body");
-    }
-
-    private static boolean isWafChallengeHtml(int status, String text) {
-        if (text == null || text.length() == 0) return false;
-        String low = text.length() > 2400 ? text.substring(0, 2400).toLowerCase(Locale.US) : text.toLowerCase(Locale.US);
-        boolean hasChallengeSig = low.contains("just a moment")
-                || low.contains("cf-browser-verification")
-                || low.contains("challenges.cloudflare")
-                || low.contains("_cf_chl_opt")
-                || low.contains("attention required")
-                || low.contains("ddos-guard")
-                || low.contains("enable javascript and cookies");
-        if (hasChallengeSig) return true;
-        return (status == 403 || status == 503 || status == 429) && looksLikeHtml(text);
-    }
-
-    private static boolean isWafShielded(int status, String text) {
-        if (looksLikeHtml(text)) return true;
-        if (text == null || text.length() == 0) return false;
-        if (status == 403 || status == 503 || status == 429) {
-            String low = text.length() > 1600 ? text.substring(0, 1600).toLowerCase(Locale.US) : text.toLowerCase(Locale.US);
-            return low.contains("just a moment")
-                    || low.contains("cf-browser-verification")
-                    || low.contains("challenges.cloudflare")
-                    || low.contains("_cf_chl_opt")
-                    || low.contains("attention required")
-                    || low.contains("ddos-guard")
-                    || low.contains("enable javascript and cookies");
-        }
-        return false;
-    }
-
-    private static JSONObject simpleHttp(Context ctx, String urlStr, String method,
-                                         JSONObject headers, String body) {
-        JSONObject out = new JSONObject();
-        try {
-            if (!RustCoreBridge.isAvailable()) {
-                out.put("status", 0); out.put("ok", false); out.put("error", "Rust 核心库未加载");
-                return out;
-            }
-            String curUrl = normalizeHttpUrl(urlStr);
-            String origOrigin = originOfUrl(curUrl);
-            String curMethod = (method == null || method.trim().length() == 0) ? "GET" : method.trim().toUpperCase(Locale.US);
-            JSONObject rHdrs = new JSONObject();
-            rHdrs.put("User-Agent", getWebUa(ctx));
-            if (headers != null) {
-                Iterator<String> itR = headers.keys();
-                while (itR.hasNext()) {
-                    String rk = itR.next();
-                    rHdrs.put(rk, headers.optString(rk, ""));
-                }
-            }
-            if (!"GET".equals(curMethod) && !"HEAD".equals(curMethod) && origOrigin.length() > 0) {
-                if (!rHdrs.has("Origin")) rHdrs.put("Origin", origOrigin);
-                if (!rHdrs.has("Referer")) rHdrs.put("Referer", origOrigin + "/");
-                if (!rHdrs.has("X-CSRF-Token")) {
-                    String ckHdrR = rHdrs.optString("Cookie", "");
-                    if (ckHdrR.contains("chatgpt2api_csrf=")) {
-                        for (String cp : ckHdrR.split(";")) {
-                            String tr = cp.trim();
-                            if (tr.startsWith("chatgpt2api_csrf=")) {
-                                try {
-                                    String csrfV = java.net.URLDecoder.decode(tr.substring(17), "UTF-8");
-                                    if (csrfV.length() > 0) rHdrs.put("X-CSRF-Token", csrfV);
-                                } catch (Exception ignored) {}
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            boolean allowLanBgR = WorkspaceKit.isUserConfiguredStationUrl(ctx, curUrl);
-            JSONObject rResp = RustCoreBridge.httpFetchEx(
-                    ctx, "bg-" + System.nanoTime(), curUrl, curMethod, rHdrs, body,
-                    12000, 512 * 1024, 4, false, true, false, allowLanBgR, "", getWebUa(ctx));
-            String rErr = rResp.optString("error", "");
-            if (rErr.length() > 0) {
-                out.put("status", 0); out.put("ok", false); out.put("error", rErr);
-                return out;
-            }
-            int rCode = rResp.optInt("status", 0);
-            out.put("status", rCode);
-            out.put("ok", rCode >= 200 && rCode < 300);
-            out.put("text", rResp.optString("text", ""));
-            String rDate = rResp.optString("date", "");
-            if (rDate.length() > 0) out.put("date", rDate);
-        } catch (Exception e) {
-            try {
-                out.put("status", 0); out.put("ok", false); out.put("error", String.valueOf(e));
-            } catch (Exception ignored) {}
-        }
-        return out;
-    }
-
-    private static boolean refreshNewApiTokenBg(Context ctx, JSONObject st, JSONObject cred,
-                                                String credKey, String siteOrig, String ck, String uid) {
-        if (cred.optBoolean("webNoRefresh", false)) return false;
-        try {
-            JSONObject hd = new JSONObject();
-            hd.put("Origin", siteOrig);
-            hd.put("Referer", siteOrig + "/");
-            if (ck != null && ck.length() > 0) hd.put("Cookie", ck);
-            if (uid != null && uid.length() > 0) {
-                hd.put("New-Api-User", uid);
-                if (st.optBoolean("veloera", false)) hd.put("Veloera-User", uid);
-            }
-            String sid = cred.optString("webSid", "");
-            if (sid.length() > 0) hd.put("X-Auth-Session", sid);
-            JSONObject r = simpleHttp(ctx, siteOrig + "/api/user/auth/refresh", "POST", hd, null);
-            int rCode = r.optInt("status", 0);
-            if (rCode == 404 || rCode == 405) {
-                cred.put("webNoRefresh", true);
-                JSONObject patch = new JSONObject();
-                patch.put("webNoRefresh", true);
-                patchStoreCredFields(ctx, credKey, patch, null);
-                return false;
-            }
-            if (!r.optBoolean("ok")) return false;
-            JSONObject j = new JSONObject(r.optString("text", "{}"));
-            JSONObject bundle = j.optJSONObject("data") != null ? j.optJSONObject("data") : j;
-            String tok = bundle != null ? bundle.optString("access_token", "") : "";
-            if (tok.length() == 0) return false;
-            cred.put("webAccessToken", tok);
-            long exp = bundle.optLong("access_expires_at", 0L);
-            long expMs = exp > 1000000000000L ? exp : (exp > 0L ? exp * 1000L : System.currentTimeMillis() + 600000L);
-            cred.put("webAccessExp", expMs);
-            JSONObject patch = new JSONObject();
-            patch.put("webAccessToken", tok);
-            patch.put("webAccessExp", expMs);
-            patchStoreCredFields(ctx, credKey, patch, null);
-            return true;
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static boolean refreshSub2TokenBg(Context ctx, JSONObject st, JSONObject cred,
-                                              String credKey, String apiOrig, String ck) {
-        if (st.optBoolean("sub2NoRefresh", false)) return false;
-        String rt = cred.optString("webRefresh", "");
-        if (rt.length() == 0) return false;
-        try {
-            JSONObject hd = new JSONObject();
-            hd.put("Content-Type", "application/json");
-            if (ck != null && ck.length() > 0) hd.put("Cookie", ck);
-            JSONObject reqBody = new JSONObject();
-            reqBody.put("refresh_token", rt);
-            JSONObject r = simpleHttp(ctx, apiOrig + "/api/v1/auth/refresh", "POST", hd, reqBody.toString());
-            int rCode = r.optInt("status", 0);
-            String rTxt = r.optString("text", "");
-            if (rCode == 401 && !isWafShielded(rCode, rTxt)) {
-                cred.remove("webRefresh");
-                patchStoreCredFields(ctx, credKey, null, new String[]{"webRefresh"});
-                return false;
-            }
-            if (rCode == 403 && !isWafShielded(rCode, rTxt)) {
-                String low = rTxt.toLowerCase(Locale.US);
-                if (low.contains("invalid") || low.contains("expired") || low.contains("revoked") || low.contains("refresh")) {
-                    cred.remove("webRefresh");
-                    patchStoreCredFields(ctx, credKey, null, new String[]{"webRefresh"});
-                }
-                return false;
-            }
-            if (!r.optBoolean("ok") || isWafShielded(rCode, rTxt)) return false;
-            JSONObject j = new JSONObject(rTxt);
-            JSONObject d = j.optJSONObject("data") != null ? j.optJSONObject("data") : j;
-            if (d == null) return false;
-            String at = d.optString("access_token", d.optString("accessToken", d.optString("token", "")));
-            String nrt = d.optString("refresh_token", d.optString("refreshToken", ""));
-            if (at.length() == 0) return false;
-            long nowMs = System.currentTimeMillis();
-            cred.put("webToken", at);
-            if (nrt.length() > 0) cred.put("webRefresh", nrt);
-            cred.put("sessionAt", nowMs);
-            JSONObject patch = new JSONObject();
-            patch.put("webToken", at);
-            if (nrt.length() > 0) patch.put("webRefresh", nrt);
-            patch.put("sessionAt", nowMs);
-            patchStoreCredFields(ctx, credKey, patch, null);
-            return true;
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static String resolveApiOrigin(JSONObject st) {
-        if (st == null) return "";
-        String ah = st.optString("apiHost", "").trim();
-        if (ah.length() > 0) {
-            String o = originOfUrl(ah);
-            if (o.length() > 0) return o;
-        }
-        return originOfUrl(st.optString("siteUrl", ""));
-    }
-
     private static void markBgSessionExpired(Context ctx, JSONObject cred, String credKey, boolean dropSub2Tokens) {
         if (ctx == null || cred == null || credKey == null || credKey.length() == 0) return;
         try {
+            JSONObject expected = new JSONObject(cred.toString());
             cred.put("sessionOk", false);
             cred.remove("webAccessToken");
             cred.remove("webAccessExp");
@@ -1938,208 +1883,21 @@ public final class MirrorNativeKit {
             String[] rems = dropSub2Tokens
                     ? new String[]{"webAccessToken", "webAccessExp", "webToken"}
                     : new String[]{"webAccessToken", "webAccessExp"};
-            patchStoreCredFields(ctx, credKey, patch, rems);
+            patchStoreCredFieldsCas(ctx, credKey, patch, rems, expected);
         } catch (Exception ignored) {}
     }
 
-    private static final class BgBalResult { Double balance; boolean expired; boolean wafBlocked; boolean netError; int status; boolean hasClockOffset; long clockOffsetMs; }
-    private static void captureClockOffset(JSONObject httpRes, BgBalResult dst) {
-        if (httpRes == null || dst == null) return;
-        long srvMs = parseHttpDateMs(httpRes.optString("date", ""));
-        if (srvMs > 0L) { dst.clockOffsetMs = clampClockOffsetMs(srvMs - System.currentTimeMillis()); dst.hasClockOffset = true; }
-    }
-
-    private static BgBalResult queryBalanceBg(Context ctx, JSONObject st, JSONObject cred,
-                                              String credKey, String acctKey, boolean allowCmFallback) {
-        BgBalResult out = new BgBalResult();
-        String siteOrig = originOfUrl(st.optString("siteUrl", ""));
-        String apiOrig = resolveApiOrigin(st);
-        if (siteOrig.length() == 0 && apiOrig.length() == 0) return out;
-        String fam = st.optString("adapterResolved", "");
-        if (fam.length() == 0) fam = "webview".equals(st.optString("type", "")) ? "sub2" : "newapi";
-        double qpu = st.optDouble("quotaPerUnit", 500000.0);
-        if (qpu <= 0) qpu = 500000.0;
-
-        try {
-            JSONObject hd = new JSONObject();
-            String tok = cred.optString("webToken", "");
-            String accTok = cred.optString("webAccessToken", "");
-            String apiTok = cred.optString("token", "");
-            String uid = cred.optString("userId", cred.optString("webUserId", ""));
-            String ck = readCookieHeaderForAcct(ctx, siteOrig, acctKey, allowCmFallback);
-            if (ck != null && ck.length() > 0) hd.put("Cookie", ck);
-
-            if ("sub2".equals(fam)) {
-                if (tok.length() > 0) hd.put("Authorization", "Bearer " + tok);
-                JSONObject r = simpleHttp(ctx, apiOrig + "/api/v1/auth/me", "GET", hd, null);
-                int code = r.optInt("status", 0);
-                String txt = r.optString("text", "");
-                if ((code == 401 || code == 403) && !isWafShielded(code, txt)) {
-                    if (refreshSub2TokenBg(ctx, st, cred, credKey, apiOrig, ck)) {
-                        hd.put("Authorization", "Bearer " + cred.optString("webToken", ""));
-                        r = simpleHttp(ctx, apiOrig + "/api/v1/auth/me", "GET", hd, null);
-                        code = r.optInt("status", 0);
-                        txt = r.optString("text", "");
-                    }
-                }
-                out.status = code;
-                captureClockOffset(r, out);
-                if (isWafShielded(code, txt)) { out.wafBlocked = true; return out; }
-                if (code == 401 || code == 403) { out.expired = true; return out; }
-                if (r.optBoolean("ok")) {
-                    if (RustCoreBridge.isAvailable()) {
-                        JSONObject rSnap = new JSONObject(RustCoreBridge.parseStationSnapshot("sub2", txt, qpu));
-                        if (rSnap.optBoolean("ok", false) && rSnap.has("balance") && !rSnap.isNull("balance")) {
-                            out.balance = rSnap.optDouble("balance", 0.0);
-                            return out;
-                        }
-                    }
-                    JSONObject j = new JSONObject(txt);
-                    JSONObject u = j.optJSONObject("data") != null ? j.optJSONObject("data") : j;
-                    if (u != null && u.has("balance") && !u.isNull("balance")) {
-                        out.balance = u.optDouble("balance");
-                        return out;
-                    }
-                }
-                if (code == 0 || code >= 500 || !r.optBoolean("ok")) out.netError = true;
-            } else if ("generic".equals(fam)) {
-                if (tok.length() > 0) hd.put("Authorization", "Bearer " + tok);
-                String gStyle = st.optString("genStyle", "");
-                if ("chatgpt2api".equals(gStyle) || gStyle.length() == 0) {
-                    JSONObject rAuth = simpleHttp(ctx, siteOrig + "/auth/status", "GET", hd, null);
-                    int aCode = rAuth.optInt("status", 0);
-                    String aTxt = rAuth.optString("text", "");
-                    if (isWafShielded(aCode, aTxt)) { out.wafBlocked = true; return out; }
-                    if (rAuth.optBoolean("ok")) {
-                        JSONObject aj = new JSONObject(aTxt);
-                        if (aj.has("authenticated")) {
-                            if (!aj.optBoolean("authenticated", false)) { out.expired = true; return out; }
-                            JSONObject rProf = simpleHttp(ctx, siteOrig + "/api/user/profile", "GET", hd, null);
-                            if (rProf.optBoolean("ok")) {
-                                JSONObject pj = new JSONObject(rProf.optString("text", "{}"));
-                                JSONObject pd = pj.optJSONObject("data") != null ? pj.optJSONObject("data") : pj;
-                                if (pd != null && pd.has("balance_points") && !pd.isNull("balance_points")) {
-                                    out.balance = pd.optDouble("balance_points", 0.0);
-                                    return out;
-                                }
-                            }
-                            return out;
-                        }
-                    }
-                    if (aCode == 401 || aCode == 403) { out.expired = true; return out; }
-                }
-                JSONObject rP = simpleHttp(ctx, siteOrig + "/api/user/profile", "GET", hd, null);
-                int pCode = rP.optInt("status", 0);
-                String pTxt = rP.optString("text", "");
-                out.status = pCode;
-                captureClockOffset(rP, out);
-                if (isWafShielded(pCode, pTxt)) { out.wafBlocked = true; return out; }
-                if (pCode == 401 || pCode == 403) { out.expired = true; return out; }
-                if (pCode == 0 || pCode >= 500 || !rP.optBoolean("ok")) { out.netError = true; }
-                if (rP.optBoolean("ok")) {
-                    if (RustCoreBridge.isAvailable()) {
-                        JSONObject rSnapG = new JSONObject(RustCoreBridge.parseStationSnapshot("generic", pTxt, qpu));
-                        if (rSnapG.optBoolean("ok", false) && rSnapG.has("balance") && !rSnapG.isNull("balance")) {
-                            out.balance = rSnapG.optDouble("balance", 0.0);
-                            return out;
-                        }
-                    }
-                    JSONObject pj = new JSONObject(pTxt);
-                    JSONObject pd = pj.optJSONObject("data") != null ? pj.optJSONObject("data") : pj;
-                    if (pd != null) {
-                        if (pd.has("balance") && !pd.isNull("balance")) out.balance = pd.optDouble("balance", 0.0);
-                        else if (pd.has("balance_points") && !pd.isNull("balance_points")) out.balance = pd.optDouble("balance_points", 0.0);
-                    }
-                }
-                return out;
-            } else if ("voapi".equals(fam)) {
-                if (tok.length() == 0) { out.expired = true; return out; }
-                hd.put("Authorization", "Bearer " + tok);
-                JSONObject r = simpleHttp(ctx, siteOrig + "/api/user/info", "GET", hd, null);
-                int code = r.optInt("status", 0);
-                String txt = r.optString("text", "");
-                out.status = code;
-                captureClockOffset(r, out);
-                if (isWafShielded(code, txt)) { out.wafBlocked = true; return out; }
-                if (code == 401 || code == 403) { out.expired = true; return out; }
-                if (r.optBoolean("ok")) {
-                    JSONObject j = new JSONObject(txt);
-                    if (j.optInt("code", -1) == 2) { out.expired = true; return out; }
-                    if (RustCoreBridge.isAvailable()) {
-                        JSONObject rSnapV = new JSONObject(RustCoreBridge.parseStationSnapshot("voapi", txt, qpu));
-                        if (rSnapV.optBoolean("ok", false) && rSnapV.has("balance") && !rSnapV.isNull("balance")) {
-                            out.balance = rSnapV.optDouble("balance", 0.0);
-                            return out;
-                        }
-                    }
-                    JSONObject d = j.optJSONObject("data");
-                    if (d != null) {
-                        out.balance = d.optDouble("basicBalance", 0.0) + d.optDouble("bindBalance", 0.0);
-                        return out;
-                    }
-                }
-                if (code == 0 || code >= 500 || !r.optBoolean("ok")) out.netError = true;
-            } else {
-                if (apiTok.length() > 0 && uid.length() > 0) {
-                    hd.put("Authorization", apiTok);
-                } else if (accTok.length() > 0) {
-                    hd.put("Authorization", "Bearer " + accTok);
-                }
-                if (uid.length() > 0) {
-                    hd.put("New-Api-User", uid);
-                    if (st.optBoolean("veloera", false)) hd.put("Veloera-User", uid);
-                }
-                JSONObject r = simpleHttp(ctx, siteOrig + "/api/user/self", "GET", hd, null);
-                int code = r.optInt("status", 0);
-                String txt = r.optString("text", "");
-                if ((code == 401 || code == 403) && !isWafShielded(code, txt) && apiTok.length() == 0) {
-                    if (refreshNewApiTokenBg(ctx, st, cred, credKey, siteOrig, ck, uid)) {
-                        hd.put("Authorization", "Bearer " + cred.optString("webAccessToken", ""));
-                        r = simpleHttp(ctx, siteOrig + "/api/user/self", "GET", hd, null);
-                        code = r.optInt("status", 0);
-                        txt = r.optString("text", "");
-                    }
-                }
-                out.status = code;
-                captureClockOffset(r, out);
-                if (isWafShielded(code, txt)) { out.wafBlocked = true; return out; }
-                if (code == 401 || code == 403) { out.expired = true; return out; }
-                if (r.optBoolean("ok")) {
-                    JSONObject j = new JSONObject(txt);
-                    if (j.has("success") && !j.optBoolean("success", false)) {
-                        String em = j.optString("message", j.optString("msg", "")).toLowerCase(Locale.US);
-                        if (em.contains("未登录") || em.contains("无权") || em.contains("登录") || em.contains("unauth") || em.contains("login") || em.contains("token")) {
-                            out.expired = true;
-                        } else {
-                            out.netError = true;
-                        }
-                        return out;
-                    }
-                    if (RustCoreBridge.isAvailable()) {
-                        JSONObject rSnap = new JSONObject(RustCoreBridge.parseStationSnapshot("newapi", txt, qpu));
-                        if (rSnap.optBoolean("ok", false) && rSnap.has("balance") && !rSnap.isNull("balance")) {
-                            out.balance = rSnap.optDouble("balance", 0.0);
-                            return out;
-                        }
-                    }
-                    JSONObject d = j.optJSONObject("data");
-                    if (d != null && d.has("quota") && !d.isNull("quota")) {
-                        out.balance = d.optDouble("quota", 0.0) / qpu;
-                        return out;
-                    }
-                }
-                if (code == 0 || code >= 500 || !r.optBoolean("ok")) out.netError = true;
-            }
-        } catch (Exception e) {
-            out.netError = true;
-        }
-        return out;
-    }
-
-    /** Execute per-account background refresh/probe/checkin via Rust bg_engine state machine. */
+    /**
+     * Rust bg_engine 入口（2026-12-22 已接线）：单账号刷新/探活/签到全走 Rust，
+     * 与原 Java 实现等价（token 刷新与凭据回写、visit 防假已签、generic 预检、
+     * ckApi 同源校验、probe 语义、时钟 date、CSRF、LAN 边界、ckDelaySec）。
+     * credPatch/credRemovals/diag 在此统一落盘，编排器只处理 meta/widget/通知。
+     */
     public static JSONObject bgSyncAccountViaRust(Context ctx, JSONObject st, JSONObject cred,
-                                                  String acctKey, boolean allowCmFallback,
-                                                  boolean doRefresh, boolean doProbeKey, boolean doCheckin) {
+                                                  String credKey, String acctKey, String acctId,
+                                                  boolean allowCmFallback,
+                                                  boolean doRefresh, boolean doProbeKey, boolean doCheckin,
+                                                  Double prevBalance) {
         try {
             if (!RustCoreBridge.isAvailable() || st == null) {
                 return new JSONObject("{\"ok\":false,\"error\":\"rust_unavailable\"}");
@@ -2150,35 +1908,75 @@ public final class MirrorNativeKit {
             if (fam.length() == 0) fam = "webview".equals(st.optString("type", "")) ? "sub2" : "newapi";
             JSONObject req = new JSONObject();
             req.put("stId", st.optString("id", ""));
-            req.put("acctId", st.optString("activeAcctId", "default"));
+            req.put("stName", st.optString("name", ""));
+            req.put("acctId", acctId != null && acctId.length() > 0 ? acctId : "default");
             req.put("family", fam);
             req.put("genStyle", st.optString("genStyle", ""));
             req.put("siteUrl", siteUrl);
             req.put("apiBase", st.optString("apiBase", ""));
+            req.put("apiHost", st.optString("apiHost", ""));
             String ck = readCookieHeaderForAcct(ctx, siteOrig, acctKey, allowCmFallback);
             if (ck != null && ck.length() > 0) req.put("cookie", ck);
             if (cred != null) {
                 req.put("webToken", cred.optString("webToken", ""));
                 req.put("webAccessToken", cred.optString("webAccessToken", ""));
+                req.put("webRefresh", cred.optString("webRefresh", ""));
+                req.put("webSid", cred.optString("webSid", ""));
+                req.put("webNoRefresh", cred.optBoolean("webNoRefresh", false));
                 req.put("apiToken", cred.optString("token", ""));
                 req.put("userId", cred.optString("userId", cred.optString("webUserId", "")));
+                req.put("email", cred.optString("email", cred.optString("webEmail", "")));
                 req.put("primaryApiKey", pickPrimaryKeyBg(cred));
             }
+            req.put("sub2NoRefresh", st.optBoolean("sub2NoRefresh", false));
             req.put("probeUa", st.optString("probeUa", ""));
             req.put("veloera", st.optBoolean("veloera", false));
-            req.put("visitCk", st.optBoolean("visitCk", false));
+            if (st.has("visitCk")) req.put("visitCk", st.optBoolean("visitCk", false));
             req.put("ckPage", st.optString("ckPage", ""));
+            req.put("checkinPath", st.optString("checkinPath", ""));
+            JSONObject ckApi = st.optJSONObject("ckApi");
+            if (ckApi != null) req.put("ckApi", ckApi);
+            double ckDelay = st.optDouble("ckDelaySec", 0.0);
+            if (ckDelay > 0) req.put("ckDelaySec", Math.min(30.0, ckDelay));
             req.put("quotaPerUnit", st.optDouble("quotaPerUnit", 500000.0));
+            if (prevBalance != null) req.put("prevBalance", prevBalance.doubleValue());
             req.put("isPoints", isPointsStation(st));
             req.put("isTokens", isTokensStation(st));
             req.put("isVoCny", st.optBoolean("voCny", false));
+            // custom + sensitive headers (probe/checkin parity)
+            JSONObject customHdrs = new JSONObject();
+            JSONObject rawCustom = st.optJSONObject("customHeaders");
+            if (rawCustom != null) {
+                Iterator<String> cIt = rawCustom.keys();
+                while (cIt.hasNext()) {
+                    String k = cIt.next();
+                    String v = rawCustom.optString(k, "");
+                    if (k != null && k.length() > 0 && v.length() > 0) customHdrs.put(k, v);
+                }
+            }
+            try {
+                String stIdForHdr = st.optString("id", "");
+                if (stIdForHdr.length() > 0) {
+                    String sensRaw = getStationSensitiveHeaders(ctx, stIdForHdr);
+                    if (sensRaw != null && sensRaw.length() > 2) {
+                        JSONObject sensObj = new JSONObject(sensRaw);
+                        Iterator<String> sIt = sensObj.keys();
+                        while (sIt.hasNext()) {
+                            String k = sIt.next();
+                            String v = sensObj.optString(k, "").trim();
+                            if (k != null && k.length() > 0 && v.length() > 0) customHdrs.put(k, v);
+                        }
+                    }
+                }
+            } catch (Exception ignoredSensHdr) {}
+            if (customHdrs.length() > 0) req.put("customHeaders", customHdrs);
             boolean acctUsageOff = st.optBoolean("usageDisabled", false);
-            JSONArray _bgAccts = st.optJSONArray("accounts");
-            if (_bgAccts != null && acctKey != null && acctKey.length() > 0) {
-                for (int _ai = 0; _ai < _bgAccts.length(); _ai++) {
-                    JSONObject _ao = _bgAccts.optJSONObject(_ai);
-                    if (_ao != null && acctKey.equals(_ao.optString("acctKey", ""))) {
-                        acctUsageOff = _ao.optBoolean("usageDisabled", false);
+            JSONArray bgAccts = st.optJSONArray("accounts");
+            if (bgAccts != null && acctKey != null && acctKey.length() > 0) {
+                for (int ai = 0; ai < bgAccts.length(); ai++) {
+                    JSONObject ao = bgAccts.optJSONObject(ai);
+                    if (ao != null && acctKey.equals(ao.optString("acctKey", ""))) {
+                        acctUsageOff = ao.optBoolean("usageDisabled", false);
                         break;
                     }
                 }
@@ -2186,9 +1984,60 @@ public final class MirrorNativeKit {
             req.put("doRefresh", doRefresh);
             req.put("doProbeKey", doProbeKey && !acctUsageOff);
             req.put("doCheckin", doCheckin);
+            req.put("allowPrivate", WorkspaceKit.isUserConfiguredStationUrl(ctx, siteUrl));
             req.put("proxySpec", RustCoreBridge.resolveProxySpec(ctx, siteUrl));
             req.put("defaultUa", getWebUa(ctx));
-            return RustCoreBridge.bgSyncAccount(req);
+            // Participate in the shared refresh lock so foreground and
+            // background never rotate the same refresh token concurrently.
+            String apiOrigForLock = originOfUrl(st.optString("apiHost", ""));
+            if (apiOrigForLock.length() == 0) apiOrigForLock = originOfUrl(st.optString("apiBase", ""));
+            if (apiOrigForLock.length() == 0) apiOrigForLock = siteOrig;
+            String refreshLockKey = apiOrigForLock + "|" + (acctKey == null ? "" : acctKey);
+            boolean lockHeld = false;
+            long lockWaitDeadline = System.currentTimeMillis() + 8000L;
+            while (System.currentTimeMillis() < lockWaitDeadline) {
+                if (acquireRefreshLock(refreshLockKey, 120000L)) { lockHeld = true; break; }
+                try { Thread.sleep(200L); } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (!lockHeld) { JSONObject busy=new JSONObject(); try{busy.put("ok",false);busy.put("ckOutcome","retry");busy.put("error","lock_busy");}catch(Exception ignoredBusy){} return busy; }
+            JSONObject expectedCred = null;
+            try { if (cred != null) expectedCred = new JSONObject(cred.toString()); } catch (Exception ignoredExp) {}
+            JSONObject res;
+            try {
+                res = RustCoreBridge.bgSyncAccount(req);
+            } finally {
+                if (lockHeld) releaseRefreshLock(refreshLockKey);
+            }
+            // credential patch-back (token rotation / webNoRefresh / refresh removal)
+            JSONObject patch = res.optJSONObject("credPatch");
+            JSONArray remsArr = res.optJSONArray("credRemovals");
+            if ((patch != null && patch.length() > 0) || (remsArr != null && remsArr.length() > 0)) {
+                String[] rems = null;
+                if (remsArr != null && remsArr.length() > 0) {
+                    rems = new String[remsArr.length()];
+                    for (int i = 0; i < remsArr.length(); i++) rems[i] = remsArr.optString(i, "");
+                }
+                if (cred != null && patch != null) {
+                    Iterator<String> pIt = patch.keys();
+                    while (pIt.hasNext()) { String k = pIt.next(); cred.put(k, patch.opt(k)); }
+                }
+                if (cred != null && rems != null) {
+                    for (String k : rems) cred.remove(k);
+                }
+                patchStoreCredFieldsCas(ctx, credKey, patch, rems, expectedCred);
+            }
+            JSONArray diagArr = res.optJSONArray("diag");
+            if (diagArr != null) {
+                for (int i = 0; i < diagArr.length(); i++) {
+                    JSONObject d = diagArr.optJSONObject(i);
+                    if (d != null) appendDiagLog(ctx, d.optString("cat", "bg"), d.optString("target", ""),
+                            d.optInt("status", 0), d.optString("msg", ""));
+                }
+            }
+            return res;
         } catch (Throwable t) {
             try { return new JSONObject().put("ok", false).put("error", String.valueOf(t)); }
             catch (Exception e) { return new JSONObject(); }
@@ -2205,369 +2054,6 @@ public final class MirrorNativeKit {
             }
         }
         return cred.optString("apiKey", "").trim();
-    }
-
-    private static String probeApiKeyBg(Context ctx, JSONObject st, JSONObject cred) {
-        String key = pickPrimaryKeyBg(cred);
-        if (key.length() == 0) return "nokey";
-        String apiBase = st.optString("apiBase", "").trim();
-        if (apiBase.length() == 0) {
-            String apiOrig = resolveApiOrigin(st);
-            if (apiOrig.length() == 0) return "skip";
-            apiBase = apiOrig + "/v1";
-        }
-        while (apiBase.endsWith("/")) apiBase = apiBase.substring(0, apiBase.length() - 1);
-        String url = apiBase + "/models";
-        try {
-            String pUa = st.optString("probeUa", "").trim();
-            JSONObject rawCustomHdrs = st.optJSONObject("customHeaders");
-            JSONObject customHdrs = new JSONObject();
-            if (rawCustomHdrs != null) {
-                Iterator<String> cIt0 = rawCustomHdrs.keys();
-                while (cIt0.hasNext()) {
-                    String ck0 = cIt0.next();
-                    String cv0 = rawCustomHdrs.optString(ck0, "");
-                    if (ck0 != null && ck0.length() > 0 && cv0.length() > 0) customHdrs.put(ck0, cv0);
-                }
-            }
-            try {
-                String stIdForHdr = st.optString("id", "");
-                if (stIdForHdr.length() > 0) {
-                    String sensRaw = getStationSensitiveHeaders(ctx, stIdForHdr);
-                    if (sensRaw != null && sensRaw.length() > 2) {
-                        JSONObject sensObj = new JSONObject(sensRaw);
-                        Iterator<String> sIt = sensObj.keys();
-                        while (sIt.hasNext()) {
-                            String sk = sIt.next();
-                            String sv = sensObj.optString(sk, "").trim();
-                            if (sk != null && sk.length() > 0 && sv.length() > 0) customHdrs.put(sk, sv);
-                        }
-                    }
-                }
-            } catch (Exception ignoredSensHdr) {}
-            String fam = st.optString("adapterResolved", "");
-            String uid = ("newapi".equals(fam) || fam.length() == 0) ? cred.optString("userId", cred.optString("webUserId", "")) : "";
-            List<String> uaList = new ArrayList<String>();
-            if (pUa.length() > 0) uaList.add(pUa);
-            else uaList.add("OpenAI/JS 4.77.0");
-            for (String fbUa : new String[]{
-                    "codex_cli_rs/0.178.0 (Linux 6.6.0; aarch64) xterm-256color",
-                    "claude-cli/2.1.337 (external, cli)",
-                    "opencode/2.4.1"}) {
-                if (!uaList.contains(fbUa)) uaList.add(fbUa);
-            }
-            int code = 0; String txt = ""; String lastErr = "";
-            for (int ui = 0; ui < uaList.size(); ui++) {
-                String curUa = uaList.get(ui);
-                JSONObject hd = new JSONObject();
-                hd.put("Authorization", "Bearer " + key);
-                String shapeBg = curUa.startsWith("claude-cli") ? "messages" : "chat";
-                JSONObject rHdrRes = new JSONObject(RustCoreBridge.buildClientHeadersEx(
-                        curUa, shapeBg, "", false, uid, st.optBoolean("veloera", false)));
-                JSONObject rBuilt = rHdrRes.optBoolean("ok", false) ? rHdrRes.optJSONObject("headers") : null;
-                if (rBuilt != null) {
-                    Iterator<String> rIt = rBuilt.keys();
-                    while (rIt.hasNext()) {
-                        String rk = rIt.next();
-                        hd.put(rk, rBuilt.optString(rk, ""));
-                    }
-                } else {
-                    hd.put("User-Agent", curUa);
-                    if (uid.length() > 0) {
-                        hd.put("New-Api-User", uid);
-                        if (st.optBoolean("veloera", false)) hd.put("Veloera-User", uid);
-                    }
-                }
-                if (customHdrs != null) {
-                    Iterator<String> ckIt = customHdrs.keys();
-                    while (ckIt.hasNext()) {
-                        String hk = ckIt.next();
-                        String hv = customHdrs.optString(hk, "").trim();
-                        if (hk != null && hk.length() > 0 && hv.length() > 0) hd.put(hk, hv);
-                    }
-                }
-                JSONObject r = simpleHttp(ctx, url, "GET", hd, null);
-                code = r.optInt("status", 0);
-                txt = r.optString("text", "");
-                lastErr = r.optString("error", "");
-                if (isWafShielded(code, txt)) return "waf";
-                if (code >= 200 && code < 300) return "ok";
-                String low = txt.toLowerCase(Locale.US);
-                boolean isClientRej = low.contains("client_not_allowed") || low.contains("unauthorized_client")
-                        || low.contains("user-agent") || low.contains("user_agent") || low.contains("forbidden")
-                        || txt.contains("客户端") || txt.contains("仅支持");
-                boolean isKeyDead = (low.contains("invalid") && (low.contains("key") || low.contains("token")))
-                        || low.contains("disabled") || low.contains("revoked")
-                        || txt.contains("无效") || txt.contains("禁用") || txt.contains("令牌");
-                if ((code == 401 || code == 403) && !isKeyDead && (isClientRej || code == 403)) continue;
-                break;
-            }
-            if (code == 401 || code == 403) {
-                String low = txt.toLowerCase(Locale.US);
-                if ((low.contains("invalid") && (low.contains("key") || low.contains("token")))
-                        || low.contains("disabled") || low.contains("revoked")
-                        || txt.contains("无效") || txt.contains("禁用") || txt.contains("令牌")) {
-                    appendDiagLog(ctx, "bg-conn", url, code, "后台密钥探活被拒 HTTP " + code + "（响应体已省略 len=" + (txt == null ? 0 : txt.length()) + "）");
-                    return "fail";
-                }
-                return "skip";
-            }
-            if (code == 0 || code >= 500) {
-                appendDiagLog(ctx, "bg-conn", url, code, "后台接口不可达: " + (lastErr.length() > 0 ? lastErr : ("HTTP " + code)));
-                return "net_err";
-            }
-            return "skip";
-        } catch (Exception e) {
-            return "skip";
-        }
-    }
-
-    /** R-05: true when the JSON envelope explicitly reports failure. */
-    private static boolean envelopeFailed(JSONObject j) {
-        if (j == null) return true;
-        if (j.has("success") && !j.optBoolean("success", false)) return true;
-        if (j.has("code") && j.optInt("code", 0) != 0) return true;
-        return false;
-    }
-
-    /** R-05: "already checked in" only from an explicit message field. */
-    private static boolean isAlreadyCheckedMsg(String msg) {
-        if (msg == null || msg.length() == 0) return false;
-        String low = msg.toLowerCase(Locale.US);
-        return msg.contains("已签") || msg.contains("已经签到") || msg.contains("重复签到")
-                || low.contains("already checked") || low.contains("already signed")
-                || low.contains("already_check") || low.contains("already check");
-    }
-
-    private static String tryCheckinBg(Context ctx, JSONObject st, JSONObject cred,
-                                       String credKey, String acctKey, boolean allowCmFallback) {
-        String siteOrig = originOfUrl(st.optString("siteUrl", ""));
-        String apiOrig = resolveApiOrigin(st);
-        if (siteOrig.length() == 0 && apiOrig.length() == 0) return "manual";
-        String fam = st.optString("adapterResolved", "");
-        if (fam.length() == 0) fam = "webview".equals(st.optString("type", "")) ? "sub2" : "newapi";
-        boolean isVisit = st.optBoolean("visitCk", false);
-        if (!st.has("visitCk")) {
-            String sid = st.optString("id", "");
-            String host = hostOfUrl(st.optString("siteUrl", "")).toLowerCase(Locale.US);
-            if ("freegg".equals(sid) || "freegg.app".equals(host) || host.endsWith(".freegg.app")) isVisit = true;
-        }
-        try {
-            JSONObject hd = new JSONObject();
-            String tok = cred.optString("webToken", "");
-            String accTok = cred.optString("webAccessToken", "");
-            String apiTok = cred.optString("token", "");
-            String uid = cred.optString("userId", cred.optString("webUserId", ""));
-            String ck = readCookieHeaderForAcct(ctx, siteOrig, acctKey, allowCmFallback);
-            if (ck != null && ck.length() > 0) hd.put("Cookie", ck);
-            if (isVisit && siteOrig.length() > 0) {
-                String vPath = st.optString("ckPage", "");
-                if (vPath.length() == 0) vPath = st.optString("checkinPath", "/dashboard/overview");
-                String vUrl = vPath.startsWith("http") ? vPath : (siteOrig + (vPath.startsWith("/") ? vPath : "/" + vPath));
-                // v4.1.24: 首登/首访型站（如 freegg）后台纯 HTTP GET 无法执行 SPA 首登发额；
-                // 必须比对访问前后真实余额增量，仅当余额实际增长才落 done，否则留待前台真实首登触发。
-                BgBalResult vbBefore = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
-                if (vbBefore.expired) return "expired";
-                if (vbBefore.wafBlocked || vbBefore.netError) return "manual";
-                JSONObject vr = simpleHttp(ctx, vUrl, "GET", hd, null);
-                int vCode = vr.optInt("status", 0);
-                String vTxt = vr.optString("text", "");
-                if (isWafChallengeHtml(vCode, vTxt)) {
-                    appendDiagLog(ctx, "bg-ck", vUrl, vCode, "访问型签到页命中人机盾，未确认签到");
-                    return "manual";
-                }
-                if (vCode == 401 || vCode == 403) {
-                    String vLow = vTxt.toLowerCase(Locale.US);
-                    if (vLow.contains("未登录") || vLow.contains("unauth") || vLow.contains("login")
-                            || vLow.contains("失效") || vLow.contains("expired")) {
-                        return "expired";
-                    }
-                    appendDiagLog(ctx, "bg-ck", vUrl, vCode, "访问型签到页 HTTP " + vCode + "，未确认签到");
-                    return "manual";
-                }
-                if (vCode < 200 || vCode >= 400) {
-                    appendDiagLog(ctx, "bg-ck", vUrl, vCode,
-                            "访问型签到页请求失败 HTTP " + vCode + "，未确认签到");
-                    return "manual";
-                }
-                BgBalResult vb = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
-                if (vb.expired) return "expired";
-                if (vb.wafBlocked || vb.netError) return "manual";
-                if (vbBefore.balance != null && vb.balance != null && vb.balance > vbBefore.balance + 0.0001) {
-                    return "done";
-                }
-                appendDiagLog(ctx, "bg-ck", vUrl, vCode, "访问型签到后台访问未见余额进账，留待前台首登触发");
-                return "manual";
-            }
-            if ("generic".equals(fam)) {
-                if (!"chatgpt2api".equals(st.optString("genStyle", ""))) return "manual";
-                if (tok.length() > 0) hd.put("Authorization", "Bearer " + tok);
-                JSONObject rSt = simpleHttp(ctx, siteOrig + "/api/user/check-in", "GET", hd, null);
-                if (rSt.optInt("status", 0) == 401) return "expired";
-                if (rSt.optBoolean("ok")) {
-                    try {
-                        JSONObject sj = new JSONObject(rSt.optString("text", "{}"));
-                        if (!envelopeFailed(sj)) {
-                            JSONObject sd = sj.optJSONObject("data") != null ? sj.optJSONObject("data") : sj;
-                            if (sd != null && sd.optBoolean("checked_in", false)) return "already";
-                        }
-                    } catch (Exception ignored) {}
-                }
-                hd.put("Content-Type", "application/json");
-                JSONObject rCl = simpleHttp(ctx, siteOrig + "/api/user/check-in", "POST", hd, "{}");
-                int cCode = rCl.optInt("status", 0);
-                if (cCode == 401) return "expired";
-                if (rCl.optBoolean("ok")) {
-                    try {
-                        JSONObject cj = new JSONObject(rCl.optString("text", "{}"));
-                        if (envelopeFailed(cj)) {
-                            String cMsg = cj.optString("message", cj.optString("msg", ""));
-                            if (isAlreadyCheckedMsg(cMsg)) return "already";
-                            appendDiagLog(ctx, "bg-ck", siteOrig + "/api/user/check-in", cCode, cMsg);
-                            return "manual";
-                        }
-                        JSONObject cd = cj.optJSONObject("data") != null ? cj.optJSONObject("data") : cj;
-                        // R-05: only an explicit checked_in=true proves success;
-                        // balance_points merely existing does not.
-                        if (cd != null && cd.optBoolean("checked_in", false)) return "done";
-                    } catch (Exception ignored) {}
-                }
-                return "manual";
-            }
-            if ("sub2".equals(fam) || "voapi".equals(fam)) {
-                if (tok.length() > 0) hd.put("Authorization", "Bearer " + tok);
-            } else {
-                if (apiTok.length() > 0 && uid.length() > 0) hd.put("Authorization", apiTok);
-                else if (accTok.length() > 0) hd.put("Authorization", "Bearer " + accTok);
-                else if (tok.length() > 0) hd.put("Authorization", "Bearer " + tok);
-            }
-            if (uid.length() > 0) {
-                hd.put("New-Api-User", uid);
-                if (st.optBoolean("veloera", false)) hd.put("Veloera-User", uid);
-            }
-
-            JSONObject recApi = st.optJSONObject("ckApi");
-            String url;
-            String method = "POST";
-            String body = null;
-            if (recApi != null && recApi.optString("url", "").trim().length() > 0) {
-                url = recApi.optString("url").trim();
-                if (url.startsWith("/") && siteOrig.length() > 0) url = siteOrig + url;
-                String recOrig = originOfUrl(url);
-                if (recOrig.length() == 0 || (!recOrig.equals(siteOrig) && !recOrig.equals(apiOrig))) {
-                    appendDiagLogEx(ctx, "WARN", "bg-ck", url, 0, "已拦截跨源自定义签到接口", false);
-                    return "manual";
-                }
-                method = recApi.optString("method", "POST");
-                body = recApi.optString("body", "");
-                if (recApi.optString("ct", "").length() > 0) hd.put("Content-Type", recApi.optString("ct"));
-            } else if ("sub2".equals(fam)) {
-                url = apiOrig + "/api/v1/user/checkin";
-            } else if ("voapi".equals(fam)) {
-                url = siteOrig + "/api/check_in";
-            } else if (st.optBoolean("veloera", false)) {
-                url = siteOrig + "/api/user/check_in";
-            } else {
-                url = siteOrig + "/api/user/checkin";
-            }
-            JSONObject r = simpleHttp(ctx, url, method, hd, body);
-            int code = r.optInt("status", 0);
-            String txt = r.optString("text", "");
-            long ckSrvMs = parseHttpDateMs(r.optString("date", ""));
-            if (ckSrvMs > 0L) { try { st.put("srvClockOffsetMs", clampClockOffsetMs(ckSrvMs - System.currentTimeMillis())); } catch (Exception ignored) {} }
-            if ("sub2".equals(fam) && (recApi == null || recApi.optString("url", "").trim().length() == 0)
-                    && (code == 404 || code == 405)) {
-                url = apiOrig + "/api/checkin";
-                r = simpleHttp(ctx, url, method, hd, body);
-                code = r.optInt("status", 0);
-                txt = r.optString("text", "");
-            }
-            if ((code == 401 || code == 403) && !isWafShielded(code, txt)) {
-                if ("sub2".equals(fam) && refreshSub2TokenBg(ctx, st, cred, credKey, apiOrig, ck)) {
-                    hd.put("Authorization", "Bearer " + cred.optString("webToken", ""));
-                    r = simpleHttp(ctx, url, method, hd, body);
-                    code = r.optInt("status", 0);
-                    txt = r.optString("text", "");
-                } else if ("newapi".equals(fam) && apiTok.length() == 0 && refreshNewApiTokenBg(ctx, st, cred, credKey, siteOrig, ck, uid)) {
-                    hd.put("Authorization", "Bearer " + cred.optString("webAccessToken", ""));
-                    r = simpleHttp(ctx, url, method, hd, body);
-                    code = r.optInt("status", 0);
-                    txt = r.optString("text", "");
-                }
-            }
-            if (RustCoreBridge.isAvailable() && code > 0 && code < 500) {
-                try {
-                    JSONObject rCk = new JSONObject(RustCoreBridge.parseCheckinResponse(fam, code, txt));
-                    String rKind = rCk.optString("kind", "");
-                    if ("waf".equals(rKind)) {
-                        appendDiagLog(ctx, "bg-ck", url, code, "HTML/人机盾页面拦截，保留登录态并降级页面签到");
-                        return "manual";
-                    }
-                    if ("expired".equals(rKind)) return "expired";
-                    if ("already".equals(rKind)) return "already";
-                    if ("done".equals(rKind)) return "done";
-                    if (code >= 200 && code < 300) {
-                        appendDiagLog(ctx, "bg-ck", url, code, rCk.optString("message", "签到未确认，降级页面签到"));
-                        return "manual";
-                    }
-                } catch (Exception ignoredRustCk) {}
-            }
-            if (isWafShielded(code, txt)) {
-                appendDiagLog(ctx, "bg-ck", url, code, "HTML/人机盾页面拦截，保留登录态并降级页面签到");
-                return "manual";
-            }
-            if (code == 401) return "expired";
-            if (code == 403) {
-                String low403 = txt.toLowerCase(Locale.US);
-                if (low403.contains("未登录") || low403.contains("unauth") || low403.contains("login")
-                        || low403.contains("token") || low403.contains("失效") || low403.contains("expired")) {
-                    return "expired";
-                }
-                appendDiagLog(ctx, "bg-ck", url, code, "HTTP 403 签到受限/未开启，保留登录态");
-                return "manual";
-            }
-            if (r.optBoolean("ok")) {
-                try {
-                    JSONObject j = new JSONObject(txt);
-                    if ("voapi".equals(fam) && j.optInt("code", -1) == 2) return "expired";
-                    String msg = j.optString("message", j.optString("msg", ""));
-                    // R-05: structured judgement only. "already" must come from
-                    // the message field of a parsed envelope, never from a raw
-                    // substring scan of the whole body (error pages and failure
-                    // payloads can contain those words too).
-                    if (isAlreadyCheckedMsg(msg)) return "already";
-                    if (envelopeFailed(j)) {
-                        appendDiagLog(ctx, "bg-ck", url, code, msg);
-                        return "manual";
-                    }
-                    JSONObject dataObj = j.optJSONObject("data");
-                    if (dataObj != null && dataObj.has("checked_in")
-                            && !dataObj.optBoolean("checked_in", false)) {
-                        appendDiagLog(ctx, "bg-ck", url, code, "签到响应 checked_in=false，未确认签到");
-                        return "manual";
-                    }
-                    boolean envelopeOk = j.optBoolean("success", false)
-                            || (j.has("code") && j.optInt("code", -1) == 0);
-                    boolean dataOk = dataObj != null && dataObj.length() > 0;
-                    if (envelopeOk || dataOk) {
-                        return "done";
-                    }
-                    appendDiagLog(ctx, "bg-ck", url, code, "签到响应无成功信封/数据，未确认签到");
-                    return "manual";
-                } catch (Exception ignored) {
-                    appendDiagLog(ctx, "bg-ck", url, code, "非 JSON 响应，降级页面签到");
-                    return "manual";
-                }
-            }
-            String failMsg = (txt != null && txt.trim().length() > 0)
-                    ? txt : r.optString("error", "HTTP " + code + " 空响应");
-            appendDiagLog(ctx, "bg-ck", url, code, failMsg);
-            if (code == 0 || code >= 500 || code == 429 || code == 408) return "retry";
-        } catch (Exception e) {
-            appendDiagLog(ctx, "bg-ck", st.optString("name", ""), 0, String.valueOf(e));
-            return "retry";
-        }
-        return "manual";
     }
 
     private static boolean isPointsStation(JSONObject st) {
@@ -2733,6 +2219,50 @@ public final class MirrorNativeKit {
         JSONObject row;
     }
 
+    /** Atomically commit account meta patches (checkinDay included) under
+     *  META_LOCK with a synchronous commit, merging into fresh meta so a
+     *  foreground edit in between is not clobbered. */
+    private static void commitAcctMetaPatches(Context ctx, LinkedHashMap<String, JSONObject> patches, String today) {
+        if (ctx == null || patches == null || patches.isEmpty()) return;
+        synchronized (META_LOCK) {
+            try {
+                SharedPreferences nsp = nativePrefs(ctx);
+                JSONArray freshArr = new JSONArray(readMetaPrefDecrypted(ctx, nsp, KEY_BG_META, "[]"));
+                boolean patchedAny = false;
+                for (int fi = 0; fi < freshArr.length(); fi++) {
+                    JSONObject fst = freshArr.optJSONObject(fi);
+                    if (fst == null) continue;
+                    String fSid = fst.optString("id", "");
+                    JSONArray faccts = fst.optJSONArray("accounts");
+                    if (faccts == null) continue;
+                    for (int fj = 0; fj < faccts.length(); fj++) {
+                        JSONObject fa = faccts.optJSONObject(fj);
+                        if (fa == null) continue;
+                        JSONObject patch = patches.get(fSid + "|" + fa.optString("id", "default"));
+                        if (patch == null) continue;
+                        if (patch.has("balance")) fa.put("balance", patch.optDouble("balance"));
+                        if (!fst.optBoolean("checkinDisabled", false) && !"none".equals(fa.optString("checkin", ""))
+                                && "done".equals(patch.optString("checkin", ""))) {
+                            fa.put("checkin", "done");
+                            fa.put("checkinDay", patch.optString("checkinDay", today));
+                        }
+                        String pSt = patch.optString("state", "");
+                        if ("needlogin".equals(pSt) || "ok".equals(pSt) || "error".equals(pSt)) fa.put("state", pSt);
+                        if (patch.has("connState")) fa.put("connState", patch.optString("connState", ""));
+                        patchedAny = true;
+                    }
+                }
+                if (patchedAny) {
+                    long curVer = nsp.getLong(KEY_BG_META_VER, 0L);
+                    nsp.edit()
+                            .putString(KEY_BG_META, encryptPrefValue(ctx, freshArr.toString()))
+                            .putLong(KEY_BG_META_VER, curVer + 1L)
+                            .commit();
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
     public static JSONObject runBackgroundSyncAndCheckin(Context ctx, boolean doCheckin,
                                                          boolean doRefresh, boolean notifyUser) {
         synchronized (BG_SYNC_LOCK) {
@@ -2835,14 +2365,49 @@ public final class MirrorNativeKit {
                             boolean isNetErr = false;
                             boolean refSucceeded = false;
 
-                            if (doRefresh && hasAuth && !aBanned) {
-                                BgBalResult br = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
-                                if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
-                                if (br.hasClockOffset) { stClockOffMs = br.clockOffsetMs; st.put("srvClockOffsetMs", stClockOffMs); }
-                                if (br.wafBlocked) {
+                            JSONObject cs = cred != null ? cred.optJSONObject("connSummary") : null;
+                            boolean hasCs = cs != null;
+                            boolean csOk = hasCs && cs.optBoolean("ok", false);
+                            boolean csBgOnly = hasCs && cs.optBoolean("bg", false);
+                            boolean csNoKey = hasCs && cs.optBoolean("noKey", false);
+                            boolean csExistent = hasCs && cs.optBoolean("existent", false);
+                            String metaConnState = a.optString("connState", "");
+                            boolean aUsageDisabled = a.optBoolean("usageDisabled", false);
+                            long acctClockOffMs = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", stClockOffMs)) : stClockOffMs;
+                            String stToday = stationDayAt(System.currentTimeMillis(), acctClockOffMs);
+                            String aCkState = a.optString("checkin", "");
+                            boolean ckEligible = !aBanned && !stCkDisabled && !"none".equals(aCkState) && ("todo".equals(aCkState) || "done".equals(aCkState));
+                            boolean ckDone = ckEligible && "done".equals(aCkState) && stToday.equals(a.optString("checkinDay", ""));
+                            if (ckEligible) { totalElig++; stAnyCkElig = true; }
+                            String apiProbe = "skip";
+                            String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0, deltaCny = 0.0;
+                            boolean wantRefresh = doRefresh && hasAuth && !aBanned;
+                            boolean wantProbe = doRefresh && hasKey && !aBanned && !aUsageDisabled && (!hasCs || csOk || csBgOnly);
+                            boolean wantCheckin = doCheckin && ckEligible && hasAuth && !ckDone && !st.optBoolean("reloginCk", false);
+                            if (doCheckin && ckEligible && !ckDone && (!hasAuth || st.optBoolean("reloginCk", false))) {
+                                manualCk++;
+                            }
+                            if (wantRefresh || wantProbe || wantCheckin) {
+                                JSONObject rs = bgSyncAccountViaRust(ctx, st, cred, credKey, acctKey, aid,
+                                        allowCmFallback, wantRefresh, wantProbe, wantCheckin, curBal);
+                                // Process the returned outcome even if interrupted:
+                                // Rust may already have POSTed check-in / rotated
+                                // credentials; discarding it loses checkinDay and
+                                // the catch-up run would re-POST. Loop tops stop
+                                // further accounts.
+                                long srvMs = parseHttpDateMs(rs.optString("date", ""));
+                                if (srvMs > 0L) {
+                                    acctClockOffMs = clampClockOffsetMs(srvMs - System.currentTimeMillis());
+                                    stClockOffMs = acctClockOffMs;
+                                    st.put("srvClockOffsetMs", stClockOffMs);
+                                }
+                                ckOutcome = rs.has("checkinOutcome") ? rs.optString("checkinOutcome", null) : null;
+                                if (ckOutcome != null) ckOccurredAt = System.currentTimeMillis();
+                                if (rs.optBoolean("wafBlocked", false)) {
                                     isWaf = true;
-                                    appendDiagLog(ctx, "bg-ref", dispName, br.status, "后台刷新命中人机盾/HTML页，保留登录态");
-                                } else if (br.expired) {
+                                    appendDiagLog(ctx, "bg-ref", dispName, rs.optInt("refStatus", 0), "后台刷新命中人机盾/HTML页，保留登录态");
+                                }
+                                if (rs.optBoolean("expired", false)) {
                                     isExpired = true;
                                     expiredN++;
                                     String famBg = st.optString("adapterResolved", "");
@@ -2853,95 +2418,51 @@ public final class MirrorNativeKit {
                                     metaMutated = true;
                                     if (alertNames.length() > 0) alertNames.append("、");
                                     alertNames.append(dispName).append("(掉线)");
-                                    appendDiagLog(ctx, "bg-ref", dispName, br.status > 0 ? br.status : 401, "后台刷新 401/403 登录失效");
-                                } else if (br.balance != null) {
-                                    curBal = br.balance;
+                                    if (!"expired".equals(ckOutcome)) {
+                                        appendDiagLog(ctx, "bg-ref", dispName,
+                                                rs.optInt("refStatus", 0) > 0 ? rs.optInt("refStatus", 0) : 401,
+                                                "后台刷新 401/403 登录失效");
+                                    }
+                                } else if (rs.optBoolean("refOk", false) && rs.has("balance") && !rs.isNull("balance")) {
+                                    curBal = rs.optDouble("balance");
                                     a.put("balance", curBal);
                                     a.put("state", "ok");
                                     acctMutated = true;
                                     metaMutated = true;
                                     refSucceeded = true;
                                     refOk++;
-                                } else if (br.netError) {
+                                } else if (rs.optBoolean("netError", false)) {
                                     isNetErr = true;
                                     a.put("state", "error");
                                     acctMutated = true;
                                     metaMutated = true;
-                                    appendDiagLog(ctx, "bg-ref", dispName, br.status, "后台刷新网络或服务端异常");
+                                    appendDiagLog(ctx, "bg-ref", dispName, rs.optInt("refStatus", 0), "后台刷新网络或服务端异常");
                                 }
-                            }
-
-                            JSONObject cs = cred != null ? cred.optJSONObject("connSummary") : null;
-                            boolean hasCs = cs != null;
-                            boolean csOk = hasCs && cs.optBoolean("ok", false);
-                            boolean csBgOnly = hasCs && cs.optBoolean("bg", false);
-                            boolean csNoKey = hasCs && cs.optBoolean("noKey", false);
-                            boolean csExistent = hasCs && cs.optBoolean("existent", false);
-                            String metaConnState = a.optString("connState", "");
-
-                            String apiProbe = "skip";
-                            boolean aUsageDisabled = a.optBoolean("usageDisabled", false);
-                            if (doRefresh && hasKey && !aBanned && !aUsageDisabled && (!hasCs || csOk || csBgOnly)) {
-                                apiProbe = probeApiKeyBg(ctx, st, cred);
-                                if ("ok".equals(apiProbe) && csBgOnly && !csOk) {
-                                    a.put("connState", "ok");
-                                    acctMutated = true;
-                                    metaMutated = true;
-                                    csOk = true;
-                                }
-                            }
-
-                            long acctClockOffMs = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", stClockOffMs)) : stClockOffMs;
-                            String stToday = stationDayAt(System.currentTimeMillis(), acctClockOffMs);
-                            String aCkState = a.optString("checkin", "");
-                            boolean ckEligible = !aBanned && !stCkDisabled && !"none".equals(aCkState) && ("todo".equals(aCkState) || "done".equals(aCkState));
-                            boolean ckDone = ckEligible && "done".equals(aCkState) && stToday.equals(a.optString("checkinDay", ""));
-                            if (ckEligible) { totalElig++; stAnyCkElig = true; }
-                            String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0, deltaCny = 0.0;
-                            if (doCheckin && ckEligible && !ckDone && !isExpired
-                                    && (!hasAuth || st.optBoolean("reloginCk", false))) {
-                                // R-02: eligible but cannot run in background (no
-                                // login state, or needs page relogin). Count as
-                                // pending/manual so the day is not silently
-                                // treated as successfully finished.
-                                manualCk++;
-                            }
-                            if (doCheckin && ckEligible && hasAuth && !isExpired && !ckDone && !st.optBoolean("reloginCk", false)) {
-                                ckOutcome = tryCheckinBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
-                                ckOccurredAt = System.currentTimeMillis();
-                                if (st.has("srvClockOffsetMs")) acctClockOffMs = clampClockOffsetMs(st.optLong("srvClockOffsetMs", acctClockOffMs));
-                                if ("done".equals(ckOutcome)) {
-                                    BgBalResult afterRes = queryBalanceBg(ctx, st, cred, credKey, acctKey, allowCmFallback);
-                                    if (afterRes.hasClockOffset) { acctClockOffMs = afterRes.clockOffsetMs; stClockOffMs = afterRes.clockOffsetMs; st.put("srvClockOffsetMs", stClockOffMs); metaMutated = true; }
-                                    stToday = stationDayAt(ckOccurredAt, acctClockOffMs);
-                                    if (afterRes.balance != null && afterRes.balance >= 0) {
-                                        if (curBal != null && afterRes.balance > curBal + 0.0001) {
-                                            double rawDelta = afterRes.balance - curBal;
-                                            if (isPts) deltaPts = rawDelta;
-                                            else if (isVoCny) deltaCny = rawDelta;
-                                            else if (!isTok) { deltaUsd = rawDelta; totalDeltaUsd += deltaUsd; }
-                                        }
-                                        curBal = afterRes.balance; a.put("balance", curBal); a.put("state", "ok"); refSucceeded = true; isNetErr = false;
+                                if (rs.has("apiProbe")) {
+                                    apiProbe = rs.optString("apiProbe", "skip");
+                                    if ("ok".equals(apiProbe) && csBgOnly && !csOk) {
+                                        a.put("connState", "ok");
+                                        acctMutated = true;
+                                        metaMutated = true;
+                                        csOk = true;
                                     }
-                                    ckDone = true; a.put("checkin", "done"); a.put("checkinDay", stToday); acctMutated = true; metaMutated = true; okCk++;
-                                } else if ("already".equals(ckOutcome)) {
+                                }
+                                if ("done".equals(ckOutcome) || "already".equals(ckOutcome)) {
                                     stToday = stationDayAt(ckOccurredAt, acctClockOffMs);
-                                    ckDone = true; a.put("checkin", "done"); a.put("checkinDay", stToday); acctMutated = true; metaMutated = true; alreadyCk++;
-                                } else if ("expired".equals(ckOutcome)) {
-                                    isExpired = true;
-                                    expiredN++;
-                                    String famCk = st.optString("adapterResolved", "");
-                                    if (famCk.length() == 0) famCk = "webview".equals(st.optString("type", "")) ? "sub2" : "newapi";
-                                    markBgSessionExpired(ctx, cred, credKey, "sub2".equals(famCk) || "voapi".equals(famCk));
-                                    a.put("state", "needlogin");
+                                    ckDone = true;
+                                    a.put("checkin", "done");
+                                    a.put("checkinDay", stToday);
                                     acctMutated = true;
                                     metaMutated = true;
-                                    if (alertNames.length() > 0) alertNames.append("、");
-                                    alertNames.append(dispName).append("(掉线)");
+                                    if ("done".equals(ckOutcome)) okCk++; else alreadyCk++;
+                                    deltaUsd = rs.optDouble("deltaUsd", 0.0);
+                                    deltaPts = rs.optDouble("deltaPoints", 0.0);
+                                    deltaCny = rs.optDouble("deltaCny", 0.0);
+                                    if (deltaUsd > 0.0001) totalDeltaUsd += deltaUsd;
                                 } else if ("retry".equals(ckOutcome)) {
                                     manualCk++;
                                     retryableCk++;
-                                } else {
+                                } else if (ckOutcome != null && !"expired".equals(ckOutcome)) {
                                     manualCk++;
                                 }
                             }
@@ -3032,6 +2553,13 @@ public final class MirrorNativeKit {
                                 mp.put("checkinDay", a.optString("checkinDay", ""));
                                 if (a.has("connState")) mp.put("connState", a.optString("connState", ""));
                                 acctMetaPatches.put(uk, mp);
+                                // Atomic per-account commit: process death or
+                                // interruption after this point cannot lose
+                                // checkinDay and cause a duplicate POST.
+                                LinkedHashMap<String, JSONObject> singlePatch =
+                                        new LinkedHashMap<String, JSONObject>();
+                                singlePatch.put(uk, mp);
+                                commitAcctMetaPatches(ctx, singlePatch, today);
                             }
 
                             boolean apiProbeBad = "fail".equals(apiProbe) || "net_err".equals(apiProbe);
@@ -3179,9 +2707,21 @@ public final class MirrorNativeKit {
                                     String ld = lo.optString("day", today);
                                     double[] acc = ledgerByDay.get(ld);
                                     if (acc == null) { acc = new double[]{0.0, 0.0, 0.0}; ledgerByDay.put(ld, acc); }
-                                    acc[0] += lo.optDouble("usd", 0.0);
-                                    acc[1] += lo.optDouble("points", 0.0);
-                                    acc[2] += lo.optDouble("cny", 0.0);
+                                    // Same day already recorded as checkinDone on
+                                    // both sides = same grant re-reported after
+                                    // interruption; take max, never double-count.
+                                    boolean sameGrant = prev.optBoolean("checkinDone", false)
+                                            && nu.optBoolean("checkinDone", false)
+                                            && ld.equals(prevCkDay);
+                                    if (sameGrant) {
+                                        acc[0] = Math.max(acc[0], lo.optDouble("usd", 0.0));
+                                        acc[1] = Math.max(acc[1], lo.optDouble("points", 0.0));
+                                        acc[2] = Math.max(acc[2], lo.optDouble("cny", 0.0));
+                                    } else {
+                                        acc[0] += lo.optDouble("usd", 0.0);
+                                        acc[1] += lo.optDouble("points", 0.0);
+                                        acc[2] += lo.optDouble("cny", 0.0);
+                                    }
                                 }
                             } else {
                                 double nUsd = nu.optDouble("deltaUsd", 0.0);
@@ -3235,10 +2775,11 @@ public final class MirrorNativeKit {
                     }
                     JSONArray dedupUps = new JSONArray();
                     for (JSONObject uObj : upMap.values()) { if (uObj != null) dedupUps.put(uObj); }
-                    nativePrefs(ctx).edit().putString(KEY_BG_UPDATES, dedupUps.toString()).apply();
+                    nativePrefs(ctx).edit().putString(KEY_BG_UPDATES, dedupUps.toString()).commit();
                 }
 
                 if (interrupted || Thread.currentThread().isInterrupted()) {
+                    commitAcctMetaPatches(ctx, acctMetaPatches, today);
                     summary.put("ok", false);
                     summary.put("interrupted", true);
                     return summary;

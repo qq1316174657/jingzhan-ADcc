@@ -38,11 +38,13 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "ERROR: python3 is required to assemble web/src -> design-final.html" >&2
   exit 1
 fi
-python3 scripts/build-web.py
-python3 scripts/build-web.py --verify
-
-echo "=== [Stage 2/4] Running Impeccable + Rust+Web Audit Gate ==="
-python3 scripts/impeccable-ui-audit.py
+if [ "${MIRROR_SKIP_WEB_REBUILD:-0}" = "1" ] && [ -f design-final.html ]; then
+  echo "Skipping web rebuild + audit (MIRROR_SKIP_WEB_REBUILD=1, already gated by prebuild)"
+else
+  python3 scripts/build-web.py
+  echo "=== [Stage 2/4] Running Impeccable + Rust+Web Audit Gate ==="
+  python3 scripts/impeccable-ui-audit.py
+fi
 
 echo "=== [Stage 3/4] Compiling Rust Core (libmirror_core.so) ==="
 if [ "$SKIP_RUST_BUILD" != "1" ]; then

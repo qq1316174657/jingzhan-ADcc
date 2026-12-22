@@ -184,7 +184,9 @@ public class BgTaskJobService extends JobService {
             boolean ok = !threw && summary != null && summary.optBoolean("ok", false);
             int manualCk = summary != null ? summary.optInt("manualCk", 0) : 0;
             int retryableCk = summary != null ? summary.optInt("retryableCk", 0) : 0;
-            boolean retryable = !ok || retryableCk > 0;
+            // manual remainder (precheck unknown / ambiguous / page-only)
+            // also gets bounded catch-up; do not mark the day done.
+            boolean retryable = !ok || retryableCk > 0 || manualCk > 0;
             if (!retryable) {
                 sp.edit()
                         .putString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, today)
@@ -214,6 +216,11 @@ public class BgTaskJobService extends JobService {
                 return -1;
             }
             long latency = Math.min(15L * 60L * 1000L << Math.min(count, 3), 2L * 60L * 60L * 1000L);
+            // Deterministic stagger jitter (adapted from oner8/newapi-checkin
+            // JitterFor, MIT): hash of day+attempt spreads retries by up to
+            // 10 minutes without re-rolling on restart.
+            long jitterSeed = (today + "|" + count).hashCode() & 0xffffffffL;
+            latency += (jitterSeed % 600L) * 1000L;
             Calendar endOfDay = Calendar.getInstance();
             endOfDay.set(Calendar.HOUR_OF_DAY, 23);
             endOfDay.set(Calendar.MINUTE, 59);

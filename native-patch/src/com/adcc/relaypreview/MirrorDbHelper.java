@@ -297,6 +297,34 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 + "value TEXT)");
     }
 
+    /* 流畅度：常用查询索引补齐。onCreate 建、onOpen 对存量库幂等补建
+       （CREATE INDEX IF NOT EXISTS，空转成本可忽略），不升 DB_VERSION。 */
+    private void ensurePerfIndexes(SQLiteDatabase db) {
+        String[] idx = {
+            // 总览/详情装载：未删站点按排序、未删账号
+            "CREATE INDEX IF NOT EXISTS idx_stations_alive_sort ON stations(deleted_at, sort_order)",
+            "CREATE INDEX IF NOT EXISTS idx_accounts_alive ON accounts(deleted_at, station_id)",
+            // 签到账本：最近 300 条倒序、按账号倒序
+            "CREATE INDEX IF NOT EXISTS idx_ledger_created ON checkin_ledger(created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_ledger_ak_created ON checkin_ledger(acct_key, created_at DESC)",
+            // 会话列表：未删按更新倒序
+            "CREATE INDEX IF NOT EXISTS idx_chat_sess_alive_upd ON chat_sessions(deleted_at, updated_at DESC)",
+            // 模型缓存按账号、健康按检查时间、路由按过期清理
+            "CREATE INDEX IF NOT EXISTS idx_models_cache_acct ON models_cache(account_id)",
+            "CREATE INDEX IF NOT EXISTS idx_model_health_checked ON model_health(checked_at)",
+            "CREATE INDEX IF NOT EXISTS idx_route_cache_exp ON route_cache(expires_at)"
+        };
+        for (String sql : idx) {
+            try { db.execSQL(sql); } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override
+    public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        try { ensurePerfIndexes(db); } catch (Throwable ignored) {}
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         // Step-by-step schema migrations go here (never skip versions).
@@ -361,6 +389,8 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 return handleSyncLedger(p).toString();
             } else if ("db.syncChatSessions".equals(c)) {
                 return handleSyncChatSessions(p).toString();
+            } else if ("db.exportChatSessions".equals(c)) {
+                return handleExportChatSessions().toString();
             } else if ("db.listMessages".equals(c)) {
                 return handleListMessages(p).toString();
             } else if ("db.putDraft".equals(c)) {
@@ -502,6 +532,58 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         return out;
     }
 
+    /* 批一: 备份用全量聊天导出。bootstrap 只给最近 120 会话×50 条,
+       拿它冒充全量备份会静默丢旧会话。超 8MB 明说 truncated。 */
+    private JSONObject handleExportChatSessions() throws Exception {
+        SQLiteDatabase db = openDbForRead();
+        JSONObject out = new JSONObject();
+        JSONArray sessArr = new JSONArray();
+        long totalChars = 0;
+        boolean truncated = false;
+        Cursor cch = null;
+        try {
+            cch = db.rawQuery(
+                    "SELECT id, extra_json FROM chat_sessions WHERE deleted_at IS NULL ORDER BY updated_at DESC",
+                    null);
+            while (cch != null && cch.moveToNext()) {
+                String sid = cch.getString(0);
+                String sExtra = cch.getString(1);
+                JSONObject sObj = (sExtra != null && sExtra.startsWith("{")) ? new JSONObject(sExtra) : new JSONObject();
+                sObj.put("id", sid);
+                JSONArray msgs = new JSONArray();
+                Cursor cm = null;
+                try {
+                    cm = db.rawQuery(
+                            "SELECT seq, role, content, model_id, station_id, meta_json FROM chat_messages WHERE session_id = ? ORDER BY seq ASC",
+                            new String[]{sid});
+                    while (cm != null && cm.moveToNext()) {
+                        String mMeta = cm.getString(5);
+                        JSONObject mObj = (mMeta != null && mMeta.startsWith("{")) ? new JSONObject(mMeta) : new JSONObject();
+                        mObj.put("_seq", cm.getInt(0));
+                        if (!cm.isNull(1)) mObj.put("role", cm.getString(1));
+                        if (!cm.isNull(2)) mObj.put("content", cm.getString(2));
+                        if (!cm.isNull(3) && !mObj.has("model")) mObj.put("model", cm.getString(3));
+                        if (!cm.isNull(4) && !mObj.has("stId")) mObj.put("stId", cm.getString(4));
+                        msgs.put(mObj);
+                    }
+                } finally {
+                    if (cm != null) try { cm.close(); } catch (Exception ignored) {}
+                }
+                sObj.put("messages", msgs);
+                sObj.put("_hasMoreMessages", false);
+                totalChars += sObj.toString().length();
+                if (totalChars > 8L * 1024 * 1024) { truncated = true; break; }
+                sessArr.put(sObj);
+            }
+        } finally {
+            if (cch != null) try { cch.close(); } catch (Exception ignored) {}
+        }
+        out.put("ok", true);
+        out.put("chatSessions", sessArr);
+        out.put("truncated", truncated);
+        return out;
+    }
+
     private JSONObject handleBootstrap() throws Exception {
         SQLiteDatabase db = openDbForRead();
         String migratedAt = getMetaValue(db, "migrated_from_ls_at");
@@ -557,13 +639,13 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         }
         out.put("stations", stArr);
 
-        // 2. Checkin ledger (latest 300 entries ordered chronologically)
+        // 2. Checkin ledger (latest 2000 entries, matching the JS cap)
         JSONArray ledgerArr = new JSONArray();
         Cursor cl = null;
         try {
             cl = db.rawQuery(
                     "SELECT extra_json FROM ("
-                            + "SELECT extra_json, created_at FROM checkin_ledger ORDER BY created_at DESC LIMIT 300"
+                            + "SELECT extra_json, created_at FROM checkin_ledger ORDER BY created_at DESC LIMIT 2000"
                             + ") ORDER BY created_at ASC", null);
             while (cl != null && cl.moveToNext()) {
                 String raw = cl.getString(0);
@@ -896,7 +978,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             putMetaValue(db, "migrated_from_ls_at", nowStr);
             putMetaValue(db, "storage_mode", "sqlite_only");
-            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.14"));
+            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.15"));
             putMetaValue(db, "verify_counts", verifyObj.toString());
             putMetaValue(db, "verify_checksums", sumObj.toString());
 
@@ -1067,10 +1149,14 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         for (int i = 0; i < ledger.length(); i++) {
             JSONObject e = ledger.optJSONObject(i);
             if (e == null) continue;
-            String id = e.optString("id", "").trim();
-            if (id.length() == 0) {
-                id = "lg_" + e.optString("acctKey", e.optString("stId", "x")) + "_" + e.optString("day", "") + "_" + i;
-            }
+            // Deterministic id shared with JS/bg: one row per acct/day/currency.
+            String detAcct = e.optString("acctKey", e.optString("stId", "x"));
+            String detCur = e.optString("currency", "USD");
+            String id = "lg_" + detAcct + "_" + e.optString("day", "") + "_" + detCur;
+            try { e.put("id", id); } catch (Exception ignoredId) {}
+            // Drop legacy duplicate rows for the same acct/day/currency.
+            db.delete("checkin_ledger", "acct_key = ? AND day = ? AND currency = ? AND id <> ?",
+                    new String[]{detAcct, e.optString("day", ""), detCur, id});
             ContentValues cv = new ContentValues();
             cv.put("id", id);
             cv.put("station_id", e.optString("stId", ""));
@@ -1089,6 +1175,13 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             cnt++;
         }
         return cnt;
+    }
+
+    private void pruneLedgerInTx(SQLiteDatabase db) {
+        try {
+            db.execSQL("DELETE FROM checkin_ledger WHERE id NOT IN "
+                    + "(SELECT id FROM checkin_ledger ORDER BY created_at DESC LIMIT 2000)");
+        } catch (Exception ignored) {}
     }
 
     private int[] upsertChatSessionsInTx(SQLiteDatabase db, JSONArray sessions, boolean softDeleteMissing) throws Exception {
@@ -1342,6 +1435,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         db.beginTransaction();
         try {
             int cnt = ledger != null ? upsertLedgerInTx(db, ledger) : 0;
+            pruneLedgerInTx(db);
             if (aggJson != null) {
                 JSONObject kv = new JSONObject();
                 kv.put("relayCkLedgerAggV1", aggJson);
@@ -1577,7 +1671,9 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         String curIso = dUsd > 0.0001 ? "USD" : (dPts > 0.0001 ? "PTS" : "CNY");
                         String day = up.optString("deltaDay", up.optString("checkinDay", ""));
                         long ckAt = up.optLong("checkinAt", now);
-                        String lid = "bg_" + rowId + "_" + day + "_" + curIso;
+                        String lid = "lg_" + rowId + "_" + day + "_" + curIso;
+                        db.delete("checkin_ledger", "acct_key = ? AND day = ? AND currency = ? AND id <> ?",
+                                new String[]{rowId, day, curIso, lid});
                         JSONObject lObj = new JSONObject();
                         lObj.put("id", lid);
                         lObj.put("stId", stId);
@@ -1607,6 +1703,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         db.insertWithOnConflict("checkin_ledger", null, lcv, SQLiteDatabase.CONFLICT_REPLACE);
                     }
                 }
+                pruneLedgerInTx(db);
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();

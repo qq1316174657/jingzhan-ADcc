@@ -21,7 +21,7 @@ fi
 cd "$(dirname "$0")"
 
 KEYSTORE="${1:-${KEYSTORE_PATH:-signing/release.keystore}}"
-KEY_ALIAS="${2:-${KEY_ALIAS:-}}"
+KEY_ALIAS="${2:-${KEY_ALIAS:-androiddebugkey}}"
 STORE_PASS="${KEYSTORE_PASS:-}"
 KEY_PASS="${KEY_PASS:-}"
 
@@ -108,40 +108,17 @@ echo "Using ANDROID_MIN_API : $ANDROID_MIN_API"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 mkdir -p "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/assets"
-if [ -f "scripts/build-web.py" ] && [ -f "web/manifest.json" ]; then
+if [ "${MIRROR_SKIP_WEB_REBUILD:-0}" = "1" ] && [ -f "design-final.html" ]; then
+  echo "[0/5] Reusing design-final.html gated by prebuild (MIRROR_SKIP_WEB_REBUILD=1)..."
+elif [ -f "scripts/build-web.py" ] && [ -f "web/manifest.json" ]; then
   if ! command -v python3 >/dev/null 2>&1; then
     echo "ERROR: Modular web sources exist (web/manifest.json) but python3 is not in PATH. Refusing to pack stale design-final.html." >&2
     exit 1
   fi
-  echo "[0/5] Assembling & verifying modular Web frontend (web/src -> design-final.html)..."
+  echo "[0/5] Assembling modular Web frontend (web/src -> design-final.html)..."
   python3 scripts/build-web.py
-  python3 scripts/build-web.py --verify
 fi
 cp design-final.html "$WORK_DIR/assets/design-final.html"
-if [ -f "assets/motion-core.min.js" ]; then
-  echo "[0/5] Inlining offline motiondivision/motion bundle into staged design-final.html..."
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$WORK_DIR/assets/design-final.html" "assets/motion-core.min.js" <<'PYEOF'
-import sys
-html_p, js_p = sys.argv[1], sys.argv[2]
-html = open(html_p, "r", encoding="utf-8").read()
-js = open(js_p, "r", encoding="utf-8").read().replace("</script", "<\/script").replace("</SCRIPT", "<\/SCRIPT")
-slot = "<!-- MIRROR_MOTION_CORE -->"
-if slot in html:
-    open(html_p, "w", encoding="utf-8").write(html.replace(slot, "<script>" + js + "</script>", 1))
-PYEOF
-  elif command -v node >/dev/null 2>&1; then
-    node -e '
-      const fs = require("fs");
-      const html = fs.readFileSync(process.argv[1], "utf8");
-      const js = fs.readFileSync(process.argv[2], "utf8").replace(/<\/script/gi, "<\\/script");
-      if (html.includes("<!-- MIRROR_MOTION_CORE -->")) {
-        fs.writeFileSync(process.argv[1], html.replace("<!-- MIRROR_MOTION_CORE -->", () => "<script>" + js + "</script>"), "utf8");
-      }
-    ' "$WORK_DIR/assets/design-final.html" "assets/motion-core.min.js"
-  fi
-fi
-
 echo "[1/5] Compiling resources with aapt2..."
 "$AAPT2_BIN" compile --dir native-patch/res -o "$WORK_DIR/res.zip"
 
