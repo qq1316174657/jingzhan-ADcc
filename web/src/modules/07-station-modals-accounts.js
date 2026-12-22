@@ -55,7 +55,7 @@ function loadMoreModelItems() {
   _moShownCap += 80;
   renderModelItems();
 }
-function purgeFailedModels() {
+async function purgeFailedModels() {
   var st = byId(modelsId);
   if (!st || !Array.isArray(st.models) || !st.models.length) return;
   var vMap = (st._modelVerifyMap && st._modelVerifyMap[acctKeyOf(st)]) || null;
@@ -65,6 +65,8 @@ function purgeFailedModels() {
     return !!(vr && vr.ok === false && !vr.skipped);
   });
   if (!toDel.length) { tipMsg('当前没有已标不通的模型'); return; }
+  /* P1 删模型确认：批量清理先确认，防误触整批进黑名单 */
+  if (typeof appConfirm === 'function' && !(await appConfirm('将把 ' + toDel.length + ' 个不通模型移入黑名单（拉取不再加回，抽屉底部可恢复）。', { title: '清理不通模型', okText: '清理', danger: true }))) return;
   var delMap = {};
   if (!Array.isArray(st.deletedModels)) st.deletedModels = [];
   st.deletedModels.forEach(function (x) { delMap[x] = true; });
@@ -148,13 +150,13 @@ function renderModelItems() {
     : ('共 ' + st.models.length + ' 个模型' + (srcLabel ? (' · ' + srcLabel) : '') + ' · 点选设为测试模型');
   var fbEl = document.getElementById('moFilterBar');
   if (fbEl) {
-    fbEl.innerHTML = '<div class="mo-filter-chips">' +
+    morphHtmlInPlace(fbEl, '<div class="mo-filter-chips">' +
       '<button type="button" class="mo-chip' + (_moFilter === 'all' ? ' on' : '') + '" onclick="setModelFilter(\'all\')">全部 ' + st.models.length + '</button>' +
       (okCnt ? ('<button type="button" class="mo-chip' + (_moFilter === 'ok' ? ' on' : '') + '" onclick="setModelFilter(\'ok\')">畅通 ' + okCnt + '</button>') : '') +
       (untCnt ? ('<button type="button" class="mo-chip' + (_moFilter === 'untested' ? ' on' : '') + '" onclick="setModelFilter(\'untested\')">未测 ' + untCnt + '</button>') : '') +
       (badCnt ? ('<button type="button" class="mo-chip' + (_moFilter === 'bad' ? ' on' : '') + '" onclick="setModelFilter(\'bad\')">不通 ' + badCnt + '</button>') : '') +
     '</div>' +
-    (badCnt ? ('<button type="button" class="mo-chip danger" onclick="purgeFailedModels()">清理不通 (' + badCnt + ')</button>') : '');
+    (badCnt ? ('<button type="button" class="mo-chip danger" onclick="purgeFailedModels()">清理不通 (' + badCnt + ')</button>') : ''));
   }
   /* v3.9.8 安全加固：绝不把远端接口返回的模型名拼入内联 JS 字符串（阻断恶意中转站 XSS），
      统一传递整数索引并在函数内回查 st.models[idx] */
@@ -171,7 +173,7 @@ function renderModelItems() {
     if (mi === undefined) continue;
     var sel = st.testModel === m, vr = vMap ? vMap[m] : null;
     var vTag = modelKindSelfTestTag(m) || (vr ? (vr.skipped ? '<span class="mo-tag"> · ' + esc(vr.text || '模型自测') + '</span>' : (vr.ok ? ('<span class="mo-tag ok"> · 畅通 ' + (vr.ms ? ((vr.ms / 1000).toFixed(1) + 's') : '') + '</span>') : '<span class="mo-tag err"> · 不通</span>')) : '');
-    items.push('<div class="mo-item' + (sel ? ' mo-sel' : '') + '"><span class="mo-name" onclick="setTestModelByIdx(' + mi + ')">' + esc(m) + (sel ? '<span class="mo-tag"> · 测试用</span>' : '') + vTag + '</span><span class="mo-ops"><button class="mini-act' + (sel ? ' on' : '') + '" onclick="setTestModelByIdx(' + mi + ')">' + (sel ? '取消测试' : '设为测试') + '</button><button class="mini-act" onclick="copyModelNameByIdx(' + mi + ')">复制</button><button class="mini-act mo-del" aria-label="删除模型" onclick="deleteModelByIdx(' + mi + ')">删除</button></span></div>');
+    items.push('<div class="mo-item' + (sel ? ' mo-sel' : '') + '" data-morph-key="model:' + esc(m) + '"><span class="mo-name" onclick="setTestModelByIdx(' + mi + ')">' + esc(m) + (sel ? '<span class="mo-tag"> · 测试用</span>' : '') + vTag + '</span><span class="mo-ops"><button class="mini-act' + (sel ? ' on' : '') + '" onclick="setTestModelByIdx(' + mi + ')">' + (sel ? '取消测试' : '设为测试') + '</button><button class="mini-act" onclick="copyModelNameByIdx(' + mi + ')">复制</button><button class="mini-act mo-del" aria-label="删除模型" onclick="deleteModelByIdx(' + mi + ')">删除</button></span></div>');
   }
   if (filtered.length > showN) {
     items.push('<button type="button" class="mo-more-btn" onclick="loadMoreModelItems()">显示更多（剩余 ' + (filtered.length - showN) + ' 个）</button>');
@@ -179,7 +181,7 @@ function renderModelItems() {
   if (Array.isArray(st.deletedModels) && st.deletedModels.length && !q) {
     items.push('<div class="mo-item"><span class="mo-name">已手动删除 ' + st.deletedModels.length + ' 个模型<span class="mo-tag"> · 拉取不再加回</span></span><span class="mo-ops"><button class="mini-act" onclick="restoreDeletedModels()">恢复</button></span></div>');
   }
-  document.getElementById('moList').innerHTML = items.length ? items.join('') : '<div class="mo-empty">没有匹配的模型</div>';
+  morphHtmlInPlace(document.getElementById('moList'), items.length ? items.join('') : '<div class="mo-empty">没有匹配的模型</div>', { listSelector: '.mo-item', animateRemove: true });
 }
 function setTestModelByIdx(idx) {
   var st = byId(modelsId);
@@ -193,10 +195,13 @@ function copyModelNameByIdx(idx) {
 }
 /* v4.0.73 手动删除站点模型：从账号列表移除并进黑名单（拉取不加回），
    删的是 testModel/lastOkModel 时同步清引用；恢复入口在抽屉底部 */
-function deleteModelByIdx(idx) {
+async function deleteModelByIdx(idx) {
   var st = byId(modelsId);
   if (!st || !st.models || idx < 0 || idx >= st.models.length) return;
   var m = st.models[idx];
+  /* P1 删模型确认 */
+  if (typeof appConfirm === 'function' && !(await appConfirm('删除模型「' + m + '」？删除后拉取不再加回，抽屉底部可恢复。', { title: '删除模型', okText: '删除', danger: true }))) return;
+  if (!byId(modelsId) || st.models.indexOf(m) < 0) return;
   st.models = st.models.filter(function (x) { return x !== m; });
   if (!Array.isArray(st.deletedModels)) st.deletedModels = [];
   if (st.deletedModels.indexOf(m) < 0) st.deletedModels.push(m);
@@ -410,7 +415,25 @@ function closeModels() {
     chatSketch: { isOpen: function () { return document.getElementById('chatSketchOverlay').classList.contains('open'); }, close: function () { closeChatSketchBoard(); } },
     chatPrompts: { isOpen: function () { return document.getElementById('chatPromptsOverlay').classList.contains('open'); }, close: function () { closeChatPromptsOverlay(); } },
     exportCfg: { isOpen: function () { return document.getElementById('exportCfgOverlay').classList.contains('open'); }, close: function () { closeExportCfgOverlay(); } },
-    chatUpPop: { isOpen: function () { var el = document.getElementById('chatUpPopover'); return !!(el && el.classList.contains('open')); }, close: function () { if (typeof closeChatUpBar === 'function') closeChatUpBar(); } }
+    chatUpPop: { isOpen: function () { var el = document.getElementById('chatUpPopover'); return !!(el && el.classList.contains('open')); }, close: function () { if (typeof closeChatUpBar === 'function') closeChatUpBar(); } },
+    appConfirm: {
+      isOpen: function () { var e = document.getElementById('appConfirmSheet'); return !!(e && e.classList.contains('open')); },
+      close: function () { if (typeof appConfirmResolve === 'function') appConfirmResolve(false); }
+    },
+    appSelect: {
+      isOpen: function () { var e = document.getElementById('appSelectSheet'); return !!(e && e.classList.contains('open')); },
+      close: function () { if (typeof appSelectResolve === 'function') appSelectResolve(null); }
+    },
+    appDateTime: {
+      isOpen: function () { var e = document.getElementById('appDateTimeSheet'); return !!(e && e.classList.contains('open')); },
+      close: function () { if (typeof appDateTimeResolve === 'function') appDateTimeResolve(false); }
+    },
+    /* 社区页（19 模块 openCommunity 登记）：返回键关社区；层栈非空时
+       08 模块的横滑切 Tab/详情手势自动让行，不再拖底层轨道关社区 */
+    community: {
+      isOpen: function () { var el = document.getElementById('communityHost'); return !!(el && el.classList.contains('open')); },
+      close: function () { if (typeof closeCommunity === 'function') closeCommunity(); }
+    }
   };
   var layerStack = [];
   function layerPush(name) {
@@ -428,6 +451,11 @@ function handleNativeBack() {
     var def = LAYER_DEFS[topName];
     if (def && def.isOpen()) { def.close(); return true; }
     layerStack.pop();
+  }
+  var cmHost = document.getElementById('communityHost');
+  if (cmHost && cmHost.classList.contains('open')) {
+    if (typeof closeCommunity === 'function') closeCommunity();
+    return true;
   }
   if (current !== 0) { goHome(); return true; }
   /* v3.0：不在站点 Tab → 先回站点 Tab，消费本次返回（交接文档 §2
@@ -640,10 +668,12 @@ function handleNativeBack() {
       st.hasCred = true;
       newA.hasCred = true;
     } else if (st.webLogin) {
-      withOriginWebLock(siteOrigin(st), async function () {
+      var _newAid=aid; withOriginWebLock(siteOrigin(st), async function () {
+        if (st.activeAcctId!==_newAid) return;
         prepareBlankNativeAcctSession(st);
+        if (st.activeAcctId!==_newAid) return;
         await clearSharedWebStorageOnly(st);
-      });
+      }).catch(function(){});
     }
     saveStations();
     return newA;
@@ -678,43 +708,49 @@ function handleNativeBack() {
   }
   var detailMoreOpen = {};
   var detailUsageOpen = {};
-  function toggleDetailMore(id) {
-    if (!id) return;
-    detailMoreOpen[id] = !detailMoreOpen[id];
-    var card = document.getElementById('detailMore');
-    if (card) {
-      if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
-        MirrorSpringFold.toggleCard(card, !!detailMoreOpen[id], {
-          openClass: 'open', drawerSel: ':scope > .msf-drawer', innerSel: ':scope > .msf-drawer-inner',
-          chevSel: ':scope > .detail-more-head .det-fold-chev svg', headSel: ':scope > .detail-more-head', staggerSel: '.sess-row'
-        });
-      } else {
-        card.classList.toggle('open', !!detailMoreOpen[id]);
-      }
-    }
-    doHaptic('tick');
+  var detailFoldOpen = {};
+  var DETAIL_FOLD_CARD_IDS = {
+    usage: 'detailUsageCard',
+    status: 'detailStatusCard',
+    access: 'detailAccessCard',
+    more: 'detailMore'
+  };
+  function isDetailFoldOpen(id, key) {
+    if (!id || !key) return false;
+    return detailFoldOpen[id] === key;
   }
-  function toggleDetailUsage(id) {
-    if (!id) return;
-    detailUsageOpen[id] = !detailUsageOpen[id];
-    var card = document.getElementById('detailUsageCard');
-    if (card) {
-      if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
-        MirrorSpringFold.toggleCard(card, !!detailUsageOpen[id], {
-          openClass: 'open', drawerSel: ':scope > .msf-drawer', innerSel: ':scope > .msf-drawer-inner',
-          chevSel: ':scope > .detail-more-head .det-fold-chev svg', headSel: ':scope > .detail-more-head', staggerSel: '.sess-row, .kv'
-        });
-      } else {
-        card.classList.toggle('open', !!detailUsageOpen[id]);
-      }
+  function _applyDetailFoldCard(card, open, key) {
+    if (!card) return;
+    var stag = key === 'usage' ? '.kv, .prop, .tok-box' : (key === 'access' ? '.sess-row, .key-copy-btn' : '.sess-row');
+    if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
+      MirrorSpringFold.toggleCard(card, !!open, {
+        openClass: 'open', drawerSel: ':scope > .msf-drawer', innerSel: ':scope > .msf-drawer-inner',
+        chevSel: ':scope > .detail-more-head .det-fold-chev svg', headSel: ':scope > .detail-more-head', staggerSel: stag
+      });
+    } else {
+      card.classList.toggle('open', !!open);
+      var hd = card.querySelector(':scope > .detail-more-head');
+      if (hd) hd.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
+  }
+  function toggleDetailFold(id, key, forceOpen) {
+    if (!id || !DETAIL_FOLD_CARD_IDS[key]) return;
+    var curKey = detailFoldOpen[id] || '';
+    var willOpen = (typeof forceOpen === 'boolean') ? forceOpen : (curKey !== key);
+    if (willOpen && curKey && curKey !== key) {
+      _applyDetailFoldCard(document.getElementById(DETAIL_FOLD_CARD_IDS[curKey]), false, curKey);
+    }
+    detailFoldOpen[id] = willOpen ? key : '';
+    detailUsageOpen[id] = (detailFoldOpen[id] === 'usage');
+    detailMoreOpen[id] = (detailFoldOpen[id] === 'more');
+    _applyDetailFoldCard(document.getElementById(DETAIL_FOLD_CARD_IDS[key]), willOpen, key);
     doHaptic('tick');
   }
   function openDetailRemarkQuick(id, presetTag) {
     if (!id) return;
-    var needOpen = !detailUsageOpen[id];
+    var needOpen = !isDetailFoldOpen(id, 'more');
     if (needOpen) {
-      toggleDetailUsage(id);
+      toggleDetailFold(id, 'more', true);
     }
     setTimeout(function () {
       var card = document.getElementById('detailRemarkCard');
@@ -727,7 +763,7 @@ function handleNativeBack() {
       } else if (inp) {
         try { inp.focus(); } catch (e) {}
       }
-    }, needOpen ? 240 : 40);
+    }, needOpen ? 260 : 40);
   }
   var deleteAcctConfirmId = '';
   var deleteAcctConfirmAt = 0;
@@ -751,6 +787,22 @@ function handleNativeBack() {
     delete connSingles[delAk]; delete detailConnProgs[delAk]; delete refreshOnes[delAk]; delete ckSingles[delAk];
     delete autoKeyTried[delAk]; delete lastAutoKeyFail[delAk]; delete probeHitsByStation[delAk]; delete mergeUserByStation[delAk];
     if (ckBatch && ckBatch.per && !ckBatch.running) delete ckBatch.per[delAk];
+    /* P1 删站残留清理：敏感头、网关路由、熔断/健康、批量表、编辑态一并清，
+       否则删掉的站仍留在网关里转发、敏感头留在安全区 */
+    if (window.MuseBridge && typeof MuseBridge.deleteStationSensitiveHeaders === 'function') {
+      try { MuseBridge.deleteStationSensitiveHeaders(id); } catch (eSens) {}
+    }
+    if (typeof clearStationBreakers === 'function') { try { clearStationBreakers(id); } catch (eBrk) {} }
+    if (typeof modelsBatch !== 'undefined' && modelsBatch && modelsBatch.per) delete modelsBatch.per[id];
+    if (typeof keysBatch !== 'undefined' && keysBatch && keysBatch.per) delete keysBatch.per[id];
+    if (typeof ckIntent !== 'undefined' && ckIntent) Object.keys(ckIntent).forEach(function (k) { if (k.indexOf(id) >= 0) delete ckIntent[k]; });
+    if (typeof loginCheckingMap !== 'undefined' && loginCheckingMap) Object.keys(loginCheckingMap).forEach(function (k) { if (k.indexOf(id) >= 0) delete loginCheckingMap[k]; });
+    if (keyEditingId === id) keyEditingId = null;
+    if (modelsId === id) modelsId = null;
+    if (pwEditingId === id) pwEditingId = null;
+    if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
+    if (typeof syncGwUiAll === 'function') syncGwUiAll();
+    if (typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(true);
     if (connBatch && !connBatch.running && Array.isArray(connBatch.entries)) {
       connBatch.entries = connBatch.entries.filter(function (e) { return !(e && e.st && e.st.id === st.id && e.acct && e.acct.id === aid); });
     }
@@ -1148,6 +1200,13 @@ function handleNativeBack() {
       }
       if (dupSt) { showDupStationPop(dupSt); return; }
     }
+    /* P1 自定义密钥页跨源：填了跨源密钥页直接拦下明说，不静默丢弃 */
+    var _kpCheckEl = document.getElementById('fKeyPage');
+    var _kpCheck = _kpCheckEl ? _kpCheckEl.value.trim() : '';
+    if (_kpCheck && !normalizeCkPageInput(_kpCheck, url)) {
+      tipMsg('自定义密钥页须与站点同源（' + url + '），跨源地址已拒绝保存');
+      return;
+    }
     dupBypass = false;
     var st;
     var typeChanged = false;
@@ -1242,6 +1301,7 @@ function handleNativeBack() {
       if ((st.ckPage || null) !== ckPrev) { st.ckFound = null; st.ckTriedAt = null; }
       if (originChanged || effApiBase(st) !== oldEffBaseEdit) {
         resetStationSourceCaches(st, originChanged);
+        if (originChanged) { ensureAccounts(st).forEach(function(a){ var v=makeAcctRunner(st,a); setCred(v,{}); v.hasCred=false; commitAcctRunner(v); }); st.hasCred=false; st.customHeaders=null; st.hasSensitiveHeaders=false; }
       }
     } else {
       st = {
@@ -1458,9 +1518,10 @@ function handleNativeBack() {
     if (!b) return '';
     return /\/v1$/i.test(b) ? b.replace(/\/v1$/i, '') : (b + '/v1');
   }
-  function pickPrimaryKey(cred) {
+  function pickPrimaryKey(cred, strictKeyOnly) {
     var ks = keysOf(cred);
-    if (!ks.length) return (cred && cred.token) || '';
+    /* P1 复制密钥回落令牌：strict 时无真密钥就返回空，绝不把系统访问令牌冒充 API 密钥复制出去 */
+    if (!ks.length) return strictKeyOnly ? '' : ((cred && cred.token) || '');
     var meta = keyMetaOf(cred);
     for (var i = 0; i < ks.length; i++) {
       if (keyGradeOf(meta[i]) === 'callable') return ks[i];
@@ -1473,8 +1534,8 @@ function handleNativeBack() {
   async function copyStationKey(id) {
     var st = byId(id);
     if (!st) return;
-    var k = pickPrimaryKey(getCred(st) || {});
-    if (!k) { tipMsg('暂未获取到密钥'); return; }
+    var k = pickPrimaryKey(getCred(st) || {}, true);
+    if (!k) { tipMsg('暂未获取到密钥（访问令牌不算 API 密钥）'); return; }
     if (!(await guardSensitiveAction('复制完整 API 密钥'))) return;
     doHaptic('tap');
     copyModelName(k, '已复制密钥（…' + keyTail(k) + '）');
@@ -1491,8 +1552,8 @@ function handleNativeBack() {
     var st = byId(id);
     if (!st) return;
     var u = effApiBase(st);
-    var k = pickPrimaryKey(getCred(st) || {});
-    if (!k) { tipMsg('暂未获取到密钥'); return; }
+    var k = pickPrimaryKey(getCred(st) || {}, true);
+    if (!k) { tipMsg('暂未获取到密钥（访问令牌不算 API 密钥）'); return; }
     if (!(await guardSensitiveAction('复制接口地址与完整密钥'))) return;
     doHaptic('tap');
     copyModelName('接口地址: ' + u + '\nAPI Key: ' + k, '已复制地址与密钥（…' + keyTail(k) + '）');
@@ -1553,15 +1614,19 @@ function handleNativeBack() {
       await withOriginWebLock(siteOrigin(runner), async function () {
         switchNativeAcctSession(runner);
         await syncAcctWebStorage(runner, cred, { skipLock: true });
-        var wres = await openWebNative(keyUrl, 'keys', acctDisplayName(st, actA) + ' · 站内密钥页', null, ak);
+        var _keyHost = hostOf(keyUrl) || originOf(keyUrl) || '';
+        var wres = await openWebNative(keyUrl, 'keys', acctDisplayName(st, actA) + ' · 站内密钥页' + (_keyHost ? (' · ' + _keyHost) : ''), null, ak);
         if (wres && wres.keyPage && /^https?:\/\//i.test(String(wres.keyPage))) {
           learnedKeyPage = normalizeCkPageInput(String(wres.keyPage), siteOrigin(runner));
         }
-        if (wres && Array.isArray(wres.capturedKeys) && wres.capturedKeys.length) {
+        /* P1 自定义密钥页跨源捕获：回传的密钥页若与本站不同源，捕获结果整批丢弃；
+           已属于其他站的钥（剪贴板旧钥）同样不入库 */
+        var _capCrossOrigin = !!(wres && wres.keyPage && /^https?:\/\//i.test(String(wres.keyPage)) && originOf(String(wres.keyPage)) !== siteOrigin(runner));
+        if (!_capCrossOrigin && wres && Array.isArray(wres.capturedKeys) && wres.capturedKeys.length) {
           wres.capturedKeys.forEach(function (ck) {
             if (isFullKey(ck)) {
               var nk = normalizeFetchedKey(ck, 'custom');
-              if (nk && capturedFromPage.indexOf(nk) < 0) capturedFromPage.push(nk);
+              if (nk && capturedFromPage.indexOf(nk) < 0 && !(typeof keyOwnedByOtherStation === 'function' && keyOwnedByOtherStation(runner, nk))) capturedFromPage.push(nk);
             }
           });
         }
@@ -1589,7 +1654,7 @@ function handleNativeBack() {
           }
           if (authChanged) setCred(runner, credUpd);
           if (wres.lsSnap && typeof wres.lsSnap === 'object' && window.MuseBridge && typeof MuseBridge.acctLsSave === 'function') {
-            var lsMerged = Object.assign({}, wres.lsSnap);
+            var lsMerged = Object.assign({}, (typeof filterLsSnap === 'function' ? filterLsSnap(wres.lsSnap) : null) || {});
             if (credUpd.webToken) { lsMerged.auth_token = credUpd.webToken; lsMerged.token = credUpd.webToken; }
             if (credUpd.webRefresh) lsMerged.refresh_token = credUpd.webRefresh;
             if (credUpd.webAccessToken || credUpd.webToken) lsMerged.access_token = credUpd.webAccessToken || credUpd.webToken;
@@ -1673,6 +1738,8 @@ function handleNativeBack() {
     var st = byId(id);
     if (!st) return;
     keyEditingId = id;
+    _keyShownCap = 30;
+    window._keyEditSnap = {id:id, cred: JSON.stringify(getCred(st)||{}), apiBase: st.apiBase||null, apiHost: st.apiHost||null};
     document.getElementById('keyTitle').textContent = acctDisplayName(st, activeAcctOf(st)) + ' · 密钥与地址';
     document.getElementById('kBase').value = effApiBase(st);
     document.getElementById('kKey').value = '';
@@ -1687,7 +1754,7 @@ function handleNativeBack() {
     renderKeyList();
     openSheet2('key');
   }
-  function closeKeyEdit() { closeSheet2('key'); }
+  function closeKeyEdit() { var s=window._keyEditSnap; if(s){ var st=byId(s.id); if(st){ try{setCred(st,JSON.parse(s.cred));}catch(e){} st.apiBase=s.apiBase; st.apiHost=s.apiHost; st.hasCred=computeHasCred(st); saveStations(); } window._keyEditSnap=null; } var kk=document.getElementById('kKey'); if(kk)kk.value=''; closeSheet2('key'); }
   /* v2.5.4：自动重登密码的录入/删除——用户本人在详情页亲手输
      入；保存即经 vaultPut 进原生 Keystore 加密库并立即清空输
      入框，站上只留 hasPw 布尔标记与账号名 pwUser（不是秘密）。删除同步清
@@ -1889,9 +1956,10 @@ function handleNativeBack() {
     renderAll(st.id);
     tipMsg('已保存 · 掉线时将自动重登');
   }
-  function delPwEdit() {
+  async function delPwEdit() {
     var st = pwEditingId ? byId(pwEditingId) : null;
     if (!st) { closePwEdit(); return; }
+    if (typeof appConfirm === 'function' && !(await appConfirm('删除本机保存的自动重登密码？之后掉线需手动登录。', { title: '删除保存的密码', okText: '删除', danger: true }))) return;
     if (hasVault()) {
       try { MuseBridge.vaultDel(pwVaultKey(st)); } catch (e) {}
     }
@@ -1907,6 +1975,8 @@ function handleNativeBack() {
      口径：点删除立即生效，不等保存钮）；地址仍走保存钮。
      状态文案（10-B/10-E）：逐把显示最近一次真实可用性＋时间，
      最近一次实际命中的那把尾标「上次生效」；无记录 = 未验证 */
+  var _keyShownCap = 30;
+  function showMoreKeyList() { _keyShownCap += 30; renderKeyList(); }
   function renderKeyList() {
     var st = keyEditingId ? byId(keyEditingId) : null;
     var box = document.getElementById('kKeyList');
@@ -1918,7 +1988,9 @@ function handleNativeBack() {
     meta.forEach(function (m, i) {
       if (m && m.state === 'ok' && m.at > hitAt) { hitAt = m.at; hitIdx = i; }
     });
-    box.innerHTML = keys.map(function (k, i) {
+    /* P1 密钥分页：先渲 30 把，点「显示更多」再展开，避免上百把钥一次全渲卡顿 */
+    var _shownKeys = keys.slice(0, _keyShownCap);
+    box.innerHTML = _shownKeys.map(function (k, i) {
       var m = meta[i];
       /* v2.5.3 分级文案：可用再分「实测可调用 / 已验存在」；
          无 state 的条目（只有自建标记）按未验证呈现 */
@@ -1938,9 +2010,11 @@ function handleNativeBack() {
           '<button type="button" class="kkey-copy" onclick="copyKeyEdit(' + i + ')">复制</button>' +
           '<button type="button" class="kkey-del" onclick="delKeyEdit(' + i + ')">删除</button>' +
         '</span></div>';
-    }).join('');
+    }).join('') + (keys.length > _shownKeys.length
+      ? ('<button type="button" class="kkey-more" onclick="showMoreKeyList()">显示更多密钥（剩余 ' + (keys.length - _shownKeys.length) + ' 把）</button>')
+      : '');
     var kh = document.getElementById('kKeyHint');
-    if (kh) kh.textContent = keys.length ? '第一把优先使用' : '';
+    if (kh) kh.textContent = keys.length ? ('共 ' + keys.length + ' 把 · 第一把优先使用') : '';
     renderAutoKeyRow();
   }
   /* v2.5.0：「自动获取」区只在本站已登录时出现——判据与详情页退出
@@ -2050,6 +2124,8 @@ function handleNativeBack() {
   async function cleanupAppKeysManual() {
     var st = keyEditingId ? byId(keyEditingId) : null;
     if (!st || autoKeyBusy) return;
+    /* P1 删钥确认：站端删除不可恢复，先确认 */
+    if (typeof appConfirm === 'function' && !(await appConfirm('将删除站端账号里 App 新建的密钥（名为「公益中转」），站端删除不可恢复。', { title: '清理自建钥', okText: '删除', danger: true }))) return;
     autoKeyBusy = true;
     var msg = document.getElementById('kAutoMsg');
     if (msg) msg.textContent = '正在清理 App 新建的密钥…';
@@ -2098,11 +2174,16 @@ function handleNativeBack() {
     renderAll(st.id);
     tipMsg('已添加');
   }
-  function delKeyEdit(i) {
+  async function delKeyEdit(i) {
     var st = keyEditingId ? byId(keyEditingId) : null;
     if (!st) return;
     var cred = getCred(st) || {};
     var keys = keysOf(cred).slice();
+    if (i < 0 || i >= keys.length) return;
+    /* P1 删钥确认：删的是本地保存的密钥，误删要重新去站里取 */
+    if (typeof appConfirm === 'function' && !(await appConfirm('删除这把密钥（…' + keyTail(keys[i]) + '）？只删本机保存，不影响站端。', { title: '删除密钥', okText: '删除', danger: true }))) return;
+    cred = getCred(st) || {};
+    keys = keysOf(cred).slice();
     if (i < 0 || i >= keys.length) return;
     var meta = keyMetaOf(cred);
     keys.splice(i, 1);
@@ -2156,8 +2237,10 @@ function handleNativeBack() {
         setCred(st, cred);
       }
     }
+    if (originOf(oldEffBase) && base && originOf(base)!==originOf(oldEffBase) && !nk) { var _oc=getCred(st)||{}; _oc.keys=[]; _oc.keyMeta=[]; delete _oc.apiKey; setCred(st,_oc); }
     st.hasCred = computeHasCred(st);
     saveStations();
+    window._keyEditSnap=null;
     closeKeyEdit();
     renderAll(st.id);
     /* v2.4.0 去重：保存成功文案与编辑表单统一为「已保存」一句
@@ -2240,7 +2323,14 @@ function handleNativeBack() {
           var apiBaseOrgDel = delSt.apiBase ? originOf(upHttps(delSt.apiBase)) : '';
           if (apiBaseOrgDel && apiBaseOrgDel !== siteOrigin(delSt) && apiBaseOrgDel !== apiHostOrgDel) { try { MuseBridge.acctSessionClear(apiBaseOrgDel, dak); } catch (eD2b) {} }
         }
-        if (window.MuseBridge && typeof MuseBridge.acctLsClear === 'function') { try { MuseBridge.acctLsClear(siteOrigin(delSt), dak); } catch (eD3) {} }
+        if (window.MuseBridge && typeof MuseBridge.acctLsClear === 'function') {
+          try { MuseBridge.acctLsClear(siteOrigin(delSt), dak); } catch (eD3) {}
+          [delSt.apiHost, delSt.apiBase, delSt.webUrl].forEach(function (u) {
+            var o = u ? originOf(upHttps(u)) : '';
+            if (o && o !== siteOrigin(delSt)) { try { MuseBridge.acctLsClear(o, dak); } catch (eD4) {} }
+          });
+        }
+        if (typeof clearNativeAcctSessionAllOrigins === 'function') { try { clearNativeAcctSessionAllOrigins(delSt, dak); } catch (eD5) {} }
       });
     } else { try { Store.del('cred_' + id); } catch (eDel0) {} }
     if (connBatch && !connBatch.running && Array.isArray(connBatch.entries)) {
@@ -2248,7 +2338,7 @@ function handleNativeBack() {
       connBatch.total = connBatch.entries.filter(function (e) { return e && e.phase !== 'head'; }).length;
     }
     if (editingManageId === id) editingManageId = null;
-    var mgRow = manageMode ? document.querySelector('#stationListBox .mg-row-wrap[data-stid="' + id + '"]') : null;
+    var mgRow = manageMode ? document.querySelector('#stationListBox .mg-row-wrap[data-stid="' + String(id).replace(/[^A-Za-z0-9_-]/g, '') + '"]') : null;
     function commitDeleteDom() { if (typeof clearNodeLatencyFor === 'function') clearNodeLatencyFor(id); renderAll(null, !manageMode); tipMsg('已删除'); }
     if (mgRow && !reduceMotion.matches && fxMode !== 'simple') { mgRow.classList.add('row-removing'); setTimeout(commitDeleteDom, 210); }
     else commitDeleteDom();

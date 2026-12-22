@@ -424,7 +424,11 @@ function goHome() { if (current !== 0) goPage(0); }
     return drag ? { dx: drag.dx, target: drag.target != null ? drag.target : null, edge: !!drag.edge } : null;
   };
   document.addEventListener('click', function (e) {
-    if (suppressClick) { e.preventDefault(); e.stopPropagation(); suppressClick = false; }
+    if (!suppressClick) return;
+    /* 滑动后紧接着点页签是真意图(真机: 滑完点公告被抑制窗吃掉像点不进去);
+       抑制只挡滑动误触的行/卡片, 页签/底栏点击放行且不消费抑制窗。 */
+    if (e.target && e.target.closest && e.target.closest('.seg-btn, .tab-item, .dock-btn, .gw-tab-btn, .exp-tab')) return;
+    e.preventDefault(); e.stopPropagation(); suppressClick = false;
   }, true);
 
   var PRESS_SEL = '.tool-chev-btn, .meta-chev-btn, .prog-stop-btn, .btn, .mini:not(.mini-multi), .mini-head, .m-exp-btn, .ma-sub-row, .ma-add-btn, .dock-btn, .tb-pill, .sort-pill, .acct-pill, .tool-row, .chip, .ck-act, ' +
@@ -513,6 +517,77 @@ function goHome() { if (current !== 0) goPage(0); }
         scrollEndT = null;
         document.body.classList.remove('scrolling');
       }, 120);
+    }, { capture: true, passive: true });
+  })();
+
+  /* GPU 优化（2026-12-22）：will-change 只给正在/即将 transform 动画的元素预建图层，
+     引用计数挂卸、动画结束即移除，不常驻占显存。无限循环动画本就走合成层，跳过；
+     伪元素动画挂宿主无益，跳过。动画参数与效果不变。 */
+  (function bindGpuAnimLayer() {
+    function inc(el) {
+      if (!el || el.nodeType !== 1) return;
+      el._gpuAnimN = (el._gpuAnimN || 0) + 1;
+      el.classList.add('gpu-anim');
+    }
+    function dec(el) {
+      if (!el || el.nodeType !== 1 || !el._gpuAnimN) return;
+      el._gpuAnimN -= 1;
+      if (el._gpuAnimN <= 0) { el._gpuAnimN = 0; el.classList.remove('gpu-anim'); }
+    }
+    function animHasTransform(el, name) {
+      try {
+        var list = el.getAnimations ? el.getAnimations() : [];
+        for (var i = 0; i < list.length; i++) {
+          var a = list[i];
+          if (a.animationName !== name || !a.effect) continue;
+          var timing = a.effect.getTiming ? a.effect.getTiming() : null;
+          if (timing && timing.iterations === Infinity) return false;
+          var frames = a.effect.getKeyframes ? a.effect.getKeyframes() : [];
+          for (var j = 0; j < frames.length; j++) {
+            if (frames[j].transform || frames[j].translate || frames[j].scale || frames[j].rotate) return true;
+          }
+          return false;
+        }
+      } catch (e) {}
+      return false;
+    }
+    document.addEventListener('transitionstart', function (e) {
+      if (e.propertyName === 'transform') inc(e.target);
+    }, { capture: true, passive: true });
+    document.addEventListener('transitionend', function (e) {
+      if (e.propertyName === 'transform') dec(e.target);
+    }, { capture: true, passive: true });
+    document.addEventListener('transitioncancel', function (e) {
+      if (e.propertyName === 'transform') dec(e.target);
+    }, { capture: true, passive: true });
+    document.addEventListener('animationstart', function (e) {
+      if (e.pseudoElement) return;
+      var el = e.target;
+      if (!animHasTransform(el, e.animationName)) return;
+      inc(el);
+      /* 登记名称供 animDone 精确配对，不误减 transition 的计数 */
+      el._gpuAnimNames = el._gpuAnimNames || {};
+      el._gpuAnimNames[e.animationName] = (el._gpuAnimNames[e.animationName] || 0) + 1;
+    }, { capture: true, passive: true });
+    function animDone(e) {
+      if (e.pseudoElement) return;
+      /* start 时判定过才计数；end 时动画可能已不在 getAnimations 里，
+         用计数存在与否兜底，避免误减 transition 的计数需靠名称标记 */
+      var el = e.target;
+      if (!el || !el._gpuAnimNames || !el._gpuAnimNames[e.animationName]) return;
+      el._gpuAnimNames[e.animationName] -= 1;
+      if (el._gpuAnimNames[e.animationName] <= 0) delete el._gpuAnimNames[e.animationName];
+      dec(el);
+    }
+    document.addEventListener('animationend', animDone, { capture: true, passive: true });
+    document.addEventListener('animationcancel', animDone, { capture: true, passive: true });
+    /* 即将动画：按下可按压元素先预建图层，700ms 后自动释放（transition 计数独立叠加） */
+    document.addEventListener('pointerdown', function (e) {
+      if (reduceMotion.matches || fxMode === 'simple') return;
+      var t = e.target && e.target.closest ? e.target.closest(PRESS_SEL) : null;
+      if (!t || t.disabled) return;
+      inc(t);
+      setTimeout(function () { dec(t); }, 700);
     }, { capture: true, passive: true });
   })();
 
@@ -804,17 +879,44 @@ function goHome() { if (current !== 0) goPage(0); }
       var tr = document.getElementById('tabTrack'), bar = document.getElementById('liquidTabbar');
       if (tr) { tr.classList.remove('dragging'); tr.style.transform = ''; }
       if (bar) { bar.classList.remove('dragging', 'bar-pressing', 'bar-jelly'); var pill = bar.querySelector('.tab-liquid-pill'); if (pill) pill.style.transform = ''; }
-      applyTabTrackClasses(tr, bar, activeTab);
+      var _cmHost = document.getElementById('communityHost');
+      if (_cmHost && _cmHost.classList.contains('open')) {
+        if (tr) { tr.classList.toggle('at-chat', activeTab === 'chat'); tr.classList.toggle('at-tools', activeTab === 'tools'); }
+        if (bar) { bar.classList.remove('at-chat', 'at-tools'); bar.classList.add('at-community'); }
+      } else {
+        applyTabTrackClasses(tr, bar, activeTab);
+      }
     };
     function applySwipeFrame() {
       swipeRaf = null; if (!ts || !ts.locked) return;
       var dx = ts.dx, w = ts.w, idx = tabIndexOf(activeTab), effDx = dx;
+      var _cmH = document.getElementById('communityHost');
+      var _cmOpen = !!(_cmH && _cmH.classList.contains('open'));
+      if (_cmOpen) {
+        /* 分享是覆盖层：轨道不动，胶囊以分享格(2)为起点向助手(1)/工具(3)跟手 */
+        if (ts.tr) ts.tr.style.transform = '';
+        if (ts.pill) { var _tgt2 = dx < 0 ? 3 : 1; var _f2 = Math.max(0, Math.min(1, Math.abs(dx) / w)); ts.pill.style.transform = 'translate3d(' + ((2 + (_tgt2 - 2) * _f2) * 100).toFixed(2) + '%, 0, 0)'; }
+        return;
+      }
       if ((idx === 0 && dx > 0) || (idx === 2 && dx < 0)) effDx = dx * 0.22;
       if (ts.tr) ts.tr.style.transform = 'translate3d(' + (-idx * w + effDx).toFixed(1) + 'px, 0, 0)';
-      if (ts.pill) ts.pill.style.transform = 'translate3d(' + (Math.max(0, Math.min(2, idx - (dx / w))) * 100).toFixed(2) + '%, 0, 0)';
+      if (ts.pill) { var _slot = idx === 2 ? 3 : idx; var _tgt = dx < 0 ? (idx === 0 ? 1 : 3) : (idx === 2 ? 1 : 0); var _f = Math.max(0, Math.min(1, Math.abs(dx) / w)); ts.pill.style.transform = 'translate3d(' + ((_slot + (_tgt - _slot) * _f) * 100).toFixed(2) + '%, 0, 0)'; }
+    }
+    function cleanupTabSwipeVisual(d) {
+      document.body.classList.remove('tab-sliding');
+      if (d.tr) { d.tr.classList.remove('dragging'); d.tr.style.transform = ''; }
+      if (d.bar) {
+        d.bar.classList.remove('dragging', 'bar-pressing');
+        var pill = d.bar.querySelector('.tab-liquid-pill'); if (pill) pill.style.transform = '';
+      }
     }
     document.addEventListener('touchstart', function (e) {
-      if (current !== 0 || manageMode || dragSortActive || renameOpen || layerStack.length || e.touches.length !== 1) return;
+      var _cmHost = document.getElementById('communityHost');
+      var _cmOpen = !!(_cmHost && _cmHost.classList.contains('open'));
+      if (current !== 0 || manageMode || dragSortActive || renameOpen || e.touches.length !== 1) return;
+      if (layerStack.length && !_cmOpen) return;
+      /* 分享页内正文滑动切四栏目（19 模块 touch 处理），底栏区域滑动切主页面 */
+      if (_cmOpen && e.touches[0].clientY < (window.innerHeight || 844) - 84) return;
       if (e.target && e.target.closest && e.target.closest('.acct-strip, .chat-preset-row, .det-remark-tags, .sketch-row, .chat-code-body, .chat-diff-body, .chat-shell-out, .chat-chips-row, .chat-comp-left, .conn-tabs, .md-tbl-wrap, .md-table-wrap, textarea, input')) return;
       var t = e.touches[0];
       if (t.clientX < 18) return;
@@ -838,6 +940,7 @@ function goHome() { if (current !== 0) goPage(0); }
         if (Math.abs(dx) < 10) return;
         ts.locked = true;
         tabSwiping = true;
+        if (typeof lpCancel === 'function') lpCancel(); /* 滑动锁定取消长按 */
         document.body.classList.add('tab-sliding');
         pressRelease();
         if (ts.tr) ts.tr.classList.add('dragging');
@@ -854,17 +957,25 @@ function goHome() { if (current !== 0) goPage(0); }
       if (!ts) return;
       var d = ts; ts = null;
       if (!d.locked) return;
+      /* 批二: 慢机 click 可迟于 80ms 到达, 滑动后误触站行进详情;
+         抑制窗放宽 400ms(点击抑制只吃掉紧随的一次 click) */
       suppressClick = true;
-      setTimeout(function () { suppressClick = false; }, 80);
+      setTimeout(function () { suppressClick = false; }, 400);
       var w = d.w || 390;
       var dt = Math.max(1, Date.now() - d.st);
       var vxPxSec = (d.dx / dt) * 1000;
       var vel = Math.abs(d.dx) / dt;
       var pass = Math.abs(d.dx) > w * 0.20 || vel > 0.32;
+      var _cmH = document.getElementById('communityHost');
+      var _cmOpen2 = !!(_cmH && _cmH.classList.contains('open'));
+      var curPos = _cmOpen2 ? 2 : (activeTab === 'tools' ? 3 : tabIndexOf(activeTab));
+      var nextPos = curPos;
+      if (d.dx < -22 && pass && curPos < 3) nextPos = curPos + 1;
+      else if (d.dx > 22 && pass && curPos > 0) nextPos = curPos - 1;
+      if (nextPos === curPos) { cleanupTabSwipeVisual(d); return; } /* 取消滑动：只清理不切页（分享位2与工具索引2撞号，误切工具） */
+      if (nextPos === 2 && !_cmOpen2) { cleanupTabSwipeVisual(d); if (typeof openCommunity === 'function') openCommunity(); return; }
       var curI = tabIndexOf(activeTab);
-      var nextI = curI;
-      if (d.dx < -22 && pass && curI < 2) nextI = curI + 1;
-      else if (d.dx > 22 && pass && curI > 0) nextI = curI - 1;
+      var nextI = nextPos === 3 ? 2 : nextPos;
       var fromTrackX = -curI * w + (((curI === 0 && d.dx > 0) || (curI === 2 && d.dx < 0)) ? d.dx * 0.22 : d.dx);
       var toTrackX = -nextI * w;
       switchTab(TAB_ORDER[nextI]);
@@ -1045,12 +1156,14 @@ function goHome() { if (current !== 0) goPage(0); }
   document.addEventListener('touchstart', function (e) {
     lpCancel();
     if (manageMode || renameOpen || current !== 0 || activeTab !== 'stations' || e.touches.length !== 1) return;
+    if (typeof layerStack !== 'undefined' && layerStack.length) return; /* 分享等覆盖层打开时不穿透进整理 */
     if (e.target && e.target.closest && e.target.closest('.m-exp-btn, .ma-add-btn')) return;
     var m = e.target && e.target.closest ? e.target.closest('.mini') : null;
     if (!m) return;
     lpX = e.touches[0].clientX; lpY = e.touches[0].clientY;
     lpTimer = setTimeout(function () {
       lpTimer = null;
+      if (tabSwiping) return; /* 已进滑动不进整理模式 */
       suppressClick = true;
       setTimeout(function () { suppressClick = false; }, 450);
       enterManage();
@@ -1059,7 +1172,7 @@ function goHome() { if (current !== 0) goPage(0); }
   document.addEventListener('touchmove', function (e) {
     if (!lpTimer || !e.touches.length) return;
     var dx = e.touches[0].clientX - lpX, dy = e.touches[0].clientY - lpY;
-    if (dx * dx + dy * dy > 100) lpCancel();
+    if (dx * dx + dy * dy > 64) lpCancel();
   }, { passive: true });
   document.addEventListener('touchend', lpCancel, { passive: true });
   document.addEventListener('touchcancel', lpCancel, { passive: true });

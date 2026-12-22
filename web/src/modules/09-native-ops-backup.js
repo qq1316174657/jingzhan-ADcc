@@ -169,6 +169,9 @@
            fresh now that the lock is open. */
         if (typeof Store !== 'undefined' && typeof Store.clearCache === 'function') Store.clearCache();
         if (typeof consumeNativeBgUpdates === 'function') { try { consumeNativeBgUpdates(); } catch (eBg) {} }
+        if (typeof recoverPendingWebLogin === 'function') { try { recoverPendingWebLogin(); } catch (eRecL) {} }
+        try { claimPendingPickerResult(); } catch (ePk) {}
+        if (typeof restoreGatewayAfterBoot === 'function') { try { restoreGatewayAfterBoot(); } catch (eGw) {} }
         ['tabViewport', 'detailHost'].forEach(function (id0) { var el0 = document.getElementById(id0); if (el0) el0.removeAttribute('inert'); });
         var _wasDeferredBoot = !!_deferredBootAfterUnlock;
         if (_deferredBootAfterUnlock) {
@@ -523,7 +526,7 @@
         MuseBridge.requestNotificationPermission();
         tipMsg('已发起系统通知授权请求');
       }
-    } catch (e) {}
+    } catch (e) { tipMsg('通知权限请求失败，请到系统设置开启'); }
   }
   function triggerNativeBgTestNow() {
     if (!window.MuseBridge || typeof MuseBridge.runBgCheckinNow !== 'function') {
@@ -531,7 +534,7 @@
       return;
     }
     syncNativeMetaToAndroid(true);
-    try { MuseBridge.runBgCheckinNow(); } catch (e) {}
+    try { MuseBridge.runBgCheckinNow(); } catch (e) { tipMsg('后台任务派发失败'); return; }
     doHaptic('medium');
     tipMsg('已派发后台同步与签到 · 稍后见通知与小组件');
   }
@@ -546,7 +549,7 @@
     try { localStorage.setItem('relayBgSched', JSON.stringify(bgSchedCfg)); } catch (e) {}
     syncNativeMetaToAndroid(true);
     if (window.MuseBridge && typeof MuseBridge.setBgSchedule === 'function') {
-      try { MuseBridge.setBgSchedule(JSON.stringify(bgSchedCfg)); } catch (e2) {}
+      try { MuseBridge.setBgSchedule(JSON.stringify(bgSchedCfg)); } catch (e2) { tipMsg('设置已保存到本地，原生后台同步失败'); }
       if (bgSchedCfg.notify && typeof MuseBridge.hasNotificationPermission === 'function' && !MuseBridge.hasNotificationPermission()) {
         try { MuseBridge.requestNotificationPermission(); } catch (e3) {}
       }
@@ -625,16 +628,6 @@
     if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB';
     if (n >= 1024) return Math.round(n / 1024) + ' KB';
     return Math.round(n) + ' B';
-  }
-  function normalizeRepoSlug(raw) {
-    var s = String(raw || '').trim();
-    if (!s) return '';
-    s = s.replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
-    var parts = s.split('/');
-    if (parts.length >= 2 && /^[A-Za-z0-9_.-]+$/.test(parts[0]) && /^[A-Za-z0-9_.-]+$/.test(parts[1])) {
-      return parts[0] + '/' + parts[1];
-    }
-    return '';
   }
   function applyUpdateMirror(url, overrideMirror) {
     var u = String(url || '').trim();
@@ -980,7 +973,8 @@
             name: fbTag,
             body: fbSha ? ('SHA-256: ' + fbSha) : '',
             html_url: 'https://github.com/' + repo + '/releases/tag/' + encodeURIComponent(fbTag),
-            assets: [{ name: fbApkName, browser_download_url: fbApkUrl, size: 0 }]
+            /* P1: 兜底通道只有拿到 .sha256 才合成资产（证明包存在），否则视为空 Release 不弹 */
+            assets: fbSha ? [{ name: fbApkName, browser_download_url: fbApkUrl, size: 0 }] : []
           };
         }
       }
@@ -1034,7 +1028,7 @@
       appUpdateState.apkName = apkAsset ? String(apkAsset.name) : '';
       appUpdateState.apkSize = apkAsset ? (Number(apkAsset.size) || 0) : 0;
       appUpdateState.expectedSha256 = sha256;
-      appUpdateState.hasNew = compareSemver(tag, APP_VERSION) > 0;
+      appUpdateState.hasNew = compareSemver(tag, APP_VERSION) > 0 && !!apkAsset; /* P1: 空 Release（无 apk 资产）不弹更新 */
       refreshCachedApkInfo();
       syncToolsBodyInPlace();
       if (appUpdateState.hasNew) {
@@ -1048,6 +1042,8 @@
         } else {
           triggerPriorityUpdatePrompt();
         }
+      } else if (compareSemver(tag, APP_VERSION) > 0 && !apkAsset) {
+        if (!silent) setUpdStatusNote('发现新版本 ' + tag + '，但该 Release 未附带 .apk 安装包 · 不提示更新', 'warn');
       } else if (!silent) {
         setUpdStatusNote('✓ 当前 ' + APP_VERSION + ' 已是最新版本', 'ok');
       }
@@ -1153,6 +1149,9 @@
     if (_apkDlWatchdog) clearTimeout(_apkDlWatchdog);
     _apkDlWatchdog = setTimeout(function () {
       if (!appUpdateState.downloading) return;
+      if (window.MuseBridge && typeof MuseBridge.cancelApkDownload === 'function') {
+        try { MuseBridge.cancelApkDownload(); } catch (e) {}
+      }
       appUpdateState.downloading = false;
       appUpdateState.dlCbId = '';
       setUpdStatusNote('下载长时间无响应，已判定失败 · 请重试', 'err');
@@ -1161,7 +1160,7 @@
     }, 120000);
   }
   window.__museUpdateProgress = function (id, info) {
-    if (!info || (appUpdateState.dlCbId && id && id !== appUpdateState.dlCbId)) return;
+    if (!info || !appUpdateState.dlCbId || id !== appUpdateState.dlCbId) return; /* 迟到回调不接受，防已报失败后自动安装 */
     if (appUpdateState.downloading) armApkDownloadWatchdog();
     var ph = info.phase || '';
     var progW = document.getElementById('updProgWrap');
@@ -1341,7 +1340,9 @@
       }
     }, 6000);
   }
+  var _wdBusy = false;
   function runWebDavTest() {
+    if (_wdBusy) { setWdStatusNote('WebDAV 操作进行中，请稍候', 'warn'); return; }
     if (!window.MuseBridge || typeof MuseBridge.webdavTest !== 'function') {
       setWdStatusNote('需安装云编译完整原生 APK 使用 WebDAV 同步', 'warn'); return;
     }
@@ -1351,23 +1352,35 @@
     }
     var user = document.getElementById('wdUser').value.trim();
     var pass = document.getElementById('wdPass').value;
+    _wdBusy = true;
     setWdStatusNote('正在测试连接…', '');
     var cbId = 'wd_t_' + (++backupCbSeq);
     var tmr = setTimeout(function () {
       if (backupCallbacks[cbId]) {
         delete backupCallbacks[cbId];
-        setWdStatusNote('✕ 测试连接超时', 'err');
+        _wdBusy = false;
+        setWdStatusNote('✕ 测试连接超时（结果未确认）', 'err');
       }
     }, 35000);
     backupCallbacks[cbId] = function (res) {
-      clearTimeout(tmr);
-      setWdStatusNote((res && res.ok ? '✓ ' : '✕ ') + ((res && res.message) || '连接失败'), res && res.ok ? 'ok' : 'err');
-      doHaptic(res && res.ok ? 'success' : 'warn');
+      clearTimeout(tmr); _wdBusy = false;
+      /* P1 WebDAV 假成功：OPTIONS 405 只说明服务器在，未确认 WebDAV
+         读写权限，不得报连接成功。 */
+      var tCode = res ? Number(res.status) : 0;
+      if (res && res.ok && tCode === 405) {
+        setWdStatusNote('⚠ 服务器有响应（HTTP 405），但未确认 WebDAV 读写权限，请用「上传/拉取」实测', 'warn');
+        doHaptic('warn');
+        return;
+      }
+      var tOk = !!(res && res.ok && (!tCode || (tCode >= 200 && tCode < 300)));
+      setWdStatusNote((tOk ? '✓ ' : '✕ ') + ((res && res.message) || '连接失败'), tOk ? 'ok' : 'err');
+      doHaptic(tOk ? 'success' : 'warn');
     };
     try { MuseBridge.webdavTest(url, user, pass, cbId); }
-    catch (e) { clearTimeout(tmr); delete backupCallbacks[cbId]; setWdStatusNote('✕ 调用异常', 'err'); }
+    catch (e) { clearTimeout(tmr); _wdBusy = false; delete backupCallbacks[cbId]; setWdStatusNote('✕ 调用异常', 'err'); }
   }
   function runWebDavUpload(silent) {
+    if (_wdBusy) { if (!silent) setWdStatusNote('WebDAV 操作进行中，请稍候', 'warn'); return; }
     if (!window.MuseBridge || typeof MuseBridge.webdavUpload !== 'function') {
       if (!silent) setWdStatusNote('需安装云编译完整原生 APK 使用 WebDAV 上传', 'warn');
       return;
@@ -1383,30 +1396,38 @@
     } else {
       if (!isValidWebDavUrl(webDavInfo.url) || !webDavInfo.hasEncPass) return;
     }
+    _wdBusy = true;
     var built = buildBackupPayload({ includeLedger: true, includeCreds: true, includeSecrets: true });
     var cbId = 'wd_u_' + (++backupCbSeq);
     var tmr = setTimeout(function () {
       if (backupCallbacks[cbId]) {
-        delete backupCallbacks[cbId];
-        if (!silent) setWdStatusNote('✕ 上传超时，请检查网络或代理', 'err');
+        delete backupCallbacks[cbId]; _wdBusy = false;
+        if (!silent) setWdStatusNote('✕ 上传超时，结果未确认（可能已上传），请勿立即重复上传', 'err');
       }
-    }, 45000);
+    }, 95000);
     backupCallbacks[cbId] = function (res) {
-      clearTimeout(tmr);
-      if (res && res.ok) {
+      clearTimeout(tmr); _wdBusy = false;
+      /* P1 WebDAV 假成功：ok 但状态非 2xx、或应加密却回报未加密，
+         一律按失败，不更新上次同步日。 */
+      var uCode = res ? Number(res.status) : 0;
+      var uOk = !!(res && res.ok && (!uCode || (uCode >= 200 && uCode < 300)) && res.encrypted);
+      if (uOk) {
         webDavInfo.lastSyncDay = todayStr();
         syncToolsBodyInPlace();
       }
       if (!silent) {
         var encTag = (res && res.encrypted) ? '（AES-256 已加密）' : '';
-        setWdStatusNote((res && res.ok ? '✓ ' : '✕ ') + ((res && res.message) || '上传失败') + encTag, res && res.ok ? 'ok' : 'err');
-        doHaptic(res && res.ok ? 'success' : 'warn');
+        var uMsg = (res && res.message) || '上传失败';
+        if (res && res.ok && !uOk) uMsg = '上传回报异常（' + (uCode ? ('HTTP ' + uCode) : '未加密') + '），已按失败处理，请核对云端文件';
+        setWdStatusNote((uOk ? '✓ ' : '✕ ') + uMsg + encTag, uOk ? 'ok' : 'err');
+        doHaptic(uOk ? 'success' : 'warn');
       }
     };
     try { MuseBridge.webdavUpload(JSON.stringify(built.payload), true, JSON.stringify(built.vaultKeys || []), true, cbId); }
-    catch (e) { clearTimeout(tmr); delete backupCallbacks[cbId]; if (!silent) setWdStatusNote('✕ 上传调用异常', 'err'); }
+    catch (e) { clearTimeout(tmr); _wdBusy = false; delete backupCallbacks[cbId]; if (!silent) setWdStatusNote('✕ 上传调用异常', 'err'); }
   }
   function runWebDavDownload() {
+    if (_wdBusy) { setWdStatusNote('WebDAV 操作进行中，请稍候', 'warn'); return; }
     if (!window.MuseBridge || typeof MuseBridge.webdavDownload !== 'function') {
       setWdStatusNote('需安装云编译完整原生 APK 使用 WebDAV 恢复', 'warn'); return;
     }
@@ -1416,18 +1437,21 @@
     }
     if (!saveWebDavForm(true)) return;
     var encP = document.getElementById('wdEncPass').value;
+    _wdBusy = true;
     setWdStatusNote('正在从 WebDAV 拉取备份…', '');
     var cbId = 'wd_d_' + (++backupCbSeq);
     var tmr = setTimeout(function () {
       if (backupCallbacks[cbId]) {
-        delete backupCallbacks[cbId];
-        setWdStatusNote('✕ 拉取超时，请检查网络或代理', 'err');
+        delete backupCallbacks[cbId]; _wdBusy = false;
+        setWdStatusNote('✕ 拉取超时，结果未确认', 'err');
       }
-    }, 45000);
+    }, 95000);
     backupCallbacks[cbId] = function (res) {
-      clearTimeout(tmr);
-      if (!res || !res.ok) {
-        setWdStatusNote('✕ ' + ((res && res.message) || '拉取失败'), 'err');
+      clearTimeout(tmr); _wdBusy = false;
+      /* P1 WebDAV 假成功：ok 但 HTTP 状态非 2xx 一律按失败 */
+      var stCode = res ? Number(res.status) : 0;
+      if (!res || !res.ok || (stCode && (stCode < 200 || stCode >= 300))) {
+        setWdStatusNote('✕ ' + ((res && res.message) || '拉取失败') + (stCode ? ('（HTTP ' + stCode + '）') : ''), 'err');
         doHaptic('warn');
         return;
       }
@@ -1437,11 +1461,19 @@
       }
       if (res.vaultStageId) parsed.vaultStageId = res.vaultStageId;
       closeWebDavSheet();
-      importBackupData(parsed, 'WebDAV/' + (res.name || 'backup.json'));
-      doHaptic('success');
+      /* P1 WebDAV 导入此前无确认直接落盘：现走敏感守卫+统一确认披露。
+         云端文件若为明文（无保险库暂存）按明文规则（自动化偏好不生效）。 */
+      guardSensitiveAction('从 WebDAV 导入备份').then(function (okGuard) {
+        if (!okGuard) return;
+        confirmAndImportBackup(parsed, 'WebDAV/' + (res.name || 'backup.json'), {
+        encrypted: !!parsed.vaultStageId,
+        sourceLabel: 'WebDAV 云端备份' + (parsed.vaultStageId ? '（加密）' : '（明文）'),
+          rawLen: (res.content || '').length
+        });
+      });
     };
     try { MuseBridge.webdavDownload(encP || '', cbId); }
-    catch (e) { clearTimeout(tmr); delete backupCallbacks[cbId]; setWdStatusNote('✕ 拉取调用异常', 'err'); }
+    catch (e) { clearTimeout(tmr); _wdBusy = false; delete backupCallbacks[cbId]; setWdStatusNote('✕ 拉取调用异常', 'err'); }
   }
 
   /* v4.0.3+ 全链路真实脱敏诊断日志（软件崩溃/JS故障/原生异常/网络与站点错误全量留痕） */
@@ -1753,6 +1785,20 @@
     el.className = 'bk-file-note show' + (cls ? (' ' + cls) : '');
     el.textContent = msg;
   }
+  /* 不含凭据导出时自定义头只留公开头：存量 st.customHeaders 可能残留
+     Authorization/Cookie 等敏感头，sanitizeCustomHeaders 不剥敏感键。 */
+  function publicBackupHeaders(st) {
+    var clean = sanitizeCustomHeaders(st && st.customHeaders);
+    if (!clean) return null;
+    var out = {}, n = 0;
+    Object.keys(clean).forEach(function (k) {
+      var sens = (typeof isSensitiveHeaderKey === 'function')
+        ? isSensitiveHeaderKey(k)
+        : /authorization|cookie|token|secret|api[-_]?key/i.test(k);
+      if (!sens) { out[k] = clean[k]; n++; }
+    });
+    return n ? out : null;
+  }
   function buildBackupPayload(opts) {
     opts = opts || getBackupOptions();
     stations.forEach(function (st) { syncActiveToAccount(st); });
@@ -1781,7 +1827,9 @@
           ckBtnText: st.ckBtnText || null, ckBtnSelector: st.ckBtnSelector || null,
           ckSteps: hasCkSteps(st) ? normalizeCkSteps(st.ckSteps) : null,
           ckBtnAnchor: normalizeCkAnchor(st.ckBtnAnchor) || null,
-          ckApi: st.ckApi || null, reloginCk: !!st.reloginCk, reloginMode: (st.reloginMode === 'github' || st.reloginMode === 'password') ? st.reloginMode : null, visitCk: st.visitCk === true ? true : (st.visitCk === false ? false : null), ckNeedVisible: !!st.ckNeedVisible,
+          /* P1 不勾密钥不得仍导出 ckApi/proxy：ckApi 可含请求头/体模板，
+             proxy 含自建代理地址，均属凭据面，includeCreds 关时一律不带 */
+          ckApi: opts.includeCreds ? (st.ckApi || null) : null, reloginCk: !!st.reloginCk, reloginMode: (st.reloginMode === 'github' || st.reloginMode === 'password') ? st.reloginMode : null, visitCk: st.visitCk === true ? true : (st.visitCk === false ? false : null), ckNeedVisible: !!st.ckNeedVisible, ckDelaySec: (Number(st.ckDelaySec) > 0 ? Math.min(30, Math.round(Number(st.ckDelaySec))) : null),
           checkinDisabled: isCheckinDisabled(st),
           remark: normalizeRemark(st.remark || '') || null,
           customGroup: (typeof normalizeCustomGroup === 'function' ? normalizeCustomGroup(st.customGroup || '') : '') || null,
@@ -1792,8 +1840,8 @@
           nativeCurrency: st.nativeCurrency || null,
           subExpireAt: st.subExpireAt || null,
           noKeyRequired: !!st.noKeyRequired,
-          customHeaders: (opts.includeCreds ? getMergedStationCustomHeaders(st) : sanitizeCustomHeaders(st.customHeaders)) || null,
-          proxy: st.proxy || null, addedAt: st.addedAt || Date.now(),
+          customHeaders: (opts.includeCreds ? getMergedStationCustomHeaders(st) : publicBackupHeaders(st)) || null,
+          proxy: opts.includeCreds ? (st.proxy || null) : null, addedAt: st.addedAt || Date.now(),
           activeAcctId: st.activeAcctId || (activeAcctOf(st) && activeAcctOf(st).id) || 'default',
           activeAcctLabel: (activeAcctOf(st) && activeAcctOf(st).label) || '主号',
           accounts: ensureAccounts(st).map(function (a) {
@@ -1814,10 +1862,64 @@
       })
     };
     if (opts.includeLedger) {
-      if (Array.isArray(ckLedger) && ckLedger.length) payload.ledger = ckLedger.slice(-200);
+      if (Array.isArray(ckLedger) && ckLedger.length) payload.ledger = ckLedger.slice(-2000);
       if (ckLedgerAgg && ckLedgerAgg.days && Object.keys(ckLedgerAgg.days).length) payload.ledgerAgg = ckLedgerAgg;
     }
-    return { payload: payload, vaultKeys: vaultKeys, credCount: credCount };
+    /* 批一: 「全量/完整备份」此前不含网关/聊天/工作区。勾选 secrets
+       时补 extras: 网关配置(含网关密钥)、聊天配置/会话(原生全量
+       导出, 非 bootstrap 的 120×50)、工作区元数据/记忆。
+       工作区文件本身不进 JSON(体积无上限), 须另用工作区 ZIP 导出,
+       文案明说。SAF treeUri 等设备相关字段剥除。 */
+    var extrasNote = '';
+    if (opts.includeSecrets) {
+      var extras = {};
+      try {
+        var gwRaw = localStorage.getItem('relayLocalGwCfgV1');
+        if (gwRaw) extras.gatewayCfg = JSON.parse(gwRaw);
+      } catch (eGwB) {}
+      try {
+        var ccRaw = localStorage.getItem('relayChatCfg_v3');
+        if (ccRaw) extras.chatCfg = JSON.parse(ccRaw);
+        var wmRaw = localStorage.getItem('relayChatWsMeta_v1');
+        if (wmRaw) extras.wsMeta = JSON.parse(wmRaw);
+        var memRaw = localStorage.getItem('relayChatWsMem_v1');
+        if (memRaw) extras.wsMemories = JSON.parse(memRaw);
+      } catch (eCcB) {}
+      try {
+        if (typeof chatWorkspaces !== 'undefined' && Array.isArray(chatWorkspaces)) {
+          extras.workspaces = chatWorkspaces.map(function (w) {
+            var c = Object.assign({}, w);
+            delete c.treeUri; delete c.safUri; delete c.dirUri; delete c.localPath;
+            return c;
+          });
+        }
+      } catch (eWsB) {}
+      var sessExported = false;
+      try {
+        if (window.MirrorDb && typeof window.MirrorDb.exportChatSessionsSync === 'function') {
+          var exp = window.MirrorDb.exportChatSessionsSync();
+          if (exp && Array.isArray(exp.chatSessions)) {
+            extras.chatSessions = exp.chatSessions;
+            extras.chatSessionsTruncated = !!exp.truncated;
+            sessExported = true;
+            if (exp.truncated) extrasNote = '聊天会话超过 8MB，备份只含最近一部分（已标注截断）';
+          }
+        }
+      } catch (eSessB) {}
+      if (!sessExported) {
+        try {
+          if (typeof chatSessions !== 'undefined' && Array.isArray(chatSessions)) {
+            extras.chatSessions = JSON.parse(JSON.stringify(chatSessions));
+            extras.chatSessionsTruncated = true;
+            extrasNote = '聊天会话为内存快照（可能不含更早消息）';
+          }
+        } catch (eSessB2) {}
+      }
+      extras.workspaceFilesIncluded = false;
+      payload.extras = extras;
+      payload.includes.extras = true;
+    }
+    return { payload: payload, vaultKeys: vaultKeys, credCount: credCount, extrasNote: extrasNote };
   }
   function refreshBackupPreview() {
     var opts = getBackupOptions();
@@ -1827,7 +1929,7 @@
     if (ta) {
       if (opts.includeCreds || opts.includeSecrets) {
         var safePreview = buildBackupPayload({ includeLedger: opts.includeLedger, includeCreds: false, includeSecrets: false }).payload;
-        safePreview.previewNotice = '凭据与密钥已在预览框脱敏，请使用「备份到下载目录（AES-256 加密）」或经身份验证后复制';
+        safePreview.previewNotice = '凭据/密钥/ckApi/代理/网关/聊天已在预览框脱敏（不勾密钥时导出也不含这些），完整备份请用「备份到下载目录（AES-256 加密）」；工作区文件不在 JSON 备份内，须另用工作区 ZIP 导出';
         ta.value = JSON.stringify(safePreview, null, 2);
       } else {
         ta.value = JSON.stringify(built.payload, null, 2);
@@ -1837,7 +1939,11 @@
       var parts = [stations.length + ' 家站点'];
       if (opts.includeLedger && ckLedger.length) parts.push(ckLedger.length + ' 笔账本');
       if (opts.includeCreds) parts.push(built.credCount + ' 组密钥/令牌');
-      if (opts.includeSecrets) parts.push(hasNativeBackupExport() ? '导出时含加密密码与 Cookie（需加密口令）' : '已含密钥/令牌');
+      if (opts.includeCreds) parts.push('含 ckApi/代理/敏感请求头');
+      if (opts.includeSecrets) parts.push(hasNativeBackupExport() ? '文件导出含加密密码与 Cookie（需加密口令）；复制文本不含密码/Cookie' : '已含密钥/令牌');
+      if (opts.includeSecrets) parts.push('含网关配置/聊天会话/工作区元数据（工作区文件须另用 ZIP 导出）');
+      if (built.extrasNote) parts.push(built.extrasNote);
+      if (!opts.includeCreds && !opts.includeSecrets) parts.push('不含密钥/ckApi/代理');
       hint.textContent = '已就绪：' + parts.join(' · ');
     }
   }
@@ -1853,12 +1959,16 @@
   }
   async function copyBackupConfig() {
     var opts = getBackupOptions();
-    /* F-08 修复：含密钥明文进剪贴板，无论应用锁开闭都二次确认 */
-    if ((opts.includeCreds || opts.includeSecrets) && !window.confirm('备份文本包含 API 密钥/令牌/密码等敏感凭据，将以明文复制到剪贴板。\n剪贴板内容可能被其他应用读取或误粘贴外泄。确认继续？')) return;
+    /* P1 复制备份不完整必须明示：复制文本只有 payload，不含原生保险库
+       里的登录密码与 Cookie（那两样只在加密文件/WebDAV 导出时由原生
+       注入），此前确认文案还误称含密码。 */
+    var incompleteNote = '注意：复制文本不含登录密码与 Cookie，恢复后需重新登录；工作区文件不在 JSON 备份内，须另用工作区 ZIP 导出；完整备份请用「备份到下载目录（AES-256 加密）」。';
+    if ((opts.includeCreds || opts.includeSecrets) && !(await appConfirm('备份文本包含 API 密钥/令牌等敏感凭据，将以明文复制到剪贴板。\n剪贴板内容可能被其他应用读取或误粘贴外泄。\n' + incompleteNote, { title: '确认继续？', okText: '继续复制', danger: true }))) return;
     if ((opts.includeCreds || opts.includeSecrets) && !(await guardSensitiveAction('复制含敏感凭据的备份文本'))) return;
     var text = JSON.stringify(buildBackupPayload(opts).payload, null, 2);
     doHaptic('tap');
-    copyModelName(text, '已复制备份内容到剪贴板');
+    copyModelName(text, '已复制备份文本（不含登录密码/Cookie）');
+    setBackupFileNote(incompleteNote, 'warn');
   }
   async function exportBackupToFile() {
     var opts = getBackupOptions();
@@ -1885,8 +1995,14 @@
       }, 20000);
       backupCallbacks[cbId] = function (res) {
         clearTimeout(timer);
+        var epDone = document.getElementById('bkEncPass'); if (epDone) epDone.value = '';
         if (btn) { btn.disabled = false; btn.textContent = '备份到下载目录'; }
-        if (res && res.ok) {
+        if (res && res.ok && encPass.trim() && !res.encrypted) {
+          /* P1 假成功：填了口令却回报未加密，不得报已保存成功 */
+          setBackupFileNote('✕ 导出回报未加密，与口令设置不符，已按失败处理，请勿使用该文件并重试', 'err');
+          doHaptic('warn');
+          tipMsg('导出异常 · 回报未加密');
+        } else if (res && res.ok) {
           var extra = [];
           if (res.encrypted) extra.push('AES-256 已加密');
           if (res.vaultCount > 0) extra.push(res.vaultCount + ' 组密码');
@@ -1905,6 +2021,16 @@
       try {
         if (typeof MuseBridge.exportBackupFileEx === 'function') {
           MuseBridge.exportBackupFileEx(filename, baseStr, !!opts.includeSecrets, JSON.stringify(built.vaultKeys || []), !!opts.includeSecrets, encPass, cbId);
+        } else if (encPass.trim() || opts.includeCreds || opts.includeSecrets) {
+          /* P0：旧桥 exportBackupFile 没有加密口令参数，继续调用会静默
+             丢弃口令、把含密钥备份明文落盘。宁可拒绝导出并明示，
+             绝不假装已加密。无口令且不含凭据时旧桥才可走。 */
+          clearTimeout(timer);
+          delete backupCallbacks[cbId];
+          if (btn) { btn.disabled = false; btn.textContent = '备份到下载目录'; }
+          setBackupFileNote('当前原生版本不支持 AES-256 加密导出（旧桥会丢弃加密口令），已取消导出、未写任何文件。请升级完整原生 APK 后重试，或取消勾选密钥/凭据再导出', 'err');
+          tipMsg('导出已取消 · 当前版本不支持加密导出');
+          return;
         } else {
           MuseBridge.exportBackupFile(filename, baseStr, !!opts.includeSecrets, JSON.stringify(built.vaultKeys || []), !!opts.includeSecrets, cbId);
         }
@@ -1920,7 +2046,128 @@
     setBackupFileNote('当前环境不支持文件导出（需完整原生 APK），已取消，未复制任何内容', 'warn');
     tipMsg('导出未完成 · 当前环境不支持文件导出');
   }
+  /* P1 备份 schema/规模校验：此前任意带 stations 数组的 JSON 都能导入，
+     站点/账号/密钥/账本规模无上限。现统一入口校验，超限整包拒绝，
+     不做半截导入。旧备份无 schema 字段放行但在确认框标注。 */
+  var BACKUP_MAX_RAW_CHARS = 12 * 1024 * 1024;
+  function validateBackupData(data, rawLen) {
+    function bad(msg) { return { ok: false, error: msg }; }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return bad('备份内容不是对象');
+    if (rawLen && rawLen > BACKUP_MAX_RAW_CHARS) return bad('备份文件超过 12MB 上限，已拒绝导入');
+    var schema = data.schema;
+    if (schema !== undefined && schema !== null && schema !== ''
+        && schema !== 'jingzhan-backup-v2' && schema !== 'jingzhan-backup-v1') {
+      return bad('备份 schema 不认识（' + String(schema).slice(0, 40) + '），已拒绝导入');
+    }
+    if (!Array.isArray(data.stations) || !data.stations.length) return bad('备份里没有站点');
+    if (data.stations.length > 500) return bad('备份站点数超过 500 上限，已拒绝导入');
+    var totalAccts = 0, totalKeys = 0, validSt = 0;
+    for (var i = 0; i < data.stations.length; i++) {
+      var it = data.stations[i];
+      if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+      if (typeof it.name !== 'string' || !it.name.trim() || it.name.length > 120) continue;
+      if (typeof it.siteUrl !== 'string' || it.siteUrl.length > 2048 || !originOf(it.siteUrl)) continue;
+      validSt++;
+      var accts = Array.isArray(it.accounts) ? it.accounts : [];
+      if (accts.length > 50) return bad('单站账号数超过 50 上限，已拒绝导入');
+      totalAccts += accts.length;
+      if (totalAccts > 2000) return bad('备份账号总数超过 2000 上限，已拒绝导入');
+      for (var j = 0; j < accts.length; j++) {
+        var a = accts[j] || {};
+        var keys = (a.cred && Array.isArray(a.cred.keys)) ? a.cred.keys : [];
+        if (keys.length > 100) return bad('单账号密钥数超过 100 上限，已拒绝导入');
+        totalKeys += keys.length;
+        if (totalKeys > 5000) return bad('备份密钥总数超过 5000 上限，已拒绝导入');
+      }
+    }
+    if (!validSt) return bad('备份里没有有效站点（名称/网址不合法）');
+    if (Array.isArray(data.ledger) && data.ledger.length > 5000) return bad('备份账本超过 5000 笔上限，已拒绝导入');
+    if (data.ledgerAgg && data.ledgerAgg.seen && typeof data.ledgerAgg.seen === 'object'
+        && Object.keys(data.ledgerAgg.seen).length > 10000) return bad('备份账本索引超过上限，已拒绝导入');
+    if (data.cookies && typeof data.cookies === 'object') {
+      var ckN = 0;
+      ['live', 'acct'].forEach(function (k) {
+        if (data.cookies[k] && typeof data.cookies[k] === 'object') ckN += Object.keys(data.cookies[k]).length;
+      });
+      if (ckN > 2000) return bad('备份 Cookie 条目超过上限，已拒绝导入');
+    }
+    if (Array.isArray(data.vaultKeys) && data.vaultKeys.length > 2000) return bad('备份密码条目超过上限，已拒绝导入');
+    if (data.extras && typeof data.extras === 'object') {
+      var exSess = Array.isArray(data.extras.chatSessions) ? data.extras.chatSessions : [];
+      if (exSess.length > 2000) return bad('备份聊天会话超过 2000 上限，已拒绝导入');
+      var totalMsgs = 0;
+      for (var si = 0; si < exSess.length; si++) {
+        totalMsgs += Array.isArray(exSess[si] && exSess[si].messages) ? exSess[si].messages.length : 0;
+        if (totalMsgs > 200000) return bad('备份聊天消息超过上限，已拒绝导入');
+      }
+      if (Array.isArray(data.extras.workspaces) && data.extras.workspaces.length > 200) return bad('备份工作区数量超过上限，已拒绝导入');
+    }
+    return { ok: true, validStations: validSt, totalStations: data.stations.length,
+      totalAccts: totalAccts, legacySchema: !schema };
+  }
+
+  /* P1 导入确认披露：站点/凭据/密码/Cookie/账本/偏好（含自动化开关）
+     全部明说。明文备份的自动化偏好（后台签到/自动刷新/自动重登/自动
+     签到）不生效，只恢复外观类偏好，确认框同步明示。 */
+  function backupImportConfirmText(data, opts) {
+    opts = opts || {};
+    var names = data.stations.slice(0, 6).map(function (x) { return (x && x.name) || '未命名'; }).join('、');
+    var credN = 0;
+    data.stations.forEach(function (it) {
+      (Array.isArray(it && it.accounts) ? it.accounts : []).forEach(function (a) {
+        if (a && a.cred && (a.cred.token || (Array.isArray(a.cred.keys) && a.cred.keys.length))) credN++;
+      });
+    });
+    var lines = ['站点预览：' + names + (data.stations.length > 6 ? '…' : '')];
+    if (opts.sourceLabel) lines.push('来源：' + opts.sourceLabel);
+    if (data.exportedAt) lines.push('备份时间：' + String(data.exportedAt).slice(0, 19).replace('T', ' '));
+    if (credN) lines.push('含 ' + credN + ' 组密钥/令牌，将合并进匹配站点（匹配不上则新建站，不会并错站）');
+    if (data.vaultStageId || (Array.isArray(data.vaultKeys) && data.vaultKeys.length)) lines.push('含登录密码（加密保险库），将写入本机安全区');
+    if (data.cookies) lines.push('含登录 Cookie，将写入本机');
+    if (Array.isArray(data.ledger) && data.ledger.length) lines.push('含签到账本 ' + data.ledger.length + ' 笔，将合并去重');
+    if (data.prefs && typeof data.prefs === 'object') {
+      lines.push(opts.encrypted
+        ? '含偏好设置（主题/字号/震动/后台签到/自动刷新/自动重登/自动签到开关），导入后按备份生效'
+        : '含偏好设置：明文备份只恢复主题/字号/震动等外观偏好，后台签到/自动刷新/自动重登/自动签到等自动化开关不会被明文备份打开');
+    }
+    if (data.extras && typeof data.extras === 'object') {
+      var exParts = [];
+      if (data.extras.gatewayCfg) exParts.push('网关配置' + (opts.encrypted ? '（含启用状态）' : '（明文导入不自动启用网关）'));
+      if (Array.isArray(data.extras.chatSessions)) exParts.push('聊天会话 ' + data.extras.chatSessions.length + ' 个' + (data.extras.chatSessionsTruncated ? '（备份时已截断）' : ''));
+      if (Array.isArray(data.extras.workspaces)) exParts.push('工作区元数据 ' + data.extras.workspaces.length + ' 个');
+      if (exParts.length) lines.push('含' + exParts.join('、') + '；工作区文件不在此备份内，须另用工作区 ZIP 导入');
+    }
+    if (!opts.encrypted) lines.push('明文备份不会覆盖已有密码、Cookie 或代理配置');
+    return lines.join('\n');
+  }
+
+  async function confirmAndImportBackup(data, fileName, opts) {
+    opts = opts || {};
+    var v = validateBackupData(data, opts.rawLen || 0);
+    if (!v.ok) {
+      setBackupFileNote('✕ ' + v.error, 'err');
+      tipMsg('备份导入已拒绝 · ' + v.error);
+      return { ok: false, error: v.error };
+    }
+    var title = '导入 ' + data.stations.length + ' 家站点备份？';
+    var text = backupImportConfirmText(data, opts)
+      + (v.legacySchema ? '\n（旧版备份无 schema 标记，请确认来源可信）' : '')
+      + (v.validStations < v.totalStations ? ('\n其中 ' + (v.totalStations - v.validStations) + ' 家站点字段不合法将被跳过') : '');
+    if (!(await appConfirm(text, { title: title, okText: '导入' }))) {
+      setBackupFileNote('已取消导入，未改动任何数据', 'warn');
+      return { ok: false, cancelled: true };
+    }
+    return importBackupData(data, fileName, opts);
+  }
+
   async function handleRawBackupImport(raw, fileName) {
+    /* P1 预览框明文残留：导入原文（含密钥的明文备份）不得留在预览框里，
+       一进入导入流程就清空，取消/失败也不残留。 */
+    var taClr = document.getElementById('backupJsonInput'); if (taClr) taClr.value = '';
+    if (raw && raw.length > BACKUP_MAX_RAW_CHARS) {
+      setBackupFileNote('✕ 备份文件超过 12MB 上限，已拒绝导入', 'err');
+      return;
+    }
     if (!(await guardSensitiveAction('导入站点备份配置'))) return;
     var parsed = null;
     try { parsed = safeJsonParseNoProto(raw); } catch (eParse) { parsed = null; }
@@ -1957,7 +2204,9 @@
           return;
         }
         if (res.vaultStageId) decObj.vaultStageId = res.vaultStageId;
-        importBackupData(decObj, fileName);
+        var epClr = document.getElementById('bkEncPass'); if (epClr) epClr.value = '';
+        /* P1 加密导入确认披露全量影响（偏好/密码/Cookie/账本） */
+        confirmAndImportBackup(decObj, fileName, { encrypted: true, sourceLabel: 'AES-256 加密备份' });
       };
       try { MuseBridge.decryptBackupText(raw, encPass, cbId); }
       catch (eDec) { clearTimeout(decTmr); delete backupCallbacks[cbId]; setBackupFileNote('调用解密异常', 'err'); }
@@ -1968,9 +2217,7 @@
       tipMsg('备份格式不正确');
       return;
     }
-    var previewNames = parsed.stations.slice(0, 6).map(function (x) { return (x && x.name) || '未命名'; }).join('、');
-    if (!window.confirm('确认导入来自「' + (fileName || '粘贴文本') + '」的 ' + parsed.stations.length + ' 家站点备份？\n站点预览：' + previewNames + (parsed.stations.length > 6 ? '…' : '') + '\n（注：明文备份不会覆盖已有密码、Cookie 或代理配置）')) return;
-    importBackupData(parsed, fileName);
+    await confirmAndImportBackup(parsed, fileName, { encrypted: false, sourceLabel: '明文备份', rawLen: raw ? raw.length : 0 });
   }
   function pickBackupFileToImport() {
     _suppressLockUntil = Date.now() + 30000;
@@ -1995,8 +2242,7 @@
           return;
         }
         var raw = String(res.content || '').trim();
-        var ta = document.getElementById('backupJsonInput');
-        if (ta) ta.value = raw;
+        /* 不把导入原文写进预览框（明文残留），直接走导入流程 */
         handleRawBackupImport(raw, res.name || '');
       };
       try { MuseBridge.pickBackupFile(cbId); }
@@ -2011,9 +2257,11 @@
     if (!f) return;
     var reader = new FileReader();
     reader.onload = function () {
+      if (f.size && f.size > BACKUP_MAX_RAW_CHARS) {
+        setBackupFileNote('✕ 备份文件超过 12MB 上限，已拒绝导入', 'err');
+        return;
+      }
       var raw = String(reader.result || '').trim();
-      var ta = document.getElementById('backupJsonInput');
-      if (ta) ta.value = raw;
       handleRawBackupImport(raw, f.name);
     };
     reader.readAsText(f, 'UTF-8');
@@ -2027,8 +2275,11 @@
   function sanitizeImportCkPage(raw, org) {
     if (!raw || typeof raw !== 'string') return null;
     var s = raw.trim();
-    if (!s || /^(javascript|data|file|vbscript):/i.test(s) || s.indexOf('//') === 0) return null;
-    if (s.charAt(0) === '/') return s;
+    if (!s || /^(javascript|data|file|vbscript):/i.test(s) || s.indexOf('//') === 0 || s.indexOf('/\\') === 0) return null;
+    if (s.charAt(0) === '/') {
+      if (s.charAt(1) === '/' || s.charAt(1) === '\\') return null;
+      return s;
+    }
     var up = upHttps(s);
     if (/^https?:\/\//i.test(up) && originOf(up) === org) return up;
     return null;
@@ -2040,15 +2291,17 @@
     if (!uo) return null;
     var isCustom = !!rawApi.custom;
     var sameOrg = (uo === org || (apiHostOrg && uo === apiHostOrg));
-    if (!sameOrg) {
-      if (!isCustom) return null;
-      var uHost = hostOf(u);
-      if (!uHost || (typeof isPrivateOrLoopbackHost === 'function' && isPrivateOrLoopbackHost(uHost))) return null;
-    }
+    // Cross-origin custom ckApi is rejected by default on import:
+    // credential templates must never be rendered toward another origin.
+    if (!sameOrg) return null;
+    var stripTpl = function (v) {
+      return String(v == null ? '' : v).replace(/\$\{[^}]*\}/g, '');
+    };
+    u = stripTpl(u);
     var out = {
       url: u,
       method: /^(GET|POST|PUT|PATCH)$/i.test(String(rawApi.method || 'POST')) ? String(rawApi.method || 'POST').toUpperCase() : 'POST',
-      body: typeof rawApi.body === 'string' ? rawApi.body.slice(0, 2000) : '',
+      body: typeof rawApi.body === 'string' ? stripTpl(rawApi.body).slice(0, 2000) : '',
       ct: typeof rawApi.ct === 'string' ? rawApi.ct.slice(0, 100) : ''
     };
     if (isCustom) out.custom = true;
@@ -2058,7 +2311,7 @@
       Object.keys(rawApi.headers).slice(0, 16).forEach(function (hk) {
         var kc = String(hk || '').replace(/[\r\n:]/g, '').trim();
         if (!kc || /^host$|^content-length$|^transfer-encoding$|^connection$/i.test(kc)) return;
-        hOut[kc] = String(rawApi.headers[hk] == null ? '' : rawApi.headers[hk]).replace(/[\r\n]/g, ' ').slice(0, 512);
+        hOut[kc] = stripTpl(String(rawApi.headers[hk] == null ? '' : rawApi.headers[hk]).replace(/[\r\n]/g, ' ')).slice(0, 512);
       });
       if (Object.keys(hOut).length) out.headers = hOut;
     }
@@ -2089,14 +2342,68 @@
     accts.push(newA);
     return newA;
   }
-  function importBackupData(data, fileName) {
+  function importBackupData(data, fileName, importOpts) {
+    importOpts = importOpts || {};
     var addedSt = 0, updatedSt = 0, restoredCreds = 0, restoredPw = 0, restoredLedger = 0;
+    var skippedSt = 0;
+    var importWarnings = [];
+    /* P1 恢复暂存回滚：导入前快照站点/账本/偏好/被触碰的凭据条目，
+       半途失败整体回滚并如实报失败，不再半截落盘还恒报「导入完成」。 */
+    var _snap = null;
+    try {
+      _snap = {
+        stations: JSON.parse(JSON.stringify(stations)),
+        ckLedger: JSON.parse(JSON.stringify(ckLedger)),
+        ckLedgerAgg: JSON.parse(JSON.stringify(ckLedgerAgg)),
+        themeMode: themeMode, fxMode: fxMode,
+        displayScaleCfg: Object.assign({}, displayScaleCfg),
+        toolsLeftCard: toolsLeftCard, hapticEnabled: hapticEnabled,
+        bgSchedCfg: Object.assign({}, bgSchedCfg),
+        autoRef: autoRef.enabled, autoRelogin: autoReloginCfg.enabled,
+        autoCkCfg: Object.assign({}, autoCkCfg),
+        credEntries: Object.create(null)
+      };
+    } catch (eSnap) { _snap = null; }
+    function rollbackImport() {
+      if (!_snap) return false;
+      try {
+        stations = _snap.stations;
+        ckLedger = _snap.ckLedger;
+        ckLedgerAgg = _snap.ckLedgerAgg;
+        themeMode = _snap.themeMode; fxMode = _snap.fxMode;
+        displayScaleCfg = Object.assign({}, _snap.displayScaleCfg);
+        toolsLeftCard = _snap.toolsLeftCard; hapticEnabled = _snap.hapticEnabled;
+        bgSchedCfg = Object.assign({}, _snap.bgSchedCfg);
+        autoRef.enabled = _snap.autoRef;
+        autoReloginCfg.enabled = _snap.autoRelogin;
+        autoCkCfg = Object.assign({}, _snap.autoCkCfg);
+        Object.keys(_snap.credEntries).forEach(function (k) {
+          var prev = _snap.credEntries[k];
+          try { if (prev === null || prev === undefined) Store.del(k); else Store.put(k, prev); } catch (eRbCred) {}
+        });
+        try { setThemeMode(themeMode); } catch (eRb1) {}
+        try { setFxMode(fxMode); } catch (eRb2) {}
+        try { saveDisplayScale(); applyDisplayScale(); } catch (eRb3) {}
+        try { localStorage.setItem(TOOLS_CARD_LS, toolsLeftCard); } catch (eRb4) {}
+        try { localStorage.setItem('relayHaptics', hapticEnabled ? '1' : '0'); } catch (eRb5) {}
+        try { localStorage.setItem('relayBgSched', JSON.stringify(bgSchedCfg)); } catch (eRb6) {}
+        try { saveAutoRef(); syncAutoRefRow(); } catch (eRb7) {}
+        try { saveAutoReloginCfg(); } catch (eRb8) {}
+        try { saveAutoCkCfg(); } catch (eRb9) {}
+        saveStations('now');
+        try { saveCkLedger(); } catch (eRb10) {}
+        try { renderAll(null); } catch (eRb11) {}
+        return true;
+      } catch (eRb) { return false; }
+    }
     var acctKeyRemap = Object.create(null);
     var stIdRemap = Object.create(null);
     var vaultKeyRemap = Object.create(null);
     var vaultTargetAccts = Object.create(null);
     var vaultMap = (data.vault && typeof data.vault === 'object') ? data.vault : null;
     var vaultStageId = (typeof data.vaultStageId === 'string' && data.vaultStageId) ? data.vaultStageId : '';
+    var trustedEncrypted = !!(importOpts.encrypted || vaultStageId);
+    try {
     function applyAcctSensitive(dstSt, dstAcct, srcA) {
       if (!dstSt || !dstAcct || !srcA) return;
       var dstAk = acctKeyOf(dstSt, dstAcct);
@@ -2104,6 +2411,7 @@
       if (srcA.cred && typeof srcA.cred === 'object') {
         var curC = getCredFor(dstSt, dstAcct) || {};
         var curKeys = keysOf(curC).slice();
+        var _origKeyCount = curKeys.length;
         var curMeta = keyMetaOf(curC).slice();
         var mergedC;
         if (vaultStageId) {
@@ -2128,9 +2436,16 @@
         } else if (curKeys.length) {
           mergedC.keys = curKeys; mergedC.keyMeta = curMeta; delete mergedC.apiKey;
         }
-        Store.put(credKeyOf(dstSt, dstAcct), JSON.stringify(mergedC));
+        var _ck = credKeyOf(dstSt, dstAcct);
+        if (_snap && !Object.prototype.hasOwnProperty.call(_snap.credEntries, _ck)) {
+          try { _snap.credEntries[_ck] = Store.get(_ck); } catch (eSnapCred) { _snap.credEntries[_ck] = null; }
+        }
+        var _keysBefore = _origKeyCount;
+        var _hadToken = !!(curC.token || curC.webToken);
+        Store.put(_ck, JSON.stringify(mergedC));
         dstAcct.hasCred = !!(mergedC.token || keysOf(mergedC).length);
-        restoredCreds++;
+        /* P1 计数不虚报：真新增了密钥或补上令牌才计一组凭据 */
+        if (keysOf(mergedC).length > _keysBefore || (!_hadToken && (mergedC.token || mergedC.webToken))) restoredCreds++;
       }
       var dstVk = vaultKeyOf(dstSt, dstAcct);
       if (Array.isArray(srcA.deletedModels) && srcA.deletedModels.length) {
@@ -2160,9 +2475,9 @@
     var preExistingSts = stations.slice();
     var matchedPreIds = Object.create(null);
     data.stations.forEach(function (item) {
-      if (!item || !item.siteUrl || !item.name) return;
+      if (!item || !item.siteUrl || !item.name) { skippedSt++; return; }
       var org = originOf(item.siteUrl);
-      if (!org) return;
+      if (!org) { skippedSt++; return; }
       // H-03: enforce same-origin for apiHost, apiBase, webUrl, ckApi during import
       var rawApiHost = item.apiHost ? originOf(item.apiHost) : null;
       var cleanApiHost = (rawApiHost && rawApiHost === org) ? rawApiHost : null;
@@ -2174,21 +2489,22 @@
       var cleanKeyPage = sanitizeImportCkPage(item.keyPage, org);
       var cleanCkApi = sanitizeImportCkApi(item.ckApi, org, null);
       var cleanProxy = vaultStageId ? sanitizeImportProxy(item.proxy) : null;
+      /* P1 导入匹配不得并错站：origId 命中但域名不同（备份来自别站/
+         站点已换域名）绝不合并凭据；仅同域名、名称不同也不合并
+         （同域名多站/改名站并错的代价是密钥进错站），一律新建站。 */
       var exist = null;
       if (item.origId && typeof item.origId === 'string') {
         for (var k0 = 0; k0 < preExistingSts.length; k0++) {
-          if (!matchedPreIds[preExistingSts[k0].id] && preExistingSts[k0].id === item.origId) { exist = preExistingSts[k0]; break; }
+          if (!matchedPreIds[preExistingSts[k0].id] && preExistingSts[k0].id === item.origId
+              && originOf(preExistingSts[k0].siteUrl) === org) { exist = preExistingSts[k0]; break; }
         }
       }
       if (!exist) {
+        var nameHits = [];
         for (var i = 0; i < preExistingSts.length; i++) {
-          if (!matchedPreIds[preExistingSts[i].id] && originOf(preExistingSts[i].siteUrl) === org && preExistingSts[i].name === item.name) { exist = preExistingSts[i]; break; }
+          if (!matchedPreIds[preExistingSts[i].id] && originOf(preExistingSts[i].siteUrl) === org && preExistingSts[i].name === item.name) nameHits.push(preExistingSts[i]);
         }
-      }
-      if (!exist) {
-        for (var j = 0; j < preExistingSts.length; j++) {
-          if (!matchedPreIds[preExistingSts[j].id] && originOf(preExistingSts[j].siteUrl) === org) { exist = preExistingSts[j]; break; }
-        }
+        if (nameHits.length === 1) exist = nameHits[0];
       }
       if (exist) matchedPreIds[exist.id] = true;
       if (exist) {
@@ -2202,7 +2518,7 @@
         var cleanImpAnc = normalizeCkAnchor(item.ckBtnAnchor);
         if (cleanImpAnc && !normalizeCkAnchor(exist.ckBtnAnchor)) exist.ckBtnAnchor = cleanImpAnc;
         if (cleanCkApi && !exist.ckApi) exist.ckApi = cleanCkApi;
-        if (item.reloginCk) exist.reloginCk = true;
+        if (item.reloginCk) exist.reloginCk = true; if (Number(item.ckDelaySec) > 0 && !(Number(exist.ckDelaySec) > 0)) exist.ckDelaySec = Math.min(30, Math.round(Number(item.ckDelaySec)));
         if ((item.reloginMode === 'github' || item.reloginMode === 'password') && !exist.reloginMode) exist.reloginMode = item.reloginMode;
         if (typeof item.visitCk === 'boolean' && exist.visitCk === undefined) exist.visitCk = item.visitCk;
         if (item.ckNeedVisible) exist.ckNeedVisible = true;
@@ -2226,15 +2542,18 @@
           var exAccts = ensureAccounts(exist);
           var prevActiveId = exist.activeAcctId;
           var findByLabel = function (lbl) {
+            var hits = [];
             for (var fi = 0; fi < exAccts.length; fi++) {
-              if (String(exAccts[fi].label || '主号').trim() === lbl) return exAccts[fi];
+              if (String(exAccts[fi].label || '主号').trim() === lbl) hits.push(exAccts[fi]);
             }
-            return null;
+            /* P1 同名账号多个时不猜第一个（凭据并错号），新建账号承接 */
+            return hits.length === 1 ? hits[0] : null;
           };
           for (var eai = 0; eai < item.accounts.length; eai++) {
             var srcA = item.accounts[eai] || {};
             var eLbl = String(srcA.label || '主号').trim().slice(0, 20) || '主号';
-            var targetA = (eai === 0) ? (findByLabel(eLbl) || exAccts[0]) : findByLabel(eLbl);
+            var targetA = findByLabel(eLbl);
+            if (!targetA && eai === 0 && exAccts.length === 1 && item.accounts.length === 1) targetA = exAccts[0];
             if (!targetA) targetA = makeImportedSubAccount(exist, eLbl);
             applyAcctSensitive(exist, targetA, srcA);
           }
@@ -2307,50 +2626,6 @@
         addedSt++;
       }
     });
-    if (vaultStageId && window.MuseBridge && typeof MuseBridge.applyStagedVault === 'function') {
-      try {
-        var appliedCnt = Number(MuseBridge.applyStagedVault(vaultStageId, JSON.stringify(vaultKeyRemap))) || 0;
-        if (appliedCnt > 0) {
-          var stagedKeys = Array.isArray(data.vaultKeys) ? data.vaultKeys : Object.keys(vaultKeyRemap);
-          stagedKeys.forEach(function (srcVk) {
-            var dstVk = vaultKeyRemap[srcVk];
-            if (dstVk && vaultTargetAccts[dstVk]) vaultTargetAccts[dstVk].hasPw = true;
-          });
-          restoredPw = appliedCnt;
-          stations.forEach(function (st) { hydrateAccountToStation(st, activeAcctOf(st)); });
-        }
-      } catch (eSv) {}
-    }
-    if (vaultStageId && data.cookies && typeof data.cookies === 'object' && window.MuseBridge && typeof MuseBridge.importSensitiveCookies === 'function') {
-      try {
-        var allowedOrgSet = Object.create(null);
-        data.stations.forEach(function (itSt) {
-          var o0 = itSt && itSt.siteUrl ? originOf(itSt.siteUrl) : '';
-          if (o0) allowedOrgSet[o0] = true;
-        });
-        var allowedOrgs = Object.keys(allowedOrgSet);
-        var remappedCookies = { allowedOrigins: allowedOrgs, live: {}, acct: {} };
-        var srcLiveCk = data.cookies.live || {};
-        Object.keys(srcLiveCk).forEach(function (lo) {
-          var no = originOf(lo);
-          if (no && allowedOrgSet[no]) remappedCookies.live[no] = srcLiveCk[lo];
-        });
-        var srcAcctCk = data.cookies.acct || {};
-        Object.keys(srcAcctCk).forEach(function (k) {
-          if (k.indexOf('ck|') === 0) {
-            var rest = k.slice(3), bar = rest.indexOf('|');
-            if (bar > 0) {
-              var ckOrg = originOf(rest.slice(0, bar));
-              if (!ckOrg || !allowedOrgSet[ckOrg]) return;
-              var oldAk = rest.slice(bar + 1);
-              var newAk = acctKeyRemap[oldAk] || oldAk;
-              remappedCookies.acct['ck|' + ckOrg + '|' + newAk] = srcAcctCk[k];
-            }
-          }
-        });
-        if (allowedOrgs.length) MuseBridge.importSensitiveCookies(JSON.stringify(remappedCookies));
-      } catch (eCk) {}
-    }
     (function mergeImportedLedgerTransactionally() {
       var hasLgArr = Array.isArray(data.ledger) && data.ledger.length > 0;
       var hasAggSeen = !!(data.ledgerAgg && data.ledgerAgg.seen && typeof data.ledgerAgg.seen === 'object' && Object.keys(data.ledgerAgg.seen).length > 0);
@@ -2440,10 +2715,10 @@
         ckLedgerAgg = { days: nextDays, seen: nextSeen };
         if (restoredLedger) {
           ckLedger.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
-          if (ckLedger.length > 200) ckLedger = ckLedger.slice(-200);
-          saveCkLedger();
+          if (ckLedger.length > 2000) ckLedger = ckLedger.slice(-2000);
+          if (!saveCkLedger()) throw new Error('签到账本保存失败');
         } else {
-          saveCkLedgerAgg();
+          if (!saveCkLedgerAgg()) throw new Error('签到账本索引保存失败');
         }
       }
     })();
@@ -2470,7 +2745,9 @@
           try { MuseBridge.setHapticsEnabled(hapticEnabled); } catch (eH2) {}
         }
       }
-      if (data.prefs.bgSchedCfg && typeof data.prefs.bgSchedCfg === 'object') {
+      /* P1 明文备份改偏好未披露/越权：自动化开关（后台签到/自动刷新/
+         自动重登/自动签到）只认加密备份，明文只恢复外观类偏好。 */
+      if (trustedEncrypted && data.prefs.bgSchedCfg && typeof data.prefs.bgSchedCfg === 'object') {
         var bs = data.prefs.bgSchedCfg;
         bgSchedCfg.bgCheckin = !!bs.bgCheckin;
         bgSchedCfg.bgRefresh = !!bs.bgRefresh;
@@ -2482,28 +2759,227 @@
           try { MuseBridge.setBgSchedule(JSON.stringify(bgSchedCfg)); } catch (eB2) {}
         }
       }
-      if (typeof data.prefs.autoRef === 'boolean') { autoRef.enabled = data.prefs.autoRef; saveAutoRef(); syncAutoRefRow(); }
-      if (typeof data.prefs.autoRelogin === 'boolean') { autoReloginCfg.enabled = data.prefs.autoRelogin; saveAutoReloginCfg(); }
-      if (data.prefs.autoCk && typeof data.prefs.autoCk === 'object') {
+      if (trustedEncrypted && typeof data.prefs.autoRef === 'boolean') { autoRef.enabled = data.prefs.autoRef; saveAutoRef(); syncAutoRefRow(); }
+      if (trustedEncrypted && typeof data.prefs.autoRelogin === 'boolean') { autoReloginCfg.enabled = data.prefs.autoRelogin; saveAutoReloginCfg(); }
+      if (trustedEncrypted && data.prefs.autoCk && typeof data.prefs.autoCk === 'object') {
         autoCkCfg.enabled = data.prefs.autoCk.enabled !== false;
         if (data.prefs.autoCk.mode === 'open' || data.prefs.autoCk.mode === 'schedule') autoCkCfg.mode = data.prefs.autoCk.mode;
         if (typeof data.prefs.autoCk.time === 'string' && /^\d{2}:\d{2}$/.test(data.prefs.autoCk.time)) autoCkCfg.time = data.prefs.autoCk.time;
         saveAutoCkCfg();
       }
     }
-    saveStations();
+    /* 批一: extras 恢复。失败只报部分完成, 不回滚站点。危险开关
+       (shell/手机控制/工具免确认)一律重置, 导入后用户手动再开;
+       网关启用只认加密备份, 且不绕应用锁(解锁后才自启)。 */
+    var restoredExtras = [];
+    try {
+      var ex = (data.extras && typeof data.extras === 'object') ? data.extras : null;
+      if (ex) {
+        if (ex.gatewayCfg && typeof ex.gatewayCfg === 'object') {
+          var gwIn = Object.assign({}, ex.gatewayCfg);
+          if (!trustedEncrypted) gwIn.enabled = false;
+          try { localStorage.setItem('relayLocalGwCfgV1', JSON.stringify(gwIn)); } catch (eGwI) {}
+          try {
+            if (typeof gwCfg !== 'undefined') { Object.assign(gwCfg, gwIn); if (typeof saveGwCfg === 'function') saveGwCfg(); }
+          } catch (eGwI2) {}
+          restoredExtras.push('网关配置');
+          if (gwIn.enabled && typeof restoreGatewayAfterBoot === 'function') {
+            try { restoreGatewayAfterBoot(); } catch (eGwI3) {}
+          }
+        }
+        if (ex.chatCfg && typeof ex.chatCfg === 'object') {
+          var ccIn = Object.assign({}, ex.chatCfg);
+          ccIn.shellEnable = false;
+          ccIn.phoneControlEnable = false;
+          ccIn.phoneControlAuto = false;
+          ccIn.toolAutoApprove = null;
+          try { localStorage.setItem('relayChatCfg_v3', JSON.stringify(ccIn)); } catch (eCcI) {}
+          try { if (typeof chatCfg !== 'undefined') Object.assign(chatCfg, ccIn); } catch (eCcI2) {}
+          restoredExtras.push('聊天配置（危险开关已重置）');
+        }
+        if (Array.isArray(ex.chatSessions) && ex.chatSessions.length
+            && typeof chatSessions !== 'undefined' && Array.isArray(chatSessions)) {
+          var byId = {};
+          chatSessions.forEach(function (s) { if (s && s.id) byId[s.id] = s; });
+          var mergedSess = 0;
+          ex.chatSessions.forEach(function (s) {
+            if (!s || !s.id) return;
+            var cur = byId[s.id];
+            if (!cur) { chatSessions.push(s); byId[s.id] = s; mergedSess++; }
+            else if ((Number(s.updatedAt) || 0) > (Number(cur.updatedAt) || 0)) {
+              chatSessions[chatSessions.indexOf(cur)] = s; byId[s.id] = s; mergedSess++;
+            }
+          });
+          if (mergedSess && typeof saveChatSessions === 'function') saveChatSessions();
+          if (mergedSess) restoredExtras.push('聊天会话 ' + mergedSess + ' 个');
+        }
+        if (ex.wsMeta && typeof ex.wsMeta === 'object') {
+          try {
+            var curMeta = {};
+            try { curMeta = JSON.parse(localStorage.getItem('relayChatWsMeta_v1') || '{}') || {}; } catch (eM0) {}
+            Object.keys(ex.wsMeta).forEach(function (k) { if (!curMeta[k]) curMeta[k] = ex.wsMeta[k]; });
+            localStorage.setItem('relayChatWsMeta_v1', JSON.stringify(curMeta));
+            if (typeof chatWsMeta !== 'undefined') Object.assign(chatWsMeta, curMeta);
+          } catch (eMetaI) {}
+        }
+        if (ex.wsMemories && typeof ex.wsMemories === 'object') {
+          try {
+            var curMem = {};
+            try { curMem = JSON.parse(localStorage.getItem('relayChatWsMem_v1') || '{}') || {}; } catch (eMem0) {}
+            Object.keys(ex.wsMemories).forEach(function (k) { if (!curMem[k]) curMem[k] = ex.wsMemories[k]; });
+            localStorage.setItem('relayChatWsMem_v1', JSON.stringify(curMem));
+            if (typeof chatWsMemories !== 'undefined') Object.assign(chatWsMemories, curMem);
+          } catch (eMemI) {}
+          restoredExtras.push('工作区记忆');
+        }
+        if (Array.isArray(ex.workspaces) && ex.workspaces.length
+            && typeof chatWorkspaces !== 'undefined' && Array.isArray(chatWorkspaces)) {
+          var wsIds = {};
+          chatWorkspaces.forEach(function (w) { if (w && w.id) wsIds[w.id] = true; });
+          var addedWs = 0;
+          ex.workspaces.forEach(function (w) {
+            if (!w || !w.id || wsIds[w.id]) return;
+            var c = Object.assign({}, w);
+            delete c.treeUri; delete c.safUri; delete c.dirUri; delete c.localPath;
+            chatWorkspaces.push(c); wsIds[w.id] = true; addedWs++;
+          });
+          if (addedWs) restoredExtras.push('工作区元数据 ' + addedWs + ' 个（文件须另用 ZIP 导入）');
+        }
+      }
+    } catch (eExtras) { importWarnings.push('网关/聊天/工作区 extras 恢复失败'); }
+    if (saveStations('now') === false) throw new Error('站点数据保存失败');
+    /* 保险库密码/Cookie 是原生侧不可回滚写入，放在站点落盘成功之后；
+       它们失败只报部分完成，不回滚已落盘的站点（也不会假报全完成）。 */
+    if (vaultStageId && window.MuseBridge && typeof MuseBridge.applyStagedVault === 'function') {
+      try {
+        var appliedCnt = Number(MuseBridge.applyStagedVault(vaultStageId, JSON.stringify(vaultKeyRemap))) || 0;
+        var stagedKeys = Array.isArray(data.vaultKeys) ? data.vaultKeys : Object.keys(vaultKeyRemap);
+        var expectPw = stagedKeys.filter(function (srcVk) { return !!vaultKeyRemap[srcVk]; }).length;
+        restoredPw = appliedCnt;
+        if (appliedCnt > 0 && appliedCnt >= expectPw) {
+          stagedKeys.forEach(function (srcVk) {
+            var dstVk = vaultKeyRemap[srcVk];
+            if (dstVk && vaultTargetAccts[dstVk]) vaultTargetAccts[dstVk].hasPw = true;
+          });
+        } else if (expectPw > 0) {
+          /* P1 密码只恢复了一部分：不把全部账号标 hasPw，如实报部分完成 */
+          importWarnings.push('登录密码仅恢复 ' + appliedCnt + '/' + expectPw + ' 组，其余需重新登录');
+        }
+        if (appliedCnt > 0) stations.forEach(function (st) { hydrateAccountToStation(st, activeAcctOf(st)); });
+      } catch (eSv) { importWarnings.push('登录密码恢复失败，需重新登录'); }
+    }
+    if (vaultStageId && data.cookies && typeof data.cookies === 'object' && window.MuseBridge && typeof MuseBridge.importSensitiveCookies === 'function') {
+      try {
+        var allowedOrgSet = Object.create(null);
+        data.stations.forEach(function (itSt) {
+          var o0 = itSt && itSt.siteUrl ? originOf(itSt.siteUrl) : '';
+          if (o0) allowedOrgSet[o0] = true;
+        });
+        var allowedOrgs = Object.keys(allowedOrgSet);
+        var remappedCookies = { allowedOrigins: allowedOrgs, live: {}, acct: {} };
+        var srcLiveCk = data.cookies.live || {};
+        Object.keys(srcLiveCk).forEach(function (lo) {
+          var no = originOf(lo);
+          if (no && allowedOrgSet[no]) remappedCookies.live[no] = srcLiveCk[lo];
+        });
+        var srcAcctCk = data.cookies.acct || {};
+        Object.keys(srcAcctCk).forEach(function (k) {
+          if (k.indexOf('ck|') === 0) {
+            var rest = k.slice(3), bar = rest.indexOf('|');
+            if (bar > 0) {
+              var ckOrg = originOf(rest.slice(0, bar));
+              if (!ckOrg || !allowedOrgSet[ckOrg]) return;
+              var oldAk = rest.slice(bar + 1);
+              /* P1 Cookie 账号键映射不到就丢弃，绝不回退旧键并错账号 */
+              var newAk = acctKeyRemap[oldAk];
+              if (!newAk) return;
+              remappedCookies.acct['ck|' + ckOrg + '|' + newAk] = srcAcctCk[k];
+            }
+          }
+        });
+        if (allowedOrgs.length) MuseBridge.importSensitiveCookies(JSON.stringify(remappedCookies));
+      } catch (eCk) { importWarnings.push('Cookie 恢复失败，需重新登录'); }
+    }
     if (window.MirrorDb && typeof window.MirrorDb.syncAfterRestore === 'function') {
-      try { window.MirrorDb.syncAfterRestore(stations, ckLedger, ckLedgerAgg); } catch (eDbRes) {}
+      try { window.MirrorDb.syncAfterRestore(stations, ckLedger, ckLedgerAgg); }
+      catch (eDbRes) { importWarnings.push('数据库同步失败，重启后请核对站点列表'); }
     }
     syncNativeProxyMap();
     syncNativeMetaToAndroid(true);
     closeBackupSheet();
     renderAll(null);
-    doHaptic('success');
     var summary = ['新增 ' + addedSt + ' 家', '更新 ' + updatedSt + ' 家'];
+    if (skippedSt) summary.push('跳过不合法 ' + skippedSt + ' 家');
     if (restoredCreds) summary.push('凭据 ' + restoredCreds + ' 组');
     if (restoredPw) summary.push('密码 ' + restoredPw + ' 组');
     if (restoredLedger) summary.push('账本 ' + restoredLedger + ' 笔');
-    tipMsg((fileName ? '文件导入完成 · ' : '导入完成 · ') + summary.join('，'));
+    if (typeof restoredExtras !== 'undefined' && restoredExtras.length) summary.push(restoredExtras.join('、'));
+    if (importWarnings.length) {
+      doHaptic('warn');
+      setBackupFileNote('⚠ 导入部分完成：' + summary.join('，') + '；' + importWarnings.join('；'), 'warn');
+      tipMsg('导入部分完成 · ' + importWarnings.join('；'), 4200);
+    } else {
+      doHaptic('success');
+      tipMsg((fileName ? '文件导入完成 · ' : '导入完成 · ') + summary.join('，'));
+    }
+    return { ok: !importWarnings.length, partial: !!importWarnings.length,
+      added: addedSt, updated: updatedSt, skipped: skippedSt,
+      creds: restoredCreds, passwords: restoredPw, ledger: restoredLedger,
+      warnings: importWarnings };
+    } catch (eImport) {
+      /* P1 半途失败：整体回滚并如实报失败，计数不再虚报完成 */
+      var rolled = rollbackImport();
+      closeBackupSheet();
+      doHaptic('warn');
+      var failMsg = '导入失败' + (rolled ? '，已回滚到导入前状态，未改动数据' : '，且回滚未完全成功，请核对站点列表')
+        + '：' + String((eImport && eImport.message) || eImport || '未知错误');
+      setBackupFileNote('✕ ' + failMsg, 'err');
+      tipMsg(failMsg, 4200);
+      return { ok: false, error: failMsg, rolledBack: rolled };
+    }
   }
 
+
+  /* 批二·选文件杀进程认领：原生已把所选文件处理完并暂存结果,
+     原回调注册表已随页面重建消失, 按 kind 路由如实呈现。 */
+  function claimPendingPickerResult() {
+    if (!window.MuseBridge || typeof MuseBridge.claimPendingPicker !== 'function') return;
+    if (typeof isAppLockedNow === 'function' && isAppLockedNow()) return;
+    var stash = null;
+    try { stash = parseJsonSafe(MuseBridge.claimPendingPicker() || ''); } catch (e) {}
+    if (!stash || !stash.kind) return;
+    var pl = stash.payload || {};
+    if (stash.kind === 'pickBackup' && pl.ok && pl.content) {
+      var parsed = parseJsonSafe(pl.content || '');
+      if (parsed && Array.isArray(parsed.stations)) {
+        if (pl.vaultStageId) parsed.vaultStageId = pl.vaultStageId;
+        guardSensitiveAction('导入备份文件').then(function (okGuard) {
+          if (okGuard) confirmAndImportBackup(parsed, pl.name || 'backup.json', {
+            encrypted: !!parsed.vaultStageId, sourceLabel: '已恢复的选择文件', rawLen: (pl.content || '').length
+          });
+        });
+        return;
+      }
+      tipMsg('已恢复上次选择的文件，但内容无法解析，未导入', 3600);
+      return;
+    }
+    if (stash.kind === 'chatImages' && pl.ok && Array.isArray(pl.images) && pl.images.length
+        && typeof chatAttachedImages !== 'undefined') {
+      pl.images.slice(0, Math.max(0, 4 - chatAttachedImages.length)).forEach(function (im) { chatAttachedImages.push(im); });
+      if (typeof syncChatPinnedChips === 'function') syncChatPinnedChips();
+      tipMsg('已恢复上次选择的图片并附加');
+      return;
+    }
+    if (stash.kind === 'fileChooser') {
+      tipMsg(pl.ok ? ('上次选择的文件「' + (pl.name || '') + '」因应用重启未能附加，请重新选择') : '上次文件选择已取消', 3600);
+      return;
+    }
+    if (pl.cancelled) { tipMsg('上次文件选择已取消'); return; }
+    if (pl.ok) {
+      tipMsg('已恢复并完成上次文件操作' + (pl.filename || pl.path || pl.name ? ('：' + (pl.filename || pl.path || pl.name)) : ''));
+      if (typeof refreshLocalWorkspacesList === 'function') { try { refreshLocalWorkspacesList(); } catch (eR) {} }
+    } else {
+      tipMsg('上次文件操作未完成：' + (pl.error || '未知错误'), 3600);
+    }
+  }
+  setTimeout(function () { try { claimPendingPickerResult(); } catch (ePk2) {} }, 2500);

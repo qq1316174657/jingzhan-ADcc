@@ -305,34 +305,13 @@
     animateProgressBars(tb, 200, true);
   }
 
-  function animateCatChildrenPopIn(card) {
-    if (!canRunMotion() || !card) return;
-    var rows = card.querySelectorAll('.ov-cat-body > .mini');
-    var cap = Math.min(rows.length, 14);
-    for (var i = 0; i < cap; i++) {
-      var el = rows[i];
-      if (typeof el.animate !== 'function') continue;
-      el.animate(
-        [
-          { opacity: 0, transform: 'translate3d(0, 22px, 0) scale(.93)' },
-          { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' }
-        ],
-        {
-          duration: 640,
-          delay: i * 70,
-          easing: 'cubic-bezier(.22, 1.4, .36, 1)',
-          fill: 'backwards'
-        }
-      );
-    }
-  }
 
   function runDetailEntrance(host) {
     if (!host) return;
     ensureButtonShines(host);
     triggerDetailHeroCountUp(host);
     if (!canRunMotion()) return;
-    var parts = host.querySelectorAll('#detailTopbar, #detailHero, #detailCfg, #detailUsageCard, #detailMore');
+    var parts = host.querySelectorAll('#detailTopbar, #detailHero, #detailAcctWrap, #detailUsageCard, #detailStatusCard, #detailAccessCard, #detailMore');
     for (var i = 0; i < parts.length; i++) {
       parts[i].classList.remove('jz-drise');
       parts[i].style.setProperty('--i', i);
@@ -348,7 +327,7 @@
   function animateModelOverlayRows(overlay) {
     if (!canRunMotion() || !overlay) return;
     var items = overlay.querySelectorAll('#modelList .mo-item');
-    var cap = Math.min(items.length, 16);
+    var cap = Math.min(items.length, 10);
     for (var i = 0; i < cap; i++) {
       var el = items[i];
       if (typeof el.animate !== 'function') continue;
@@ -359,7 +338,7 @@
         ],
         {
           duration: 620,
-          delay: 260 + i * 70,
+          delay: i * 60,
           easing: 'cubic-bezier(.22, 1.4, .36, 1)',
           fill: 'backwards'
         }
@@ -369,7 +348,8 @@
 
   function getTabSlot(bar) {
     if (!bar) return 0;
-    if (bar.classList.contains('at-tools')) return 2;
+    if (bar.classList.contains('at-tools')) return 3;
+    if (bar.classList.contains('at-community')) return 2;
     if (bar.classList.contains('at-chat')) return 1;
     return 0;
   }
@@ -382,7 +362,7 @@
       return;
     }
     var nextSlot = getTabSlot(bar);
-    if (nextSlot === 2) runToolsEntranceOnce();
+    if (nextSlot === 3) runToolsEntranceOnce();
     if (nextSlot === _lastTabSlot) return;
     var prevSlot = _lastTabSlot;
     _lastTabSlot = nextSlot;
@@ -400,8 +380,8 @@
         { transform: 'translate3d(' + toPct + '%, 0, 0) scaleX(1) scaleY(1)' }
       ],
       {
-        duration: 560,
-        easing: 'cubic-bezier(.22, 1.16, .36, 1)',
+        duration: 400,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
         fill: 'none'
       }
     );

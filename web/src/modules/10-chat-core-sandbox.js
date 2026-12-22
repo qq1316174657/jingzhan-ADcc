@@ -43,6 +43,7 @@
   async function startupFlow() {
     _startupRunning = true;
     try {
+      try { if (typeof recoverPendingWebLogin === 'function') await recoverPendingWebLogin(); } catch (eRec) {}
       try { await maybeAutoRefresh(); } catch (e) {}
       try {
         var revivedIds = await kickAutoRelogin();
@@ -134,14 +135,20 @@
      · 思考深度单轨映射 + 多模态识图（图文分离存储） + 消息工具栏 + 会话检索与 .md 导出
      ============================================================================ */
   function copyTextSilent(text) {
-    var s = String(text || ''); if (!s) return;
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      try { navigator.clipboard.writeText(s).catch(function () {}); return; } catch (e) {}
+    var s = String(text || ''); if (!s) return Promise.resolve(false);
+    function fallbackCopy() {
+      try {
+        var ta = document.createElement('textarea'); ta.value = s; ta.style.cssText = 'position:fixed;opacity:0;left:-9999px;top:0';
+        document.body.appendChild(ta); ta.select(); var ok = document.execCommand('copy'); ta.remove(); return !!ok;
+      } catch (e2) { return false; }
     }
-    try {
-      var ta = document.createElement('textarea'); ta.value = s; ta.style.cssText = 'position:fixed;opacity:0;left:-9999px;top:0';
-      document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
-    } catch (e2) {}
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try { return navigator.clipboard.writeText(s).then(function () { return true; }, function () { return fallbackCopy(); }); } catch (e) {}
+    }
+    return Promise.resolve(fallbackCopy());
+  }
+  function copyTextWithTip(text, okMsg) {
+    return copyTextSilent(text).then(function (ok) { tipMsg(ok ? okMsg : '复制失败，请长按手动复制'); return ok; });
   }
 
   var CHAT_SESS_LS = 'relayChatSessions_v1';
@@ -152,7 +159,7 @@
   var CHAT_ROUTE_CACHE_LS = 'relayChatRouteCache_v1';
   var CHAT_PERSIST_COMPAT_LS = 'relayChatPersistCompat_v1';
   var CHAT_HEALTH_LS = 'relayChatModelHealth_v1';
-  var CHAT_MODES = ['chat', 'task'];
+  var CHAT_MODES = ['chat', 'task', 'continuous']; /* P1批二: 持续恢复第三态,此前被折叠成task致软阀/验收闭环全成死代码 */
   var CHAT_THINK_LEVELS = ['auto', 'off', 'low', 'medium', 'high', 'xhigh'];
   var CHAT_THINK_LABELS = { auto: '自动', off: '关闭', low: '低', medium: '中', high: '高', xhigh: '超高' };
 
@@ -164,7 +171,7 @@
     nativePersistent: true, // v4.0.35: 优先尝试 OpenAI 官方原生持续推理（gpt-6.3-astra）
     webSearch: false,
     autoCompact: true,
-    toolAutoApprove: true,
+    toolAutoApprove: null, // P0: null=默认策略(高权限需确认/低风险自动); true=用户显式全免确认; false=全部需确认
     autoApply: false,
     shellEnable: false,
     shellRoot: false,
@@ -183,7 +190,7 @@
     shareFullStationsCtx: false,
     phoneControlEnable: false,
     phoneControlAuto: false,
-    cfgVer: 4066
+    cfgVer: 4068
   };
   try {
     var _cRaw = localStorage.getItem(CHAT_CFG_LS) || localStorage.getItem('relayChatCfg_v2') || localStorage.getItem('relayChatCfg_v1');
@@ -232,15 +239,22 @@
         try { localStorage.setItem(CHAT_CFG_LS, JSON.stringify(chatCfg)); } catch (eMig65) {}
       }
       if (oldVer < 4067) {
-        if (chatCfg.toolAutoApprove == null) chatCfg.toolAutoApprove = true;
         if (chatCfg.autoModelName == null) chatCfg.autoModelName = '';
         chatCfg.nativePersistent = false;
         chatCfg.cfgVer = 4067;
         try { localStorage.setItem(CHAT_CFG_LS, JSON.stringify(chatCfg)); } catch (eMig67) {}
       }
+      if (oldVer < 4068) {
+        /* P0 安全修复：旧版 toolAutoApprove 默认 true 并被持久化，无法区分
+           用户显式开启与默认值注入。一次性重置为默认策略(null)：高权限
+           工具需确认，用户可在设置里重新显式开启全免确认。 */
+        chatCfg.toolAutoApprove = null;
+        chatCfg.cfgVer = 4068;
+        try { localStorage.setItem(CHAT_CFG_LS, JSON.stringify(chatCfg)); } catch (eMig68) {}
+      }
     }
   } catch (e) {}
-  if (chatCfg.toolAutoApprove == null) chatCfg.toolAutoApprove = true;
+  if (chatCfg.toolAutoApprove !== true && chatCfg.toolAutoApprove !== false) chatCfg.toolAutoApprove = null;
   if (CHAT_THINK_LEVELS.indexOf(chatCfg.thinkingLevel) < 0) chatCfg.thinkingLevel = 'auto';
   if (!Array.isArray(chatCfg.backupModels)) chatCfg.backupModels = [];
   function saveChatCfgOnly() { try { localStorage.setItem(CHAT_CFG_LS, JSON.stringify(chatCfg)); } catch (e) {} }
@@ -363,6 +377,34 @@
     if (!sid) return;
     _attachBySessId[sid] = { pinned: chatPinnedFiles.slice(), files: chatAttachedFiles.slice(), images: chatAttachedImages.slice() };
   }
+  /* P1批二 附件串台: 异步选文件完成时按发起会话落桶,不落当前视图;
+     发送后只清发起会话桶里已发送的快照项,不清切走后新会话的附件。 */
+  function addAttachmentsToSession(sessId, kind, items) {
+    var caps = { pinned: 8, files: 8, images: 6 };
+    var cap = caps[kind] || 8, added = 0;
+    if (!sessId || sessId === activeChatId) {
+      var arr = kind === 'pinned' ? chatPinnedFiles : (kind === 'files' ? chatAttachedFiles : chatAttachedImages);
+      (items || []).forEach(function (it) { if (arr.length < cap && arr.indexOf(it) < 0) { arr.push(it); added++; } });
+      if (added && typeof syncChatPinnedChips === 'function') syncChatPinnedChips();
+      return added;
+    }
+    if (!_attachBySessId[sessId]) _attachBySessId[sessId] = { pinned: [], files: [], images: [] };
+    var bArr = _attachBySessId[sessId][kind] || (_attachBySessId[sessId][kind] = []);
+    (items || []).forEach(function (it) { if (bArr.length < cap && bArr.indexOf(it) < 0) { bArr.push(it); added++; } });
+    return added;
+  }
+  function clearSentAttachments(sessId, pinnedSnap, attachSnap, imgSnap) {
+    function drop(arr, snap) { return (arr || []).filter(function (x) { return (snap || []).indexOf(x) < 0; }); }
+    if (!sessId || sessId === activeChatId) {
+      chatPinnedFiles = drop(chatPinnedFiles, pinnedSnap);
+      chatAttachedFiles = drop(chatAttachedFiles, attachSnap);
+      chatAttachedImages = drop(chatAttachedImages, imgSnap);
+      if (typeof syncChatPinnedChips === 'function') syncChatPinnedChips();
+      return;
+    }
+    var b = _attachBySessId[sessId];
+    if (b) { b.pinned = drop(b.pinned, pinnedSnap); b.files = drop(b.files, attachSnap); b.images = drop(b.images, imgSnap); }
+  }
   function restoreAttachmentsFor(sessId) {
     var b = (sessId && _attachBySessId[sessId]) || null;
     chatPinnedFiles = b ? b.pinned.slice() : [];
@@ -395,8 +437,7 @@
   }
   /* v4.0.78：所有会话级模式只存会话对象，不再全局跟随（用户定：当前会话开什么模式就只能当前会话）。
      字段：mode/agentMode（运行模式）、pkMode/pkTargetB、drawRatio、webSearch、thinkingLevel，另 drawMode 见 v4.0.77 */
-  function sessChatMode(s) { s = s || activeChatSess(); var m = s && s.mode; if (m === 'continuous') m = 'task'; return CHAT_MODES.indexOf(m) >= 0 ? m : ((s && s.agentMode === false) ? 'chat' : 'task'); }
-  function sessAgentMode(s) { return sessChatMode(s) !== 'chat'; }
+  function sessChatMode(s) { s = s || activeChatSess(); var m = s && s.mode; return CHAT_MODES.indexOf(m) >= 0 ? m : ((s && s.agentMode === false) ? 'chat' : 'task'); }
   function sessPkMode(s) { s = s || activeChatSess(); return !!(s && s.pkMode); }
   function setSessPkMode(v) { var s = activeChatSess(); if (s) { s.pkMode = !!v; saveChatSessions(); } }
   function sessPkTargetB(s) { s = s || activeChatSess(); return (s && s.pkTargetB && s.pkTargetB.model) ? s.pkTargetB : null; }
@@ -789,11 +830,11 @@
     if (inp) inp.value = '';
     tipMsg('✓ 已存入本工作区记忆');
   }
-  function deleteWorkspaceMemoryByIdx(idx) {
+  async function deleteWorkspaceMemoryByIdx(idx) {
     var wid = getCurrentWsId();
     var bucket = ensureWsMemoryBucket(wid);
     if (idx < 0 || idx >= bucket.items.length) return;
-    if (!window.confirm('确认删除这条工作区记忆？删除后不可恢复。')) return;
+    if (!(await appConfirm('删除后不可恢复。', { title: '删除这条工作区记忆？', okText: '删除', danger: true }))) return;
     bucket.items.splice(idx, 1);
     saveChatWsMemories();
     scheduleSaveWorkspaceArchive(wid);
@@ -801,10 +842,10 @@
     syncChatMemBtnUi();
     tipMsg('已删除该条记忆');
   }
-  function clearCurrentWorkspaceMemory() {
+  async function clearCurrentWorkspaceMemory() {
     var wid = getCurrentWsId();
     var bucket = ensureWsMemoryBucket(wid);
-    if (!window.confirm('确认清空当前工作区的全部 ' + bucket.items.length + ' 条记忆及近期其他会话脉络？此操作不可撤销。')) return;
+    if (!(await appConfirm('清空当前工作区的全部 ' + bucket.items.length + ' 条记忆及近期其他会话脉络？此操作不可撤销。', { title: '清空工作区记忆？', okText: '清空', danger: true }))) return;
     bucket.items = [];
     bucket.peerClearedAt = Date.now();
     saveChatWsMemories();
@@ -1046,7 +1087,7 @@
         if (window.MuseBridge && typeof MuseBridge.httpRequestFullCancel === 'function') {
           try { MuseBridge.httpRequestFullCancel(cid); } catch (e) {}
         }
-        if (ent && ent.timer) clearTimeout(ent.timer);
+        if (ent && ent.timer) { if (ent.timer.cancel) ent.timer.cancel(); else clearTimeout(ent.timer); }
         if (ent && ent.resolve) { try { ent.resolve({ ok: false, cancelled: true, error: '已停止' }); } catch (e) {} }
       });
     }
@@ -1169,13 +1210,128 @@
   }
   function copyChatImageUrl() {
     if (_activeImgView && (_activeImgView.imageUrl || _activeImgView.thumbUrl)) {
-      copyTextSilent(_activeImgView.imageUrl || _activeImgView.thumbUrl);
-      tipMsg('已复制图片链接');
+      copyTextWithTip(_activeImgView.imageUrl || _activeImgView.thumbUrl, '已复制图片链接');
     }
   }
 
+
+  /* P0 路径规范化：工作区相对路径统一入口。返回规范化相对路径，
+     非法/越界返回 null。拒绝绝对路径、盘符、~/、URL、控制字符、
+     编码穿越(%2e%2e/%2f/%5c 解码后为 ../ 或含分隔符的段)、
+     __proto__ 等原型污染段；a/../b 这类界内 .. 折叠为 b。 */
+  function normalizeWsRelPath(rawPath, allowEmpty) {
+    if (typeof rawPath !== 'string') return null;
+    var p = rawPath.trim();
+    if (!p) return allowEmpty ? '' : null;
+    if (p.length > 1024 || /[\u0000-\u001f\u007f]/.test(p)) return null;
+    p = p.replace(/\\/g, '/');
+    if (p.charAt(0) === '/' || /^[a-zA-Z]:/.test(p) || p === '~' || p.indexOf('~/') === 0) return null;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p)) return null;
+    var segs = p.split('/'), out = [];
+    for (var i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      if (seg === '' || seg === '.') continue;
+      var dec = seg;
+      try { dec = decodeURIComponent(seg); } catch (eDec) { return null; }
+      if (dec !== seg && (dec === '..' || dec === '.' || dec.indexOf('/') >= 0 || dec.indexOf('\\') >= 0)) return null;
+      if (seg === '..') { if (!out.length) return null; out.pop(); continue; }
+      if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return null;
+      out.push(seg);
+    }
+    if (!out.length) return allowEmpty ? '' : null;
+    return out.join('/');
+  }
+  function normalizeWsGlobPattern(rawPat) {
+    if (typeof rawPat !== 'string') return null;
+    var p = rawPat.trim().replace(/\\/g, '/');
+    if (!p || p.length > 512 || /[\u0000-\u001f\u007f]/.test(p)) return null;
+    if (p.charAt(0) === '/' || /^[a-zA-Z]:/.test(p) || p.indexOf('~/') === 0) return null;
+    var segs = p.split('/');
+    for (var i = 0; i < segs.length; i++) {
+      if (segs[i] === '..') return null;
+      var dec = segs[i];
+      try { dec = decodeURIComponent(segs[i]); } catch (eDec2) { return null; }
+      if (dec === '..' || (dec !== segs[i] && (dec.indexOf('/') >= 0 || dec.indexOf('\\') >= 0))) return null;
+    }
+    return p.replace(/^\.\//, '');
+  }
+  /* P0 connector_request 校验：目标/方法/参数白名单。
+     opts.strict=true 为模型工具入口（方法仅 GET/POST/PATCH/PUT、
+     body 须为 JSON 字符串且限长、gitea/custom 必须已配置 baseUrl）；
+     内部 callConnApi 走非 strict（额外允许 DELETE 与对象 body，
+     供既有 Git 推送删除文件等内部流程），其余规则一致。
+     返回 {ok:true,provider,path,method,baseUrl} 或 {ok:false,error}。 */
+  var CONNECTOR_PROVIDERS = { github: 1, gitee: 1, gitlab: 1, gitea: 1, custom: 1 };
+  function validateConnectorRequest(provider, baseUrl, pathOrUrl, method, body, opts) {
+    opts = opts || {};
+    var prov = String(provider || '').toLowerCase();
+    if (!CONNECTOR_PROVIDERS[prov]) return { ok: false, error: '安全拦截：未知连接器平台 ' + (prov || '(空)') };
+    var m = String(method || 'GET').toUpperCase();
+    var allowed = opts.strict ? { GET: 1, POST: 1, PATCH: 1, PUT: 1 } : { GET: 1, POST: 1, PATCH: 1, PUT: 1, DELETE: 1 };
+    if (!allowed[m]) return { ok: false, error: '安全拦截：连接器不支持方法 ' + m };
+    if (typeof pathOrUrl !== 'string' || !pathOrUrl.trim()) return { ok: false, error: '安全拦截：连接器 path 不能为空' };
+    var path = pathOrUrl.trim();
+    if (path.length > 2048 || /[\u0000-\u0020\u007f\\]/.test(path)) return { ok: false, error: '安全拦截：连接器 path 含非法字符或过长' };
+    if (path.charAt(0) !== '/' || path.charAt(1) === '/' || path.indexOf('://') >= 0 || path.indexOf('#') >= 0) {
+      return { ok: false, error: '安全拦截：连接器 path 必须是站内相对路径（以单个 / 开头），禁止绝对 URL' };
+    }
+    var pathOnly = path.split('?')[0];
+    var psegs = pathOnly.split('/');
+    for (var i = 0; i < psegs.length; i++) {
+      var dec = psegs[i];
+      try { dec = decodeURIComponent(psegs[i]); } catch (eDec3) { return { ok: false, error: '安全拦截：连接器 path 编码非法' }; }
+      if (dec === '..' || dec === '.') return { ok: false, error: '安全拦截：连接器 path 含路径穿越段' };
+    }
+    var base = String(baseUrl || '').trim().replace(/\/+$/, '');
+    if (base) {
+      var u = null;
+      try { u = new URL(base); } catch (eUrl) { return { ok: false, error: '安全拦截：连接器 baseUrl 非法' }; }
+      if (u.username || u.password || u.hash) return { ok: false, error: '安全拦截：连接器 baseUrl 不得含凭据或片段' };
+      var host = u.hostname.toLowerCase();
+      /* P1批二: 明文 http 只许 loopback;局域网 http 会把 Token 明文发到
+         局域网可嗅探链路,一律要求 https。 */
+      var isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+      if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocal)) {
+        return { ok: false, error: '安全拦截：连接器 baseUrl 必须为 https（仅本机 loopback 自建实例可用 http，局域网明文会泄漏 Token）' };
+      }
+      if (prov === 'github' && !(host === 'api.github.com' || host === 'github.com' || /\.github\.com$/.test(host))) {
+        return { ok: false, error: '安全拦截：GitHub 连接器目标域名不匹配 ' + host };
+      }
+      if (prov === 'gitee' && !(host === 'gitee.com' || /\.gitee\.com$/.test(host))) {
+        return { ok: false, error: '安全拦截：Gitee 连接器目标域名不匹配 ' + host };
+      }
+    } else if (opts.strict && (prov === 'gitea' || prov === 'custom')) {
+      return { ok: false, error: '安全拦截：' + prov + ' 连接器未配置 baseUrl' };
+    }
+    if (opts.strict) {
+      if (body != null && typeof body !== 'string') return { ok: false, error: '安全拦截：连接器 body 必须是 JSON 字符串' };
+      var bStr = String(body || '');
+      if (bStr.length > 524288) return { ok: false, error: '安全拦截：连接器 body 过长（上限 512KB）' };
+      if (m === 'GET' && bStr.trim()) return { ok: false, error: '安全拦截：GET 请求不得携带 body' };
+      if (bStr.trim()) {
+        try { JSON.parse(bStr); } catch (eBody) { return { ok: false, error: '安全拦截：连接器 body 不是合法 JSON' }; }
+      }
+    }
+    return { ok: true, provider: prov, path: path, method: m, baseUrl: base };
+  }
   function hasWsNative() { return !!(window.MuseBridge && typeof MuseBridge.wsList === 'function'); }
   function callWsNative(fnName, args, ownerRunCtx) {
+    /* P0 中央路径规范化：所有工作区文件桥调用先过 normalizeWsRelPath，
+       越界路径不下发原生桥、也不进内存回退。 */
+    args = Array.isArray(args) ? args.slice() : [];
+    var _wsPathFns = { wsReadFile: 1, wsReadRawFile: 1, wsWriteFile: 1, wsPatchFile: 1, wsDeleteFile: 1, wsSaveFileToDownloads: 1 };
+    if (_wsPathFns[fnName] || fnName === 'wsListFiles') {
+      var _normP = normalizeWsRelPath(typeof args[1] === 'string' ? args[1] : '', fnName === 'wsListFiles');
+      if (_normP === null) return Promise.resolve({ ok: false, error: '安全拦截：非法或越界的文件路径 ' + String(args[1] || '') });
+      args[1] = _normP;
+    } else if (fnName === 'wsGlobFiles') {
+      var _normG = normalizeWsGlobPattern(typeof args[1] === 'string' ? args[1] : '');
+      if (_normG === null) return Promise.resolve({ ok: false, error: '安全拦截：非法或越界的 glob 模式 ' + String(args[1] || '') });
+      args[1] = _normG;
+    } else if (fnName === 'wsExportZip' || fnName === 'wsExportArchive') {
+      var _fnIdx = fnName === 'wsExportZip' ? 1 : 0;
+      args[_fnIdx] = String(args[_fnIdx] || 'export.zip').replace(/\\/g, '/').split('/').pop() || 'export.zip';
+    }
     return new Promise(function (resolve) {
       if (ownerRunCtx && ownerRunCtx.aborted) { resolve({ ok: false, cancelled: true, error: '已停止，未执行' }); return; }
       if (!window.MuseBridge || typeof MuseBridge[fnName] !== 'function') {
@@ -1185,11 +1341,11 @@
       /* P1-18: 桥超时须 >= 请求超时（画图请求 150s 此前被 125s 桥先判超时，
          误以为失败再换协议重复生成）；httpRequestFull 按其 timeoutMs+20s */
       var _bridgeMs = (fnName === 'httpRequestFull' && Number(args[4]) > 0) ? (Number(args[4]) + 20000) : 125000;
-      var timer = setTimeout(function () { if (chatWsCbs[cbId]) { delete chatWsCbs[cbId]; if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve({ ok: false, error: '操作超时' }); } }, _bridgeMs);
+      var timer = freezeAwareTimeout(function () { if (chatWsCbs[cbId]) { delete chatWsCbs[cbId]; if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve({ ok: false, error: '操作超时' }); } }, _bridgeMs);
       if (ownerRunCtx) { if (!ownerRunCtx._wsCbMap) ownerRunCtx._wsCbMap = {}; ownerRunCtx._wsCbMap[cbId] = { resolve: resolve, timer: timer }; }
-      chatWsCbs[cbId] = function (r) { clearTimeout(timer); if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve(r); };
+      chatWsCbs[cbId] = function (r) { timer.cancel(); if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve(r); };
       try { MuseBridge[fnName].apply(MuseBridge, args.concat([cbId])); }
-      catch (e) { clearTimeout(timer); delete chatWsCbs[cbId]; if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve({ ok: false, error: String(e) }); }
+      catch (e) { timer.cancel(); delete chatWsCbs[cbId]; if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve({ ok: false, error: String(e) }); }
     });
   }
   function callMemWsFallback(fnName, args) {
@@ -1204,15 +1360,26 @@
   }
   function callConnApi(provider, baseUrl, pathOrUrl, method, bodyObj, ownerRunCtx) {
     return new Promise(function (resolve) {
+      var _cv = validateConnectorRequest(provider, baseUrl, pathOrUrl, method, bodyObj, { strict: false });
+      if (!_cv.ok) { resolve({ ok: false, status: 0, error: _cv.error }); return; }
+      provider = _cv.provider; baseUrl = _cv.baseUrl; pathOrUrl = _cv.path; method = _cv.method;
       var bodyStr = bodyObj ? (typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj)) : '';
       if (ownerRunCtx && ownerRunCtx.aborted) { resolve({ ok: false, status: 0, cancelled: true, error: '已停止，未执行' }); return; }
       if (window.MuseBridge && typeof MuseBridge.connApiFetch === 'function') {
         var cbId = 'cn' + (++chatSeq);
-        var timer = setTimeout(function () { if (chatGhCbs[cbId]) { delete chatGhCbs[cbId]; if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve({ ok: false, status: 0, error: '连接器请求超时' }); } }, 32000);
+        /* 批二·连接器下载超时：contents/blob/raw 等下载类路径给 90s
+           (原生 28s 固定必挂慢网大文件), 普通 API 维持 28s; JS guard
+           = 原生预算 + 10s 排队余量, 冻结感知计时 */
+        var _isDl = method === 'GET' && /(?:\/contents\/|\/blobs\/|\/raw\b|raw\.githubusercontent|\/archive\/|\.zip\b)/i.test(pathOrUrl || '');
+        var _connTimeoutMs = _isDl ? 90000 : 28000;
+        var timer = freezeAwareTimeout(function () { if (chatGhCbs[cbId]) { delete chatGhCbs[cbId]; if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve({ ok: false, status: 0, error: '连接器请求超时' }); } }, _connTimeoutMs + 10000);
         if (ownerRunCtx) { if (!ownerRunCtx._wsCbMap) ownerRunCtx._wsCbMap = {}; ownerRunCtx._wsCbMap[cbId] = { resolve: function (v) { resolve({ ok: false, status: 0, cancelled: true, error: '已停止' }); }, timer: timer }; }
-        chatGhCbs[cbId] = function (r) { clearTimeout(timer); if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve(r); };
-        try { MuseBridge.connApiFetch(provider || 'github', baseUrl || '', pathOrUrl || '', method || 'GET', bodyStr, cbId); }
-        catch (e) { clearTimeout(timer); delete chatGhCbs[cbId]; resolve({ ok: false, status: 0, error: String(e) }); }
+        chatGhCbs[cbId] = function (r) { timer.cancel(); if (ownerRunCtx && ownerRunCtx._wsCbMap) delete ownerRunCtx._wsCbMap[cbId]; resolve(r); };
+        try {
+          if (typeof MuseBridge.connApiFetchEx === 'function') MuseBridge.connApiFetchEx(provider || 'github', baseUrl || '', pathOrUrl || '', method || 'GET', bodyStr, _connTimeoutMs, cbId);
+          else MuseBridge.connApiFetch(provider || 'github', baseUrl || '', pathOrUrl || '', method || 'GET', bodyStr, cbId);
+        }
+        catch (e) { timer.cancel(); delete chatGhCbs[cbId]; resolve({ ok: false, status: 0, error: String(e) }); }
         return;
       }
       resolve({ ok: false, status: 0, error: '请在镜站 App 内使用连接器' });
@@ -1486,7 +1653,10 @@
       }
       return c;
     }) : [];
-    return Object.assign({}, sess, { messages: msgs });
+    var _copy = Object.assign({}, sess, { messages: msgs });
+    delete _copy._draft; /* 草稿仅内存隔离，不进存储/备份 */
+    (msgs || []).forEach(function (mm) { if (mm) delete mm._attachSnap; }); /* P1批二: 附件快照仅内存,防大文件进存储 */
+    return _copy;
   }
   function loadChatSessions() {
     try {
@@ -1503,7 +1673,7 @@
           chatSessions = arr.filter(Boolean).map(function (s) {
             if (!s.wsId) s.wsId = 'ws_workstation';
             if (!s.mode) s.mode = (s.agentMode === false) ? 'chat' : 'task';
-            s.agentMode = s.mode !== 'chat';
+            s.agentMode = s.mode !== 'chat'; /* continuous 与 task 同为 agent */
             s.drawMode = !!s.drawMode;
             s.pkMode = !!s.pkMode;
             if (!s.pkTargetB || typeof s.pkTargetB !== 'object' || !s.pkTargetB.model) s.pkTargetB = null;
@@ -1619,8 +1789,11 @@
       createdAt: Date.now(), updatedAt: Date.now(), messages: []
     };
     stashCurrentAttachments(prevActive ? prevActive.id : activeChatId);
+    var _ciNew = document.getElementById('chatInput');
+    if (_ciNew && prevActive) prevActive._draft = _ciNew.value;
     chatSessions.unshift(s);
     activeChatId = s.id;
+    if (_ciNew) _ciNew.value = '';
     if (!chatWsMeta[wid]) chatWsMeta[wid] = {};
     chatWsMeta[wid].lastSessId = s.id;
     saveChatWsMeta();
@@ -1688,7 +1861,6 @@
   }
   function isNativePersistentModel() { return false; }
   function setChatModeInternal(m, persist) {
-    if (m === 'continuous') m = 'task';
     if (CHAT_MODES.indexOf(m) < 0) m = 'task';
     var s = activeChatSess();
     if (s) { s.mode = m; s.agentMode = (m !== 'chat'); if (persist) saveChatSessions(); }
@@ -1712,16 +1884,7 @@
     setChatModeInternal(next, true);
     syncChatTopbar();
   }
-  function toggleChatAgentMode() { cycleChatMode(); }
 
-  function cycleChatThinking() {
-    var sTh = activeChatSess();
-    var idx = CHAT_THINK_LEVELS.indexOf(sessThinkLevel(sTh));
-    if (sTh) { sTh.thinkingLevel = CHAT_THINK_LEVELS[(idx + 1) % CHAT_THINK_LEVELS.length]; saveChatSessions(); }
-    syncChatTopbar();
-    var lbl = CHAT_THINK_LABELS[sessThinkLevel(sTh)] || '自动';
-    tipMsg('思考深度：' + lbl + (sessThinkLevel(sTh) === 'auto' ? '（零注入，最大兼容）' : '（按模型协议自动映射；原生持续模式自动省略 effort）'));
-  }
 
   function syncChatTopbar() {
     var s = activeChatSess(), st = s && s.stId ? byId(s.stId) : null;
@@ -1768,8 +1931,8 @@
     var modeBtn = document.getElementById('chatModeBtn');
     if (modeBtn) {
       modeBtn.classList.toggle('on', _cm === 'task');
-      modeBtn.classList.remove('cont-on');
-      var mTxt = _cm === 'task' ? '任务' : '对话';
+      modeBtn.classList.toggle('cont-on', _cm === 'continuous');
+      var mTxt = _cm === 'continuous' ? '持续' : (_cm === 'task' ? '任务' : '对话');
       modeBtn.innerHTML = esc(mTxt) + '<span class="pill-caret">▴</span>';
     }
     var thinkBtn = document.getElementById('chatThinkBtn');
@@ -1896,7 +2059,7 @@
     if (ws.kind === 'git') {
       var out = {};
       var _stgC = gitStateFor(ws).staged;
-      Object.keys(_stgC).forEach(function (k) { if (!_stgC[k].deleted) out[k] = _stgC[k].content; });
+      Object.keys(_stgC).forEach(function (k) { var nk = normalizeWsRelPath(k); if (nk !== null && !_stgC[k].deleted) out[nk] = _stgC[k].content; });
       return out;
     }
     var r = await callWsNative('wsReadBundle', [ws.id, 15, 150000]);
@@ -1923,31 +2086,67 @@
   };
 
   async function syncSandboxChangesBack(changedFiles, deletedFiles, targetWs) {
-    var chPaths = changedFiles ? Object.keys(changedFiles) : [];
-    var dlPaths = Array.isArray(deletedFiles) ? deletedFiles : [];
-    if (!chPaths.length && !dlPaths.length) return { ok: true, synced: [], deleted: [], failed: [], snapshotId: '' };
-    var syncPreview = (chPaths.length ? ('修改/新建：' + chPaths.slice(0, 8).join(', ') + (chPaths.length > 8 ? '…' : '')) : '')
-      + (dlPaths.length ? ((chPaths.length ? '\n' : '') + '删除：' + dlPaths.slice(0, 8).join(', ')) : '');
-    if (!window.confirm('沙盒运行产生了以下工作区文件变更，确认写回？\n' + syncPreview + '\n（写回前会自动创建可撤回快照）')) {
+    /* P1批二 沙盒写回路径穿越/盲签: 先全量校验(规范化/重复/冲突/上限/
+       敏感路径)再弹确认;确认框带每文件字数与内容头,不再只列路径盲签。
+       任一非法整批拒绝,不部分写回。 */
+    var rawCh = (changedFiles && typeof changedFiles === 'object') ? Object.keys(changedFiles) : [];
+    var rawDl = Array.isArray(deletedFiles) ? deletedFiles : [];
+    if (!rawCh.length && !rawDl.length) return { ok: true, synced: [], deleted: [], failed: [], snapshotId: '' };
+    var MAX_FILES = 50, MAX_PER = 512 * 1024, MAX_TOTAL = 2 * 1024 * 1024;
+    var writes = [], deletes = [], seen = {}, problems = [], totalChars = 0;
+    rawCh.forEach(function (rp) {
+      var p = normalizeWsRelPath(typeof rp === 'string' ? rp : '');
+      if (p === null) { problems.push(rp + '(非法或越界路径)'); return; }
+      if (seen[p]) { problems.push(p + '(重复路径)'); return; }
+      seen[p] = 'write';
+      var val = String(changedFiles[rp] == null ? '' : changedFiles[rp]);
+      if (val.length > MAX_PER) { problems.push(p + '(单文件超 512KB)'); return; }
+      totalChars += val.length;
+      writes.push({ path: p, content: val });
+    });
+    rawDl.forEach(function (rp) {
+      var p = normalizeWsRelPath(typeof rp === 'string' ? rp : '');
+      if (p === null) { problems.push(String(rp) + '(删除路径非法或越界)'); return; }
+      if (seen[p]) { problems.push(p + '(写/删冲突或重复)'); return; }
+      seen[p] = 'delete';
+      deletes.push(p);
+    });
+    if (writes.length + deletes.length > MAX_FILES) problems.push('文件数超上限 ' + MAX_FILES);
+    if (totalChars > MAX_TOTAL) problems.push('总内容超 2MB 上限');
+    if (problems.length) {
+      return { ok: false, synced: [], deleted: [], snapshotId: '', failed: problems.map(function (x) { return { path: x, op: 'validate', error: '写回校验未通过，整批未写回' }; }) };
+    }
+    var sensitive = writes.concat(deletes.map(function (p) { return { path: p }; })).filter(function (w) {
+      return /(^|\/)(\.env[^/]*|signing|[^/]*\.(key|pem|p12|keystore)|credentials[^/]*|[^/]*secret[^/]*)$/i.test(w.path);
+    }).map(function (w) { return w.path; });
+    var previewLines = [];
+    writes.slice(0, 12).forEach(function (w) {
+      var head = w.content.replace(/\s+/g, ' ').slice(0, 60);
+      previewLines.push('写 ' + w.path + '（' + w.content.length + ' 字）' + (head ? ('：' + head + '…') : '（空）'));
+    });
+    if (writes.length > 12) previewLines.push('…另有 ' + (writes.length - 12) + ' 个写入文件');
+    deletes.slice(0, 12).forEach(function (p) { previewLines.push('删 ' + p); });
+    if (deletes.length > 12) previewLines.push('…另有 ' + (deletes.length - 12) + ' 个删除文件');
+    if (sensitive.length) previewLines.push('⚠ 含敏感路径：' + sensitive.join(', '));
+    if (!(await appConfirm(previewLines.join('\n') + '\n（写回前会自动创建可撤回快照）', { title: '确认写回文件变更？', okText: '写回' }))) {
       return { ok: true, synced: [], deleted: [], failed: [], snapshotId: '', skippedByUser: true };
     }
     var ws = targetWs || chatActiveWs || ensureDefaultWorkstationActive(false);
     var snapId = 'sb_' + Date.now().toString(36) + '_' + Math.floor(Math.random() * 10000).toString(36);
     var synced = [], deleted = [], failed = [];
-    for (var i = 0; i < chPaths.length; i++) {
-      var p = chPaths[i].replace(/^\/+/, ''); if (!p) continue;
-      var val = String(changedFiles[chPaths[i]] || '');
+    for (var i = 0; i < writes.length; i++) {
+      var w = writes[i];
       if (ws.kind === 'git') {
-        gitStateFor(ws).staged[p] = { deleted: false, content: val };
-        synced.push(p);
+        gitStateFor(ws).staged[w.path] = { deleted: false, content: w.content };
+        synced.push(w.path);
       } else {
-        var wr = await callWsNative('wsWriteFile', [ws.id, p, val, snapId]);
-        if (wr && wr.ok) synced.push(p);
-        else failed.push({ path: p, op: 'write', error: (wr && wr.error) || '原生写入失败' });
+        var wr = await callWsNative('wsWriteFile', [ws.id, w.path, w.content, snapId]);
+        if (wr && wr.ok) synced.push(w.path);
+        else failed.push({ path: w.path, op: 'write', error: (wr && wr.error) || '原生写入失败' });
       }
     }
-    for (var j = 0; j < dlPaths.length; j++) {
-      var dp = String(dlPaths[j] || '').replace(/^\/+/, ''); if (!dp) continue;
+    for (var j = 0; j < deletes.length; j++) {
+      var dp = deletes[j];
       if (ws.kind === 'git') {
         gitStateFor(ws).staged[dp] = { deleted: true, content: '' };
         deleted.push(dp);
@@ -2018,6 +2217,11 @@
   }
 
   async function runBuiltInCodeUnified(lang, entryPath, codeStr, args, onLog, targetWs, ownerSessId) {
+    if (entryPath) {
+      var _normEntry = normalizeWsRelPath(String(entryPath));
+      if (_normEntry === null) return { ok: false, exitCode: 1, stdout: '', stderr: '安全拦截：非法或越界的入口文件路径 ' + entryPath, syncedFiles: [], syncOk: false, syncFailed: [] };
+      entryPath = _normEntry;
+    }
     var ws = targetWs || chatActiveWs || ensureDefaultWorkstationActive(false);
     var wsFiles = await collectWorkspaceFilesForSandbox(ws);
     var effCode = codeStr;
@@ -2056,8 +2260,14 @@
     layerPush('chatRun');
     executeBuiltInModalRun();
   }
+  var _builtinRunning = false;
   async function executeBuiltInModalRun() {
     if (!_lastBuiltinRun) return;
+    if (_builtinRunning) { tipMsg('代码运行中，请稍候'); return; }
+    _builtinRunning = true;
+    try { return await _executeBuiltInModalRunInner(); } finally { _builtinRunning = false; }
+  }
+  async function _executeBuiltInModalRunInner() {
     var outEl = document.getElementById('chatRunOut'), fixBtn = document.getElementById('chatRunFixBtn');
     var liveBuf = '';
     if (outEl) outEl.textContent = '运行中…\n';

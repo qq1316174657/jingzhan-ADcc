@@ -32,6 +32,7 @@
      （全文该函数的调用形态只许出现定义与按钮两处）。
      无密钥的站不发任何请求，直接在清单里提示去详情页添加。 */
   var connBatch = { running: false, entries: [] };
+  var connDrainingUntil = 0;
   /* 客户端身份 UA 池（集中一处、方便增删；每个都带真实出处，不凭空编）：
      ① Codex —— openai/codex：codex-rs 的客户端 originator 即
         codex_cli_rs，其 app-server-daemon 的 UA 解析测试里就是
@@ -143,7 +144,7 @@
     var fk = typeof probeFamilySlotKey === 'function' ? probeFamilySlotKey(model || '') : 'openai';
     var slot = (st && typeof getStationProbeSlot === 'function') ? getStationProbeSlot(st, model || '') : null;
     if (slot && slot.ua && isUaCompatibleWithFamily(slot.ua, model, ep)) pushU(normalizeKnownClientUa(slot.ua));
-    if (st && st.probeUa && isUaCompatibleWithFamily(st.probeUa, model, ep)) pushU(normalizeKnownClientUa(st.probeUa));
+    if (st && st.probeUa && probeSharedAllowed(st) && isUaCompatibleWithFamily(st.probeUa, model, ep)) pushU(normalizeKnownClientUa(st.probeUa));
     if (ep === 'responses' || fk === 'codex') {
       pushU('codex_cli_rs/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64) xterm-256color');
       pushU('codex_cli_rs/' + CODEX_CLI_VER);
@@ -261,15 +262,55 @@
     }
     return h;
   }
+  /* 胜出组合按账号隔离：多账号站各存 acct.probeCombo，互不继承；
+     共享字段只镜像当前活跃账号（聊天侧读共享字段），非活跃账号
+     探针绝不覆盖。单账号站保持旧共享口径 */
+  function probeAcctOf(st) {
+    if (!st) return null;
+    if (st._acctRef) return st._acctRef;
+    var root = st._parentSt || st;
+    if (typeof activeAcctOf === 'function') { try { return activeAcctOf(root); } catch (e) {} }
+    return null;
+  }
+  function probeMultiAcct(st) {
+    var root = (st && st._parentSt) || st;
+    return !!(root && Array.isArray(root.accounts) && root.accounts.length > 1);
+  }
+  function probeSharedAllowed(st) {
+    if (!probeMultiAcct(st)) return true;
+    var root = st._parentSt || st;
+    var acct = probeAcctOf(st);
+    return !!(acct && root.activeAcctId === acct.id);
+  }
+  function probeAcctCombo(st, fk) {
+    var acct = probeAcctOf(st);
+    if (acct && acct.probeCombo && typeof acct.probeCombo === 'object' && acct.probeCombo[fk]) return acct.probeCombo[fk];
+    if (st && st._probeCombo && st._probeCombo[fk]) return st._probeCombo[fk];
+    return null;
+  }
+  function probeSaveAcctCombo(st, fk, slot) {
+    var acct = probeAcctOf(st);
+    if (acct) {
+      if (!acct.probeCombo || typeof acct.probeCombo !== 'object') acct.probeCombo = {};
+      acct.probeCombo[fk] = Object.assign({}, slot);
+    }
+    if (st) {
+      if (!st._probeCombo || typeof st._probeCombo !== 'object') st._probeCombo = {};
+      st._probeCombo[fk] = Object.assign({}, slot);
+    }
+  }
   function persistLearnedHeader(st, model, shape, ua, extra) {
     if (!st) return;
     extra = extra || {};
     var fk = typeof probeFamilySlotKey === 'function' ? probeFamilySlotKey(model || '') : 'openai';
-    var targets = [st];
-    if (st._isRunner && st._parentSt && st._parentSt !== st) targets.push(st._parentSt);
+    var prevAcct = probeAcctCombo(st, fk) || {};
+    var sharedOk = probeSharedAllowed(st);
+    var targets = sharedOk ? [st] : [];
+    if (sharedOk && st._isRunner && st._parentSt && st._parentSt !== st) targets.push(st._parentSt);
+    if (!targets.length) targets = [{}]; /* 仅算 slot 落账号，不碰共享字段 */
     targets.forEach(function (tg) {
       if (!tg.probeCache || typeof tg.probeCache !== 'object') tg.probeCache = {};
-      var prev = tg.probeCache[fk] || {};
+      var prev = tg.probeCache[fk] || prevAcct;
       var nextCompat = extra.compat !== undefined ? extra.compat : (prev.compat || tg.probeCompat || null);
       if (extra.bearerAuth === true) nextCompat = mergeProbeCompat(nextCompat, 'bearer_auth');
       if (extra.stripBeta === true) nextCompat = mergeProbeCompat(nextCompat, 'no_beta');
@@ -293,6 +334,7 @@
       }
       if (shape && !tg.probeShape) tg.probeShape = shape;
       if (nextCompat && !tg.probeCompat) tg.probeCompat = nextCompat;
+      probeSaveAcctCombo(st, fk, nextSlot);
     });
     saveStations(true);
   }
@@ -301,7 +343,7 @@
   }
   function connIdentityBlocked(status, body) {
     if (connClientBlocked(body)) return true;
-    if (status !== 400 && status !== 401 && status !== 403 && status !== 500 && status !== 503 && status !== 520) return false;
+    if (status !== 400 && status !== 401 && status !== 403 && status !== 500 && status !== 502 && status !== 503 && status !== 504 && status !== 520) return false;
     var t = '';
     try {
       var j = JSON.parse(body || '');
@@ -401,49 +443,137 @@
     }
     return false;
   }
+  /* P1 假绿收紧：空 delta/空 content/finish_reason/usage 存在本身
+     都不是生成证据；须有非空文本/推理/工具调用，或 usage 明示
+     输出 token > 0。安全拦截（refusal/content_filter）单独标记，
+     不算连通 */
+  function connTextHasOutput(v) {
+    if (typeof v === 'string') return v.trim().length > 0;
+    if (Array.isArray(v)) return v.some(function (part) {
+      if (!part || typeof part !== 'object') return typeof part === 'string' && part.trim().length > 0;
+      if (part.type === 'refusal') return false;
+      return connTextHasOutput(part.text) || connTextHasOutput(part.content) || connTextHasOutput(part.thinking);
+    });
+    return false;
+  }
+  function connUsageOutputTokens(j) {
+    var u = j && typeof j === 'object' ? j.usage : null;
+    if (!u || typeof u !== 'object') return 0;
+    var vals = [u.completion_tokens, u.output_tokens, u.candidatesTokenCount];
+    for (var i = 0; i < vals.length; i++) {
+      var n = Number(vals[i]);
+      if (isFinite(n) && n > 0) return n;
+    }
+    if (u.usageMetadata && Number(u.usageMetadata.candidatesTokenCount) > 0) return Number(u.usageMetadata.candidatesTokenCount);
+    return 0;
+  }
+  function connSafetyBlocked(j) {
+    if (!j || typeof j !== 'object') return false;
+    if (Array.isArray(j)) return j.some(connSafetyBlocked);
+    var fr = String(j.finish_reason || j.finishReason || '').toLowerCase();
+    if (fr === 'content_filter' || fr === 'safety' || fr === 'blocked') return true;
+    if (j.message && typeof j.message === 'object' && connTextHasOutput(j.message.refusal)) return true;
+    if (connTextHasOutput(j.refusal)) return true;
+    var jt = typeof j.type === 'string' ? j.type.toLowerCase() : '';
+    if (jt === 'response.refusal.delta' || jt === 'response.refusal.done') return true;
+    if (Array.isArray(j.choices) && j.choices.some(connSafetyBlocked)) return true;
+    if (Array.isArray(j.output) && j.output.some(function (o) {
+      return o && Array.isArray(o.content) && o.content.some(function (c) { return c && c.type === 'refusal'; });
+    })) return true;
+    if (Array.isArray(j.candidates) && j.candidates.some(connSafetyBlocked)) return true;
+    if (j.promptFeedback && j.promptFeedback.blockReason) return true;
+    if (j.response && typeof j.response === 'object' && connSafetyBlocked(j.response)) return true;
+    return false;
+  }
+  /* 回包模型核对：允许 provider 前缀与日期快照后缀，异模型回包
+     （代理偷换/目录回声）不算该模型连通 */
+  function connRespModelMatches(reqModel, respModel) {
+    if (!respModel) return true;
+    var req = String(reqModel || '').trim().toLowerCase();
+    var resp = String(respModel || '').trim().toLowerCase();
+    if (!req || !resp) return true;
+    if (req === resp) return true;
+    var reqBase = req.split('/').pop(), respBase = resp.split('/').pop();
+    if (reqBase === respBase) return true;
+    if (respBase.indexOf(reqBase + '-') === 0 && /^\d/.test(respBase.slice(reqBase.length + 1))) return true;
+    if (reqBase.indexOf(respBase + '-') === 0 && /^\d/.test(reqBase.slice(respBase.length + 1))) return true;
+    return false;
+  }
   function connChoiceHasOutput(ch) {
     if (!ch || typeof ch !== 'object') return false;
-    if (typeof ch.finish_reason === 'string' && ch.finish_reason.length > 0) return true;
-    if (typeof ch.text === 'string' && ch.text.length > 0) return true;
+    if (connSafetyBlocked(ch)) return false;
+    if (connTextHasOutput(ch.text)) return true;
     if (ch.message && typeof ch.message === 'object') {
-      if (typeof ch.message.content === 'string' || Array.isArray(ch.message.content) || typeof ch.message.reasoning_content === 'string' || Array.isArray(ch.message.tool_calls)) return true;
+      if (connTextHasOutput(ch.message.content) || connTextHasOutput(ch.message.reasoning_content)) return true;
+      if (Array.isArray(ch.message.tool_calls) && ch.message.tool_calls.length > 0) return true;
     }
     if (ch.delta && typeof ch.delta === 'object') {
-      if ((typeof ch.delta.content === 'string' && ch.delta.content.length > 0) || (typeof ch.delta.reasoning_content === 'string' && ch.delta.reasoning_content.length > 0) || (typeof ch.delta.text === 'string' && ch.delta.text.length > 0) || (Array.isArray(ch.delta.tool_calls) && ch.delta.tool_calls.length > 0)) return true;
+      if (connTextHasOutput(ch.delta.content) || connTextHasOutput(ch.delta.reasoning_content) || connTextHasOutput(ch.delta.text)) return true;
+      if (Array.isArray(ch.delta.tool_calls) && ch.delta.tool_calls.length > 0) return true;
     }
     return false;
   }
+  function connResponsesHasOutput(j) {
+    if (!j || typeof j !== 'object') return false;
+    if (connTextHasOutput(j.output_text)) return true;
+    if (Array.isArray(j.output) && j.output.some(function (o) {
+      if (!o || typeof o !== 'object') return false;
+      if (o.type === 'function_call' || o.type === 'tool_call') return true;
+      if (connTextHasOutput(o.text) || connTextHasOutput(o.content)) return true;
+      if (Array.isArray(o.content) && o.content.some(function (c) {
+        return c && c.type !== 'refusal' && (connTextHasOutput(c.text) || connTextHasOutput(c.content));
+      })) return true;
+      if (Array.isArray(o.summary) && o.summary.some(function (x) { return x && connTextHasOutput(x.text); })) return true;
+      return false;
+    })) return true;
+    if (connUsageOutputTokens(j) > 0 && (j.status === 'completed' || Array.isArray(j.output))) return true;
+    if (j.response && typeof j.response === 'object') return connResponsesHasOutput(j.response);
+    return false;
+  }
+  function connMessagesHasOutput(j) {
+    if (!j || typeof j !== 'object') return false;
+    if (Array.isArray(j.content) && j.content.some(function (c) {
+      if (!c || typeof c !== 'object') return false;
+      if (c.type === 'tool_use') return true;
+      return connTextHasOutput(c.text) || connTextHasOutput(c.thinking);
+    })) return true;
+    if (j.delta && typeof j.delta === 'object' &&
+        (connTextHasOutput(j.delta.text) || connTextHasOutput(j.delta.thinking))) return true;
+    if (connUsageOutputTokens(j) > 0 && (j.type === 'message' || j.type === 'message_delta')) return true;
+    if (Array.isArray(j.choices) && j.choices.some(connChoiceHasOutput)) return true;
+    return false;
+  }
+  function connGeminiHasOutput(j) {
+    if (!j || !Array.isArray(j.candidates)) return false;
+    return j.candidates.some(function (c) {
+      if (!c || typeof c !== 'object' || connSafetyBlocked(c)) return false;
+      var parts = c.content && Array.isArray(c.content.parts) ? c.content.parts : [];
+      return parts.some(function (part) { return part && (connTextHasOutput(part.text) || !!part.functionCall); });
+    });
+  }
   function connShapeOk200(shape, j) {
     if (!j || typeof j !== 'object' || connJsonIsError(j)) return false;
+    if (connSafetyBlocked(j)) return false;
     if (Array.isArray(j)) return j.length > 0 && connShapeOk200(shape, j[0]);
     if (connIsCatalogPayload(j) || connIsProgressOnlyEvent(j, '')) return false;
-    if (shape === 'responses') {
-      var st = typeof j.status === 'string' ? j.status.toLowerCase() : '', jt = typeof j.type === 'string' ? j.type.toLowerCase() : '';
-      if (jt === 'response.completed' || jt === 'response.done' || jt.indexOf('response.output_text.') === 0 || jt.indexOf('response.content_part.') === 0 || jt.indexOf('response.output_item.') === 0 || jt.indexOf('response.function_call') === 0 || jt.indexOf('response.reasoning') === 0 || jt.indexOf('response.refusal') === 0) return true;
-      if ((Array.isArray(j.output) && j.output.length > 0) || (typeof j.output_text === 'string' && j.output_text.length > 0)) return true;
-      if (st === 'completed' && (Array.isArray(j.output) || typeof j.output_text === 'string' || j.object === 'response' || (typeof j.id === 'string' && j.id.indexOf('resp_') === 0))) return true;
-      if (!st && (Array.isArray(j.output) || typeof j.output_text === 'string')) return true;
-      if (j.response && typeof j.response === 'object' && !j.response.error) {
-        if (String(j.response.status || '').toLowerCase() === 'completed') return true;
-        if ((Array.isArray(j.response.output) && j.response.output.length > 0) || (typeof j.response.output_text === 'string' && j.response.output_text.length > 0)) return true;
-      }
-      return false;
-    }
+    if (shape === 'responses') return connResponsesHasOutput(j);
     if (shape === 'chat' || shape === 'completions') {
-      if (typeof j.output_text === 'string' && j.output_text.length > 0) return true;
+      if (connTextHasOutput(j.output_text)) return true;
       if (!Array.isArray(j.choices) || !j.choices.length) return false;
-      var c0 = j.choices[0] || {};
-      return !!((c0.message && (c0.message.content || c0.message.tool_calls)) || c0.text || c0.delta || j.usage);
+      if (j.choices.some(connChoiceHasOutput)) return true;
+      return connUsageOutputTokens(j) > 0 && j.choices.some(function (c) {
+        return c && typeof c.finish_reason === 'string' && c.finish_reason.length > 0 && !connSafetyBlocked(c);
+      });
     }
-    if (shape === 'messages') return Array.isArray(j.content) || j.type === 'message' || j.type === 'content_block_start' || j.type === 'content_block_delta' || j.type === 'message_delta' || j.type === 'message_stop' || Array.isArray(j.choices);
-    if (shape === 'gemini') return Array.isArray(j.candidates) && j.candidates.length > 0;
+    if (shape === 'messages') return connMessagesHasOutput(j);
+    if (shape === 'gemini') return connGeminiHasOutput(j);
     return false;
   }
   function connSseParse200(shape, body) {
     var txt = String(body || '');
     if (!txt) return { ok: false, connected: false, hasContent: false, completed: false };
     var blocks = txt.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n\n+/);
-    var connected = false, hasContent = false, completed = false, sawChatChunk = false, errChunk = '', respModel = null;
+    var connected = false, hasContent = false, completed = false, sawChatChunk = false, errChunk = '', respModel = null, safety = false;
     for (var bi = 0; bi < blocks.length; bi++) {
       var blk = blocks[bi]; if (!blk || !blk.trim()) continue;
       var blines = blk.split('\n'), evName = '', dataParts = [];
@@ -461,25 +591,32 @@
       try {
         var j = JSON.parse(payload); if (!j || typeof j !== 'object') continue;
         var jt = typeof j.type === 'string' ? j.type.toLowerCase() : '';
+        if (connSafetyBlocked(j)) safety = true;
         if (jt === 'ping') continue; if (connJsonIsError(j)) { if (!errChunk) errChunk = payload; continue; }
         if (connIsCatalogPayload(j)) continue; if (!respModel) respModel = connExtractRespModel(j);
         if (connIsProgressOnlyEvent(j, evName)) { connected = true; continue; }
         if (shape === 'responses') {
-          if (evName === 'response.completed' || evName === 'response.done' || jt === 'response.completed' || jt === 'response.done' || (j.response && j.response.status === 'completed') || j.status === 'completed') { connected = true; completed = true; }
-          else if (jt.indexOf('response.output_text.') === 0 || jt.indexOf('response.content_part.') === 0 || jt.indexOf('response.output_item.') === 0 || jt.indexOf('response.function_call') === 0 || jt.indexOf('response.reasoning') === 0 || jt.indexOf('response.refusal') === 0 || (typeof j.delta === 'string' && j.delta.length > 0) || (typeof j.output_text === 'string' && j.output_text.length > 0) || (Array.isArray(j.output) && j.output.length > 0) || (j.response && ((Array.isArray(j.response.output) && j.response.output.length > 0) || (typeof j.response.output_text === 'string' && j.response.output_text.length > 0)))) { connected = true; hasContent = true; }
+          if (connResponsesHasOutput(j)) { connected = true; hasContent = true; }
+          if (evName === 'response.completed' || evName === 'response.done' || jt === 'response.completed' || jt === 'response.done' || (j.response && j.response.status === 'completed') || j.status === 'completed') {
+            connected = true;
+            if (hasContent || connResponsesHasOutput(j)) completed = true;
+          } else if ((jt.indexOf('response.output_text.') === 0 || jt.indexOf('response.reasoning') === 0) && connTextHasOutput(j.delta)) { connected = true; hasContent = true; }
+          else if (jt.indexOf('response.function_call') === 0) { connected = true; hasContent = true; }
         } else if (shape === 'chat' || shape === 'completions') {
-          if (Array.isArray(j.choices)) { connected = true; sawChatChunk = true; for (var ci = 0; ci < j.choices.length; ci++) { var ch = j.choices[ci]; if (connChoiceHasOutput(ch)) hasContent = true; if (ch && typeof ch.finish_reason === 'string' && ch.finish_reason.length > 0) completed = true; } }
-          else if (typeof j.output_text === 'string' && j.output_text.length > 0) { connected = true; hasContent = true; }
+          if (Array.isArray(j.choices)) { connected = true; sawChatChunk = true; for (var ci = 0; ci < j.choices.length; ci++) { var ch = j.choices[ci]; if (connChoiceHasOutput(ch)) hasContent = true; if (hasContent && ch && typeof ch.finish_reason === 'string' && ch.finish_reason.length > 0) completed = true; } if (connUsageOutputTokens(j) > 0 && j.choices.some(function (c2) { return c2 && c2.finish_reason; })) { hasContent = true; completed = true; } }
+          else if (connTextHasOutput(j.output_text)) { connected = true; hasContent = true; }
         } else if (shape === 'messages') {
-          if (evName === 'message_stop' || jt === 'message_stop' || jt === 'message') { connected = true; completed = true; }
-          else if (jt === 'content_block_start' || jt === 'content_block_delta' || jt === 'content_block_stop' || jt === 'message_delta' || (Array.isArray(j.content) && j.content.length > 0) || (Array.isArray(j.choices) && j.choices.some(connChoiceHasOutput))) { connected = true; hasContent = true; }
+          if (connMessagesHasOutput(j)) { connected = true; hasContent = true; }
+          if (evName === 'message_stop' || jt === 'message_stop') { connected = true; if (hasContent) completed = true; }
         } else if (shape === 'gemini') {
-          if (Array.isArray(j.candidates) && j.candidates.length > 0) { connected = true; hasContent = true; if (j.candidates.some(function (c) { return c && c.finishReason; })) completed = true; }
+          if (connGeminiHasOutput(j)) { connected = true; hasContent = true; if (j.candidates.some(function (c) { return c && c.finishReason; })) completed = true; }
         }
       } catch (e) {}
     }
+    if (safety && !hasContent) return { ok: false, safetyBlocked: true, connected: connected, hasContent: false, completed: false };
     if (errChunk) return { ok: false, errBody: errChunk, connected: connected, hasContent: hasContent, completed: false };
-    if (hasContent || completed) return { ok: true, respModel: respModel, connected: true, hasContent: hasContent, completed: completed };
+    if (hasContent && completed) return { ok: true, respModel: respModel, connected: true, hasContent: hasContent, completed: completed };
+    if (hasContent) return { ok: true, respModel: respModel, connected: true, hasContent: hasContent, completed: completed };
     if (connected) return { ok: false, unconfirmed: true, connected: true, hasContent: false, completed: false, reason: '仅收到创建事件，未确认生成' };
     return { ok: false, connected: false, hasContent: false, completed: false };
   }
@@ -574,6 +711,11 @@
   }
   function connIsUpstreamUnavailable(status, body) {
     if (status !== 502 && status !== 503 && status !== 504) return false;
+    /* 503 不吞身份/密钥/权限/模型判定：带明确信号时按信号分类，
+       身份被拒才有机会升档 UA，而不是整站报暂时不可用 */
+    if (connClientBlocked(body) || connIdentityBlocked(status, body)) return false;
+    if (connModelMissing(body)) return false;
+    if (/invalid[_ ]?(api[_ ]?)?key|invalid[_ ]?token|密钥|令牌/i.test(String(body || ''))) return false;
     return /temporarily unavailable|service unavailable|no available (?:accounts|channels|providers)|upstream.*(?:unavailable|overloaded)|池子?空|暂无可用|服务暂时不可用/i.test(String(body || ''))
       || status === 503;
   }
@@ -762,7 +904,8 @@
     opts = opts || {};
     if (opts.pathLock !== undefined) return [opts.pathLock];
     var list = [null].concat(probePathVariants(st, ep));
-    var want = (st.probeShape === ep) ? st.probePath : null;
+    var slotP = getStationProbeSlot(st, '');
+    var want = (slotP && slotP.shape === ep) ? slotP.path : ((probeSharedAllowed(st) && st.probeShape === ep) ? st.probePath : null);
     if (want) {
       var ix = list.indexOf(want);
       if (ix > 0) { list.splice(ix, 1); list.unshift(want); }
@@ -782,6 +925,12 @@
   }
   function getStationProbeSlot(st, model) {
     var fk = probeFamilySlotKey(model);
+    var acctSlot = probeAcctCombo(st, fk);
+    if (acctSlot) return acctSlot;
+    if (probeMultiAcct(st)) {
+      /* 多账号无本账号组合时不继承共享组合，防串账号 */
+      return { shape: null, dialect: 0, path: null, stream: false, compat: null, ua: null };
+    }
     if (st && st.probeCache && st.probeCache[fk]) return st.probeCache[fk];
     return {
       shape: st && st.probeShape || null,
@@ -797,7 +946,7 @@
     var slot = getStationProbeSlot(st, model);
     var order = [];
     var w = (opts.dialectFirst >= 1 && opts.dialectFirst <= 5)
-      ? opts.dialectFirst : (slot && slot.shape === 'responses' ? slot.dialect : st.probeDialect);
+      ? opts.dialectFirst : (slot && slot.shape === 'responses' ? slot.dialect : (probeSharedAllowed(st) ? st.probeDialect : 0));
     if (w >= 1 && w <= 5) order.push(w);
     [5, 3, 1, 2, 4].forEach(function (d) {
       if (order.indexOf(d) < 0) order.push(d);
@@ -822,6 +971,7 @@
     if (cred._deadlineAt && Date.now() > cred._deadlineAt) return true;
     return false;
   }
+  function probeAbortText(cred) { return probeIsTimedOut(cred) ? '测通超时（慢站未在时限内回应）' : '已停止'; }
   function probeIsTimedOut(cred) {
     return !!(cred && cred._deadlineAt && Date.now() > cred._deadlineAt && !(cred._abort && cred._abort.stopped));
   }
@@ -882,11 +1032,11 @@
     }
     function attemptRank(rr) { return probeVerdictRank(rr, ep); }
     if (curCompat) triedCompat[curCompat] = true;
-    if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: '已停止' }, stream: curStream, compat: curCompat };
+    if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: probeAbortText(cred) }, stream: curStream, compat: curCompat };
     var r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: curCompat });
     noteAttempt(r, curStream);
     for (var retry = 0; retry < 6; retry++) {
-      if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: '已停止' }, stream: curStream, compat: curCompat };
+      if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: probeAbortText(cred) }, stream: curStream, compat: curCompat };
       if (isTerminal(r)) break;
       if (r.needsStream) { streamOnly = true; if (cred && cred._budget) cred._budget._streamOnly = true; }
       /* 站方明示只支持流式：必须真打流式一枪（forceBudget 保底） */
@@ -895,7 +1045,7 @@
         curStream = true;
         triedStream = true;
         if (ep === 'responses') curCompat = mergeProbeCompat(curCompat, 'codex_instructions');
-        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: true, compat: curCompat, forceBudget: true });
+        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: true, compat: curCompat });
         noteAttempt(r, true);
         continue;
       }
@@ -936,13 +1086,10 @@
         if (budget) {
           if (!budget._genericFlipKeys) budget._genericFlipKeys = {};
           if (budget._genericFlipKeys[flipKey]) break;
-          if (budget.left <= 0 && budget._genericForceUsed) break;
+          if (budget.left <= 0) break; /* 硬顶内翻模式，不穿顶 */
         }
         genericFlipDone = true;
-        if (budget) {
-          budget._genericFlipKeys[flipKey] = true;
-          if (budget.left <= 0) budget._genericForceUsed = true;
-        }
+        if (budget) budget._genericFlipKeys[flipKey] = true;
         curStream = targetStream;
         if (targetStream) {
           triedStream = true;
@@ -950,7 +1097,7 @@
         } else {
           triedNonStream = true;
         }
-        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: curCompat, forceBudget: true });
+        r = await probeOnceAttempt(st, cred, model, ep, tier2, dialect, path, { stream: curStream, compat: curCompat });
         noteAttempt(r, curStream);
         continue;
       }
@@ -989,12 +1136,12 @@
     var initCompat = (opts && opts.compatLock !== undefined) ? opts.compatLock : (sameEp ? (slot.compat || null) : null);
     var last = null, lastPath = paths[0], lastDialect = 0, lastStream = initStream, lastCompat = initCompat;
     for (var pi = 0; pi < paths.length; pi++) {
-      if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: '已停止' }, path: lastPath, dialect: lastDialect, stream: lastStream, compat: lastCompat };
+      if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: probeAbortText(cred) }, path: lastPath, dialect: lastDialect, stream: lastStream, compat: lastCompat };
       var path = paths[pi];
       if (ep === 'responses') {
         var dOrder = probeDialectOrder(st, opts, model);
         for (var di = 0; di < dOrder.length; di++) {
-          if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: '已停止' }, path: path, dialect: dOrder[di], stream: lastStream, compat: lastCompat };
+          if (probeIsAborted(cred)) return { r: { ok: false, aborted: true, text: probeAbortText(cred) }, path: path, dialect: dOrder[di], stream: lastStream, compat: lastCompat };
           var ar = await probeEndpointAdaptive(st, cred, model, ep, tier2, dOrder[di], path, initStream, initCompat);
           var rr = ar.r;
           last = rr; lastPath = path; lastDialect = dOrder[di]; lastStream = ar.stream; lastCompat = ar.compat;
@@ -1021,19 +1168,14 @@
   async function probeOnceAttempt(st, cred, model, shape, tier2, dialect, path, reqOpts) {
     if (probeIsAborted(cred)) {
       if (probeIsTimedOut(cred)) return { ok: false, timedOut: true, netFail: true, text: '不通 · 检测超时（已自动停止）' };
-      return { ok: false, aborted: true, text: '已停止' };
+      return { ok: false, aborted: true, text: probeAbortText(cred) };
     }
     var b = cred && cred._budget;
     if (b) {
-      /* v4.0.74：needsStream 的流式重试枪不被预算饿死（端点/方言
-         矩阵可能先把 36 枪耗光，结论停在 needsStream 误报） */
-      if (b.left <= 0 && !(reqOpts && reqOpts.forceBudget)) {
-        var lb = b.last;
-        if (lb) return { ok: false, budgetOut: true, blocked: !!lb.blocked,
-          identity: !!lb.identity, permDenied: !!lb.permDenied, rateLimited: !!lb.rateLimited, dead: !!lb.dead, apiErr: !!lb.apiErr, status: lb.status,
-          needsStream: !!lb.needsStream, keyRejected: !!lb.keyRejected, identityGeneric: !!lb.identityGeneric, identityExplicit: !!lb.identityExplicit, paramFix: lb.paramFix || null, stream: !!lb.stream,
-          modelMissing: !!lb.modelMissing, web: !!lb.web, text: lb.text };
-        return { ok: false, budgetOut: true, text: '不通 · 接口异常' };
+      /* 18 枪硬顶：forceBudget 不再穿顶；预算耗尽回中性未确认，
+         绝不借上一枪（异模型/异端点）的结论张冠李戴 */
+      if (b.left <= 0) {
+        return { ok: false, budgetOut: true, unconfirmed: true, text: '未确认 · 检测预算已用完' };
       }
       b.left--;
     }
@@ -1050,7 +1192,7 @@
     return r;
   }
   async function probeOnceAttemptRun(st, cred, model, shape, tier2, dialect, path, reqOpts) {
-    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
     reqOpts = reqOpts || {};
     var streamMode = !!reqOpts.stream;
     var cp = parseProbeCompat(reqOpts.compat);
@@ -1158,10 +1300,10 @@
         timeoutMs: isReasonM ? 15000 : 10000
       });
     } catch (e) {
-      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
       return { ok: false, netFail: true, text: connNetFailText(null, e) };
     }
-    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
     var secs = ((Date.now() - t0) / 1000).toFixed(1);
     if (!res || res.status === 0) return { ok: false, netFail: true, text: connNetFailText(res, null) };
     var body = res.text || '';
@@ -1229,12 +1371,21 @@
           return Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark);
         }
         if (connIsProgressOnlyEvent(j, '')) return Object.assign({ ok: false, unconfirmed: true, status: res.status, text: '未确认 · 仅收到创建事件' }, webMark);
-        if (connShapeOk200(shape, j)) { var rmJson = connExtractRespModel(j); return Object.assign({ ok: true, stream: false, streamReq: streamMode, respModel: rmJson, text: '连通 · ' + secs + 's' }, webMark); }
+        if (connSafetyBlocked(j)) return Object.assign({ ok: false, safetyBlocked: true, apiErr: true, status: res.status, respModel: connExtractRespModel(j), text: '不通 · 安全拦截（模型拒绝生成）' }, webMark);
+        if (connShapeOk200(shape, j)) {
+          var rmJson = connExtractRespModel(j);
+          if (!connRespModelMatches(model, rmJson)) return Object.assign({ ok: false, modelMismatch: true, apiErr: true, status: res.status, respModel: rmJson, text: '不通 · 回包模型不符（请求 ' + model + '，回包 ' + rmJson + '）' }, webMark);
+          return Object.assign({ ok: true, stream: false, streamReq: streamMode, respModel: rmJson, text: '连通 · ' + secs + 's' }, webMark);
+        }
       }
     } catch (e) {}
     if (streamMode || /(?:^|\n)\s*(?:data|event)\s*:/i.test(body)) {
       var sseRes = connSseParse200(shape, body);
-      if (sseRes.ok) return Object.assign({ ok: true, stream: true, streamReq: true, respModel: sseRes.respModel || null, text: '连通 · ' + secs + 's' }, webMark);
+      if (sseRes.safetyBlocked) return Object.assign({ ok: false, safetyBlocked: true, apiErr: true, status: res.status, text: '不通 · 安全拦截（模型拒绝生成）' }, webMark);
+      if (sseRes.ok) {
+        if (!connRespModelMatches(model, sseRes.respModel)) return Object.assign({ ok: false, modelMismatch: true, apiErr: true, status: res.status, respModel: sseRes.respModel, text: '不通 · 回包模型不符（请求 ' + model + '，回包 ' + sseRes.respModel + '）' }, webMark);
+        return Object.assign({ ok: true, stream: true, streamReq: true, respModel: sseRes.respModel || null, text: '连通 · ' + secs + 's' }, webMark);
+      }
       if (sseRes.errBody) {
         if (connModelMissing(sseRes.errBody)) return Object.assign({ ok: false, modelMissing: true, status: res.status, text: connWithUpMsg('不通 · 该模型不可用', 0, sseRes.errBody) }, webMark);
         return Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, sseRes.errBody) }, webMark);
@@ -1286,7 +1437,7 @@
       if (r.ua === undefined) r.ua = null;
       return { r: r, path: null, dialect: 0, stream: false, compat: null };
     }
-    if (probeIsAborted(cred)) return wrap({ ok: false, aborted: true, text: '已停止' });
+    if (probeIsAborted(cred)) return wrap({ ok: false, aborted: true, text: probeAbortText(cred) });
     var b = cred && cred._budget;
     if (b) {
       if (b.left <= 0) return wrap({ ok: false, budgetOut: true, text: '不通 · 接口异常' });
@@ -1310,10 +1461,10 @@
       }
       res = await keyFetch(st, url, reqOpts);
     } catch (e) {
-      if (probeIsAborted(cred)) return wrap({ ok: false, aborted: true, text: '已停止' });
+      if (probeIsAborted(cred)) return wrap({ ok: false, aborted: true, text: probeAbortText(cred) });
       return wrap({ ok: false, netFail: true, text: connNetFailText(null, e) });
     }
-    if (probeIsAborted(cred)) return wrap({ ok: false, aborted: true, text: '已停止' });
+    if (probeIsAborted(cred)) return wrap({ ok: false, aborted: true, text: probeAbortText(cred) });
     var secs = ((Date.now() - t0) / 1000).toFixed(1);
     if (!res || res.status === 0) return wrap({ ok: false, netFail: true, text: connNetFailText(res, null) });
     var body = res.text || '';
@@ -1361,7 +1512,12 @@
           return wrap(Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark));
         }
       } catch (e) {}
-      if (hasData) return wrap(Object.assign({ ok: true, text: '连通 · 向量探活 · ' + secs + 's' }, webMark));
+      if (hasData) {
+        var rmEmb = null;
+        try { rmEmb = connExtractRespModel(JSON.parse(body)); } catch (eEmb) {}
+        if (!connRespModelMatches(model, rmEmb)) return wrap(Object.assign({ ok: false, modelMismatch: true, apiErr: true, status: res.status, respModel: rmEmb, text: '不通 · 回包模型不符（请求 ' + model + '，回包 ' + rmEmb + '）' }, webMark));
+        return wrap(Object.assign({ ok: true, respModel: rmEmb, text: '连通 · 向量探活 · ' + secs + 's' }, webMark));
+      }
       return wrap(Object.assign({ ok: false, apiErr: true, status: res.status, text: connApiErrText(res.status, body) }, webMark));
     }
     var listed = null;
@@ -1410,7 +1566,7 @@
     var knownUa = normalizeKnownClientUa(
       (slot0 && slot0.ua && isUaCompatibleWithFamily(slot0.ua, model, ep))
         ? slot0.ua
-        : ((st && st.probeUa && isUaCompatibleWithFamily(st.probeUa, model, ep)) ? st.probeUa : '')
+        : ((st && st.probeUa && probeSharedAllowed(st) && isUaCompatibleWithFamily(st.probeUa, model, ep)) ? st.probeUa : '')
     );
     var triedUaMap = {};
     var last = null;
@@ -1505,13 +1661,8 @@
     var curBase = effApiBase(st);
     var variant = probeBaseVariant(curBase);
     if (!variant || variant === curBase) return res;
-    st._baseTrial = variant;
-    var res2;
-    try {
-      res2 = await probeWithEscalationInner(st, cred, model, ep, opts);
-    } finally {
-      delete st._baseTrial;
-    }
+    var trialSt = Object.assign({}, st, {_baseTrial: variant});
+    var res2 = await probeWithEscalationInner(trialSt, cred, model, ep, opts);
     if (res2 && res2.r && !res2.r.pathDead && !res2.r.aborted && !res2.r.budgetOut) {
       var tgB = (st._isRunner && st._parentSt) ? st._parentSt : st;
       tgB.probeBase = variant;
@@ -1556,7 +1707,7 @@
     var mRef = model || (res && res.r && res.r.model) || '';
     var fk = probeFamilySlotKey(mRef);
     var winUa = (res && res.r && res.r.ua) ? res.r.ua
-      : ((st.probeUa && isUaCompatibleWithFamily(st.probeUa, mRef, ep)) ? st.probeUa : null);
+      : ((st.probeUa && probeSharedAllowed(st) && isUaCompatibleWithFamily(st.probeUa, mRef, ep)) ? st.probeUa : null);
     var slotObj = {
       shape: ep,
       path: res.path || null,
@@ -1568,8 +1719,9 @@
       /* v4.0.85：成功身份头集随 slot 持久化（与 persistLearnedHeader 同口径） */
       identityHeaders: winUa ? buildClientIdentityHeaders(winUa, ep, { stripBeta: !!(res.compat && String(res.compat).indexOf('no_beta') >= 0), stId: st && st.id }) : ((getStationProbeSlot(st, mRef) || {}).identityHeaders || null)
     };
-    var targets = [st];
-    if (st._isRunner && st._parentSt && st._parentSt !== st) targets.push(st._parentSt);
+    probeSaveAcctCombo(st, fk, slotObj);
+    var targets = probeSharedAllowed(st) ? [st] : [];
+    if (probeSharedAllowed(st) && st._isRunner && st._parentSt && st._parentSt !== st) targets.push(st._parentSt);
     targets.forEach(function (tg) {
       tg.probeShape = ep;
       tg.probePath = res.path || null;
@@ -1626,23 +1778,26 @@
      胜出端点内模型顺延（见函数内注）。预算由 probeStation 入
      口统一管，本函数不重置 */
   async function probeStationWithKey(st, cred) {
-    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+    if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
     /* v4.0.27 S14：已有自选测试模型（st.testModel）时直接按指定模型发起生成探测，不被 /models 目录失败阻断 */
     var models = st.testModel ? [st.testModel] : ((st.models && st.models.length) ? st.models : null);
     var pfWeb = false;
     if (!models) {
       var lr;
-      if (cred && cred._budget) cred._budget.left--;
+      if (cred && cred._budget) {
+        if (cred._budget.left <= 0) return { ok: false, budgetOut: true, unconfirmed: true, text: '未确认 · 检测预算已用完' };
+        cred._budget.left--;
+      }
       try {
         lr = await keyFetch(st, effApiBase(st) + '/models', {
           headers: { 'Authorization': 'Bearer ' + cred.apiKey },
           timeoutMs: 5000
         });
       } catch (e) {
-        if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+        if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
         return { ok: false, netFail: true, text: connNetFailText(null, e) };
       }
-      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
       if (!lr || lr.status === 0) return { ok: false, netFail: true, text: connNetFailText(lr, null) };
       if (lr.viaWeb) pfWeb = true;
       var needModelsUaEsc = !stationCustomUserAgent(st) && (connClientBlocked(lr.text) || connIdentityBlocked(lr.status, lr.text)
@@ -1650,15 +1805,16 @@
       if (needModelsUaEsc) {
         var mUas = uaOrderForModel(st, '', 'chat');
         for (var mui = 0; mui < mUas.length; mui++) {
-          if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+          if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
           var mCandUa = mUas[mui];
           var escHeaders = Object.assign(
             { 'Authorization': 'Bearer ' + cred.apiKey, 'Accept': 'application/json' },
             buildClientIdentityHeaders(mCandUa, mCandUa.indexOf('claude-cli') === 0 ? 'messages' : 'chat', { uid: cred.probeUserId, veloera: !!st.veloera })
           );
+          if (cred && cred._budget && cred._budget.left <= 0) break;
           try {
-            var lr2 = await keyFetch(st, effApiBase(st) + '/models', { headers: escHeaders, timeoutMs: 5000 });
             if (cred && cred._budget) cred._budget.left--;
+            var lr2 = await keyFetch(st, effApiBase(st) + '/models', { headers: escHeaders, timeoutMs: 5000 });
             if (lr2 && lr2.status) { lr = lr2; if (lr2.viaWeb) pfWeb = true; }
             if (lr && lr.ok) {
               persistLearnedHeader(st, '', '', mCandUa, {});
@@ -1666,13 +1822,14 @@
             }
             if (lr && (lr.status === 401 || lr.status === 403) && !keyRejectSemantics(lr) && !connClientBlocked(lr.text) && !connIdentityBlocked(lr.status, lr.text)) {
               var xhPre = Object.assign({}, escHeaders, { 'x-api-key': cred.apiKey, 'anthropic-version': '2023-06-01' });
-              var lrX = await keyFetch(st, effApiBase(st) + '/models', { headers: xhPre, timeoutMs: 5000 });
+              if (cred && cred._budget && cred._budget.left > 0) cred._budget.left--;
+              var lrX = (cred && cred._budget && cred._budget.left < 0) ? null : await keyFetch(st, effApiBase(st) + '/models', { headers: xhPre, timeoutMs: 5000 });
               if (lrX && lrX.ok) { lr = lrX; persistLearnedHeader(st, '', '', mCandUa, {}); break; }
             }
           } catch (e) {}
           if (lr && !connClientBlocked(lr.text) && !connIdentityBlocked(lr.status, lr.text) && lr.status !== 403) break;
         }
-        if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+        if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
         if (connClientBlocked(lr.text) || connIdentityBlocked(lr.status, lr.text)) {
           return { ok: false, text: '不通 · 客户端身份被拒', web: pfWeb || undefined };
         }
@@ -1716,8 +1873,9 @@
       if (typeof sortModelsForDisplayAndProbe === 'function') {
         models = sortModelsForDisplayAndProbe(models, st, st._acctRef || activeAcctOf(st));
       }
-      if (st.lastOkModel && models.indexOf(st.lastOkModel) > 0) {
-        models = [st.lastOkModel].concat(models.filter(function (m) { return m !== st.lastOkModel; }));
+      var lastOkM = (probeAcctOf(st) && probeAcctOf(st).lastOkModel) || (probeSharedAllowed(st) ? st.lastOkModel : null);
+      if (lastOkM && models.indexOf(lastOkM) > 0) {
+        models = [lastOkM].concat(models.filter(function (m) { return m !== lastOkM; }));
       }
     }
     var order = probeEndpointOrder(st, models[0]);
@@ -1725,24 +1883,29 @@
     var first = models[0];
     var located = null, verdict = null, verdictRank = -1;
     for (var ei = 0; ei < order.length; ei++) {
-      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
       var res = await probeWithEscalation(st, cred, first, order[ei],
         { reserveShots: ei === 0 ? 8 : (ei === 1 ? 4 : 0) });
-      if (res.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+      if (res.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
       /* v4.0.74：站方明示只支持流式就落记忆，下次探针直接流式起手
          （哪怕本轮最终没通）；只写 stream 偏好，不动胜出组合字段 */
       if (res.streamOnly || res.r.needsStream) {
         var fkS = probeFamilySlotKey(first);
-        var tgS = (st._isRunner && st._parentSt) ? st._parentSt : st;
-        tgS.probeStream = true;
-        var cacheS = Object.assign({}, (tgS.probeCache && typeof tgS.probeCache === 'object') ? tgS.probeCache : {});
-        cacheS[fkS] = Object.assign({}, cacheS[fkS] || {}, { stream: true, streamOnly: true });
-        tgS.probeCache = cacheS;
-        if (tgS !== st) { st.probeStream = true; st.probeCache = cacheS; }
+        var slotS = Object.assign({}, probeAcctCombo(st, fkS) || {}, { stream: true, streamOnly: true });
+        probeSaveAcctCombo(st, fkS, slotS);
+        if (probeSharedAllowed(st)) {
+          var tgS = (st._isRunner && st._parentSt) ? st._parentSt : st;
+          tgS.probeStream = true;
+          var cacheS = Object.assign({}, (tgS.probeCache && typeof tgS.probeCache === 'object') ? tgS.probeCache : {});
+          cacheS[fkS] = Object.assign({}, cacheS[fkS] || {}, { stream: true, streamOnly: true });
+          tgS.probeCache = cacheS;
+          if (tgS !== st) { st.probeStream = true; st.probeCache = cacheS; }
+        }
         saveStations();
       }
       if (res.r.ok) {
-        st.lastOkModel = first;
+        if (probeAcctOf(st)) probeAcctOf(st).lastOkModel = first;
+        if (probeSharedAllowed(st)) st.lastOkModel = first;
         persistProbeCombo(st, order[ei], res, first);
         res.r.model = first;
         res.r.protocol = order[ei];
@@ -1755,11 +1918,12 @@
       var rkS = probeVerdictRank(res.r, order[ei]);
       if (rkS > verdictRank) { verdictRank = rkS; verdict = res.r; }
       if (res.r.dead) continue;
-      var hardStop = !!(res.r.accountBanned || res.r.upstreamUnavailable || res.r.timedOut || res.r.rateLimited || res.r.modelMissing || res.r.keyRejected || (res.r.text && res.r.text.indexOf('密钥被拒') >= 0));
-      if (!located && !res.r.permDenied) located = { ep: order[ei], path: res.path, dialect: res.dialect, stream: res.stream, compat: res.compat };
+      /* 模型 404/权限是模型级问题：不整站定案，先换端点、再顺延模型 */
+      var hardStop = !!(res.r.accountBanned || res.r.upstreamUnavailable || res.r.timedOut || res.r.rateLimited || res.r.keyRejected || (res.r.text && res.r.text.indexOf('密钥被拒') >= 0));
+      if (!located) located = { ep: order[ei], path: res.path, dialect: res.dialect, stream: res.stream, compat: res.compat };
       if (hardStop) break;
-      if (ei < 2 && !res.r.netFail && (res.r.apiErr || res.r.digest || res.r.unconfirmed || res.r.blocked || res.r.identity || res.r.permDenied)) continue;
-      if (ei >= 2 && verdictRank <= 30 && (res.r.permDenied || res.r.dead)) continue;
+      if (ei < 2 && !res.r.netFail && (res.r.apiErr || res.r.digest || res.r.unconfirmed || res.r.blocked || res.r.identity || res.r.permDenied || res.r.modelMissing)) continue;
+      if (ei >= 2 && verdictRank <= 30 && (res.r.permDenied || res.r.dead || res.r.modelMissing)) continue;
       break;
     }
     if (!located) {
@@ -1781,11 +1945,12 @@
       if (diffFamM) {
         var diffOrder = probeEndpointOrder(st, diffFamM);
         for (var dei = 0; dei < Math.min(2, diffOrder.length); dei++) {
-          if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+          if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
           var rDiff = await probeWithEscalation(st, cred, diffFamM, diffOrder[dei], { reserveShots: dei === 0 ? 4 : 0 });
-          if (rDiff.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+          if (rDiff.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
           if (rDiff.r.ok) {
-            st.lastOkModel = diffFamM;
+            if (probeAcctOf(st)) probeAcctOf(st).lastOkModel = diffFamM;
+            if (probeSharedAllowed(st)) st.lastOkModel = diffFamM;
             persistProbeCombo(st, diffOrder[dei], rDiff, diffFamM);
             rDiff.r.model = diffFamM;
             rDiff.r.protocol = diffOrder[dei];
@@ -1797,15 +1962,16 @@
       }
       return verdict;
     }
-    if (!(verdict.modelMissing || (verdict.apiErr && !verdict.dead))) return verdict;
+    if (!(verdict.modelMissing || verdict.permDenied || verdict.safetyBlocked || verdict.modelMismatch || (verdict.apiErr && !verdict.dead))) return verdict;
     for (var mi = 1; mi < tryN; mi++) {
-      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+      if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
       var candM = models[mi];
       var r2 = await probeWithEscalation(st, cred, candM, located.ep,
         { pathLock: located.path, dialectFirst: located.dialect, streamLock: located.stream, compatLock: located.compat });
-      if (r2.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+      if (r2.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
       if (r2.r.ok) {
-        st.lastOkModel = candM;
+        if (probeAcctOf(st)) probeAcctOf(st).lastOkModel = candM;
+        if (probeSharedAllowed(st)) st.lastOkModel = candM;
         persistProbeCombo(st, located.ep, r2, candM);
         r2.r.model = candM;
         r2.r.protocol = located.ep;
@@ -1816,11 +1982,12 @@
       if (r2.r.dead) {
         var altOrder = probeEndpointOrder(st, candM).filter(function (eName) { return eName !== located.ep; });
         for (var ai = 0; ai < altOrder.length; ai++) {
-          if (probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+          if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
           var rAlt = await probeWithEscalation(st, cred, candM, altOrder[ai]);
-          if (rAlt.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: '已停止' };
+          if (rAlt.r.aborted || probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
           if (rAlt.r.ok) {
-            st.lastOkModel = candM;
+            if (probeAcctOf(st)) probeAcctOf(st).lastOkModel = candM;
+        if (probeSharedAllowed(st)) st.lastOkModel = candM;
             persistProbeCombo(st, altOrder[ai], rAlt, candM);
             rAlt.r.model = candM;
             rAlt.r.protocol = altOrder[ai];
@@ -1832,8 +1999,8 @@
         }
       }
       r2.r.model = candM;
-      if (!(r2.r.modelMissing || (r2.r.apiErr && !r2.r.dead))) return r2.r;
-      verdict = r2.r;
+      if (!(r2.r.modelMissing || r2.r.permDenied || r2.r.safetyBlocked || r2.r.modelMismatch || (r2.r.apiErr && !r2.r.dead))) return r2.r;
+      if (probeVerdictRank(r2.r, located.ep) >= probeVerdictRank(verdict, located.ep)) verdict = r2.r;
     }
     return verdict;
   }
@@ -2046,11 +2213,13 @@ function renderConnList() {
     var ak = acctKeyOf(st, actA);
     var rec = connSingles[ak];
     if (!rec) return;
+    if (rec.stopping) { tipMsg(acctDisplayName(st, actA) + ' · 正在停止，稍候再测'); return; }
+    rec.stopping = true; connDrainingUntil = Date.now()+30000;
     if (rec.abort) rec.abort.stop();
-    delete detailConnProgs[ak];
-    delete connSingles[ak];
+    /* 不立即删 busy：底层探针收尾前不放行重开，防僵尸探针并发重复计费；
+       testOneConn finally 负责清理 */
     syncDetailInPlace(id);
-    tipMsg(acctDisplayName(st, actA) + ' · 已停止连通检测');
+    tipMsg(acctDisplayName(st, actA) + ' · 已停止连通检测（收尾中）');
   }
   async function testOneConn(id) {
     var st = byId(id);
@@ -2066,6 +2235,8 @@ function renderConnList() {
     }
     var ak = acctKeyOf(st, actA);
     if (connSingles[ak]) { stopOneConn(id); return; }
+    if (Date.now()<connDrainingUntil && !connSingles[ak]) { tipMsg('上一轮检测收尾中 · 稍候再测'); return; }
+    if (connBatch.running && (connBatch.entries||[]).some(function(e){return e&&e.st&&e.acct&&acctKeyOf(e.st,e.acct)===ak;})) { tipMsg('该账号正在批次检测中 · 稍等再测'); return; }
     if (window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') { try { MuseBridge.clearDnsCache(); } catch (eD) {} }
     var sCtl = makeBatchAbort();
     connSingles[ak] = { id: id, acctId: actA.id, startedAt: Date.now(), abort: sCtl };
@@ -2103,7 +2274,8 @@ function renderConnList() {
             var r;
             try { r = await sCtl.race(probeStation(vst, keyCred)); }
             catch (e) { r = { ok: false, text: '不通 · 接口异常' + (e && e.message ? (' · ' + String(e.message).slice(0, 80)) : '') }; }
-            if (r === BATCH_ABORTED || (r && r.aborted) || sCtl.stopped) break;
+            if (r === BATCH_ABORTED || sCtl.stopped) break;
+            if (r && r.aborted) { resSlots[ki] = r; lineSlots[ki] = (r.text || '测通超时'); kiDone++; continue; }
             var text = r.text, existent = false;
             var reasonRaw = String(r.text || '').replace(/^不通 · /, '');
             if (r.ok) {
@@ -2192,7 +2364,7 @@ function renderConnList() {
   }
   function stopConnBatch() {
     if (!connBatch.running) return;
-    connBatch.stop = true;
+    connBatch.stop = true; connDrainingUntil = Date.now()+30000;
     if (connBatch.abort) connBatch.abort.stop();
     cancelNativeActiveOps({ webAct: false, http: true, exclude: 'conn' });
     (connBatch.entries || []).forEach(function (ent) {
@@ -2205,6 +2377,7 @@ function renderConnList() {
   }
   async function testConnectivity() {
     if (connBatch.running) { openConnOverlay(); return; }
+    if (Date.now()<connDrainingUntil) { tipMsg('上一轮检测收尾中 · 稍候再测'); return; }
     if (isAnyModalOpen()) return;
     if (refreshing) { tipMsg('正在刷新中 · 稍等再检测'); return; }
     if (ckBatch.running) { tipMsg('正在签到中 · 稍等再检测'); return; }
@@ -2216,6 +2389,7 @@ function renderConnList() {
     if (window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') { try { MuseBridge.clearDnsCache(); } catch (eDb) {} }
     var cCtl = makeBatchAbort();
     connBatch = { running: true, stop: false, abort: cCtl, mode: 'quick', scopeStationId: null, entries: [], total: 0 };
+    taskKeepAliveAcquire('镜站 · 连通检测运行中');
     var disabledSkipN = 0, bannedSkipN = 0, runnableN = 0;
     stations.forEach(function (s2) {
       var accts = ensureAccounts(s2);
@@ -2257,6 +2431,7 @@ function renderConnList() {
     });
     if (runnableN === 0) {
       connBatch.running = false; connBatch.abort = null;
+      taskKeepAliveRelease();
       if (disabledSkipN > 0 || bannedSkipN > 0) {
         tipMsg('所有账号均已停用或封禁，未执行连通检测');
       } else {
@@ -2390,7 +2565,7 @@ function renderConnList() {
               }
             }
             var kiWs = [];
-            for (var kw2 = 0; kw2 < Math.min(4, chunk.length); kw2++) kiWs.push(keyItemWorker());
+            for (var kw2 = 0; kw2 < Math.min(3, chunk.length); kw2++) kiWs.push(keyItemWorker());
             await Promise.all(kiWs);
           }
           var byA = {};
@@ -2420,12 +2595,13 @@ function renderConnList() {
         }
       }
       var cws = [];
-      for (var cw = 0; cw < Math.min(14, connGroups.length); cw++) cws.push(connWorker());
+      for (var cw = 0; cw < Math.min(8, connGroups.length); cw++) cws.push(connWorker());
       await Promise.all(cws);
       flushSaveStations();
     } finally {
       connBatch.running = false;
       connBatch.abort = null;
+      taskKeepAliveRelease();
       syncNativeMetaToAndroid(true);
       renderAll(null);
       renderConnList();
@@ -2433,34 +2609,38 @@ function renderConnList() {
     }
   }
   async function probeExplicitModelWithKey(st, cred, modelName) {
-    if (probeIsAborted(cred)) return { ok: false, aborted: true, model: modelName, text: '已停止' };
+    if (probeIsAborted(cred)) return { ok: false, aborted: true, model: modelName, text: probeAbortText(cred) };
     var puidM = (cred && cred.probeUserId) || ((stationFamily(st) === 'newapi' && cred) ? (cred.userId || cred.webUserId || '') : '');
     var _dlM = (cred && cred._deadlineAt) ? cred._deadlineAt : (Date.now() + 20000);
     var c = Object.assign({}, cred || {}, { _budget: { left: PROBE_REQ_CAP, last: null, netFails: 0 }, _deadlineAt: _dlM }, puidM ? { probeUserId: puidM } : {}), order = probeEndpointOrder(st, modelName), verdict = null, verdictRank = -1;
     for (var ei = 0; ei < order.length; ei++) {
-      if (probeIsAborted(c)) return { ok: false, aborted: true, model: modelName, text: '已停止' };
+      if (probeIsAborted(c)) return { ok: false, aborted: true, model: modelName, text: probeAbortText(c) };
       var res = await probeWithEscalation(st, c, modelName, order[ei],
         { reserveShots: ei === 0 ? 8 : (ei === 1 ? 4 : 0) });
-      if (res.r.aborted || probeIsAborted(c)) return { ok: false, aborted: true, model: modelName, text: '已停止' };
+      if (res.r.aborted || probeIsAborted(c)) return { ok: false, aborted: true, model: modelName, text: probeAbortText(c) };
       /* v4.0.80：全目录验证同样落 streamOnly 记忆，下个模型直接流式起手 */
       if (res.streamOnly || res.r.needsStream) {
         var fkE = probeFamilySlotKey(modelName);
-        var tgE = (st._isRunner && st._parentSt) ? st._parentSt : st;
-        tgE.probeStream = true;
-        var cacheE = Object.assign({}, (tgE.probeCache && typeof tgE.probeCache === 'object') ? tgE.probeCache : {});
-        cacheE[fkE] = Object.assign({}, cacheE[fkE] || {}, { stream: true, streamOnly: true });
-        tgE.probeCache = cacheE;
-        if (tgE !== st) { st.probeStream = true; st.probeCache = cacheE; }
+        var slotE = Object.assign({}, probeAcctCombo(st, fkE) || {}, { stream: true, streamOnly: true });
+        probeSaveAcctCombo(st, fkE, slotE);
+        if (probeSharedAllowed(st)) {
+          var tgE = (st._isRunner && st._parentSt) ? st._parentSt : st;
+          tgE.probeStream = true;
+          var cacheE = Object.assign({}, (tgE.probeCache && typeof tgE.probeCache === 'object') ? tgE.probeCache : {});
+          cacheE[fkE] = Object.assign({}, cacheE[fkE] || {}, { stream: true, streamOnly: true });
+          tgE.probeCache = cacheE;
+          if (tgE !== st) { st.probeStream = true; st.probeCache = cacheE; }
+        }
         saveStations();
       }
       if (res.r.ok) { persistProbeCombo(st, order[ei], res, modelName); res.r.model = modelName; res.r.protocol = order[ei]; return res.r; }
       var rkE = probeVerdictRank(res.r, order[ei]);
       if (rkE > verdictRank) { verdictRank = rkE; verdict = res.r; }
-      var hardStop = !!(res.r.accountBanned || res.r.upstreamUnavailable || res.r.timedOut || res.r.rateLimited || res.r.modelMissing || res.r.keyRejected || (res.r.text && res.r.text.indexOf('密钥被拒') >= 0));
+      var hardStop = !!(res.r.accountBanned || res.r.upstreamUnavailable || res.r.timedOut || res.r.rateLimited || res.r.keyRejected || (res.r.text && res.r.text.indexOf('密钥被拒') >= 0));
       if (res.r.dead) continue;
       if (hardStop) break;
-      if (ei < 2 && !res.r.netFail && (res.r.apiErr || res.r.digest || res.r.unconfirmed || res.r.blocked || res.r.identity || res.r.permDenied)) continue;
-      if (ei >= 2 && verdictRank <= 30 && (res.r.permDenied || res.r.dead)) continue;
+      if (ei < 2 && !res.r.netFail && (res.r.apiErr || res.r.digest || res.r.unconfirmed || res.r.blocked || res.r.identity || res.r.permDenied || res.r.modelMissing)) continue;
+      if (ei >= 2 && verdictRank <= 30 && (res.r.permDenied || res.r.dead || res.r.modelMissing)) continue;
       break;
     }
     if (!verdict) verdict = { ok: false, text: '不通 · 接口异常' };
@@ -2508,6 +2688,7 @@ function renderConnList() {
     }
     var cCtl = makeBatchAbort();
     connBatch = { running: true, stop: false, abort: cCtl, mode: 'allModels', scopeStationId: scopeStationId || null, entries: [], total: 0 };
+    taskKeepAliveAcquire('镜站 · 连通检测运行中');
     openConnOverlay();
     try {
       var planGroups = [];
@@ -2665,7 +2846,7 @@ function renderConnList() {
       var sWs = []; for (var sw = 0; sw < Math.min(3, planGroups.length); sw++) sWs.push(amStationWorker());
       await Promise.all(sWs); flushSaveStations();
     } finally {
-      connBatch.running = false; connBatch.abort = null; syncNativeMetaToAndroid(true); renderAll(null); renderConnList();
+      connBatch.running = false; connBatch.abort = null; taskKeepAliveRelease(); syncNativeMetaToAndroid(true); renderAll(null); renderConnList();
       if (document.getElementById('modelOverlay') && document.getElementById('modelOverlay').classList.contains('open')) renderModelItems();
       if (document.getElementById('chatModelOverlay') && document.getElementById('chatModelOverlay').classList.contains('open')) renderChatModelPicker();
       flushQueuedShortcut();

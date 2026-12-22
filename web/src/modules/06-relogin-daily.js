@@ -330,13 +330,43 @@
     return false;
   }
   var sub2RefreshInFlight = {};
+  var sub2RefreshOriginTail = {}; /* P1: 同源多账号按 origin 串行，各跑各的，不共用他人 Promise */
   function trySub2TokenRefreshLocked(st) {
-    var key = siteOrigin(st) || acctKeyOf(st);
-    var flying = sub2RefreshInFlight[key];
+    var ak = acctKeyOf(st);
+    var flying = sub2RefreshInFlight[ak];
     if (flying) return flying;
-    var p = trySub2TokenRefresh(st);
-    sub2RefreshInFlight[key] = p;
-    var clear = function () { if (sub2RefreshInFlight[key] === p) delete sub2RefreshInFlight[key]; };
+    // Serial key = actual refresh endpoint origin (apiHost), matching
+    // the native background lock key apiOrigin|acctKey.
+    var apiOriginKey = originOf(st.apiHost || st.siteUrl || '') || siteOrigin(st) || ak;
+    var originKey = apiOriginKey;
+    var prevTail = sub2RefreshOriginTail[originKey] || Promise.resolve();
+    var runLocked = async function () {
+      var lockKey = apiOriginKey + '|' + ak;
+      var acquired = false;
+      try {
+        if (window.MuseBridge && typeof MuseBridge.refreshLockAcquire === 'function') {
+          var deadline = Date.now() + 8000;
+          while (Date.now() < deadline) {
+            if (MuseBridge.refreshLockAcquire(lockKey)) { acquired = true; break; }
+            await sleepMs(200);
+          }
+        }
+      } catch (eL) {}
+      if (window.MuseBridge && typeof MuseBridge.refreshLockAcquire === 'function' && !acquired) return 'skip';
+      try {
+        return await trySub2TokenRefresh(st);
+      } finally {
+        if (acquired) {
+          try { MuseBridge.refreshLockRelease(lockKey); } catch (eR) {}
+        }
+      }
+    };
+    var p = prevTail.then(runLocked, runLocked);
+    var tail = p.then(function () {}, function () {});
+    sub2RefreshOriginTail[originKey] = tail;
+    tail.then(function () { if (sub2RefreshOriginTail[originKey] === tail) delete sub2RefreshOriginTail[originKey]; });
+    sub2RefreshInFlight[ak] = p;
+    var clear = function () { if (sub2RefreshInFlight[ak] === p) delete sub2RefreshInFlight[ak]; };
     p.then(clear, clear);
     return p;
   }
@@ -355,7 +385,14 @@
     var cap = null;
     try { cap = await webCaptureNative(webOrigin + '/'); } catch (e) {}
     var rt = (cap && !cap.error && cap.refresh) ? cap.refresh : '';
-    if (!rt && !isPeer) {
+    if (rt && isPeer) {
+      /* 同源时 LS 里可能是别的账号的令牌：与本账号存档不一致就不呈递 */
+      var cOwnRt = getCred(st) || {};
+      if (cOwnRt.webRefresh && cOwnRt.webRefresh !== rt) return 'skip';
+    }
+    if (!rt && !isPeer && (!cap || cap.error)) {
+      /* P1: 仅捕获通道不可用时才回退存档；捕获成功但无令牌说明已轮换/清除，
+         回退旧副本呈递会触发 refresh 重放防护整族吊销 */
       var cSavedRt = getCred(st) || {};
       if (cSavedRt.webRefresh) rt = cSavedRt.webRefresh;
     }
@@ -375,6 +412,39 @@
     var at = d.access_token || d.accessToken || d.token || '';
     var nrt = d.refresh_token || d.refreshToken || '';
     if (res && res.status >= 200 && res.status < 300 && at) {
+      // Identity check: positive contradiction blocks storing. Expected
+      // identity from stored cred; evidence from refresh payload user
+      // object or /api/v1/auth/me with the new token.
+      var cred0 = getCred(st) || {};
+      var expId = cred0.webUserId || cred0.userId || null;
+      var expEmail = cred0.webUserEmail || cred0.email || '';
+      if (!expId && !expEmail && cred0.webUserRaw) {
+        try {
+          var rawU = JSON.parse(cred0.webUserRaw);
+          expId = rawU && (rawU.id != null ? rawU.id : rawU.user_id);
+          expEmail = (rawU && rawU.email) || '';
+        } catch (eU) {}
+      }
+      var idUser = (d && d.user && typeof d.user === 'object') ? d.user : null;
+      if (!idUser && (expId || expEmail)) {
+        try {
+          var meRes = await bridgeCall('httpFetch', apiOrigin + '/api/v1/auth/me', {
+            method: 'GET', headers: { 'Authorization': 'Bearer ' + at }, timeoutMs: 8000
+          });
+          var meJ = parseJsonSafe(meRes && meRes.text);
+          var meD = (meJ && (meJ.data || meJ)) || {};
+          idUser = (meD.user && typeof meD.user === 'object') ? meD.user : meD;
+        } catch (eMe) {}
+      }
+      if (idUser && (expId || expEmail)) {
+        var gotId = idUser.id != null ? idUser.id : (idUser.user_id != null ? idUser.user_id : idUser.uid);
+        var gotEmail = idUser.email || '';
+        if ((expId && gotId != null && String(gotId) !== String(expId)) ||
+            (expEmail && gotEmail && String(gotEmail).toLowerCase() !== String(expEmail).toLowerCase())) {
+          pushLocalDiag('sub2-refresh', st.name, res.status, '刷新回包身份与本账号不一致，已拒绝落存', 'WARN');
+          return 'skip';
+        }
+      }
       var cred = getCred(st) || {};
       cred.webToken = at;
       if (nrt) cred.webRefresh = nrt;
@@ -412,7 +482,7 @@
       var errText = String((j && (j.error || j.code || j.message)) || '') + ' ' + String((res && res.text) || '').slice(0, 400);
       if (/invalid_grant|refresh[_ ]?token[^a-z]*(invalid|revoked|expired)|token[^a-z]*(revoked|family)/i.test(errText)) {
         var cDead = getCred(st) || {};
-        if (cDead.webRefresh) {
+        if (cDead.webRefresh && cDead.webRefresh === rt) {
           delete cDead.webRefresh;
           setCred(st, cDead);
         }
@@ -1014,31 +1084,50 @@
     if (!st || !st.webLogin) return false;
     if (typeof isAcctBanned === 'function' && isAcctBanned(st)) return false;
     cred = cred || getCred(st) || {};
+    var directOnly = !!(typeof callKeysOf === 'function' && callKeysOf(cred).length && !cred.sessionOk && !cred.webToken && !cred.sessionAt);
+    if (directOnly) return false;
     if (st.state === 'needlogin' || !!st.reloginBlock) return true;
+    var lchk = st.loginCheck;
+    if (lchk && lchk.state === 'expired' && !(cred.sessionOk && st.state === 'ok')) return true;
     if (cred.sessionOk) return false;
-    if (st.state === 'idle' && !hasSessionCred(cred)) return true;
     if (!hasSessionCred(cred)) return true;
     return false;
   }
   async function runAutoReloginManual() {
     if (!hasWebLogin()) { tipMsg('预览模式无原生环境 · 真机可自动恢复'); return; }
-    if (reloginManualBusy || reloginDraining || reloginBatch.running) {
+    if (reloginManualBusy || reloginBatch.running) {
       openReloginOverlay();
       return;
     }
     if (ckBatch.running) { tipMsg('正在签到中 · 稍等再检测登录'); return; }
     if (modelsBatch.running) { tipMsg('正在拉取模型 · 稍等再检测登录'); return; }
+    if (Object.keys(webCallbacks).length && !reloginDraining) {
+      tipMsg('当前已有登录窗口在进行 · 请稍后再试');
+      return;
+    }
     reloginManualBusy = true;
+    lastReloginReport = null;
     var rlCtl = makeBatchAbort();
     reloginBatch = {
       running: true, stop: false, abort: rlCtl, currentKey: null,
       skipWaiter: null, skippedKeys: {}, order: [], per: {},
       phase: 'probe', maxRatio: 0.04, probeTotal: 0, probeDone: 0,
-      phaseLabel: '正在并发快检各站登录态…'
+      phaseLabel: reloginDraining ? '正在等待后台重登完成…' : '正在并发快检各站登录态…'
     };
     openReloginOverlay();
-    syncReloginRowInline('正在并发快检各站登录态…', true);
+    syncReloginRowInline(reloginBatch.phaseLabel, true);
     try {
+      if (reloginDraining && reloginPromise) {
+        try { await reloginPromise; } catch (eWaitBg) {}
+        if (reloginBatch.stop || rlCtl.stopped) {
+          reloginBatch.phaseLabel = '已手动停止';
+          tipMsg('已停止自动登录');
+          return;
+        }
+        reloginBatch.phaseLabel = '正在并发快检各站登录态…';
+        syncReloginRowInline(reloginBatch.phaseLabel, true);
+        renderReloginList();
+      }
       stations.forEach(function (st) { syncActiveToAccount(st); });
       if (!refreshing && !reloginBatch.stop) {
         var probeTargets = stations.filter(function (s) {
@@ -1264,12 +1353,13 @@
     if (!st || !st.webLogin || !hasWebLogin()) return false;
     if (typeof isAcctBanned === 'function' && isAcctBanned(st)) return false;
     var cred = getCred(st) || {};
-    if (cred.sessionOk && st.state !== 'needlogin' && !st.reloginBlock) return false;
-    if (!cred.sessionAt && !st.hasPw && !(force && st.reloginBlock)) return false;
+    var lchkExp = !!(st.loginCheck && st.loginCheck.state === 'expired');
+    if (cred.sessionOk && st.state !== 'needlogin' && !st.reloginBlock && !lchkExp) return false;
+    if (!cred.sessionAt && !st.hasPw && !(force && (st.reloginBlock || st.state === 'needlogin' || lchkExp))) return false;
     var sub2ColdDropped = !cred.sessionOk && stationFamily(st) === 'sub2' && !st.sub2NoRefresh && st.state !== 'ok';
     if (!isAccountDropped(st, cred) && !sub2ColdDropped) return false;
     if (reloginBlockedNow(st, force)) return false;
-    if (st.state === 'needlogin' || st.reloginBlock) return true;
+    if (st.state === 'needlogin' || st.reloginBlock || lchkExp) return true;
     if (!cred.webToken) return true;
     return stationFamily(st) === 'sub2' && !st.sub2NoRefresh;
   }
@@ -1280,7 +1370,7 @@
     var targetScope = (onStepOrTarget && typeof onStepOrTarget === 'object' && onStepOrTarget.stId) ? onStepOrTarget : null;
     if (!force && !autoReloginCfg.enabled) return Promise.resolve([]);
     if (reloginPromise && !targetScope) return reloginPromise;
-    if (Object.keys(webCallbacks).length) return Promise.resolve([]);
+    if (Object.keys(webCallbacks).length && !interactive) return Promise.resolve([]);
     if (!targetScope) reloginDraining = true;
     var p = (async function () {
       var revived = [];
@@ -1304,11 +1394,14 @@
               continue;
             }
             if (!reloginEligible(vst0, force)) {
-              if (vst0.webLogin && isAccountDropped(vst0, credA)) {
-                manualOnly.push({ id: st.id, name: disp, reason: vst0.reloginBlockText || '尚未登录' });
+              var lv0 = (typeof resolveAcctLoginView === 'function') ? resolveAcctLoginView(st, acct, credA) : null;
+              var viewNeed = !!(lv0 && (lv0.expired || (vst0.webLogin && lv0.state === 'none')));
+              if ((vst0.webLogin && isAccountDropped(vst0, credA)) || viewNeed) {
+                var manReason = vst0.reloginBlockText || (lv0 && lv0.expired ? '登录已失效' : '尚未登录');
+                manualOnly.push({ id: st.id, name: disp, reason: manReason });
                 if (interactive) {
                   reloginBatch.order.push({ key: ak, stId: st.id, acctId: acct.id, name: disp, preManual: true });
-                  reloginBatch.per[ak] = { phase: 'done', kind: 'manual', text: vst0.reloginBlockText || '需先手动登录' };
+                  reloginBatch.per[ak] = { phase: 'done', kind: 'manual', text: manReason + ' · 需手动登录' };
                 }
               }
               continue;
@@ -1514,14 +1607,30 @@
     try { writeSqliteKvFirst(DAILY_CK_LS, JSON.stringify(dailyCk)); } catch (e) {}
   }
   function dailyCkDoneToday() { return !!(dailyCk && dailyCk.day === todayStr()); }
-  function writeDailyCk(source, summary) {
+  function dailyCkComplete() {
+    if (!dailyCkDoneToday()) return false;
+    if (dailyCk.complete === true) return true;
+    if (dailyCk.complete === false) return false;
+    return true; /* 旧戳无 complete 字段，按完整处理 */
+  }
+  function writeDailyCk(source, summary, opts) {
+    opts = opts || {};
     var per = {};
     buildBatchAcctRows().forEach(function (r) {
       if (r.head) return;
       var e = ckBatch.per[r.key];
       if (e && e.phase === 'done') per[r.key] = e.kind;
     });
-    dailyCk = { day: todayStr(), source: source, at: Date.now(), summary: summary || '', per: per };
+    /* 戳日以批次起始日为准：跨午夜完成的批次不许冒充新一天已签 */
+    var day = (opts.day && /^\d{4}-\d{2}-\d{2}$/.test(opts.day)) ? opts.day : todayStr();
+    var complete = opts.complete;
+    if (complete === undefined) {
+      var rows0 = buildBatchAcctRows().filter(function (r) { return !r.head; });
+      complete = rows0.length > 0 && rows0.every(function (r) {
+        return per[r.key] === 'done' || per[r.key] === 'already' || per[r.key] === 'skip';
+      });
+    }
+    dailyCk = { day: day, source: source, at: Date.now(), summary: summary || '', per: per, complete: !!complete };
     saveDailyCk();
   }
   function dailySummaryText() {
@@ -1558,6 +1667,10 @@
     dailyCk.summary = badNames.length
       ? ('今日自动签到 · ' + doneN + '/' + rows.length + ' · ' + badNames.join('、') + ' 需本人')
       : ('今日自动签到完成 · ' + doneN + '/' + rows.length);
+    if (!badNames.length && rows.length && rows.every(function (r) {
+      var k2 = dailyCk.per[r.key];
+      return k2 === 'done' || k2 === 'already' || k2 === 'skip';
+    })) dailyCk.complete = true;
     saveDailyCk();
   }
   function dailyCkRowHtml() {
@@ -1594,7 +1707,9 @@
     var rows = buildBatchAcctRows().filter(function (r) { return !r.head; });
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
-      if (dailyCk.per[row.key] !== 'fail') continue;
+      var kind = dailyCk.per[row.key];
+      /* 未完成类与戳后新增账号都补跑，不只 fail */
+      if (kind === 'done' || kind === 'already' || kind === 'skip') continue;
       if (acctCheckinToday(row.st, row.acct)) continue;
       var c = getCredFor(row.st, row.acct) || {};
       if (c.sessionOk || c.webToken || (c.token && c.userId)) return true;
@@ -1603,7 +1718,15 @@
   }
   function autoCkShouldRun() {
     if (!autoCkCfg.enabled) return false;
-    if (dailyCkDoneToday()) return autoCkNeedsCatchup();
+    if (dailyCkDoneToday()) {
+      if (dailyCkComplete()) return autoCkNeedsCatchup();
+      /* 手动批次未签完不压制当日自动签到（戳过早）；自动批次未完走补跑节流 */
+      if (dailyCk.source === 'manual') {
+        if (autoCkCfg.mode === 'schedule' && !autoCkTimeReached()) return false;
+        return true;
+      }
+      return autoCkNeedsCatchup();
+    }
     if (autoCkCfg.mode === 'schedule' && !autoCkTimeReached()) return false;
     return true;
   }
@@ -1618,7 +1741,7 @@
       });
     });
     if (!anyCred) return false;
-    var isCatchup = dailyCkDoneToday();
+    var isCatchup = dailyCkDoneToday() && dailyCk && dailyCk.source === 'auto';
     if (isCatchup) {
       var cu = readAutoCkCatchup();
       cu.count = (cu.count || 0) + 1;

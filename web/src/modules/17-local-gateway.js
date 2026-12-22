@@ -84,7 +84,7 @@ function ensureGwInit() {
         var p = parseInt(o.port, 10);
         if (p >= 1024 && p <= 65535) gwCfg.port = p;
         gwCfg.allowLan = !!o.allowLan;
-        if (typeof o.apiKey === 'string' && o.apiKey.trim().length >= 8) gwCfg.apiKey = o.apiKey.trim();
+        if (typeof o.apiKey === 'string' && o.apiKey.trim().length >= 16) gwCfg.apiKey = o.apiKey.trim(); /* P1 下限 16 位，旧短密钥自动重新生成 */
         if (o.strategy === 'smart' || o.strategy === 'cost' || o.strategy === 'order' || o.strategy === 'rotate') gwCfg.strategy = o.strategy;
         gwCfg.onlyVerified = o.onlyVerified !== false;
         gwCfg.affinity = o.affinity !== false;
@@ -167,14 +167,27 @@ function gwSlugOf(st) {
   return out || String((st && st.id) || 'site').toLowerCase();
 }
 
-function pickBestGatewayKey(cred, ks) {
-  if (!Array.isArray(ks) || !ks.length) return '';
-  if (ks.length === 1) return ks[0];
+function orderGatewayKeys(cred, ks) {
+  if (!Array.isArray(ks) || !ks.length) return [];
   var meta = (typeof keyMetaOf === 'function') ? keyMetaOf(cred) : [];
-  for (var i = 0; i < ks.length; i++) { var m = meta[i]; if (m && m.state === 'ok' && m.grade === 'callable') return ks[i]; }
-  for (var j = 0; j < ks.length; j++) { var m2 = meta[j]; if (m2 && m2.state === 'ok') return ks[j]; }
-  for (var k = 0; k < ks.length; k++) { var m3 = meta[k]; if (!m3 || m3.state !== 'rejected') return ks[k]; }
-  return ks[0];
+  var buckets = [[], [], [], []];
+  var seen = Object.create(null);
+  for (var i = 0; i < ks.length; i++) {
+    var k = String(ks[i] || '').trim();
+    if (!k || isNoKeySentinel(k) || seen[k]) continue;
+    seen[k] = true;
+    var m = meta[i];
+    if (m && m.state === 'ok' && m.grade === 'callable') buckets[0].push(k);
+    else if (m && m.state === 'ok') buckets[1].push(k);
+    else if (!m || m.state !== 'rejected') buckets[2].push(k);
+    else buckets[3].push(k);
+  }
+  return buckets[0].concat(buckets[1], buckets[2], buckets[3]).slice(0, 8);
+}
+
+function pickBestGatewayKey(cred, ks) {
+  var ordered = orderGatewayKeys(cred, ks);
+  return ordered.length ? ordered[0] : '';
 }
 
 function applyGwStationStatsWriteback(stStatsMap) {
@@ -190,7 +203,8 @@ function applyGwStationStatsWriteback(stStatsMap) {
         completionTokens: Number(gs.completionTokens) || 0, ewmaMs: Number(gs.ewmaMs) || 0,
         lastAt: Number(gs.lastAt) || 0, lastStatus: Number(gs.lastStatus) || 0, lastModel: gs.lastModel || ''
       };
-      if (gs.okReq > 0 && gs.lastModel && typeof chatModelHealth === 'object' && chatModelHealth) {
+      /* P1 健康误记：最近一次请求失败时不许拿历史成功把模型标健康 */
+      if (gs.okReq > 0 && gs.lastStatus >= 200 && gs.lastStatus < 300 && gs.lastModel && typeof chatModelHealth === 'object' && chatModelHealth) {
         var actId = st.activeAcctId || 'default';
         var hKey = st.id + '::' + actId + '::' + gs.lastModel;
         var prevH = chatModelHealth[hKey];
@@ -205,14 +219,30 @@ function applyGwStationStatsWriteback(stStatsMap) {
 function buildGatewayRoutesPayload() {
   ensureGwInit();
   var routes = [];
-  var fallbackRoutes = [];
   stations.forEach(function (st) {
     if (!st || !st.id) return;
     syncActiveToAccount(st);
     var accts = ensureAccounts(st);
     var base = effApiBase(st);
     if (!base) return;
-    var custH = (typeof sanitizeCustomHeaders === 'function' ? sanitizeCustomHeaders(st.customHeaders) : null) || {};
+    /* P1 JS 载荷：自定义头用合并版（含安全区敏感头），只送公开头会让需特殊头的站在网关里必失败 */
+    var custH = (typeof getMergedStationCustomHeaders === 'function' ? getMergedStationCustomHeaders(st) : null)
+      || ((typeof sanitizeCustomHeaders === 'function' ? sanitizeCustomHeaders(st.customHeaders) : null) || {});
+    /* P1 JS 载荷 proxySpec/allowPrivate：按站代理配置拼规格，本地/内网地址标 allowPrivate，
+       不再只靠原生注入兜底（原生按 apiBase 查代理表，表没同步时网关会直连错路） */
+    var _px = st.proxy || {};
+    var _proxySpec = '';
+    if (_px.mode === 'direct') _proxySpec = 'direct';
+    else if ((_px.mode === 'http' || _px.mode === 'socks') && _px.host && Number(_px.port) > 0 && Number(_px.port) <= 65535) {
+      var _pxHost = String(_px.host).trim();
+      if (_pxHost.indexOf(':') >= 0 && _pxHost.charAt(0) !== '[') _pxHost = '[' + _pxHost + ']';
+      _proxySpec = (_px.mode === 'socks' ? 'socks5h://' : 'http://') + _pxHost + ':' + Number(_px.port);
+    }
+    var _baseHost = '';
+    try { _baseHost = new URL(base).hostname.toLowerCase(); } catch (eBh) {}
+    var _allowPrivate = _baseHost === 'localhost' || /\.localhost$/.test(_baseHost) || _baseHost === '::1'
+      || /^127\./.test(_baseHost) || /^10\./.test(_baseHost) || /^192\.168\./.test(_baseHost)
+      || /^172\.(1[6-9]|2\d|3[01])\./.test(_baseHost) || /^169\.254\./.test(_baseHost);
     accts.forEach(function (a, aIdx) {
       if (!a) return;
       if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
@@ -274,20 +304,41 @@ function buildGatewayRoutesPayload() {
         okSet[a.lastOkModel] = true;
         okModels.push(a.lastOkModel);
       }
+      var isGwImgM = function (m) {
+        if (typeof modelKindOf === 'function' && modelKindOf(m).kind === 'image') return true;
+        if (typeof isDrawingCapableModel === 'function' && isDrawingCapableModel(m)) return true;
+        return false;
+      };
+      var imageCatalog = catalog.filter(function (m) {
+        return !isDeletedM(m) && !failSet[m] && isGwImgM(m);
+      });
       var chatCatalog = catalog.filter(function (m) {
-        if (isDeletedM(m)) return false;
+        if (isDeletedM(m) || isGwImgM(m)) return false;
         var k = (typeof modelKindOf === 'function') ? modelKindOf(m).kind : 'chat';
         return k === 'chat' || k === 'embedding';
       });
       var nonFailedCatalog = chatCatalog.filter(function (m) { return !failSet[m]; });
       var activeModels = [];
       if (gwCfg.onlyVerified) {
-        if (okModels.length) activeModels = okModels.slice();
-        else if (cs && cs.ok && nonFailedCatalog.length) activeModels = nonFailedCatalog.slice();
+        /* P1 onlyVerified 无已验证不得暴露全部：此前站点连通（cs.ok）就把
+           整个未失败目录全导出，且全局无验证时 fallbackRoutes 全量兜底，
+           等于开关开着反而全暴露。现只导出真验证过的模型（okModels），
+           没有就该账号不进路由，宁可 /v1/models 为空也不假装已验证。 */
+        activeModels = okModels.slice();
       } else {
         activeModels = nonFailedCatalog.length ? nonFailedCatalog.slice() : chatCatalog.slice();
         okModels.forEach(function (m) { if (!isDeletedM(m) && activeModels.indexOf(m) < 0) activeModels.unshift(m); });
       }
+      /* P1 画图模型不得一律导出：onlyVerified 时画图模型同样须有真验证
+         记录（okSet，探针 skipped 自测不算）才导出；关闭 onlyVerified 时
+         才导出未失败/未删除的画图模型供生图接口调用。 */
+      var actLowSet = {};
+      activeModels.forEach(function (m) { actLowSet[String(m).toLowerCase()] = true; });
+      imageCatalog.forEach(function (im) {
+        if (gwCfg.onlyVerified && !okSet[im]) return;
+        var il = String(im).toLowerCase();
+        if (!actLowSet[il]) { actLowSet[il] = true; activeModels.push(im); }
+      });
       activeModels = activeModels.filter(function (m) { return !isDeletedM(m); });
       var latMs = latCnt > 0 ? Math.round(latSum / latCnt) : ((cs && cs.ms > 0) ? Math.round(cs.ms) : 0);
       var dispName = accts.length > 1 ? (st.name + '·' + (a.label || (aIdx === 0 ? '主号' : ('小号' + aIdx)))) : st.name;
@@ -296,12 +347,14 @@ function buildGatewayRoutesPayload() {
         stId: st.id,
         stName: dispName,
         acctId: a.id || 'default',
-        acctLabel: a.label || '主号',
         providerSlug: slug,
         apiBase: base,
+        proxySpec: _proxySpec,
+        allowPrivate: _allowPrivate,
         allowNoKey: !!noKeyOk,
         costTier: typeof stationCostTierOf === 'function' ? stationCostTierOf(st) : 1,
         apiKey: (function () { var bestK = pickBestGatewayKey(cred, ks); return isNoKeySentinel(bestK) ? '' : bestK; })(),
+        apiKeys: orderGatewayKeys(cred, ks),
         okModels: okModels,
         deletedModels: deletedList,
         latencyMs: latMs,
@@ -317,12 +370,20 @@ function buildGatewayRoutesPayload() {
       if (activeModels.length) {
         routes.push(Object.assign({}, entryBase, { models: activeModels }));
       }
-      if (nonFailedCatalog.length) {
-        fallbackRoutes.push(Object.assign({}, entryBase, { models: nonFailedCatalog }));
-      }
     });
   });
-  return routes.length ? routes : (gwCfg.onlyVerified ? fallbackRoutes : routes);
+  /* P1 slug 绕过/撞名：同名站 slug 撞车会让 slug/model 路由串站，逐条去重加后缀 */
+  var _slugSeen = {};
+  routes.forEach(function (r) {
+    var baseSlug = r.providerSlug || 'site';
+    var candSlug = baseSlug, nSlug = 2;
+    while (_slugSeen[candSlug.toLowerCase()]) { candSlug = baseSlug + '-' + nSlug; nSlug++; }
+    _slugSeen[candSlug.toLowerCase()] = true;
+    r.providerSlug = candSlug;
+  });
+  /* P1 删除全量 fallback：onlyVerified 且无已验证模型时返回空路由，
+     UI 明示「暂无已验证模型」，绝不把全部模型冒充已验证暴露。 */
+  return routes;
 }
 
 function summarizeGwRouteGroups(routes) {
@@ -434,8 +495,15 @@ function syncGwUiAll() {
   }
 }
 
+var _gwDeferredUntilUnlock = false;
 function startOrRestartGateway(silent) {
   ensureGwInit();
+  /* 批一: 应用锁未解锁绝不自启网关(routes 含各站密钥)。
+     延后到解锁成功后由 restoreGatewayAfterBoot 补启动。 */
+  if (typeof isAppLockedNow === 'function' && isAppLockedNow()) {
+    _gwDeferredUntilUnlock = true;
+    return false;
+  }
   var routes = buildGatewayRoutesPayload();
   if (!hasNativeGateway()) {
     gwRuntime.running = true;
@@ -467,6 +535,13 @@ function startOrRestartGateway(silent) {
     routes: routes
   });
   if (res && res.ok) {
+    /* 批二·通知权限：网关保活前台服务通知在 Android13+ 无
+       POST_NOTIFICATIONS 时不可见, 用户无从知晓保活状态。
+       手动启动时顺带请求(静默自启不弹)。 */
+    if (!silent && window.MuseBridge && typeof MuseBridge.requestNotificationPermission === 'function'
+        && typeof MuseBridge.hasNotificationPermission === 'function' && !MuseBridge.hasNotificationPermission()) {
+      try { MuseBridge.requestNotificationPermission(); } catch (eNp) {}
+    }
     gwRuntime.running = true;
     gwRuntime.port = Number(res.port) || gwCfg.port;
     gwRuntime.allowLan = !!res.allowLan;
@@ -479,9 +554,13 @@ function startOrRestartGateway(silent) {
     }
     return true;
   }
-  gwCfg.enabled = false;
+  if (!(res && res.error === 'app_locked')) {
+    gwCfg.enabled = false;
+    saveGwCfg();
+  } else {
+    _gwDeferredUntilUnlock = true;
+  }
   gwRuntime.running = false;
-  saveGwCfg();
   syncGwUiAll();
   if (!silent) tipMsg((res && res.error) || '本地聚合网关启动失败', 3200);
   return false;
@@ -489,24 +568,36 @@ function startOrRestartGateway(silent) {
 
 function stopGateway(silent) {
   ensureGwInit();
+  var okStop = true;
   if (hasNativeGateway()) {
-    callNativeGateway('gateway_stop', {});
+    var rStop = callNativeGateway('gateway_stop', {});
+    okStop = !!(rStop && rStop.ok);
   }
-  gwRuntime.running = false;
+  if (okStop) gwRuntime.running = false;
   syncGwUiAll();
-  if (!silent) tipMsg('本地聚合网关已关闭');
+  if (!silent) tipMsg(okStop ? '本地聚合网关已关闭' : '网关关闭失败，仍在运行');
+  return okStop;
 }
 
+var _gwSyncInFlight = false, _gwSyncPending = false;
 function syncGatewayRoutesNow() {
   ensureGwInit();
   if (!gwRuntime.running) return;
+  if (typeof isAppLockedNow === 'function' && isAppLockedNow()) {
+    _gwDeferredUntilUnlock = true;
+    return;
+  }
+  /* 批二·网关同步冻屏：16 处调用方直调同步版, 全量 routes 构建+
+     原生同步解析冻 JS 线程。现合并: 在途只记 pending, 完成后按
+     最新配置再同步一次; 原生走 gatewayInvokeAsync pool 线程。 */
+  if (_gwSyncInFlight) { _gwSyncPending = true; return; }
   var routes = buildGatewayRoutesPayload();
   if (!hasNativeGateway()) {
     gwRuntime.routeCount = routes.length;
     syncGwUiAll();
     return;
   }
-  var res = callNativeGateway('gateway_sync_routes', {
+  var payload = {
     apiKey: gwCfg.apiKey,
     strategy: gwCfg.strategy,
     affinity: !!gwCfg.affinity,
@@ -519,12 +610,26 @@ function syncGatewayRoutesNow() {
     idleTimeoutSec: Number(gwCfg.idleTimeoutSec) || 0,
     bodyTimeoutSec: Number(gwCfg.bodyTimeoutSec) || 0,
     routes: routes
-  });
-  if (res && res.ok) {
-    gwRuntime.routeCount = Number(res.routeCount) || routes.length;
-    gwRuntime.autoModels = Number(res.autoModels) || 0;
-    gwRuntime.providerModels = Number(res.providerModels) || 0;
-    syncGwUiAll();
+  };
+  var applyRes = function (res) {
+    _gwSyncInFlight = false;
+    if (res && res.ok) {
+      gwRuntime._syncOk = true;
+      gwRuntime.routeCount = Number(res.routeCount) || routes.length;
+      gwRuntime.autoModels = Number(res.autoModels) || 0;
+      gwRuntime.providerModels = Number(res.providerModels) || 0;
+      syncGwUiAll();
+    } else if (res && res.error === 'app_locked') {
+      _gwDeferredUntilUnlock = true;
+    } else { gwRuntime._syncOk = false; }
+    if (_gwSyncPending) { _gwSyncPending = false; syncGatewayRoutesNow(); }
+  };
+  if (window.MuseBridge && typeof MuseBridge.gatewayInvokeAsync === 'function' && typeof callWsNative === 'function') {
+    _gwSyncInFlight = true;
+    callWsNative('gatewayInvokeAsync', ['gateway_sync_routes', JSON.stringify(payload)], null)
+      .then(applyRes, function () { applyRes(null); });
+  } else {
+    applyRes(callNativeGateway('gateway_sync_routes', payload));
   }
 }
 
@@ -544,7 +649,7 @@ function refreshGwRuntimeStatus(showTip, opts) {
   opts = opts || {};
   if (!hasNativeGateway()) {
     if (!opts.logsOnly) syncGwUiAll();
-    if (showTip) tipMsg('已刷新状态');
+    if (showTip) tipMsg('当前环境无原生网关，状态未刷新');
     return;
   }
   var st = callNativeGateway('gateway_status', {});
@@ -567,7 +672,7 @@ function refreshGwRuntimeStatus(showTip, opts) {
   }
   if (opts.logsOnly) renderGatewayLogs();
   else syncGwUiAll();
-  if (showTip) tipMsg('网关状态与日志已刷新');
+  if (showTip) tipMsg(st && st.ok ? '网关状态与日志已刷新' : '网关状态刷新失败，显示的是上次状态');
 }
 
 function onGwToggleEnabled(on) {
@@ -578,7 +683,12 @@ function onGwToggleEnabled(on) {
   else stopGateway(false);
 }
 
-function onGwToggleLan(on) {
+async function onGwToggleLan(on) {
+  /* P1 LAN 明文提示：局域网走 HTTP 明文，网关密钥与对话内容同网段可见，开前明说 */
+  if (on && typeof appConfirm === 'function') {
+    var okLan = await appConfirm('局域网共享走 HTTP 明文传输：同一 Wi-Fi 下的其他设备可能看到网关密钥和对话内容。只在可信网络开启，公共 Wi-Fi 不要开。', { title: '开启局域网共享', okText: '仍要开启', danger: true });
+    if (!okLan) { syncGwUiAll(); renderGatewaySheetBody(); return; }
+  }
   gwCfg.allowLan = !!on;
   saveGwCfg();
   doHaptic('tick');
@@ -613,13 +723,22 @@ function toggleGwKeyReveal() {
   renderGatewaySheetBody();
 }
 
-function resetGwApiKey() {
+async function resetGwApiKey() {
+  /* P1 密钥重置文案：先确认影响，重置后按同步结果如实报，不许没生效就说旧钥已失效 */
+  if (typeof appConfirm === 'function') {
+    var okReset = await appConfirm('重置后旧密钥将失效，所有已配置的客户端都要换新密钥。', { title: '重置网关密钥', okText: '重置', danger: true });
+    if (!okReset) return;
+  }
   gwCfg.apiKey = genLocalGwKey();
+  gwKeyRevealed = true;
   saveGwCfg();
   doHaptic('tick');
+  gwRuntime._syncOk = null;
   if (gwRuntime.running) syncGatewayRoutesNow();
   syncGwUiAll();
-  tipMsg('已重置本地网关密钥，旧密钥立即失效');
+  if (!gwRuntime.running) tipMsg('新密钥已保存，网关下次启动时生效（旧密钥届时失效）');
+  else if (gwRuntime._syncOk === false) tipMsg('新密钥已保存到本地，但同步运行中网关失败，旧密钥可能仍有效，请重启网关', 3600);
+  else tipMsg('已重置网关密钥，旧密钥已失效，请更新各客户端配置');
 }
 
 function gwCopyString(str, okMsg) {
@@ -712,7 +831,7 @@ function onGwTimeoutsChange() {
   saveGwCfg();
   if (gwRuntime.running) syncGatewayRoutesNow();
   syncGwUiAll();
-  tipMsg('超时策略已保存并生效');
+  tipMsg(gwRuntime.running && gwRuntime._syncOk === false ? '超时策略已保存到本地，同步网关失败未生效' : '超时策略已保存并生效');
 }
 
 function setGwModelView(mode) {
@@ -745,7 +864,8 @@ function toggleGwAutoGroup(modelName) {
 }
 
 function clearGwRuntimeLogs() {
-  if (hasNativeGateway()) callNativeGateway('gateway_clear_logs', {});
+  var rClr = hasNativeGateway() ? callNativeGateway('gateway_clear_logs', {}) : { ok: true };
+  if (rClr && !rClr.ok) { tipMsg('清空日志失败'); return; }
   gwRuntime.logs = [];
   _gwLastLogSig = '';
   applyGwStationStatsWriteback({});
@@ -791,7 +911,9 @@ function renderGatewayModelsPreview() {
   var routes = buildGatewayRoutesPayload();
   var sum = summarizeGwRouteGroups(routes);
   if (!sum.providers.length) {
-    box.innerHTML = '<div class="gw-empty">暂无可暴露模型，请先在站点拉取模型并配置有效 API 密钥</div>';
+    box.innerHTML = '<div class="gw-empty">' + (gwCfg.onlyVerified
+      ? '暂无已验证模型可暴露（「仅已验证」开启时未验证/画图模型不导出，请先测通模型或关闭该开关）'
+      : '暂无可暴露模型，请先在站点拉取模型并配置有效 API 密钥') + '</div>';
     return;
   }
   if (gwModelViewMode === 'auto') {
@@ -818,7 +940,7 @@ function renderGatewayModelsPreview() {
       }).join(' → ');
       html += '<div class="gw-mdl-wrap' + (isExp ? ' open' : '') + '" data-gm="' + esc(m) + '">' +
         '<div class="gw-mdl-row" role="button" tabindex="0" aria-expanded="' + (isExp ? 'true' : 'false') + '" onclick="toggleGwAutoGroup(\'' + escJs(m) + '\')">' +
-          '<div class="gw-mdl-main"><span class="gw-mdl-id">' + esc(autoId) + '</span></div>' +
+          '<div class="gw-mdl-main"><span class="gw-mdl-id">' + esc(autoId) + '</span>' + (((typeof modelKindOf === 'function' && modelKindOf(m).kind === 'image') || (typeof isDrawingCapableModel === 'function' && isDrawingCapableModel(m))) ? '<span class="mini-pill info">🎨画图</span>' : '') + '</div>' +
           '<div class="gw-mdl-right">' +
             '<span class="gw-mdl-meta">' + cands.length + ' 站</span>' +
             '<button type="button" class="gw-mini-btn" onclick="event.stopPropagation();copyModelName(\'' + escJs(autoId) + '\',\'已复制 ' + escJs(autoId) + '\')">复制</button>' +
@@ -838,7 +960,7 @@ function renderGatewayModelsPreview() {
     for (var pi = 0; pi < pCap; pi++) {
       var it = sum.providers[pi];
       pHtml += '<div class="gw-mdl-row" onclick="copyModelName(\'' + escJs(it.id) + '\',\'已复制 ' + escJs(it.id) + '\')">' +
-        '<div class="gw-mdl-main"><span class="gw-mdl-id">' + esc(it.id) + '</span></div>' +
+        '<div class="gw-mdl-main"><span class="gw-mdl-id">' + esc(it.id) + '</span>' + (((typeof modelKindOf === 'function' && modelKindOf(it.model).kind === 'image') || (typeof isDrawingCapableModel === 'function' && isDrawingCapableModel(it.model))) ? '<span class="mini-pill info">🎨画图</span>' : '') + '</div>' +
         '<span class="gw-mdl-meta">' + esc(it.stName) + (it.verified ? ' ✓' : '') + '</span>' +
       '</div>';
     }
@@ -970,9 +1092,15 @@ function closeGatewaySheet() {
   closeSheet2('gateway');
 }
 
-/* 启动后恢复本地聚合网关状态 */
-setTimeout(function () {
+/* 启动后恢复本地聚合网关状态。批一: 锁未解只登记延后, 不启动、
+   不同步 routes; 解锁成功后补跑一次。 */
+function restoreGatewayAfterBoot() {
   if (!hasNativeGateway()) return;
+  if (typeof isAppLockedNow === 'function' && isAppLockedNow()) {
+    _gwDeferredUntilUnlock = true;
+    return;
+  }
+  _gwDeferredUntilUnlock = false;
   refreshGwLanIps(false);
   var st = callNativeGateway('gateway_status', {});
   if (st && st.ok && st.running) {
@@ -984,4 +1112,5 @@ setTimeout(function () {
   } else if (gwCfg.enabled) {
     startOrRestartGateway(true);
   }
-}, 650);
+}
+setTimeout(restoreGatewayAfterBoot, 650);

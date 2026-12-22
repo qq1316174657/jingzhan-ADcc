@@ -145,10 +145,10 @@
     }
     saveChatPrompts(); syncPromptFormUi(); renderChatPromptsList(); renderChatPresetRow();
   }
-  function deleteChatPromptItem(idx) {
+  async function deleteChatPromptItem(idx) {
     if (idx < 0 || idx >= chatCustomPrompts.length) return;
     var pItem = chatCustomPrompts[idx];
-    if (!window.confirm('确认删除提示词「' + String((pItem && pItem.title) || '未命名').slice(0, 24) + '」？')) return;
+    if (!(await appConfirm('', { title: '删除提示词「' + String((pItem && pItem.title) || '未命名').slice(0, 24) + '」？', okText: '删除', danger: true }))) return;
     chatCustomPrompts.splice(idx, 1);
     if (_editingPromptIdx === idx) _editingPromptIdx = -1;
     saveChatPrompts(); syncPromptFormUi(); renderChatPromptsList(); renderChatPresetRow();
@@ -428,19 +428,25 @@
     var m = String(model || '').toLowerCase();
     return /gemini-.*image|nano-?banana/.test(m);
   }
-  function isImg2ImgPreferredModel(model) {
-    var m = String(model || '').toLowerCase();
-    return /gpt-image|gpt-4o-image|gemini-.*image|nano-?banana|kontext|edit|seedream|qwen-image|midjourney|sora[_-]image/.test(m);
-  }
   function isAutoDrawIntent(text, hasImgs) {
     var t = String(text || '').trim();
     if (!t || t.length > 360) return false;
     if (/```|代码|函数|报错|调试|python|javascript|html|svg/i.test(t)) return false;
-    if (/^(帮我|请你|给我)?(画一?[张幅个份]|绘制|生成一?[张幅个份]?(高清|写实|二次元|卡通|风景|头像|海报|壁纸|插画|Logo|图标|图片|照片|美图|人像)|生图|文生图|图生图|ai画图)/i.test(t)) return true;
+    /* P1 真实性：问答/文案/教程/比较/否定不是画图指令，不劫持普通对话 */
+    if (/^(不要|别|不用|无需|禁止|先别)/.test(t)) return false;
+    if (/(多少钱|收费多少|价格多少)/.test(t)) return false;
+    if (/(文案|口号|slogan)/i.test(t) && !/^(帮我|请你|请|给我|麻烦)?(画|绘制)/.test(t)) return false;
+    if (/^(生图|文生图|图生图|ai画图|画图|绘图|生成图片|生成图像)(模型|工具|软件|是什么|怎么|如何|哪个好|区别|原理|教程|技巧)/i.test(t)) return false;
+    if (/(是什么|为什么|哪个好|有什么区别|原理是什么)[？?。]?$/.test(t)) return false;
+    if (/^(怎么|如何)[^，。]{0,20}(画|生成|绘制|生图)/.test(t)) return false;
+    if (/^(帮我|请你|请|给我)?画(重点|圈|线|布|笔|家|展|廊|法|工|质|面|画的)/.test(t)) return false;
+    if (hasImgs && /(文字说明|文字描述|描述这|分析这|识别这|提取[^，。]{0,8}文字|翻译这|ocr)/i.test(t)) return false;
+    if (/^(帮我|请你|请|给我|麻烦)?(画一?[张幅个只条份]|绘制|生成一?[张幅个份]?(高清|写实|二次元|卡通|风景|头像|海报|壁纸|插画|Logo|图标|图片|图像|照片|美图|人像)|生图|文生图|图生图|ai画图)/i.test(t)) return true;
+    /* 直接宾语祈使：画猫/画山水（画重点/画布等已在上方排除） */
+    if (/^(帮我|请你|请|给我|麻烦)?画(?![重点圈线布笔家展廊法工质面像的画风作册])[\u4e00-\u9fa5A-Za-z]/.test(t)) return true;
     if (hasImgs && /^(把这[张幅]图|根据这[张幅]图|基于这[张幅]图).*(改|换|重绘|转成|变成|生成|画)/i.test(t)) return true;
     return false;
   }
-
   function mapNumericRatioToStandard(w, h) {
     if (!w || !h || w <= 0 || h <= 0) return null;
     var r = w / h;
@@ -464,14 +470,36 @@
   function detectDrawRatioFromPrompt(promptText, refImages) {
     var raw = String(promptText || '').trim();
     var t = raw.toLowerCase();
-    // 1) Explicit ratio pattern: 9:16, 9：16, 9比16, --ar 3:4, --aspect 16:9
-    var mAr = raw.match(/(?:--ar|--aspect|比例|画幅|尺寸)?\s*(\d{1,2})\s*[:：\/比]\s*(\d{1,2})(?!\d)/i);
+    function closeToStd(rw, rh) {
+      var std = mapNumericRatioToStandard(rw, rh);
+      if (!std) return null;
+      var parts = std.split(':'), sv = Number(parts[0]) / Number(parts[1]);
+      return (Math.abs(rw / rh - sv) / sv <= 0.09) ? std : null;
+    }
+    // 1a) 带前缀的明确比例：--ar 3:4 / 比例3比2 / 尺寸 16/9（宽松映射）
+    var mPre = raw.match(/(?:--ar|--aspect|aspect\s*ratio|比例|画幅|宽高比|尺寸)\s*[:：]?\s*(\d{1,2})\s*[:：\/比x×]\s*(\d{1,2})(?!\d)/i);
+    if (mPre) {
+      var pw0 = parseInt(mPre[1], 10), ph0 = parseInt(mPre[2], 10);
+      if (pw0 >= 1 && pw0 <= 32 && ph0 >= 1 && ph0 <= 32) {
+        var stdPre = mapNumericRatioToStandard(pw0, ph0);
+        if (stdPre) return { ratio: stdPre, reason: '提示词指定 ' + pw0 + ':' + ph0, explicit: true };
+      }
+    }
+    // 1b) 裸冒号比例 9:16：须接近标准比例，9:30 这类时间不判比例
+    var mAr = raw.match(/(?:^|[\s，,。;；(（成为到])(\d{1,2})\s*[:：]\s*(\d{1,2})(?!\d)/);
     if (mAr) {
       var rw = parseInt(mAr[1], 10), rh = parseInt(mAr[2], 10);
       if (rw >= 1 && rw <= 32 && rh >= 1 && rh <= 32) {
-        var std = mapNumericRatioToStandard(rw, rh);
-        if (std) return { ratio: std, reason: '提示词指定 ' + rw + ':' + rh };
+        var stdBare = closeToStd(rw, rh);
+        if (stdBare) return { ratio: stdBare, reason: '提示词指定 ' + rw + ':' + rh, explicit: true };
       }
+    }
+    // 1c) 裸「9比16」须独立成段，比分 3比2 不判
+    var mBi = raw.match(/(?:^|[\s，,])(\d{1,2})\s*比\s*(\d{1,2})(?=$|[\s，,。;；])/);
+    if (mBi) {
+      var bw = parseInt(mBi[1], 10), bh = parseInt(mBi[2], 10);
+      var stdBi = closeToStd(bw, bh);
+      if (stdBi) return { ratio: stdBi, reason: '提示词指定 ' + bw + ':' + bh, explicit: true };
     }
     // 2) Explicit pixel dimensions: 1080x1920, 1920*1080, 1024×1536
     var mPx = raw.match(/\b(\d{3,4})\s*[xX×\*]\s*(\d{3,4})\b/);
@@ -479,23 +507,36 @@
       var pw = parseInt(mPx[1], 10), ph = parseInt(mPx[2], 10);
       if (pw >= 256 && ph >= 256) {
         var stdPx = mapNumericRatioToStandard(pw, ph);
-        if (stdPx) return { ratio: stdPx, reason: '尺寸 ' + pw + '×' + ph };
+        if (stdPx) return { ratio: stdPx, reason: '尺寸 ' + pw + '×' + ph, explicit: true };
       }
     }
-    // 3) Semantic scene & composition cues (CN + EN)
-    if (/手机壁纸|锁屏|竖屏|竖版|抖音|快手|短视频封面|视频号|朋友圈长图|全身镜|对镜自拍|对镜拍|phone\s*wallpaper|vertical\s*wallpaper|9\s*by\s*16|reels|tiktok|shorts|stories/.test(t)) {
+    // 3) Semantic cues（带否定排除：不要竖屏/别做头像 不命中该组）
+    function cue(re) {
+      var g = new RegExp(re.source, 'g'), m;
+      while ((m = g.exec(t)) !== null) {
+        var pre = t.slice(Math.max(0, m.index - 10), m.index);
+        var negM = /(不要|别|不用|无需|不是|避免|拒绝)/.exec(pre);
+        if (!negM) return true;
+        /* 不要竖屏要横屏：否定后出现转折「要/改成」则后面的线索不算被否定 */
+        var afterNeg = pre.slice(negM.index + negM[0].length);
+        if (/(?:^|[^不])要[^，。]{0,2}$/.test(afterNeg) || /(改成|换成|改为)[^，。]{0,2}$/.test(afterNeg)) return true;
+        if (m.index === g.lastIndex) g.lastIndex++;
+      }
+      return false;
+    }
+    if (cue(/手机壁纸|锁屏|竖屏|竖版|抖音|快手|短视频封面|视频号|朋友圈长图|全身镜|对镜自拍|对镜拍|phone\s*wallpaper|vertical\s*wallpaper|9\s*by\s*16|reels|tiktok|shorts|stories/)) {
       return { ratio: '9:16', reason: '竖屏场景' };
     }
-    if (/电脑壁纸|桌面壁纸|横屏|横版|宽屏|电影感|电影画面|剧照|全景|大广角|b站封面|youtube|banner|横幅|ppt背景|封面图|widescreen|desktop\s*wallpaper|cinematic|landscape\s*banner|16\s*by\s*9/.test(t)) {
+    if (cue(/电脑壁纸|桌面壁纸|横屏|横版|宽屏|电影感|电影画面|剧照|全景|大广角|b站封面|youtube|banner|横幅|ppt背景|封面图|widescreen|desktop\s*wallpaper|cinematic|landscape\s*banner|16\s*by\s*9/)) {
       return { ratio: '16:9', reason: '宽屏横图' };
     }
-    if (/小红书|海报|宣传单|人像|半身照|全身照|写真|自拍|穿搭|杂志封面|书封|竖构图|竖图|立绘|人像摄影|时尚大片|portrait|poster|book\s*cover|magazine\s*cover|vertical\s*shot/.test(t)) {
+    if (cue(/小红书|海报|宣传单|人像|半身照|全身照|写真|自拍|穿搭|杂志封面|书封|竖构图|竖图|立绘|人像摄影|时尚大片|portrait|poster|book\s*cover|magazine\s*cover|vertical\s*shot/)) {
       return { ratio: '3:4', reason: '竖幅人像/海报' };
     }
-    if (/ipad壁纸|平板壁纸|传统横图|产品横图|卡片横版|4\s*by\s*3/.test(t)) {
+    if (cue(/ipad壁纸|平板壁纸|传统横图|产品横图|卡片横版|4\s*by\s*3/)) {
       return { ratio: '4:3', reason: '经典横图' };
     }
-    if (/头像|logo|图标|徽标|表情包|贴纸|正方形|方图|唱片封面|avatar|icon|square|emblem|sticker/.test(t)) {
+    if (cue(/头像|logo|图标|徽标|表情包|贴纸|正方形|方图|唱片封面|avatar|icon|square|emblem|sticker/)) {
       return { ratio: '1:1', reason: '方形构图' };
     }
     // 4) Infer from reference image dimensions if img2img
@@ -505,23 +546,35 @@
     }
     return { ratio: '1:1', reason: '' };
   }
-
   function isDrawRedrawPrompt(promptText) {
     return /再画一张|重新画|重画|换一张|再来一张|再生成一张|重新生成|再画|换个姿势|换一种|redraw|another\s+(one|image|picture)|draw\s+again/i.test(String(promptText || ''));
   }
   function resolveEffectiveDrawRatio(promptText, selectedRatio, refImages, sess) {
     var sel = String(selectedRatio || 'auto');
-    if (sel !== 'auto') return { ratio: sel, autoReason: '' };
+    if (sel !== 'auto') {
+      if (CHAT_DRAW_RATIOS.indexOf(sel) >= 0) return { ratio: sel, autoReason: '' };
+      var mSel = sel.match(/^(\d{1,2})\s*[:：]\s*(\d{1,2})$/);
+      var stdSel = mSel ? mapNumericRatioToStandard(Number(mSel[1]), Number(mSel[2])) : null;
+      if (stdSel) return { ratio: stdSel, autoReason: '指定比例 ' + sel + ' 近似' };
+      sel = 'auto'; /* 非法比例不静默回落方形，按自动识别 */
+    }
     var det = detectDrawRatioFromPrompt(promptText, refImages);
-    if (det.reason) return { ratio: det.ratio || '1:1', autoReason: det.reason };
-    /* 重画未指定新比例：沿用本会话上一张实际比例，不重新自动匹配回 1:1 */
-    if (isDrawRedrawPrompt(promptText)) {
+    if (det.explicit) return { ratio: det.ratio || '1:1', autoReason: det.reason };
+    var isRedraw = isDrawRedrawPrompt(promptText), isEdit = isDrawEditPrompt(promptText);
+    /* 改图带新参考图且有尺寸：以参考图比例为准，不被上一张/语义线索覆盖 */
+    if (isEdit && !isRedraw && Array.isArray(refImages) && refImages[0] && refImages[0].width > 0 && refImages[0].height > 0) {
+      var refR = mapNumericRatioToStandard(refImages[0].width, refImages[0].height);
+      if (refR) return { ratio: refR, autoReason: '沿用参考图比例' };
+    }
+    /* 重画/改图未明确指定新比例：沿用上一张实际比例，语义线索（海报/头像等）
+       不得覆盖锚点回落 3:4/1:1 */
+    if (isRedraw || isEdit) {
       var lastR = sessLastDrawRatio(sess);
       if (lastR) return { ratio: lastR, autoReason: '沿用上一张比例' };
     }
+    if (det.reason) return { ratio: det.ratio || '1:1', autoReason: det.reason };
     return { ratio: det.ratio || '1:1', autoReason: '自动匹配' };
   }
-
   function updateChatDrawRatioLiveHint() {
     var drb = document.getElementById('chatDrawRatioBtn');
     if (!drb || !sessDrawMode()) return;
@@ -568,14 +621,15 @@
     tipMsg('✓ 已清除指定画图模型');
   }
 
-  function collectDrawModelCandidates(hasRefImages) {
+  function collectDrawModelCandidates(hasRefImages, overrideTarget) {
     var cands = [];
     var seen = {};
-    var targetModel = (chatCfg.drawModel && chatCfg.drawModel.model) ? String(chatCfg.drawModel.model) : '';
-    if (chatCfg.drawModel && chatCfg.drawModel.stId && targetModel) {
-      var mst = byId(chatCfg.drawModel.stId);
+    var primaryCfg = (overrideTarget && overrideTarget.model) ? overrideTarget : chatCfg.drawModel;
+    var targetModel = (primaryCfg && primaryCfg.model) ? String(primaryCfg.model) : '';
+    if (primaryCfg && primaryCfg.stId && targetModel) {
+      var mst = byId(primaryCfg.stId);
       if (mst) {
-        var mac = acctByIdExact(mst, chatCfg.drawModel.acctId || 'default') || activeAcctOf(mst);
+        var mac = acctByIdExact(mst, primaryCfg.acctId || 'default') || activeAcctOf(mst);
         var mcr = getCredFor(mst, mac) || {};
         if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(mst, mac))
             && !(typeof isAcctBanned === 'function' && isAcctBanned(mst, mac))
@@ -608,9 +662,28 @@
         });
       });
     }
+    if (targetModel && !cands.some(function (c) { return c.manual; })) cands.manualUnavailable = targetModel;
     return cands;
   }
 
+  /* P1 真实性：base64 须是真图片（长度+字符集+文件头魔数），
+     b64_json:"abc" 之类不得判生成成功 */
+  function isValidImageB64(b64) {
+    var b = String(b64 || '').replace(/\s+/g, '');
+    if (b.length < 64 || b.length % 4 === 1) return false;
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b)) return false;
+    try {
+      var head = atob(b.slice(0, 32));
+      var c = function (i) { return head.charCodeAt(i) & 0xff; };
+      if (c(0) === 0x89 && c(1) === 0x50 && c(2) === 0x4e && c(3) === 0x47) return true; /* PNG */
+      if (c(0) === 0xff && c(1) === 0xd8 && c(2) === 0xff) return true; /* JPEG */
+      if (head.slice(0, 4) === 'GIF8') return true;
+      if (head.slice(0, 4) === 'RIFF' && head.slice(8, 12) === 'WEBP') return true;
+      if (head.slice(0, 2) === 'BM') return true;
+      if (head.slice(4, 8) === 'ftyp' && /^(avif|avis|heic|heix|mif1)/.test(head.slice(8, 12))) return true;
+      return false;
+    } catch (e) { return b.length >= 4000; }
+  }
   function extractImagesFromDrawResponse(bodyStr, promptTitle) {
     var imgs = [];
     var raw = String(bodyStr || '').trim();
@@ -620,9 +693,13 @@
       if (!url || seenU[url]) return;
       var uStr = String(url).trim();
       if (uStr.indexOf('data:') === 0) {
-        if (!/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(uStr)) return;
-        if (uStr.length > 11 * 1024 * 1024) return;
-      } else if (!/^https?:\/\//i.test(uStr)) {
+        var dm = uStr.match(/^data:image\/(?:png|jpeg|jpg|webp|gif|bmp|avif);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (!dm || !isValidImageB64(dm[1])) return;
+        if (uStr.length > 20 * 1024 * 1024) return;
+      } else if (/^https?:\/\//i.test(uStr)) {
+        if (/\s/.test(uStr)) return;
+        try { var pu = new URL(uStr); if (!pu.hostname || (pu.hostname.indexOf('.') < 0 && pu.hostname !== 'localhost')) return; } catch (eU) { return; }
+      } else {
         return;
       }
       seenU[uStr] = true;
@@ -659,8 +736,22 @@
           }
           if (sj.data && Array.isArray(sj.data)) {
             sj.data.forEach(function (d) {
-              if (d && d.b64_json) pushImg(d.revised_prompt, 'data:image/png;base64,' + d.b64_json, '');
-              else if (d && d.url) pushImg(d.revised_prompt, d.url, d.url);
+              if (d && d.b64_json) {
+                var b0 = String(d.b64_json);
+                pushImg(d.revised_prompt, b0.indexOf('data:image/') === 0 ? b0 : ('data:image/png;base64,' + b0), '');
+              } else if (d && d.url) {
+                pushImg(d.revised_prompt, d.url, /^https?:\/\//i.test(d.url) ? d.url : '');
+              }
+            });
+          }
+          if (sj.candidates && Array.isArray(sj.candidates)) {
+            sj.candidates.forEach(function (sc) {
+              var sparts = sc && sc.content && Array.isArray(sc.content.parts) ? sc.content.parts : [];
+              sparts.forEach(function (pt) {
+                var sid = pt && (pt.inlineData || pt.inline_data);
+                if (sid && sid.data) pushImg(promptTitle, 'data:' + (sid.mimeType || sid.mime_type || 'image/png') + ';base64,' + sid.data, '');
+                else if (pt && typeof pt.text === 'string') assembled += pt.text;
+              });
             });
           }
           if (sj.type === 'response.image_generation_call.partial_image' || sj.type === 'response.completed' || sj.response || sj.item) {
@@ -687,9 +778,33 @@
     if (j && Array.isArray(j.data)) {
       j.data.forEach(function (d, i) {
         if (!d) return;
-        if (d.b64_json) pushImg(d.revised_prompt || promptTitle, 'data:image/png;base64,' + d.b64_json, '');
-        else if (d.url && /^https?:\/\//i.test(d.url)) pushImg(d.revised_prompt || promptTitle || ('生成图 #' + (i + 1)), d.url, d.url);
+        if (d.b64_json) {
+          var b1 = String(d.b64_json);
+          pushImg(d.revised_prompt || promptTitle, b1.indexOf('data:image/') === 0 ? b1 : ('data:image/png;base64,' + b1), '');
+        } else if (d.url && (/^https?:\/\//i.test(d.url) || String(d.url).indexOf('data:image/') === 0)) {
+          pushImg(d.revised_prompt || promptTitle || ('生成图 #' + (i + 1)), d.url, /^https?:\/\//i.test(d.url) ? d.url : '');
+        } else if (d.image_url) {
+          var du = typeof d.image_url === 'string' ? d.image_url : (d.image_url.url || '');
+          if (du) pushImg(d.revised_prompt || promptTitle, du, /^https?:\/\//i.test(du) ? du : '');
+        }
       });
+    } else if (j && j.data && typeof j.data === 'object') {
+      if (j.data.b64_json) {
+        var b2 = String(j.data.b64_json);
+        pushImg(j.data.revised_prompt || promptTitle, b2.indexOf('data:image/') === 0 ? b2 : ('data:image/png;base64,' + b2), '');
+      } else if (j.data.url || j.data.image_url) {
+        var du2 = j.data.url || j.data.image_url;
+        pushImg(j.data.revised_prompt || promptTitle, du2, /^https?:\/\//i.test(du2) ? du2 : '');
+      }
+    }
+    if (!imgs.length && j && (j.b64_json || j.image_url || j.url)) {
+      if (j.b64_json) {
+        var b3 = String(j.b64_json);
+        pushImg(promptTitle, b3.indexOf('data:image/') === 0 ? b3 : ('data:image/png;base64,' + b3), '');
+      } else {
+        var ju = j.image_url || j.url;
+        if (typeof ju === 'string') pushImg(promptTitle, ju, /^https?:\/\//i.test(ju) ? ju : '');
+      }
     }
     // Gemini / Imagen predict / generateContent response formats
     if (!imgs.length && j && Array.isArray(j.predictions)) {
@@ -766,9 +881,23 @@
         }
       }
       if (!imgs.length) {
+        /* P1 真实性：散文里提到的图片 URL（拒绝说明/示例链接）不判生成；
+           裸 URL 须独行，或全文仅短前缀+URL 且无拒绝/示例措辞 */
         var bareImgRe = /https?:\/\/[^\s"'<>()]+?\.(?:png|jpe?g|webp|gif)(?:\?[^\s"'<>()]*)?/gi, m3;
+        var signedHostRe = /https?:\/\/[^\s"'<>()]*(?:oaidalleapiprod|blob\.core\.windows\.net|filesystem\.site|\/images?\/|\/files\/|\/img\/|googleusercontent\.com)[^\s"'<>()]*/gi, m4;
+        var proseBad = /(抱歉|无法|不能生成|参考|示例|例如|sorry|cannot|can't|example)/i.test(parseText.replace(/https?:\/\/[^\s"'<>()]+/gi, ''));
+        var lines = parseText.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+        var acceptBare = function (u) {
+          if (lines.indexOf(u) >= 0) return true;
+          return !proseBad && parseText.trim().length <= u.length + 40;
+        };
         while ((m3 = bareImgRe.exec(parseText)) !== null) {
-          pushImg(promptTitle, m3[0], m3[0]);
+          if (acceptBare(m3[0])) pushImg(promptTitle, m3[0], m3[0]);
+        }
+        if (!imgs.length) {
+          while ((m4 = signedHostRe.exec(parseText)) !== null) {
+            if (acceptBare(m4[0])) pushImg(promptTitle, m4[0], m4[0]);
+          }
         }
       }
     }
@@ -776,65 +905,131 @@
   }
 
   // Persist large Data URI images to native chat_attachments/ so localStorage never overflows!
-  function persistDrawImagesForStorage(imgs) {
-    if (!Array.isArray(imgs)) return [];
-    return imgs.map(function (im, idx) {
-      if (!im || !im.imageUrl || im.imageUrl.indexOf('data:image/') !== 0) return im;
-      if (window.MuseBridge && typeof MuseBridge.chatSaveDataUriAttach === 'function') {
-        try {
-          var saved = JSON.parse(MuseBridge.chatSaveDataUriAttach(im.imageUrl, (im.title || ('ai-draw-' + (idx + 1))) + '.jpg') || '{}');
-          if (saved && saved.ok && saved.item && saved.item.id) {
-            return {
-              title: im.title || 'AI画图',
-              attachId: saved.item.id,
-              thumbUrl: saved.item.thumb || '',
-              imageUrl: saved.item.thumb || '',
-              sourceUrl: ''
-            };
-          }
-        } catch (e) {}
+  /* 批二·外链图落盘：http(s) 外链此前原样存会话, 过期丢图且不能
+     作改图参考。现异步走原生 chatSaveUrlAttach 下载落盘; 失败保留
+     外链 + persistFailed 明示(不静默)。data: 图仍同步落盘。 */
+  async function persistDrawImagesForStorage(imgs, runCtx) {
+    if (!Array.isArray(imgs)) { var empty = []; empty.persistFailed = 0; return empty; }
+    var failed = 0, failErr = '';
+    var out = [];
+    for (var idx = 0; idx < imgs.length; idx++) {
+      var im = imgs[idx];
+      if (!im || !im.imageUrl) { out.push(im); continue; }
+      if (im.imageUrl.indexOf('data:image/') === 0) {
+        if (window.MuseBridge && typeof MuseBridge.chatSaveDataUriAttach === 'function') {
+          try {
+            var saved = JSON.parse(MuseBridge.chatSaveDataUriAttach(im.imageUrl, (im.title || ('ai-draw-' + (idx + 1))) + '.jpg') || '{}');
+            if (saved && saved.ok && saved.item && saved.item.id) {
+              out.push({ title: im.title || 'AI画图', attachId: saved.item.id, thumbUrl: saved.item.thumb || '', imageUrl: saved.item.thumb || '', sourceUrl: '' });
+              continue;
+            }
+            failErr = (saved && saved.error) || '原生落盘未返回附件';
+          } catch (e) { failErr = String((e && e.message) || e); }
+        } else { failErr = '当前环境无原生落盘桥'; }
+        failed++;
+        out.push(Object.assign({}, im, { persistFailed: true }));
+        continue;
       }
-      return im;
-    });
+      if (/^https?:\/\//i.test(im.imageUrl) && window.MuseBridge && typeof MuseBridge.chatSaveUrlAttach === 'function'
+          && typeof callWsNative === 'function') {
+        var rUrl = await callWsNative('chatSaveUrlAttach', [im.imageUrl, (im.title || ('ai-draw-' + (idx + 1))) + '.jpg'], runCtx || null);
+        if (rUrl && rUrl.ok && rUrl.item && rUrl.item.id) {
+          out.push({ title: im.title || 'AI画图', attachId: rUrl.item.id, thumbUrl: rUrl.item.thumb || '', imageUrl: rUrl.item.thumb || '', sourceUrl: im.imageUrl });
+          continue;
+        }
+        failErr = (rUrl && rUrl.error) || '外链图下载落盘失败';
+        failed++;
+        out.push(Object.assign({}, im, { persistFailed: true, sourceUrl: im.imageUrl }));
+        continue;
+      }
+      out.push(im);
+    }
+    out.persistFailed = failed;
+    out.persistError = failErr;
+    return out;
   }
-
   function buildRefImagePayloads(refImages) {
     var out = [];
     out.dropped = 0;
     if (!Array.isArray(refImages) || !refImages.length) return out;
-    /* P1-18: 参考图上限 3 张，超限/读不到计入 dropped 由调用方明示，不静默丢 */
+    /* 参考图上限 3 张，超限/读不到/数据无效计入 dropped 由调用方明示，不静默丢 */
     if (refImages.length > 3) out.dropped += refImages.length - 3;
     for (var i = 0; i < refImages.length && i < 3; i++) {
       var im = refImages[i];
-      if (!im) continue;
+      if (!im) { out.dropped++; continue; }
       var b64 = im.memBase64 || (im.id && window.MuseBridge && typeof MuseBridge.chatReadAttachBase64 === 'function' ? MuseBridge.chatReadAttachBase64(im.id) : '');
       if (!b64 && im.thumb && im.thumb.indexOf('data:image/') === 0) b64 = im.thumb.split(',')[1] || '';
-      if (b64) out.push({ mime: im.mime || 'image/jpeg', b64: b64, dataUri: 'data:' + (im.mime || 'image/jpeg') + ';base64,' + b64 });
+      if (!b64 && im.imageUrl && im.imageUrl.indexOf('data:image/') === 0) b64 = im.imageUrl.split(',')[1] || '';
+      b64 = String(b64 || '').replace(/\s+/g, '');
+      if (b64 && isValidImageB64(b64)) out.push({ mime: im.mime || 'image/jpeg', b64: b64, dataUri: 'data:' + (im.mime || 'image/jpeg') + ';base64,' + b64 });
       else out.dropped++;
     }
     return out;
   }
-  /* P1-18: 改图/重画时取本会话上一张生成图作参考（此前参考链断裂，只带用户附件） */
-  function lastGeneratedDrawRef(sess) {
+  /* P1-18: 改图/重画时取本会话上一张生成图作参考（此前参考链断裂，只带用户附件）。
+     maxIdx 为锚点上界（编辑/重新生成时排除当前条及其之后将被截断的内容）。 */
+  function lastGeneratedDrawRef(sess, maxIdx) {
     if (!sess || !Array.isArray(sess.messages)) return null;
-    for (var i = sess.messages.length - 1; i >= 0; i--) {
+    var endI = (typeof maxIdx === 'number') ? Math.min(maxIdx, sess.messages.length - 1) : sess.messages.length - 1;
+    for (var i = endI; i >= 0; i--) {
       var m = sess.messages[i];
       if (!m || m.role !== 'assistant' || !Array.isArray(m.cards)) continue;
       for (var j = m.cards.length - 1; j >= 0; j--) {
         var c = m.cards[j];
-        if (!c || !Array.isArray(c.images) || !c.images.length) continue;
+        /* P1 真实性：搜图卡等非生成图不作改图锚点，避免串图 */
+        if (!c || (c.tool !== 'generate_image' && !m.isDrawMsg)) continue;
+        if (!Array.isArray(c.images) || !c.images.length) continue;
         var im = c.images[c.images.length - 1];
-        if (!im) continue;
-        if (im.attachId) return { id: im.attachId, name: im.title || '上一张生成图', mime: 'image/jpeg', thumb: im.thumbUrl || '' };
+        if (!im) return null;
+        if (im.attachId) return { id: im.attachId, name: im.title || '上一张生成图', mime: 'image/jpeg', thumb: im.thumbUrl || '', width: im.width || 0, height: im.height || 0 };
         var u = im.imageUrl || im.thumbUrl || '';
-        if (u.indexOf('data:image/') === 0) return { id: '', name: im.title || '上一张生成图', mime: 'image/jpeg', thumb: u, memBase64: u.split(',')[1] || '' };
-        if (im.thumbUrl && im.thumbUrl.indexOf('data:image/') === 0) return { id: '', name: im.title || '上一张生成图', mime: 'image/jpeg', thumb: im.thumbUrl, memBase64: im.thumbUrl.split(',')[1] || '' };
+        if (u.indexOf('data:image/') === 0) return { id: '', name: im.title || '上一张生成图', mime: 'image/jpeg', thumb: u, memBase64: u.split(',')[1] || '', width: im.width || 0, height: im.height || 0 };
+        if (im.thumbUrl && im.thumbUrl.indexOf('data:image/') === 0) return { id: '', name: im.title || '上一张生成图', mime: 'image/jpeg', thumb: im.thumbUrl, memBase64: im.thumbUrl.split(',')[1] || '', width: im.width || 0, height: im.height || 0 };
+        /* 最新生成图是外链/已剥落不可用：不回退串更旧的图 */
+        return null;
       }
     }
     return null;
   }
   function isDrawEditPrompt(t) {
-    return /(?:把|将|给|对|在|基于|根据|延续|保留)?(?:上一张|上张|刚才那张|刚画的那张|刚生成的|这张生成图|前面那张)(?:图|图片|画)?|(?:上一张|上张|刚画的|这张图)(?:基础上|里面|中|里)/.test(String(t || ''));
+    var s = String(t || '').trim();
+    if (!s) return false;
+    /* 明确指上一张图：无论长短都是改图 */
+    if (/(?:把|将|给|对|在|基于|根据|延续|保留)?(?:上一张|上张|刚才那张|刚画的那张|刚生成的|这张生成图|前面那张)(?:图|图片|画)?|(?:上一张|上张|刚画的|这张图)(?:基础上|里面|中|里)/.test(s)) return true;
+    /* 无主语的短修改指令（把头发改成红色/换个背景/改成夜晚/去掉水印…）。
+       长篇新图描述里偶含「改成」不算改图，避免劫持新图与工具提示词。 */
+    if (s.length > 60) return false;
+    if (/^(?:请|帮我|麻烦)?(?:把|将|给|对)/.test(s) && /(?:改|换|变|去掉|去除|加上|添加|删除|移除|调整|修)/.test(s)) return true;
+    if (/^(?:改成|换成|变成|改为|换为|去掉|去除|加上|添加|删除|移除|调整|修一下|p一下)/i.test(s)) return true;
+    if (/^换个(?!姿势)/.test(s) || /^换一(?!张)/.test(s) || /^换(?:背景|衣服|发型|颜色|风格|画风|表情|场景|光线)/.test(s)) return true;
+    if (/^(?:背景|头发|衣服|颜色|姿势|表情|风格|画风|光线|天气|季节|时间|画面|构图)(?:改成|换成|变成|换为|改为|换)/.test(s)) return true;
+    if (s.length <= 40 && !/^(?:画|绘制|生成|来一|给我画|帮我画)/.test(s) && /(?:改成|换成|变成)/.test(s)) return true;
+    if (/(?:其他|其余|剩下)(?:的)?(?:不变|保持不变)/.test(s)) return true;
+    return false;
+  }
+  /* 上一提示词锚点：最近一条实质画图提示词 + 其后累积的改图指令。
+     纯重画/改图指令本身不作锚点（「再画一张」锚到「再画一张」等于没锚）。 */
+  function lastDrawPromptAnchor(sess, maxIdx) {
+    if (!sess || !Array.isArray(sess.messages)) return '';
+    var endI = (typeof maxIdx === 'number') ? Math.min(maxIdx, sess.messages.length - 1) : sess.messages.length - 1;
+    var prompts = [];
+    for (var i = 0; i <= endI; i++) {
+      var m = sess.messages[i];
+      if (!m || m.role !== 'user') continue;
+      var raw = String(m.rawDrawPrompt || '').trim();
+      if (!raw && /^🎨/.test(String(m.content || ''))) raw = String(m.content).replace(/^🎨\s*(?:\[[^\]]+\]\s*)?/, '').trim();
+      if (raw) prompts.push(raw);
+    }
+    var baseIdx = -1;
+    for (var j = prompts.length - 1; j >= 0; j--) {
+      if (!isDrawRedrawPrompt(prompts[j]) && !isDrawEditPrompt(prompts[j])) { baseIdx = j; break; }
+    }
+    if (baseIdx < 0) return '';
+    var anchor = prompts[baseIdx];
+    for (var k = baseIdx + 1; k < prompts.length; k++) {
+      if (isDrawEditPrompt(prompts[k])) anchor += '；修改：' + prompts[k];
+    }
+    return anchor.slice(0, 600);
   }
   function attachGeneratedImageByIdx(iIdx) {
     var im = _chatImgBuf[iIdx];
@@ -861,31 +1056,71 @@
 
   function extractShortHttpErr(r) {
     if (!r) return '无响应';
-    if (r.error) return String(r.error).slice(0, 120);
+    if (r.error) return String(r.error).slice(0, 320);
     var b = String(r.body || '').trim();
     try {
       var j = JSON.parse(b);
       var msg = (j && j.error && (j.error.message || j.error)) || j.message || j.msg || '';
-      if (msg) return 'HTTP ' + (r.status || 0) + ' ' + String(msg).slice(0, 140);
+      if (msg) return 'HTTP ' + (r.status || 0) + ' ' + String(msg).slice(0, 320);
     } catch (e) {}
-    return 'HTTP ' + (r.status || 0) + (b ? (' ' + b.slice(0, 120)) : '');
+    return 'HTTP ' + (r.status || 0) + (b ? (' ' + b.slice(0, 320)) : '');
   }
 
   function buildDrawHeadersForStation(st, cred, shape, extraHeaders, overrideUa) {
-    var ua = stationEffectiveUa(st, overrideUa || (st && st.probeUa) || defaultSdkUaForModel('', shape || 'chat'));
+    var customUa = stationCustomUserAgent(st);
+    var probeUa = (st && st.probeUa) || '';
+    var isCliUa = /^(?:claude-cli|codex_cli_rs)/i.test(probeUa);
+    var fallbackUa = (shape === 'gemini' || shape === 'images' || isCliUa) ? 'OpenAI/JS 4.77.0' : (probeUa || defaultSdkUaForModel('', shape || 'chat'));
+    var ua = customUa || overrideUa || fallbackUa;
     var uid = (st && stationFamily(st) === 'newapi' && cred) ? (cred.userId || cred.webUserId || '') : '';
     var baseH = Object.assign(
       { 'Content-Type': 'application/json' },
-      buildClientIdentityHeaders(ua, shape || 'chat', { uid: uid, veloera: !!(st && st.veloera), stId: st && st.id }),
+      buildClientIdentityHeaders(ua, shape === 'images' ? 'chat' : (shape || 'chat'), { uid: uid, veloera: !!(st && st.veloera), stId: st && st.id }),
       extraHeaders || {}
     );
     return applyStationCustomHeaders(st, baseH);
   }
   function isDrawTransientFailure(r) {
-    if (!r || r.cancelled) return false;
+    /* 防双扣：429/403/400 都不能假设未计费（中转站可能已转发
+       上游并扣费），自动流程一律不重发；用户手动重试不受影响。 */
+    return false;
+  }
+  /* 明确的协议不支持（400 等在生成前被确定性拒绝，如「已停用 chat 接口须走
+     responses」）：未生成、未扣费，必须能兜底其它协议，不能被 ambiguous 掐死。
+     respOnly 表示报错明确指向 Responses。泛化 400（内容策略/参数错误）不算。 */
+  function drawProtocolUnsupportedInfo(r) {
+    var none = { unsupported: false, respOnly: false };
+    if (!r || r.ok) return none;
     var st = Number(r.status) || 0;
-    if (st === 0 || st === 408 || st === 429 || st === 500 || st === 502 || st === 503 || st === 504) return true;
-    return !!(r.isNetworkErr || /超时|timeout|连接被中断|断开|无响应|temporarily|reset|eof/i.test(String(r.error || '')));
+    if (st !== 400 && st !== 404 && st !== 405 && st !== 422) return none;
+    var txt = (String(r.error || '') + ' ' + String(r.body || '')).toLowerCase();
+    var unsupported =
+      /(?:chat\s*\/?\s*completions|images\s*\/?\s*generations|generatecontent|endpoint|protocol|接口|端点|协议)[^。；;\n]{0,60}?(?:not supported|unsupported|disabled|not available|not allowed|不支持|已停用|停用|不可用|未开放|不开放|禁止)/.test(txt) ||
+      /(?:not supported|unsupported|disabled|不支持|已停用|停用)[^。；;\n]{0,60}?(?:chat|images|endpoint|protocol|接口|端点|协议)/.test(txt) ||
+      /(?:only|仅|只)(?:\s|支持|supports?|supported)[^。；;\n]{0,30}?responses/.test(txt) ||
+      /responses[-\s]?only/.test(txt) ||
+      /(?:please use|must use|use|改用|须走|请使用|只能用|仅支持|只支持)[^。；;\n]{0,30}?(?:\/v1\/)?responses/.test(txt);
+    if (!unsupported) return none;
+    var respHint = /responses/.test(txt) &&
+      /(?:only|must|please|use|using|switch|instead|supported|须|请|只能|仅|只支持|改用|使用|走|换)/.test(txt);
+    return { unsupported: true, respOnly: !!respHint };
+  }
+  function drawAmbiguousFailure(r) {
+    if (!r) return true;
+    if (r.ok) return true; /* 200 无图：可能已生成 */
+    if (drawProtocolUnsupportedInfo(r).unsupported) return false; /* 生成前确定性拒绝，未扣费 */
+    var st = Number(r.status) || 0;
+    return st === 0 || st === 408 || st >= 500 ||
+      st === 429 || st === 403 || st === 400 || st === 422;
+  }
+  /* 批二·截断透传：响应被截断/SSE 未完整时 b64 头可能合法但图已
+     损坏, 不提取当成功; 按 ambiguous 处理(可能已扣费, 不自动重试) */
+  function drawRespTruncated(r) {
+    return !!(r && (r.truncated || (r.sseIncomplete && r.sseIncomplete !== '')));
+  }
+  function drawFailureFlags(r) {
+    var pu = drawProtocolUnsupportedInfo(r);
+    return { ambiguous: drawAmbiguousFailure(r), protocolUnsupported: pu.unsupported, respOnlyHint: pu.respOnly };
   }
   async function drawPostWithHeaderHeal(st, cred, url, shape, authHeaders, bodyStr, timeoutMs, runCtx) {
     var h0 = buildDrawHeadersForStation(st, cred, shape, authHeaders, '');
@@ -897,17 +1132,7 @@
         if (rRetry && (rRetry.ok || Number(rRetry.status) > 0 || !r)) r = rRetry;
       }
     }
-    if (!stationCustomUserAgent(st) && r && !r.ok && !r.cancelled && Number(r.status) > 0 && (r.status === 403 || connClientBlocked(r.body) || connIdentityBlocked(r.status, r.body))) {
-      var uas = uaOrderForModel(st, '', shape);
-      for (var i = 0; i < uas.length && i < 4 && !(runCtx && runCtx.aborted); i++) {
-        if (uas[i] === h0['User-Agent']) continue;
-        var hTry = buildDrawHeadersForStation(st, cred, shape, authHeaders, uas[i]);
-        var r2 = await httpJsonCallFull(url, 'POST', hTry, bodyStr, timeoutMs, runCtx || null);
-        if (r2 && r2.status) r = r2;
-        if (r2 && r2.ok) { persistLearnedHeader(st, '', shape, uas[i], {}); break; }
-        if (r2 && !connClientBlocked(r2.body) && !connIdentityBlocked(r2.status, r2.body) && r2.status !== 403) break;
-      }
-    }
+    /* 403 不做 UA 换头重发：不能假设未计费 */
     return r;
   }
   async function tryDrawViaImagesEndpoint(cand, promptText, ratio, refPayloads, runCtx) {
@@ -919,22 +1144,14 @@
     var reqBody = { model: cand.model, prompt: promptText, n: 1, size: sizeStr };
     if (!isGptImg) reqBody.response_format = 'b64_json';
     if (/flux|imagen|seedream|ideogram|recraft|sd/i.test(cand.model)) reqBody.aspect_ratio = ratio;
-    if (refPayloads && refPayloads.length) {
-      reqBody.image = refPayloads[0].dataUri;
-      if (refPayloads.length > 1) reqBody.images = refPayloads.map(function (rp) { return rp.dataUri; });
-    }
-    var r = await drawPostWithHeaderHeal(cand.st, cand.cred, base + '/images/generations', 'chat', authH, JSON.stringify(reqBody), 180000, runCtx);
-    var imgs = (r && r.ok) ? extractImagesFromDrawResponse(r.body, promptText) : [];
+    /* /images/generations 标准字段不含参考图输入：image/images 为非标字段，
+       严格中转会 400、宽松中转会静默丢参考图照样扣费，一律不发。
+       带参考图时调用方不走本端点（见 runAiImageGeneration attempts 过滤）。 */
+    var r = await drawPostWithHeaderHeal(cand.st, cand.cred, base + '/images/generations', 'images', authH, JSON.stringify(reqBody), 180000, runCtx);
+    var imgs = (r && r.ok && !drawRespTruncated(r)) ? extractImagesFromDrawResponse(r.body, promptText) : [];
     if (imgs.length) return { ok: true, images: imgs, via: '/images/generations' };
-    if (r && (r.status === 400 || r.status === 422) && !(runCtx && runCtx.aborted)) {
-      var slim = { model: cand.model, prompt: promptText + (ratio ? (' (aspect ratio ' + ratio + ')') : '') };
-      if (refPayloads && refPayloads.length) slim.image = refPayloads[0].dataUri;
-      var r2 = await drawPostWithHeaderHeal(cand.st, cand.cred, base + '/images/generations', 'chat', authH, JSON.stringify(slim), 180000, runCtx);
-      var imgs2 = (r2 && r2.ok) ? extractImagesFromDrawResponse(r2.body, promptText) : [];
-      if (imgs2.length) return { ok: true, images: imgs2, via: '/images/generations(精简)' };
-      r = r2 || r;
-    }
-    return { ok: false, status: r ? r.status : 0, error: extractShortHttpErr(r) };
+    /* 400/422 不精简重发：不能假设未计费 */
+    return Object.assign({ ok: false, status: r ? r.status : 0, error: drawRespTruncated(r) ? '生成响应被截断/未完整接收，图片可能已生成并扣费，未自动重试' : extractShortHttpErr(r) }, drawFailureFlags(r));
   }
 
   async function tryDrawViaChatEndpoint(cand, promptText, ratio, refPayloads, runCtx, useStream) {
@@ -944,16 +1161,20 @@
     var textPart = promptText + ((ratio && promptText.indexOf(ratio) < 0) ? (' (aspect ratio ' + ratio + ')') : '');
     var content = textPart;
     if (refPayloads && refPayloads.length) {
-      content = [{ type: 'text', text: textPart }];
-      refPayloads.forEach(function (rp) {
-        content.push({ type: 'image_url', image_url: { url: rp.dataUri } });
+      /* 参考图在前（保序）、指令在后：模型先看图再读修改要求 */
+      content = refPayloads.map(function (rp) {
+        return { type: 'image_url', image_url: { url: rp.dataUri } };
       });
+      content.push({ type: 'text', text: textPart });
     }
     var chatBody = { model: cand.model, messages: [{ role: 'user', content: content }], stream: !!useStream };
+    var addedMod = false;
+    if (isGeminiNativeDrawModel(cand.model)) { chatBody.modalities = ['image', 'text']; addedMod = true; }
     var r = await drawPostWithHeaderHeal(cand.st, cand.cred, base + '/chat/completions', 'chat', authH, JSON.stringify(chatBody), 180000, runCtx);
-    var imgs = (r && r.ok) ? extractImagesFromDrawResponse(r.body, promptText) : [];
+    var imgs = (r && r.ok && !drawRespTruncated(r)) ? extractImagesFromDrawResponse(r.body, promptText) : [];
     if (imgs.length) return { ok: true, images: imgs, via: useStream ? '/chat/completions(流式保活)' : '/chat/completions' };
-    return { ok: false, status: r ? r.status : 0, error: extractShortHttpErr(r) };
+    /* 400/422 不精简重发：不能假设未计费 */
+    return Object.assign({ ok: false, status: r ? r.status : 0, error: drawRespTruncated(r) ? '生成响应被截断/未完整接收，图片可能已生成并扣费，未自动重试' : extractShortHttpErr(r) }, drawFailureFlags(r));
   }
 
   async function tryDrawViaResponses(cand, promptText, ratio, refPayloads, runCtx) {
@@ -963,41 +1184,43 @@
     var textPart = promptText + ((ratio && promptText.indexOf(ratio) < 0) ? (' (aspect ratio ' + ratio + ')') : '');
     var input = textPart;
     if (refPayloads && refPayloads.length) {
-      var content = [{ type: 'input_text', text: textPart }];
-      refPayloads.forEach(function (rp) {
-        content.push({ type: 'input_image', image_url: rp.dataUri });
+      var content = refPayloads.map(function (rp) {
+        return { type: 'input_image', image_url: rp.dataUri };
       });
+      content.push({ type: 'input_text', text: textPart });
       input = [{ role: 'user', content: content }];
     }
     var body = { model: cand.model, input: input, tools: [{ type: 'image_generation' }] };
     var r = await drawPostWithHeaderHeal(cand.st, cand.cred, base + '/responses', 'responses', authH, JSON.stringify(body), 180000, runCtx);
-    var imgs = (r && r.ok) ? extractImagesFromDrawResponse(r.body, promptText) : [];
+    var imgs = (r && r.ok && !drawRespTruncated(r)) ? extractImagesFromDrawResponse(r.body, promptText) : [];
     if (imgs.length) return { ok: true, images: imgs, via: '/responses' };
-    return { ok: false, status: r ? r.status : 0, error: extractShortHttpErr(r) };
+    return Object.assign({ ok: false, status: r ? r.status : 0, error: drawRespTruncated(r) ? '生成响应被截断/未完整接收，图片可能已生成并扣费，未自动重试' : extractShortHttpErr(r) }, drawFailureFlags(r));
   }
 
   async function tryDrawViaGeminiNative(cand, promptText, ratio, refPayloads, runCtx) {
     var base = effApiBase(cand.st).replace(/\/+$/, '').replace(/\/v1$/i, '');
     var key = pickPrimaryKey(cand.cred);
     var authH = { 'x-goog-api-key': key, Authorization: 'Bearer ' + key };
-    var parts = [{ text: promptText }];
+    var parts = [];
     if (refPayloads && refPayloads.length) {
       refPayloads.forEach(function (rp) {
         parts.push({ inlineData: { mimeType: rp.mime, data: rp.b64 } });
       });
     }
+    parts.push({ text: promptText });
     var body = {
       contents: [{ role: 'user', parts: parts }],
       generationConfig: { responseModalities: ['IMAGE', 'TEXT'], imageConfig: { aspectRatio: ratio || '1:1' } }
     };
     var url = base + '/v1beta/models/' + encodeURIComponent(cand.model) + ':generateContent';
-    var r = await drawPostWithHeaderHeal(cand.st, cand.cred, url, 'gemini', authH, JSON.stringify(body), 150000, runCtx);
-    var imgs = (r && r.ok) ? extractImagesFromDrawResponse(r.body, promptText) : [];
+    var r = await drawPostWithHeaderHeal(cand.st, cand.cred, url, 'gemini', authH, JSON.stringify(body), 180000, runCtx);
+    var imgs = (r && r.ok && !drawRespTruncated(r)) ? extractImagesFromDrawResponse(r.body, promptText) : [];
     if (imgs.length) return { ok: true, images: imgs, via: 'Gemini原生' };
-    return { ok: false, status: r ? r.status : 0, error: extractShortHttpErr(r) };
+    /* 400/422 不精简重发：不能假设未计费 */
+    return Object.assign({ ok: false, status: r ? r.status : 0, error: drawRespTruncated(r) ? '生成响应被截断/未完整接收，图片可能已生成并扣费，未自动重试' : extractShortHttpErr(r) }, drawFailureFlags(r));
   }
 
-  async function runAiImageGeneration(promptText, ratio, refImages, boundRunCtx) {
+  async function runAiImageGeneration(promptText, ratio, refImages, boundRunCtx, overrideDrawTarget) {
     var rc = boundRunCtx || getSessionRunState(activeChatId);
     var imgGen = rc.runGen || 0;
     var imgDead = function () { return runStaleOrAborted(rc, imgGen); };
@@ -1006,22 +1229,28 @@
     if (Array.isArray(refImages) && refImages.length) {
       refNote = '参考图 ' + refImages.length + ' 张，实际带入 ' + refPayloads.length + ' 张' + (refPayloads.dropped ? ('（' + refPayloads.dropped + ' 张超上限 3 张或读取失败，未带入）') : '');
     }
-    var cands = collectDrawModelCandidates(refPayloads.length > 0);
-    if (!cands.length) {
-      return { ok: false, noDrawModel: true, error: '请先点选模型指定画图模型' };
+    /* P1 真实性：参考图全部读不到时停止生成，不拿纯文本图冒充改图（也不扣费） */
+    if (Array.isArray(refImages) && refImages.length && !refPayloads.length) {
+      return { ok: false, refDroppedAll: true, refNote: refNote, error: '参考图全部读取失败（' + refImages.length + ' 张未带入），已停止生成、未扣费；请重新附加参考图后再试' };
     }
+    var cands = collectDrawModelCandidates(refPayloads.length > 0, overrideDrawTarget || null);
+    if (!cands.length) {
+      return { ok: false, noDrawModel: true, refNote: refNote, error: cands.manualUnavailable ? ('指定画图模型「' + cands.manualUnavailable + '」当前不可用（站点已删除/账号停用/无密钥），请重新点选画图模型') : '请先点选模型指定画图模型' };
+    }
+    var candCap = 8, candTruncated = Math.max(0, cands.length - candCap), skippedNoKey = 0;
 
     var errs = [];
-    for (var i = 0; i < cands.length && i < 8 && !imgDead(); i++) {
+    for (var i = 0; i < cands.length && i < candCap && !imgDead(); i++) {
       var cand = cands[i];
       var key = pickPrimaryKey(cand.cred);
-      if (!key) continue;
+      if (!key) { skippedNoKey++; continue; }
       if (imgDead()) return { ok: false, cancelled: true, error: '已取消画图' };
       var stLabel = acctDisplayName(cand.st, cand.acct);
       var drawSig = cand.st.id + '::' + cand.acct.id + '::' + cand.model;
       var attempts = [];
       if (drawModelHealth[drawSig] && drawModelHealth[drawSig].respOnly) {
-        attempts = refPayloads.length > 0 ? ['responses', 'images'] : ['images', 'responses'];
+        /* 已知 responses-only：直走 Responses，不先撞 images/chat */
+        attempts = ['responses', 'images'];
       } else if (isGeminiNativeDrawModel(cand.model)) {
         attempts = ['chat-stream', 'gemini', 'chat', 'images'];
       } else if (isChatWrappedDrawModel(cand.model) || refPayloads.length > 0) {
@@ -1029,6 +1258,9 @@
       } else {
         attempts = ['images', 'responses', 'chat-stream', 'chat'];
       }
+      /* 带参考图不走 /images/generations：标准字段带不了参考图，
+         去了只会静默丢图照样扣费；参考图只走 chat/responses/gemini。 */
+      if (refPayloads.length > 0) attempts = attempts.filter(function (m) { return m !== 'images'; });
 
       var candErr = '', candMode = '', candErrs = [];
       for (var ai = 0; ai < attempts.length && !imgDead(); ai++) {
@@ -1047,35 +1279,64 @@
         if (res && res.ok && res.images && res.images.length) {
           drawModelHealth[drawSig] = { ok: true, at: Date.now(), respOnly: !!(drawModelHealth[drawSig] && drawModelHealth[drawSig].respOnly) };
           saveChatHealthStore();
-          var persisted = persistDrawImagesForStorage(res.images);
-          return { ok: true, model: cand.model, stName: stLabel, via: res.via, images: persisted, refNote: refNote };
+          var persisted = await persistDrawImagesForStorage(res.images, rc);
+          var persistNote = persisted.persistFailed ? ('⚠ ' + persisted.persistFailed + ' 张图片落盘失败' + (persisted.persistError ? ('（' + persisted.persistError + '）') : '') + '，当前可查看，重启后可能丢失，请立即保存到下载目录') : '';
+          return { ok: true, model: cand.model, stName: stLabel, via: res.via, images: persisted, refNote: refNote, persistNote: persistNote };
         }
         if (res && res.error) { candErr = res.error; candMode = mode; candErrs.push(modeLbl + ': ' + res.error); }
-        if ((mode === 'chat' || mode === 'chat-stream') && res && res.status === 400 && /responses/i.test(res.error || '')) {
-          var prevDh = drawModelHealth[drawSig] || {};
-          drawModelHealth[drawSig] = { ok: prevDh.ok, at: Date.now(), respOnly: true };
-          attempts = attempts.filter(function (m, mi) { return mi <= ai || (m !== 'chat' && m !== 'chat-stream'); });
-          var rIdx = attempts.indexOf('responses');
-          if (rIdx > ai + 1) { attempts.splice(rIdx, 1); attempts.splice(ai + 1, 0, 'responses'); }
-          else if (rIdx < 0) attempts.splice(ai + 1, 0, 'responses');
+        else if (res && !res.ok) { candErr = '未返回图像（无错误信息）'; candErrs.push(modeLbl + ': ' + candErr); }
+        if (res && res.protocolUnsupported) {
+          /* 明确协议不支持：生成前确定性拒绝、未扣费，兜底其它协议。
+             指向 Responses（或 chat 协议被拒）时置 respOnly 并立即落盘、
+             跳过剩余 chat、把 Responses 提到下一枪——此分支必须在
+             ambiguous 停止之前，否则 respOnly 永远是死代码。 */
+          var wantResp = mode !== 'responses' && (!!res.respOnlyHint || mode === 'chat' || mode === 'chat-stream');
+          if (wantResp) {
+            var prevDh = drawModelHealth[drawSig] || {};
+            drawModelHealth[drawSig] = { ok: prevDh.ok, at: Date.now(), respOnly: true };
+            saveChatHealthStore();
+            attempts = attempts.filter(function (m, mi) { return mi <= ai || (m !== 'chat' && m !== 'chat-stream'); });
+            var rIdx = attempts.indexOf('responses');
+            if (rIdx > ai + 1) { attempts.splice(rIdx, 1); attempts.splice(ai + 1, 0, 'responses'); }
+            else if (rIdx < 0) attempts.splice(ai + 1, 0, 'responses');
+          }
+          continue;
+        }
+        if (res && res.ambiguous) {
+          /* P1 防双扣：结果不确定（200无图/超时/5xx/泛化400/403/429）停止一切协议与候选重试 */
+          errs.push(cand.model + '(' + stLabel + ') ' + candErrs.join('；') + '（结果不确定，未自动重试防重复扣费）');
+          return { ok: false, refNote: refNote, ambiguous: true, error: errs.join(' | ') + (candTruncated ? ('（候选共 ' + cands.length + ' 个，其余 ' + candTruncated + ' 个未尝试）') : '') };
         }
       }
       if (!imgDead()) {
         var keepRespOnly = !!(drawModelHealth[drawSig] && drawModelHealth[drawSig].respOnly);
-        drawModelHealth[drawSig] = { ok: false, at: Date.now(), respOnly: keepRespOnly, err: String(candErr || '').slice(0, 120) };
+        drawModelHealth[drawSig] = { ok: false, at: Date.now(), respOnly: keepRespOnly, err: String(candErr || '').slice(0, 240) };
         saveChatHealthStore();
       }
       if (candErrs.length) errs.push(cand.model + '(' + stLabel + ') ' + candErrs.join('；'));
     }
     if (imgDead()) return { ok: false, cancelled: true, error: '已取消画图' };
-    return { ok: false, refNote: refNote, error: errs.length ? errs.join(' | ') : '所有画图模型均未返回图像' };
+    var tailNotes = [];
+    if (skippedNoKey) tailNotes.push(skippedNoKey + ' 个候选因无密钥被跳过');
+    if (candTruncated) tailNotes.push('候选共 ' + cands.length + ' 个，仅尝试前 ' + candCap + ' 个，其余 ' + candTruncated + ' 个未尝试');
+    var finalErr = errs.length ? errs.join(' | ') : (skippedNoKey ? '所有画图候选均无可用密钥，未发出生成请求' : '所有画图模型均未返回图像');
+    if (tailNotes.length) finalErr += '（' + tailNotes.join('；') + '）';
+    return { ok: false, refNote: refNote, error: finalErr };
   }
 
   async function sendChatDrawPrompt(userText, imgSnap, selectedRatio, opts) {
     opts = opts || {};
     var sess = activeChatSess();
-    var prompt = String(userText || '').trim() || '根据参考图生成一张高清艺术作品';
+    /* 编辑重发时输入框可能带 🎨 [比例] 展示前缀，剥掉不污染提示词/锚点 */
+    var prompt = String(userText || '').trim().replace(/^🎨\s*\[[^\]]+\]\s*/, '').trim() || '根据参考图生成一张高清艺术作品';
     var explicitImgs = Array.isArray(imgSnap) ? imgSnap.slice() : [];
+
+    /* 锚点在截断/编辑改写 messages 之前按上界取：编辑/重新生成时当前条
+       及其之后不算锚点，普通发送时上一轮全部可锚。 */
+    var anchorMaxIdx = (typeof opts.editIdx === 'number') ? opts.editIdx - 1
+      : ((typeof opts.truncateAfterIdx === 'number') ? opts.truncateAfterIdx - 1 : sess.messages.length - 1);
+    var anchorPrompt = lastDrawPromptAnchor(sess, anchorMaxIdx);
+    var anchorRef = lastGeneratedDrawRef(sess, anchorMaxIdx);
 
     var drawRb = (Array.isArray(opts.origMessagesSnap)) ? {
       messages: cloneChatMessagesSnap(opts.origMessagesSnap),
@@ -1084,10 +1345,9 @@
       committed: false
     } : null;
     if (typeof opts.editIdx === 'number' && sess.messages[opts.editIdx]) {
-      var effEditR = resolveEffectiveDrawRatio(prompt, selectedRatio || sessDrawRatio(sess) || 'auto', explicitImgs, sess);
-      var editBadge = effEditR.autoReason ? (effEditR.ratio + '·' + effEditR.autoReason) : effEditR.ratio;
+      /* 比例徽章等截断后按锚点上界统一计算（见下方 eff），此处先占位 */
       sess.messages[opts.editIdx] = Object.assign({}, sess.messages[opts.editIdx], {
-        content: '🎨 [' + editBadge + '] ' + prompt,
+        content: '🎨 ' + prompt,
         rawDrawPrompt: prompt,
         images: explicitImgs
       });
@@ -1096,21 +1356,51 @@
       sess.messages.splice(opts.truncateAfterIdx + 1);
     }
 
+    /* 重画/改图必须有锚点，不得把「再画一张/把头发改成红色」裸发给模型乱画：
+       重画按上一提示词锚点（含累积修改）重画、不带参考图；改图带上一张
+       生成图作参考，无图时退到提示词锚点；两者皆无则不发请求、如实报错。
+       effPrompt 只进请求，用户消息仍存原始 prompt 供后续锚点链使用。 */
+    var isRedraw = isDrawRedrawPrompt(prompt);
+    var isEdit = isDrawEditPrompt(prompt);
+    var effPrompt = prompt;
+    var drawNoAnchor = false;
+    var refMissingNote = '';
     var reqRefImgs = explicitImgs.slice();
-    if (!reqRefImgs.length && isDrawEditPrompt(prompt)) {
-      var _lastRef = lastGeneratedDrawRef(sess);
-      if (_lastRef) reqRefImgs = [_lastRef];
+    if (!explicitImgs.length && (isRedraw || isEdit)) {
+      if (isEdit && !isRedraw) {
+        if (anchorRef) {
+          reqRefImgs = [anchorRef];
+          effPrompt = '基于参考图（上一张生成图）修改：' + prompt +
+            (anchorPrompt ? ('。原图提示词：' + anchorPrompt) : '') + '。未提及的部分保持不变。';
+        } else if (anchorPrompt) {
+          refMissingNote = '上一张生成图不可用作参考图（外链或已剥落），本次仅按上一提示词修改，未带参考图';
+          effPrompt = anchorPrompt + '。修改要求：' + prompt + '。未提及的部分保持不变。';
+        } else drawNoAnchor = true;
+      } else if (anchorPrompt) {
+        effPrompt = anchorPrompt + '。重新生成一张（' + prompt + '），保持同一主题与构图，细节可自然变化。';
+      } else if (anchorRef) {
+        reqRefImgs = [anchorRef];
+        effPrompt = '参考所附的上一张生成图，重新生成一张同主题图片（' + prompt + '），构图与细节可自然变化。';
+      } else drawNoAnchor = true;
+    } else if (explicitImgs.length && isEdit && !isRedraw) {
+      effPrompt = '基于参考图修改：' + prompt + '。未提及的部分保持不变。';
     }
     var eff = resolveEffectiveDrawRatio(prompt, selectedRatio || sessDrawRatio(sess) || 'auto', reqRefImgs, sess);
     var finalRatio = eff.ratio;
     var ratioBadge = eff.autoReason ? (finalRatio + '·' + eff.autoReason) : finalRatio;
+    if (typeof opts.editIdx === 'number' && sess.messages[opts.editIdx]) {
+      sess.messages[opts.editIdx] = Object.assign({}, sess.messages[opts.editIdx], {
+        content: '🎨 [' + ratioBadge + '] ' + prompt, rawDrawPrompt: prompt, images: explicitImgs
+      });
+    }
 
     if (!opts.reuseUserMsg) {
       if (!sess.messages.length) sess.title = ('🎨 ' + prompt).slice(0, 22);
       sess.messages.push({ role: 'user', content: '🎨 [' + ratioBadge + '] ' + prompt, rawDrawPrompt: prompt, images: explicitImgs, at: Date.now() });
       chatAttachedImages = []; syncChatPinnedChips();
     }
-    var pinnedLabel = (chatCfg.drawModel && chatCfg.drawModel.model) ? chatCfg.drawModel.model : '未选画图模型';
+    var effDrawTarget = (opts && opts.drawTarget && opts.drawTarget.model) ? opts.drawTarget : null;
+    var pinnedLabel = (effDrawTarget && effDrawTarget.model) || ((chatCfg.drawModel && chatCfg.drawModel.model) ? chatCfg.drawModel.model : '未选画图模型');
     var aMsg = {
       role: 'assistant', content: '', reasoning: '', cards: [],
       stName: 'AI 画图', model: pinnedLabel,
@@ -1126,12 +1416,15 @@
     if (!drawRb) saveChatSessions(sess.wsId);
     var drawGen = beginChatRunGen(runCtx);
     runCtx.running = true; runCtx.isDrawRun = true; runCtx.aborted = false; runCtx.paused = false;
+    taskKeepAliveAcquire('镜站 · AI 画图运行中');
     runCtx.statusText = 'AI 画图中 (' + ratioBadge + ')…';
     syncChatTopbar(); renderChatMessages(true);
     var t0 = Date.now();
     var drawOk = false;
     try {
-      var res = await runAiImageGeneration(prompt, finalRatio, reqRefImgs, runCtx);
+      var res = drawNoAnchor
+        ? { ok: false, noAnchor: true, error: '没有可锚定的上一张生成图或上一提示词，无法' + (isRedraw ? '重画' : '改图') + '；请先画一张，或写明要画的内容' }
+        : await runAiImageGeneration(effPrompt, finalRatio, reqRefImgs, runCtx, effDrawTarget);
       aMsg.totalMs = Date.now() - t0;
       var card = aMsg.cards[0];
       if (runCtx.aborted || (runCtx.runGen || 0) !== drawGen || (res && res.cancelled)) {
@@ -1147,7 +1440,8 @@
         card.status = 'ok';
         card.images = res.images;
         card.title = aMsg.model + ' · ' + ratioBadge + (res.via ? (' · ' + res.via) : '');
-        aMsg.content = '已生成图片（比例 **' + finalRatio + '**' + (eff.autoReason ? (' · ' + eff.autoReason) : '') + '），点击图片可高清查看或一键保存到手机下载目录。' + (res.refNote ? ('\n' + res.refNote + '。') : '');
+        aMsg.content = '已生成图片（比例 **' + finalRatio + '**' + (eff.autoReason ? (' · ' + eff.autoReason) : '') + '），点击图片可高清查看或一键保存到手机下载目录。' + (res.refNote ? ('\n' + res.refNote + '。') : '') + (res.persistNote ? ('\n' + res.persistNote + '。') : '') + (refMissingNote ? ('\n' + refMissingNote + '。') : '');
+        card.summary = [refMissingNote, res.persistNote || ''].filter(Boolean).join('\n');
       } else {
         card.status = 'err'; card.kind = 'info';
         card.title = '生成失败 (' + ratioBadge + ')';
@@ -1166,6 +1460,7 @@
         }
       }
     } finally {
+      taskKeepAliveRelease();
       aMsg.streaming = false;
       var genCurrent = ((runCtx.runGen || 0) === drawGen);
       if (runCtx._activeRollbackCtx === drawRb) runCtx._activeRollbackCtx = null;
@@ -1178,7 +1473,7 @@
       else if (!didDrawRb) {
         saveChatSessions(sess.wsId); syncChatTopbar();
         if (isActiveView()) renderChatMessages(true);
-        else if (!runCtx.aborted) tipMsg('✓ 后台画图任务已完成');
+        else if (!runCtx.aborted) tipMsg(drawOk ? '✓ 后台画图任务已完成' : ('✕ 后台画图失败' + (aMsg.error ? ('：' + String(aMsg.error).slice(0, 60)) : '')));
       } else { syncChatTopbar(); }
     }
   }
@@ -1346,19 +1641,27 @@
     fr.readAsDataURL(inp.files[0]);
   }
   function saveSketchToPhoneDownloads() {
-    var cv = document.getElementById('chatSketchCanvas'); if (!cv) return;
-    var dataUrl = cv.toDataURL('image/png');
+    var cv = document.getElementById('chatSketchCanvas');
+    if (!cv) { tipMsg('保存失败：画板未就绪'); return; }
+    var dataUrl = '';
+    try { dataUrl = cv.toDataURL('image/png'); } catch (eCv) { tipMsg('保存失败：画板导出异常 ' + String((eCv && eCv.message) || eCv)); return; }
+    if (!dataUrl || dataUrl.indexOf('data:image/') !== 0) { tipMsg('保存失败：画板导出为空'); return; }
     var fname = 'jingzhan-sketch-' + Date.now() + '.png';
     if (typeof downloadBase64FileToPhone === 'function') {
-      downloadBase64FileToPhone(fname, 'image/png', dataUrl);
+      var pSave = downloadBase64FileToPhone(fname, 'image/png', dataUrl);
+      if (pSave && typeof pSave.catch === 'function') pSave.catch(function (eS) { tipMsg('保存失败：' + String((eS && eS.message) || eS)); });
     } else if (window.MuseBridge && typeof MuseBridge.saveBase64ToDownloads === 'function') {
       callWsNative('saveBase64ToDownloads', [fname, 'image/png', dataUrl]).then(function (r) {
         tipMsg((r && r.ok) ? ('✓ 已保存至下载目录：' + (r.path || fname)) : ('保存失败：' + ((r && r.error) || '未知错误')));
-      });
+      }, function (eS2) { tipMsg('保存失败：' + String((eS2 && eS2.message) || eS2)); });
+    } else {
+      tipMsg('保存失败：当前环境不支持保存到下载目录');
     }
   }
   function attachSketchToChat(enableDrawMode) {
-    var cv = document.getElementById('chatSketchCanvas'); if (!cv) return;
+    var cv = document.getElementById('chatSketchCanvas');
+    if (!cv) { tipMsg('附加失败：画板未就绪'); return; }
+    if (chatAttachedImages.length >= 4) { tipMsg('附加失败：单次最多附加 4 张参考图'); return; }
     var dataUrl = cv.toDataURL('image/jpeg', 0.90);
     var fname = (enableDrawMode ? '草图参考-' : '画板标注-') + fmtTime(Date.now()).replace(':', '') + '.jpg';
     var pushed = false;
@@ -1387,6 +1690,11 @@
     syncChatTopbar();
     if (sessPkMode()) tipMsg('⚔️ 已开启双模型 PK 对比模式');
   }
+  function pkSameTarget(a, b) {
+    return !!(a && b && a.st && b.st && a.st.id === b.st.id &&
+      ((a.acct && a.acct.id) || 'default') === ((b.acct && b.acct.id) || 'default') &&
+      a.model === b.model);
+  }
   function pickTwoPkTargets(userText, opts) {
     var sess = activeChatSess();
     var cands = collectAutoModelCandidates(classifyChatPromptIntent(userText, opts).key, opts);
@@ -1409,12 +1717,14 @@
         if (!(typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(stB, acB)) && !(typeof isAcctBanned === 'function' && isAcctBanned(stB, acB)) && callKeysOf(crB, stB).length) tB = { st: stB, acct: acB, cred: crB, model: _pkTgtB.model };
       }
     }
+    if (tB && pkSameTarget(tA, tB)) tB = null; /* 显式B与A同目标:同题双付费无对比意义,改自动选 */
     if (!tB) {
       for (var i = 0; i < pool.length; i++) {
         var c = pool[i];
-        if (!tA || c.model !== tA.model || c.st.id !== tA.st.id) { tB = c; break; }
+        if (!pkSameTarget(tA, c) && (!tA || c.model !== tA.model || c.st.id !== tA.st.id)) { tB = c; break; }
       }
     }
+    if (pkSameTarget(tA, tB)) tB = null;
     return { tA: tA, tB: tB };
   }
   /* P1-12 PK：半截可采用（明示不完整）、单侧重试/续写、失败记健康、
@@ -1462,7 +1772,7 @@
           { role: 'user', content: '上一段回答中途中断。请紧接以下末尾内容继续写完剩余部分，不要重复前面已写内容：\n【已输出末尾锚点】\n' + baseContent.slice(-240) }
         ]);
       }
-      var baseSys = (chatCfg.sysPrompt || '你是镜站全能 AI 助手。') + buildNowContextPrompt() + buildLiveStationsContextPrompt() + buildWorkspaceMemoryPrompt(sess.wsId || 'ws_workstation', sess.id);
+      var baseSys = (chatCfg.sysPrompt || '你是镜站内置 AI 助手。') + buildNowContextPrompt() + buildTruthfulnessPrompt() + buildLiveStationsContextPrompt() + buildWorkspaceMemoryPrompt(sess.wsId || 'ws_workstation', sess.id);
       /* P1-19: PK 不执行联网工具，明示模型本次未联网，不得冒充最新 */
       if (sessWebSearch(sess)) baseSys += '\n\n【重要】本次 PK 对比未联网搜索（PK 模式不支持联网工具）。回答涉及最新/实时信息时必须明确说明本次未联网、信息可能不是最新，禁止声称已联网查询。';
       var san = sanitizeMessagesForTarget(msgs, target.model);
@@ -1521,10 +1831,15 @@
       openChatModelOverlay('pkB');
       return;
     }
+    var _pkEarlyCtx = getSessionRunState(sess.id);
+    if (_pkEarlyCtx.running) { tipMsg('正在运行中，请先停止再发送'); return; }
+    _pkEarlyCtx.running = true; _pkEarlyCtx.aborted = false; _pkEarlyCtx.statusText = '⚔️ 准备 PK…';
     if (!sess.messages.length) sess.title = ('⚔️ ' + (userText || '模型对比')).slice(0, 22);
     var dispTags = attachDispTags(attachSnap, pinnedSnap, imgSnap);
-    sess.messages.push({ role: 'user', content: userText, files: dispTags, images: imgSnap, at: Date.now() });
-    chatPinnedFiles = []; chatAttachedFiles = []; chatAttachedImages = []; syncChatPinnedChips();
+    var _pkUMsg = { role: 'user', content: userText, files: dispTags, images: imgSnap, at: Date.now() };
+    if (attachSnap.length || pinnedSnap.length) _pkUMsg._attachSnap = { attach: attachSnap.slice(), pinned: pinnedSnap.slice() };
+    sess.messages.push(_pkUMsg);
+    clearSentAttachments(sess.id, pinnedSnap, attachSnap, imgSnap);
 
     var left = { stId: pair.tA.st.id, acctId: pair.tA.acct.id, stName: acctDisplayName(pair.tA.st, pair.tA.acct), model: pair.tA.model, content: '', reasoning: '', ttftMs: 0, totalMs: 0, tokPerSec: 0, streaming: true, error: '' };
     var right = { stId: pair.tB.st.id, acctId: pair.tB.acct.id, stName: acctDisplayName(pair.tB.st, pair.tB.acct), model: pair.tB.model, content: '', reasoning: '', ttftMs: 0, totalMs: 0, tokPerSec: 0, streaming: true, error: '' };
@@ -1578,7 +1893,10 @@
         clearChatDraftNative(sess.id);
         saveChatSessions(); syncChatTopbar();
         if (isActiveView()) renderChatMessages(true);
-        else if (!runCtx.aborted) tipMsg('✓ 后台双模型 PK 对比已完成');
+        else if (!runCtx.aborted) {
+          var pkErrN = [pkMsg.pk.left, pkMsg.pk.right].filter(function (sd) { return sd && sd.error && !(sd.content || '').trim(); }).length;
+          tipMsg(pkErrN >= 2 ? '✕ 后台双模型 PK 对比失败（两侧均未返回）' : (pkErrN === 1 ? '⚠ 后台 PK 对比完成，但一侧失败' : '✓ 后台双模型 PK 对比已完成'));
+        }
       }
     }
   }
@@ -1687,7 +2005,28 @@
   }
 
   /* ---------- 语音转文字 & 助手气泡一键朗读 ---------- */
+  var _voiceInputBusy = false;
+  var _voiceSessId = '';
+  function deliverVoiceText(text, sessId) {
+    if (!text) return;
+    if (sessId && sessId !== activeChatId) {
+      var target = null;
+      for (var i = 0; i < chatSessions.length; i++) if (chatSessions[i] && chatSessions[i].id === sessId) { target = chatSessions[i]; break; }
+      if (target) target._draft = (target._draft ? (target._draft + ' ') : '') + text;
+      tipMsg('✓ 语音文本已填入原会话草稿');
+      return;
+    }
+    var inp = document.getElementById('chatInput');
+    if (inp) { inp.value = (inp.value ? (inp.value + ' ') : '') + text; onChatInputResize(inp); inp.focus(); syncChatTopbar(); }
+    tipMsg('✓ 已填入语音识别文本');
+  }
   async function startChatVoiceInput() {
+    if (_voiceInputBusy) { tipMsg('语音识别中，请稍候'); return; }
+    _voiceInputBusy = true;
+    try { return await _startChatVoiceInputInner(); } finally { _voiceInputBusy = false; }
+  }
+  async function _startChatVoiceInputInner() {
+    _voiceSessId = activeChatId;
     var btn = document.querySelector('#chatCompCustom [data-tool-key="voice"]') || document.getElementById('chatVoiceBtn');
     if (window.MuseBridge && typeof MuseBridge.startVoiceInput === 'function') {
       if (btn) btn.classList.add('voice-on');
@@ -1695,12 +2034,7 @@
       if (btn) btn.classList.remove('voice-on');
       if (!r || r.cancelled) return;
       if (r.ok && r.text) {
-        var inp = document.getElementById('chatInput');
-        if (inp) {
-          inp.value = (inp.value ? (inp.value + ' ') : '') + r.text;
-          onChatInputResize(inp); inp.focus(); syncChatTopbar();
-        }
-        tipMsg('✓ 已填入语音识别文本');
+        deliverVoiceText(r.text, _voiceSessId);
       } else {
         tipMsg((r && r.error) || '未识别到语音');
       }
@@ -1713,16 +2047,21 @@
       if (btn) btn.classList.add('voice-on');
       rec.onresult = function (ev) {
         var t = ev && ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
-        if (t) { var inp = document.getElementById('chatInput'); if (inp) { inp.value = (inp.value ? (inp.value + ' ') : '') + t; onChatInputResize(inp); syncChatTopbar(); } }
+        if (t) deliverVoiceText(t, _voiceSessId);
       };
+      rec.onerror = function () { if (btn) btn.classList.remove('voice-on'); tipMsg('语音识别失败'); };
       rec.onend = function () { if (btn) btn.classList.remove('voice-on'); };
       rec.start();
     } catch (e) { if (btn) btn.classList.remove('voice-on'); tipMsg('启动语音识别失败'); }
   }
+  var _ttsResetTimer = null;
+  function resetTtsState() {
+    if (_ttsResetTimer) { clearTimeout(_ttsResetTimer); _ttsResetTimer = null; }
+    _chatSpeakingMsgIdx = -1; _chatSpeakingSessId = '';
+  }
   function toggleSpeakChatMsg(idx) {
     if (_chatSpeakingMsgIdx === idx && _chatSpeakingSessId === activeChatId) {
-      _chatSpeakingMsgIdx = -1;
-      _chatSpeakingSessId = '';
+      resetTtsState();
       if (window.MuseBridge && typeof MuseBridge.ttsStop === 'function') { try { MuseBridge.ttsStop(); } catch (e) {} }
       else if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) {} }
       renderChatMessages(false);
@@ -1733,11 +2072,18 @@
     var sp = splitThinkTags(m.content || '', m.reasoning || '');
     var plain = stripMarkdownToPlain(sp.body || m.content || '');
     if (!plain) { tipMsg('暂无可朗读的文本'); return; }
+    if (_chatSpeakingMsgIdx >= 0) {
+      if (window.MuseBridge && typeof MuseBridge.ttsStop === 'function') { try { MuseBridge.ttsStop(); } catch (eStop) {} }
+      else if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (eStop2) {} }
+    }
+    resetTtsState();
     _chatSpeakingMsgIdx = idx;
     _chatSpeakingSessId = s.id;
     renderChatMessages(false);
+    /* P1批二 TTS复位: 原生 ttsSpeak 无结束回调,按约 4 字/秒估时复位按钮 */
+    _ttsResetTimer = setTimeout(function () { resetTtsState(); renderChatMessages(false); }, Math.min(300000, Math.max(3000, plain.length * 280)));
     if (window.MuseBridge && typeof MuseBridge.ttsSpeak === 'function') {
-      try { MuseBridge.ttsSpeak(plain); tipMsg('🔊 正在朗读…（再点可停止）'); } catch (e) { tipMsg('朗读失败'); }
+      try { MuseBridge.ttsSpeak(plain); tipMsg('🔊 正在朗读…（再点可停止）'); } catch (e) { resetTtsState(); renderChatMessages(false); tipMsg('朗读失败'); }
       return;
     }
     if (window.speechSynthesis) {
@@ -1745,12 +2091,13 @@
         window.speechSynthesis.cancel();
         var u = new SpeechSynthesisUtterance(plain.slice(0, 2400));
         u.lang = 'zh-CN';
-        u.onend = function () { _chatSpeakingMsgIdx = -1; renderChatMessages(false); };
+        u.onend = function () { resetTtsState(); renderChatMessages(false); };
+        u.onerror = function () { resetTtsState(); renderChatMessages(false); };
         window.speechSynthesis.speak(u);
         tipMsg('🔊 正在朗读…');
-      } catch (e) { _chatSpeakingMsgIdx = -1; renderChatMessages(false); tipMsg('浏览器朗读不可用'); }
+      } catch (e) { resetTtsState(); renderChatMessages(false); tipMsg('浏览器朗读不可用'); }
     } else {
-      _chatSpeakingMsgIdx = -1; renderChatMessages(false);
+      resetTtsState(); renderChatMessages(false);
       tipMsg('当前环境不支持语音朗读');
     }
   }
@@ -1838,11 +2185,10 @@
   }
   function copyExportCfgCode() {
     var pre = document.getElementById('exportCfgCode');
-    if (!pre || !pre.textContent) return;
+    if (!pre || !pre.textContent) { tipMsg('复制失败：暂无可复制的配置内容'); return; }
     doHaptic('tap');
-    copyTextSilent(pre.textContent);
     var label = _exportCfgState.tab === 'cli' ? 'CLI 环境变量' : (_exportCfgState.tab === 'curl' ? 'curl 测试命令' : '通用 JSON 配置');
-    tipMsg('✓ 已复制 ' + label);
+    copyTextWithTip(pre.textContent, '✓ 已复制 ' + label);
   }
 
   /* ---------- 签到收益近 7 天 / 30 天纯 SVG 柱状趋势图（果冻弹簧生长 + 单柱点按交互） ---------- */
@@ -1929,46 +2275,11 @@
     var statsEl0 = document.getElementById('ckLedgerChartStats');
     if (animateBars && statsEl0) popUpdatedNum(statsEl0);
 
-    var W = 320, H = 104, padT = 22, padB = 18, padX = 6;
-    var chartH = H - padT - padB;
-    var step = (W - padX * 2) / n;
-    var barW = Math.max(4, Math.min(24, step * 0.62));
-    var doAnim = !!animateBars && !reduceMotion.matches && fxMode !== 'simple';
-    var dlyStep = n === 7 ? 36 : 12;
-    var colsHtml = '';
-    days.forEach(function (item, idx) {
-      var cx = padX + step * idx + step / 2;
-      var x = cx - barW / 2;
-      var bh = maxV > 0 ? Math.max(item.val > 0 ? 4 : 2, (item.val / maxV) * chartH) : 2;
-      var y = padT + chartH - bh;
-      var isTodayCol = (idx === n - 1 && item.val > 0);
-      var fill = item.val > 0 ? (idx === n - 1 ? 'var(--green)' : 'var(--blue)') : 'var(--track)';
-      var cls = 'ledger-bar-col' + (doAnim ? ' anim-in' : '') + (isTodayCol ? ' is-today' : '') + (idx === _ckLedgerChartActiveIdx ? ' is-active' : '');
-      var hitX = (padX + step * idx).toFixed(1);
-      var hitW = step.toFixed(1);
-      var barPart = '<rect class="ledger-bar-rect" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2.5" fill="' + fill + '" opacity="' + (item.val > 0 ? '0.92' : '0.55') + '"/>';
-      var lblPart = '';
-      if (n === 7 || idx === 0 || idx === Math.floor(n / 2) || idx === n - 1) {
-        lblPart += '<text class="ledger-bar-lbl" x="' + cx.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="8.5" fill="var(--dim)" font-family="var(--mono)">' + esc(item.short) + '</text>';
-      }
-      if (n === 7 && item.val > 0) {
-        lblPart += '<text class="ledger-bar-val" x="' + cx.toFixed(1) + '" y="' + Math.max(13, y - 4).toFixed(1) + '" text-anchor="middle" font-size="8" fill="var(--sub)" font-family="var(--mono)">' + esc('$' + item.val.toFixed(item.val >= 10 ? 0 : 1)) + '</text>';
-      }
-      var hitPart = '<rect x="' + hitX + '" y="0" width="' + hitW + '" height="' + H + '" fill="transparent"/>';
-      colsHtml += '<g class="' + cls + '" style="--bar-dly:' + (idx * dlyStep) + 'ms" onclick="onCkLedgerBarTap(' + idx + ')">' +
-        barPart + lblPart + hitPart + '</g>';
+    renderLedgerBarChartSvg(svgWrap, days, maxV, animateBars, {
+      todayFill: 'var(--green)', todayCls: ' is-today',
+      activeIdx: _ckLedgerChartActiveIdx, tapFn: 'onCkLedgerBarTap', valThreshold: 0,
+      fmtVal: function (val) { return '$' + val.toFixed(val >= 10 ? 0 : 1); }
     });
-    svgWrap.innerHTML = '<svg class="ledger-svg-wrap" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
-      '<line x1="' + padX + '" y1="' + (padT + chartH) + '" x2="' + (W - padX) + '" y2="' + (padT + chartH) + '" stroke="var(--hair)" stroke-width="1"/>' +
-      colsHtml + '</svg>';
-    if (doAnim) {
-      clearTimeout(svgWrap._animCleanT);
-      svgWrap._animCleanT = setTimeout(function () {
-        if (!svgWrap.isConnected) return;
-        var animCols = svgWrap.querySelectorAll('.ledger-bar-col.anim-in');
-        for (var k = 0; k < animCols.length; k++) animCols[k].classList.remove('anim-in');
-      }, n * dlyStep + 560);
-    }
   }
 
   /* ---------- 同步 v4.0.42 工具栏状态 ---------- */
@@ -2174,7 +2485,8 @@
       var s = activeChatSess();
       var items = [
         { k: 'chat', t: '对话', sub: '轻量纯聊' },
-        { k: 'task', t: '任务', sub: '自主工具与运行' }
+        { k: 'task', t: '任务', sub: '自主工具与运行' },
+        { k: 'continuous', t: '持续', sub: '验收闭环·分段确认' }
       ];
       pop.innerHTML =
         '<div class="chat-up-hint"><span>选择运行模式</span><span>点选即刻生效</span></div>' +
