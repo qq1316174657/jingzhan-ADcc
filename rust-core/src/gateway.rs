@@ -3109,21 +3109,30 @@ fn build_upstream_target_and_headers(cand: &ResolvedCandidate, shape: &str, want
     };
     if shape == "messages" && eff_ua.starts_with("claude-cli") && !no_beta && !url.contains('?') { url.push_str("?beta=true"); }
 
+    let mut cc_session_id = String::new();
     if let Some(obj) = body_json.as_object_mut() {
         obj.insert("model".to_string(), Value::String(cand.actual_model.clone()));
         if shape == "messages" && eff_ua.starts_with("claude-cli") {
+            let mut h = Sha256::new();
+            h.update(r.route_key().as_bytes());
+            let d = h.finalize();
+            let mut hex64 = String::with_capacity(64);
+            for b in d.iter() { hex64.push_str(&format!("{:02x}", b)); }
+            let acct_uuid = format!(
+                "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-4{:01x}{:02x}-a{:01x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                d[0], d[1], d[2], d[3], d[4], d[5], d[6] & 0x0f, d[7], d[8] & 0x0f, d[9], d[10], d[11], d[12], d[13], d[14], d[15]
+            );
+            cc_session_id = format!(
+                "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-4{:01x}{:02x}-9{:01x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                d[16], d[17], d[18], d[19], d[20], d[21], d[22] & 0x0f, d[23], d[24] & 0x0f, d[25], d[26], d[27], d[28], d[29], d[30], d[31]
+            );
             let need_uid = obj.get("metadata").and_then(|m| m.get("user_id")).and_then(|v| v.as_str()).map(|s| s.trim().is_empty()).unwrap_or(true);
             if need_uid {
-                let mut h = Sha256::new();
-                h.update(r.route_key().as_bytes());
-                let d = h.finalize();
-                let mut hex64 = String::with_capacity(64);
-                for b in d.iter() { hex64.push_str(&format!("{:02x}", b)); }
-                let uid_val = format!(
-                    "user_{}_account_{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-4{:01x}{:02x}-a{:01x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}_session_{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-4{:01x}{:02x}-9{:01x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-                    hex64, d[0], d[1], d[2], d[3], d[4], d[5], d[6] & 0x0f, d[7], d[8] & 0x0f, d[9], d[10], d[11], d[12], d[13], d[14], d[15],
-                    d[16], d[17], d[18], d[19], d[20], d[21], d[22] & 0x0f, d[23], d[24] & 0x0f, d[25], d[26], d[27], d[28], d[29], d[30], d[31]
-                );
+                let uid_val = if cc_billing {
+                    json!({"device_id": hex64, "account_uuid": "", "session_id": cc_session_id}).to_string()
+                } else {
+                    format!("user_{}_account_{}_session_{}", hex64, acct_uuid, cc_session_id)
+                };
                 match obj.get_mut("metadata").and_then(|m| m.as_object_mut()) {
                     Some(meta_obj) => { meta_obj.insert("user_id".to_string(), Value::String(uid_val)); }
                     None => { obj.insert("metadata".to_string(), json!({"user_id": uid_val})); }
@@ -3138,7 +3147,32 @@ fn build_upstream_target_and_headers(cand: &ResolvedCandidate, shape: &str, want
             }
         }
         if shape == "messages" && cc_billing {
-            let billing_blk = json!({"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.353; cc_entrypoint=cli; cch=00000;"});
+            let first_user_txt = obj.get("messages")
+                .and_then(|m| m.as_array())
+                .and_then(|arr| arr.iter().find(|x| x.get("role").and_then(|v| v.as_str()) == Some("user")))
+                .and_then(|m| match m.get("content") {
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(Value::Array(parts)) => parts.iter().find_map(|p| p.get("text").and_then(|t| t.as_str()).map(|s| s.to_string())),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let chars: Vec<char> = first_user_txt.chars().collect();
+            let mut sampled = String::with_capacity(3);
+            for idx in [4usize, 7, 20] {
+                sampled.push(chars.get(idx).copied().unwrap_or('0'));
+            }
+            let cc_ver = eff_ua.split('/').nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("2.1.355");
+            let mut vh = Sha256::new();
+            vh.update(format!("59cf53e54c78{}{}", sampled, cc_ver).as_bytes());
+            let vhd = vh.finalize();
+            let ver_hash = format!("{:02x}{:02x}", vhd[0], vhd[1]);
+            let mut ch = Sha256::new();
+            ch.update(first_user_txt.as_bytes());
+            let chd = ch.finalize();
+            let cch = format!("{:02x}{:02x}{:02x}", chd[0], chd[1], chd[2]);
+            let cc_ep = if eff_ua.contains("sdk-cli") { "sdk-cli" } else { "cli" };
+            let billing_txt = format!("x-anthropic-billing-header: cc_version={}.{}; cc_entrypoint={}; cch={};", cc_ver, &ver_hash[..3], cc_ep, &cch[..5]);
+            let billing_blk = json!({"type": "text", "text": billing_txt});
             match obj.get_mut("system") {
                 Some(Value::Array(arr)) => { if !arr.iter().any(|x| x.get("text").and_then(|v| v.as_str()).map(|s| s.contains("x-anthropic-billing-header")).unwrap_or(false)) { arr.insert(0, billing_blk); } }
                 Some(Value::String(s)) => { let prev = s.clone(); obj.insert("system".to_string(), Value::Array(vec![billing_blk, json!({"type": "text", "text": prev})])); }
@@ -3149,7 +3183,7 @@ fn build_upstream_target_and_headers(cand: &ResolvedCandidate, shape: &str, want
     let mut hmap = HeaderMap::new();
     hmap.insert(HeaderName::from_static("content-type"), HeaderValue::from_static("application/json"));
     hmap.insert(HeaderName::from_static("accept"), HeaderValue::from_static(if !want_stream { "application/json" } else { "text/event-stream, application/json" }));
-    let hdr_req = json!({"ua": eff_ua, "shape": shape, "stripBeta": no_beta, "uid": r.uid, "veloera": r.veloera}).to_string();
+    let hdr_req = json!({"ua": eff_ua, "shape": shape, "sessionId": cc_session_id, "stripBeta": no_beta, "uid": r.uid, "veloera": r.veloera}).to_string();
     if let Ok(hv_json) = serde_json::from_str::<Value>(&build_client_headers_json(&hdr_req)) {
         if let Some(obj) = hv_json.get("headers").and_then(|v| v.as_object()) {
             for (k, v) in obj {

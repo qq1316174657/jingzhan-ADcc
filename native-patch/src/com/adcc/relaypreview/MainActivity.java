@@ -511,6 +511,26 @@ public class MainActivity extends Activity {
             new String[]{"_t", "_forum_session"},
             new String[]{"SID", "__Secure-1PSID", "__Secure-3PSID"}};
 
+    /* Snapshot TTL: 30 days from the last *changed* core session. Cookie
+     * expiry is not exposed by CookieManager.getCookie(), so the stored
+     * __jz_oauth_exp (= ts + TTL, or an earlier stored expiry) is the cap;
+     * re-saving/restoring an unchanged core never extends ts/exp. */
+    private static final long OAUTH_SNAP_TTL_MS = 30L * 24L * 3600L * 1000L;
+
+    private static String[] oauthSessNamesFor(String origin) {
+        for (int i = 0; i < OAUTH_COOKIE_ORIGINS.length; i++) {
+            if (OAUTH_COOKIE_ORIGINS[i].equals(origin)) return OAUTH_SESSION_COOKIES[i];
+        }
+        return new String[0];
+    }
+
+    private static String oauthProviderOf(String origin) {
+        if ("https://github.com".equals(origin)) return "github";
+        if ("https://accounts.google.com".equals(origin)) return "google";
+        return "linuxdo";
+    }
+
+    /** Full session: GitHub needs BOTH core cookies; others any core cookie. */
     private static boolean hasOAuthLiveSession(String origin, Map<String, String> map, String[] sessNames) {
         if (map == null || map.isEmpty()) return false;
         if ("https://github.com".equals(origin)) {
@@ -535,6 +555,230 @@ public class MainActivity extends Activity {
             }
         }
         return false;
+    }
+
+    /** Savable session: a lone GitHub user_session (or same-site twin) is
+     *  worth keeping as a partial snapshot instead of dropping it. */
+    private static boolean hasOAuthSavableSession(String origin, Map<String, String> map, String[] sessNames) {
+        if (map == null || map.isEmpty()) return false;
+        if ("https://github.com".equals(origin)) {
+            if ("no".equalsIgnoreCase(map.get("logged_in"))) return false;
+            String us = map.get("user_session");
+            String ss = map.get("__Host-user_session_same_site");
+            return (us != null && us.length() > 0) || (ss != null && ss.length() > 0);
+        }
+        return hasOAuthLiveSession(origin, map, sessNames);
+    }
+
+    private static boolean isOAuthPartialSession(String origin, Map<String, String> map, String[] sessNames) {
+        return hasOAuthSavableSession(origin, map, sessNames)
+                && !hasOAuthLiveSession(origin, map, sessNames);
+    }
+
+    private static String oauthLiveIdentity(String origin, Map<String, String> map) {
+        if (map == null) return "";
+        if ("https://github.com".equals(origin)) {
+            String u = map.get("dotcom_user");
+            return u == null ? "" : u.trim();
+        }
+        return ""; // opaque-session origins expose no username cookie
+    }
+
+    /** Provider+identity key. GitHub: username when known. Linux.do/Google
+     *  expose no username cookie, so identity is a fingerprint of the core
+     *  session value(s) — different accounts get different slots and are
+     *  never synced/restored into each other; rotation is handled via the
+     *  owning account slot's previous identity (lineage) in save. */
+    private static String oauthIdentityOf(String origin, Map<String, String> map) {
+        if (map == null || map.isEmpty()) return "";
+        String user = oauthLiveIdentity(origin, map);
+        if (user.length() > 0) return oauthProviderOf(origin) + ":" + user.toLowerCase(Locale.US);
+        StringBuilder sb = new StringBuilder();
+        for (String sk : oauthSessNamesFor(origin)) {
+            String sv = map.get(sk);
+            if (sv != null && sv.length() > 0) sb.append(sk).append('=').append(sv).append(';');
+        }
+        if (sb.length() == 0) return "";
+        try {
+            byte[] dig = MessageDigest.getInstance("SHA-256")
+                    .digest(sb.toString().getBytes("UTF-8"));
+            StringBuilder hex = new StringBuilder();
+            for (int i = 0; i < 8 && i < dig.length; i++) {
+                hex.append(String.format(Locale.US, "%02x", dig[i] & 0xff));
+            }
+            return oauthProviderOf(origin) + ":fp" + hex.toString();
+        } catch (Exception e) {
+            return oauthProviderOf(origin) + ":fp" + Integer.toHexString(sb.toString().hashCode());
+        }
+    }
+
+    private static LinkedHashMap<String, String> oauthObjToMap(JSONObject obj) {
+        LinkedHashMap<String, String> map = new LinkedHashMap<String, String>();
+        if (obj == null) return map;
+        Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (k != null) map.put(k, obj.optString(k, ""));
+        }
+        return map;
+    }
+
+    private static String oauthIdentityOfObj(String origin, JSONObject obj) {
+        if (obj == null) return "";
+        String stored = obj.optString("__jz_oauth_identity", "").trim();
+        if (stored.length() > 0) return stored;
+        return oauthIdentityOf(origin, oauthObjToMap(obj));
+    }
+
+    private static boolean oauthSnapExpired(JSONObject obj, long nowMs) {
+        if (obj == null) return true;
+        long ts = obj.optLong("__jz_oauth_ts", 0L);
+        if (ts <= 0L) return true; // legacy snapshot with no timestamp: unprovable age
+        long exp = obj.optLong("__jz_oauth_exp", 0L);
+        if (exp <= 0L) exp = ts + OAUTH_SNAP_TTL_MS;
+        return nowMs >= Math.min(exp, ts + OAUTH_SNAP_TTL_MS);
+    }
+
+    private static long oauthSnapExpiry(JSONObject obj) {
+        long ts = obj == null ? 0L : obj.optLong("__jz_oauth_ts", 0L);
+        long exp = obj == null ? 0L : obj.optLong("__jz_oauth_exp", 0L);
+        if (exp <= 0L) exp = ts + OAUTH_SNAP_TTL_MS;
+        return Math.min(exp, ts + OAUTH_SNAP_TTL_MS);
+    }
+
+    private static JSONObject loadOAuthObj(Context ctx, SharedPreferences sp, String key) {
+        try {
+            String raw = MirrorNativeKit.decryptAndMigratePref(ctx, sp, key, sp.getString(key, null));
+            if (raw == null || raw.length() <= 2) return null;
+            return new JSONObject(raw);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** All OAuth snapshot keys for an origin, every slot form: per-account
+     *  (__oauth__:<ak>), identity global (__oauth_global__:<id>), legacy
+     *  global (__oauth_global__), orphan (__oauth__:__global__) and clear
+     *  tombstones (__oauth_cleared__:<ak>). */
+    private static LinkedHashMap<String, JSONObject> scanOAuthSlots(
+            Context ctx, SharedPreferences sp, String origin) {
+        LinkedHashMap<String, JSONObject> out = new LinkedHashMap<String, JSONObject>();
+        String prefix = "ck|" + origin + "|__oauth";
+        Map<String, ?> all = sp.getAll();
+        if (all == null) return out;
+        for (String k : all.keySet()) {
+            if (k == null || !k.startsWith(prefix)) continue;
+            JSONObject o = loadOAuthObj(ctx, sp, k);
+            if (o != null) out.put(k, o);
+        }
+        return out;
+    }
+
+    private static String oauthGlobalIdentityKey(String origin, String identity) {
+        String safe = identity == null ? "" : identity.replaceAll("[^A-Za-z0-9_.-]", "_");
+        return acctCookieKey(origin, "__oauth_global__:" + safe);
+    }
+
+    /** True when two cookie maps share a core value and no core conflicts
+     *  (same session seen partial vs full, or fingerprint vs username). */
+    private static boolean oauthCoreOverlap(String origin, Map<String, String> a,
+                                            Map<String, String> b) {
+        boolean overlap = false;
+        for (String sk : oauthSessNamesFor(origin)) {
+            String av = a.get(sk);
+            String bv = b.get(sk);
+            if (av != null && av.length() > 0 && bv != null && bv.length() > 0) {
+                if (!av.equals(bv)) return false;
+                overlap = true;
+            }
+        }
+        return overlap;
+    }
+
+    private static boolean isOAuthGlobalSlotKey(String key) {
+        return key != null && (key.contains("|__oauth_global__")
+                || key.endsWith("|__oauth__:__global__"));
+    }
+
+    /**
+     * Merge live cookies over an existing snapshot instead of replacing the
+     * whole slot: same-name cookies take the live value, auxiliary cookies
+     * only in the old snapshot survive. If any core cookie changed, the old
+     * core complement is dropped (never mix two session generations); a
+     * partial live core that matches the old core keeps its complement.
+     * ts/exp are preserved when the core is unchanged (no TTL renewal).
+     */
+    private static JSONObject mergeOAuthSnapshot(String origin, JSONObject existing,
+                                                 Map<String, String> liveMap, String acctKey,
+                                                 long nowMs, boolean shared, boolean multiUser) {
+        JSONObject out = new JSONObject();
+        String[] sessNames = oauthSessNamesFor(origin);
+        long ts = nowMs;
+        long exp = nowMs + OAUTH_SNAP_TTL_MS;
+        try {
+            if (existing != null && !oauthSnapExpired(existing, nowMs)) {
+                LinkedHashMap<String, String> oldMap = oauthObjToMap(existing);
+                boolean coreChanged = false;
+                boolean coreOverlap = false;
+                for (String sk : sessNames) {
+                    String lv = liveMap.get(sk);
+                    String ov = oldMap.get(sk);
+                    if (lv != null && lv.length() > 0 && ov != null && ov.length() > 0) {
+                        if (!lv.equals(ov)) coreChanged = true;
+                        else coreOverlap = true;
+                    }
+                }
+                // Unchanged core (a partial live core that agrees with the
+                // stored core counts) must not renew the TTL.
+                boolean coreSame = coreOverlap && !coreChanged;
+                Iterator<String> it = existing.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    if (k == null || k.startsWith("__jz_")) continue;
+                    boolean isCore = false;
+                    for (String sk : sessNames) if (sk.equals(k)) { isCore = true; break; }
+                    if (isCore && coreChanged) continue;
+                    String v = existing.optString(k, "");
+                    if (v.length() > 0) out.put(k, v);
+                }
+                if (coreSame && existing.optLong("__jz_oauth_ts", 0L) > 0L) {
+                    ts = existing.optLong("__jz_oauth_ts", nowMs);
+                    exp = oauthSnapExpiry(existing);
+                }
+            }
+            for (Map.Entry<String, String> ent : liveMap.entrySet()) {
+                if (ent.getKey() != null && !ent.getKey().startsWith("__jz_")
+                        && ent.getValue() != null && ent.getValue().length() > 0) {
+                    out.put(ent.getKey(), ent.getValue());
+                }
+            }
+            LinkedHashMap<String, String> mergedMap = oauthObjToMap(out);
+            out.put("__jz_oauth_acct", acctKey);
+            out.put("__jz_oauth_ts", ts);
+            out.put("__jz_oauth_exp", exp);
+            String identity = oauthIdentityOf(origin, mergedMap);
+            String user = oauthLiveIdentity(origin, mergedMap);
+            // A username identity bound earlier beats a fingerprint derived
+            // from a partial live map that lacks dotcom_user.
+            if (existing != null && (identity.length() == 0 || identity.contains(":fp"))) {
+                String prevId = oauthIdentityOfObj(origin, existing);
+                if (prevId.length() > 0 && !prevId.contains(":fp")) {
+                    identity = prevId;
+                    if (user.length() == 0) {
+                        user = existing.optString("__jz_oauth_user",
+                                existing.optString("dotcom_user", ""));
+                    }
+                }
+            }
+            if (identity.length() > 0) out.put("__jz_oauth_identity", identity);
+            if (user.length() > 0) out.put("__jz_oauth_user", user);
+            out.put("__jz_oauth_partial", isOAuthPartialSession(origin, mergedMap, sessNames));
+            if (shared) {
+                out.put("__jz_oauth_shared", true);
+                out.put("__jz_oauth_multi_user", multiUser);
+            }
+        } catch (Exception ignored) {}
+        return out;
     }
 
     private void saveOAuthCookieSnapshotAsync(final Context ctx, final String acctKey) {
@@ -566,17 +810,45 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
-    private static String oauthLiveIdentity(String origin, Map<String, String> map) {
-        if (map == null) return "";
-        if ("https://github.com".equals(origin)) {
-            String u = map.get("dotcom_user");
-            return u == null ? "" : u.trim();
-        }
-        return ""; // opaque-session origins expose no username cookie
+    private static String getSavedGithubLoginUser(Context ctx, String acctKey) {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            LinkedHashMap<String, String> live = new LinkedHashMap<String, String>();
+            parseCookieStringIntoMap(cm.getCookie("https://github.com"), live);
+            String liveU = oauthLiveIdentity("https://github.com", live);
+            if (liveU.length() > 0) return liveU;
+            if (ctx == null) return "";
+            SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+            long nowMs = System.currentTimeMillis();
+            LinkedHashMap<String, JSONObject> slots = scanOAuthSlots(ctx, sp, "https://github.com");
+            String ownKey = (acctKey != null && acctKey.length() > 0)
+                    ? acctCookieKey("https://github.com", "__oauth__:" + acctKey) : null;
+            JSONObject own = ownKey == null ? null : slots.get(ownKey);
+            if (own != null && !oauthSnapExpired(own, nowMs)) {
+                String u = own.optString("__jz_oauth_user", own.optString("dotcom_user", "")).trim();
+                if (u.length() > 0) return u;
+            }
+            // Shared pool only when it holds a single identity; never guess.
+            String found = "";
+            for (Map.Entry<String, JSONObject> ent : slots.entrySet()) {
+                if (!isOAuthGlobalSlotKey(ent.getKey())) continue;
+                JSONObject o = ent.getValue();
+                if (oauthSnapExpired(o, nowMs)) continue;
+                if (o.optBoolean("__jz_oauth_multi_user", false)
+                        && ent.getKey().endsWith("|__oauth_global__")) continue;
+                String u = o.optString("__jz_oauth_user", o.optString("dotcom_user", "")).trim();
+                if (u.length() == 0) continue;
+                if (found.length() > 0 && !found.equalsIgnoreCase(u)) return "";
+                found = u;
+            }
+            return found;
+        } catch (Exception ignored) {}
+        return "";
     }
 
     static void saveOAuthCookieSnapshot(Context ctx, String acctKey) {
         if (ctx == null || acctKey == null || acctKey.length() == 0 || acctKey.length() > 128) return;
+        boolean globalOnly = "__global__".equals(acctKey) || "__oauth_global__".equals(acctKey);
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
             try {
                 CookieManager cm = CookieManager.getInstance();
@@ -584,34 +856,148 @@ public class MainActivity extends Activity {
                 SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
                 SharedPreferences.Editor ed = sp.edit();
                 boolean changed = false;
+                long nowMs = System.currentTimeMillis();
                 String[] paths = new String[]{"", "/", "/login", "/login/oauth/authorize", "/session", "/oauth2/authorize", "/oauth2", "/u"};
                 for (int i = 0; i < OAUTH_COOKIE_ORIGINS.length; i++) {
                     String origin = OAUTH_COOKIE_ORIGINS[i];
                     LinkedHashMap<String, String> map = new LinkedHashMap<String, String>();
                     for (String path : paths) parseCookieStringIntoMap(cm.getCookie(origin + path), map);
-                    if (!hasOAuthLiveSession(origin, map, OAUTH_SESSION_COOKIES[i])) continue;
-                    // Live identity must match the identity already bound to
-                    // this account's snapshot; never overwrite with another
-                    // account's live session (or an unverifiable one).
-                    String snapKey0 = acctCookieKey(origin, "__oauth__:" + acctKey);
-                    String existJson = MirrorNativeKit.decryptAndMigratePref(ctx, sp, snapKey0, sp.getString(snapKey0, null));
-                    if (existJson != null && existJson.length() > 2) {
-                        try {
-                            JSONObject existObj = new JSONObject(existJson);
-                            String boundUser = existObj.optString("__jz_oauth_user", existObj.optString("dotcom_user", ""));
-                            String liveUser = oauthLiveIdentity(origin, map);
-                            if (boundUser.length() > 0 && !boundUser.equals(liveUser)) continue;
-                        } catch (Exception ignoredExist) {}
+                    if (!hasOAuthSavableSession(origin, map, OAUTH_SESSION_COOKIES[i])) continue;
+                    String identity = oauthIdentityOf(origin, map);
+                    String liveUser = oauthLiveIdentity(origin, map);
+                    LinkedHashMap<String, JSONObject> slots = scanOAuthSlots(ctx, sp, origin);
+                    String ownKey = acctCookieKey(origin, "__oauth__:" + acctKey);
+                    JSONObject existing = globalOnly ? null : slots.get(ownKey);
+                    if (existing != null && oauthSnapExpired(existing, nowMs)) {
+                        ed.remove(ownKey); changed = true; existing = null;
                     }
-                    JSONObject obj = new JSONObject();
-                    for (Map.Entry<String, String> ent : map.entrySet()) obj.put(ent.getKey(), ent.getValue());
-                    // P1 身份隔离：快照绑定账号键与 OAuth 用户名，只存本账号槽，
-                    // 绝不覆盖全局槽（不同站绑不同 GitHub/Linux.do 时防串号）。
-                    obj.put("__jz_oauth_acct", acctKey);
-                    String oauthUser = map.get("dotcom_user");
-                    if (oauthUser != null && oauthUser.length() > 0) obj.put("__jz_oauth_user", oauthUser);
-                    String encVal = MirrorNativeKit.encryptPrefValue(ctx, obj.toString());
-                    ed.putString(acctCookieKey(origin, "__oauth__:" + acctKey), encVal);
+                    // Never overwrite this account's slot with a proven
+                    // different GitHub user, or an unverifiable new session
+                    // (no dotcom_user and a different core than bound).
+                    if (existing != null && "https://github.com".equals(origin)) {
+                        String boundUser = existing.optString("__jz_oauth_user",
+                                existing.optString("dotcom_user", ""));
+                        if (boundUser.length() > 0 && liveUser.length() > 0
+                                && !boundUser.equalsIgnoreCase(liveUser)) continue;
+                        if (boundUser.length() > 0 && liveUser.length() == 0) {
+                            String boundCore = existing.optString("user_session", "");
+                            String liveCore = map.get("user_session");
+                            if (boundCore.length() > 0 && liveCore != null
+                                    && liveCore.length() > 0 && !boundCore.equals(liveCore)) continue;
+                        }
+                    }
+                    String prevIdentity = existing == null ? "" : oauthIdentityOfObj(origin, existing);
+                    // Partial live map without dotcom_user yields a fingerprint
+                    // identity; adopt the username identity already bound to
+                    // this same core session so slots do not split in two.
+                    if (identity.contains(":fp")) {
+                        for (JSONObject o : slots.values()) {
+                            String oid = oauthIdentityOfObj(origin, o);
+                            if (oid.length() > 0 && !oid.contains(":fp")
+                                    && oauthCoreOverlap(origin, map, oauthObjToMap(o))) {
+                                identity = oid;
+                                break;
+                            }
+                        }
+                    }
+                    if (!globalOnly) {
+                        JSONObject merged = mergeOAuthSnapshot(origin, existing, map, acctKey, nowMs, false, false);
+                        if (identity.length() > 0) merged.put("__jz_oauth_identity", identity);
+                        ed.putString(ownKey, MirrorNativeKit.encryptPrefValue(ctx, merged.toString()));
+                        // A real save supersedes an earlier explicit clear.
+                        ed.remove(acctCookieKey(origin, "__oauth_cleared__:" + acctKey));
+                        changed = true;
+                    }
+                    // Peer sync: same provider+identity only. The fixed
+                    // prefix includes "ck|" (the old prefix never matched).
+                    // Lineage: peers bound to this slot's previous identity
+                    // are the same account across a session rotation.
+                    boolean multiUser = false;
+                    String peerPrefix = "ck|" + origin + "|__oauth__:";
+                    for (Map.Entry<String, JSONObject> ent : slots.entrySet()) {
+                        String pk = ent.getKey();
+                        JSONObject pObj = ent.getValue();
+                        if (pk.contains("|__oauth_cleared__:")) {
+                            if (oauthSnapExpired(pObj, nowMs)) { ed.remove(pk); changed = true; }
+                            continue;
+                        }
+                        if (oauthSnapExpired(pObj, nowMs)) {
+                            if (!pk.equals(ownKey)) { ed.remove(pk); changed = true; }
+                            continue;
+                        }
+                        if (!pk.startsWith(peerPrefix)) continue;
+                        String peerAk = pk.substring(peerPrefix.length());
+                        if (peerAk.length() == 0 || peerAk.equals(acctKey)
+                                || "__global__".equals(peerAk)) continue;
+                        String peerIdentity = oauthIdentityOfObj(origin, pObj);
+                        boolean compat = peerIdentity.length() > 0
+                                && (peerIdentity.equals(identity)
+                                    || (prevIdentity.length() > 0 && peerIdentity.equals(prevIdentity)));
+                        if (!compat) {
+                            if (peerIdentity.length() > 0) multiUser = true;
+                            continue;
+                        }
+                        JSONObject tomb = slots.get(acctCookieKey(origin, "__oauth_cleared__:" + peerAk));
+                        if (tomb != null && !oauthSnapExpired(tomb, nowMs)) {
+                            String tombId = tomb.optString("__jz_oauth_identity", "");
+                            if (tombId.length() == 0 || tombId.equals(identity)
+                                    || tombId.equals(peerIdentity)) continue;
+                        }
+                        JSONObject syncObj = mergeOAuthSnapshot(origin, pObj, map, peerAk, nowMs, false, false);
+                        if (identity.length() > 0) syncObj.put("__jz_oauth_identity", identity);
+                        ed.putString(pk, MirrorNativeKit.encryptPrefValue(ctx, syncObj.toString()));
+                        changed = true;
+                    }
+                    // Identity-keyed shared slot; legacy global + orphan
+                    // slots are migrated into their identity slot (merged
+                    // when same identity) and then deleted, so the two
+                    // forms never coexist after a save.
+                    String gKey = oauthGlobalIdentityKey(origin, identity);
+                    JSONObject gExisting = slots.get(gKey);
+                    if (gExisting != null && oauthSnapExpired(gExisting, nowMs)) gExisting = null;
+                    for (Map.Entry<String, JSONObject> ent : slots.entrySet()) {
+                        String k = ent.getKey();
+                        JSONObject o = ent.getValue();
+                        boolean legacyForm = k.endsWith("|__oauth_global__")
+                                || k.endsWith("|__oauth__:__global__");
+                        if (k.contains("|__oauth_global__:") && !k.equals(gKey)) {
+                            String otherId = oauthIdentityOfObj(origin, o);
+                            if (otherId.length() > 0 && !otherId.equals(identity)) {
+                                if (!otherId.equals(prevIdentity)) multiUser = true;
+                                // Rotation cleanup: drop this account's stale
+                                // identity slot so it cannot be picked later.
+                                if (acctKey.equals(o.optString("__jz_oauth_acct", ""))
+                                        || (prevIdentity.length() > 0 && otherId.equals(prevIdentity))) {
+                                    ed.remove(k); changed = true;
+                                }
+                            }
+                            continue;
+                        }
+                        if (!legacyForm) continue;
+                        if (!oauthSnapExpired(o, nowMs)) {
+                            String legacyId = oauthIdentityOfObj(origin, o);
+                            if (legacyId.equals(identity) || legacyId.length() == 0) {
+                                if (gExisting == null) gExisting = o;
+                            } else {
+                                multiUser = true;
+                                String migKey = oauthGlobalIdentityKey(origin, legacyId);
+                                if (!slots.containsKey(migKey)) {
+                                    JSONObject mig = mergeOAuthSnapshot(origin, null,
+                                            oauthObjToMap(o),
+                                            o.optString("__jz_oauth_acct", acctKey),
+                                            o.optLong("__jz_oauth_ts", nowMs), true, true);
+                                    // Preserve original ts/exp: migration is not renewal.
+                                    mig.put("__jz_oauth_ts", o.optLong("__jz_oauth_ts", nowMs));
+                                    mig.put("__jz_oauth_exp", oauthSnapExpiry(o));
+                                    ed.putString(migKey, MirrorNativeKit.encryptPrefValue(ctx, mig.toString()));
+                                }
+                            }
+                        }
+                        ed.remove(k); changed = true;
+                    }
+                    JSONObject gMerged = mergeOAuthSnapshot(origin, gExisting, map, acctKey, nowMs, true, multiUser);
+                    if (identity.length() > 0) gMerged.put("__jz_oauth_identity", identity);
+                    ed.putString(gKey, MirrorNativeKit.encryptPrefValue(ctx, gMerged.toString()));
                     changed = true;
                 }
                 if (changed) ed.commit();
@@ -624,54 +1010,206 @@ public class MainActivity extends Activity {
 
     static void restoreOAuthCookieSnapshot(Context ctx, String acctKey) {
         if (ctx == null || acctKey == null || acctKey.length() == 0 || acctKey.length() > 128) return;
+        boolean globalOnly = "__global__".equals(acctKey) || "__oauth_global__".equals(acctKey);
         for (String oAuthOrigin : OAUTH_COOKIE_ORIGINS) bumpOriginSessionGeneration(oAuthOrigin);
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
             try {
                 CookieManager cm = CookieManager.getInstance();
                 SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                SharedPreferences.Editor ed = sp.edit();
+                boolean edChanged = false;
+                long nowMs = System.currentTimeMillis();
                 for (int i = 0; i < OAUTH_COOKIE_ORIGINS.length; i++) {
                     String origin = OAUTH_COOKIE_ORIGINS[i];
                     String[] sessNames = OAUTH_SESSION_COOKIES[i];
                     LinkedHashMap<String, String> live = new LinkedHashMap<String, String>();
                     parseCookieStringIntoMap(cm.getCookie(origin), live);
                     parseCookieStringIntoMap(cm.getCookie(origin + "/login"), live);
+                    parseCookieStringIntoMap(cm.getCookie(origin + "/login/oauth/authorize"), live);
                     parseCookieStringIntoMap(cm.getCookie(origin + "/oauth2/authorize"), live);
-                    String key = acctCookieKey(origin, "__oauth__:" + acctKey);
-                    String savedJson = MirrorNativeKit.decryptAndMigratePref(ctx, sp, key, sp.getString(key, null));
-                    if (savedJson == null || savedJson.length() <= 2) {
-                        // P1: 全局槽仅当其绑定账号与目标一致才可恢复；
-                        // 无绑定信息的存量全局快照不再自动恢复给任意账号（防串号，需重登一次）。
-                        String gKey = acctCookieKey(origin, "__oauth_global__");
-                        String gJson = MirrorNativeKit.decryptAndMigratePref(ctx, sp, gKey, sp.getString(gKey, null));
-                        if (gJson != null && gJson.length() > 2) {
-                            try {
-                                JSONObject gObj = new JSONObject(gJson);
-                                if (acctKey.equals(gObj.optString("__jz_oauth_acct", ""))) savedJson = gJson;
-                            } catch (Exception ignoredG) {}
+
+                    LinkedHashMap<String, JSONObject> slots = scanOAuthSlots(ctx, sp, origin);
+                    String ownKey = acctCookieKey(origin, "__oauth__:" + acctKey);
+                    JSONObject tomb = globalOnly ? null
+                            : slots.get(acctCookieKey(origin, "__oauth_cleared__:" + acctKey));
+                    String tombId = (tomb != null && !oauthSnapExpired(tomb, nowMs))
+                            ? tomb.optString("__jz_oauth_identity", "") : null;
+
+                    // Collect candidates; expired snapshots are deleted and
+                    // never restored.
+                    LinkedHashMap<String, JSONObject> candidates = new LinkedHashMap<String, JSONObject>();
+                    JSONObject own = null;
+                    for (Map.Entry<String, JSONObject> ent : slots.entrySet()) {
+                        String k = ent.getKey();
+                        JSONObject o = ent.getValue();
+                        if (k.contains("|__oauth_cleared__:")) {
+                            if (oauthSnapExpired(o, nowMs)) { ed.remove(k); edChanged = true; }
+                            continue;
+                        }
+                        if (oauthSnapExpired(o, nowMs)) { ed.remove(k); edChanged = true; continue; }
+                        if (!hasOAuthSavableSession(origin, oauthObjToMap(o), sessNames)) continue;
+                        if (k.equals(ownKey) && !globalOnly) { own = o; candidates.put(k, o); }
+                        else if (isOAuthGlobalSlotKey(k)) candidates.put(k, o);
+                    }
+                    if (candidates.isEmpty()) continue;
+
+                    String baseIdentity = own == null ? "" : oauthIdentityOfObj(origin, own);
+                    LinkedHashMap<String, JSONObject> usable = new LinkedHashMap<String, JSONObject>();
+                    if (own != null) {
+                        usable.put(ownKey, own);
+                        for (Map.Entry<String, JSONObject> ent : candidates.entrySet()) {
+                            if (ent.getKey().equals(ownKey)) continue;
+                            String cid = oauthIdentityOfObj(origin, ent.getValue());
+                            if ((cid.length() > 0 && cid.equals(baseIdentity))
+                                    || oauthCoreOverlap(origin, oauthObjToMap(own),
+                                            oauthObjToMap(ent.getValue()))) {
+                                usable.put(ent.getKey(), ent.getValue());
+                            }
+                        }
+                    } else {
+                        // No own slot: prefer globals bound to this account;
+                        // otherwise use the shared pool only if it holds a
+                        // single identity (ambiguous pool = do not guess).
+                        LinkedHashMap<String, JSONObject> ownBound = new LinkedHashMap<String, JSONObject>();
+                        java.util.HashSet<String> identities = new java.util.HashSet<String>();
+                        for (Map.Entry<String, JSONObject> ent : candidates.entrySet()) {
+                            JSONObject o = ent.getValue();
+                            String cid = oauthIdentityOfObj(origin, o);
+                            if (tombId != null && (tombId.length() == 0 || tombId.equals(cid))) continue;
+                            if (acctKey.equals(o.optString("__jz_oauth_acct", ""))) ownBound.put(ent.getKey(), o);
+                            if (cid.length() > 0) identities.add(cid);
+                        }
+                        if (!ownBound.isEmpty()) {
+                            String obId = oauthIdentityOfObj(origin, ownBound.values().iterator().next());
+                            for (Map.Entry<String, JSONObject> ent : candidates.entrySet()) {
+                                String cid = oauthIdentityOfObj(origin, ent.getValue());
+                                if (cid.equals(obId)) usable.put(ent.getKey(), ent.getValue());
+                            }
+                        } else if (identities.size() == 1) {
+                            for (Map.Entry<String, JSONObject> ent : candidates.entrySet()) {
+                                String cid = oauthIdentityOfObj(origin, ent.getValue());
+                                if (tombId != null && (tombId.length() == 0 || tombId.equals(cid))) continue;
+                                usable.put(ent.getKey(), ent.getValue());
+                            }
+                        } else {
+                            continue;
                         }
                     }
-                    boolean liveSession = hasOAuthLiveSession(origin, live, sessNames);
-                    if (savedJson == null || savedJson.length() <= 2) continue;
-                    JSONObject obj = new JSONObject(savedJson);
-                    // Live-first only when live identity matches the bound
-                    // snapshot identity; a different live account must not be
-                    // silently used for this station account.
-                    String boundUser = obj.optString("__jz_oauth_user", obj.optString("dotcom_user", ""));
+                    if (usable.isEmpty()) continue;
+
+                    // Merge coexisting slots oldest-first (newer core wins,
+                    // auxiliary union), preserving the newest ts/exp.
+                    java.util.ArrayList<Map.Entry<String, JSONObject>> ordered =
+                            new java.util.ArrayList<Map.Entry<String, JSONObject>>(usable.entrySet());
+                    Collections.sort(ordered, new java.util.Comparator<Map.Entry<String, JSONObject>>() {
+                        @Override public int compare(Map.Entry<String, JSONObject> a,
+                                                     Map.Entry<String, JSONObject> b) {
+                            long ta = a.getValue().optLong("__jz_oauth_ts", 0L);
+                            long tb = b.getValue().optLong("__jz_oauth_ts", 0L);
+                            return ta < tb ? -1 : (ta > tb ? 1 : 0);
+                        }
+                    });
+                    JSONObject obj = null;
+                    boolean sawLegacyForm = false;
+                    for (Map.Entry<String, JSONObject> ent : ordered) {
+                        if (ent.getKey().endsWith("|__oauth_global__")
+                                || ent.getKey().endsWith("|__oauth__:__global__")) sawLegacyForm = true;
+                        JSONObject o = ent.getValue();
+                        if (obj == null) {
+                            obj = new JSONObject(o.toString());
+                        } else {
+                            obj = mergeOAuthSnapshot(origin, obj, oauthObjToMap(o),
+                                    o.optString("__jz_oauth_acct", acctKey),
+                                    o.optLong("__jz_oauth_ts", nowMs),
+                                    o.optBoolean("__jz_oauth_shared", false),
+                                    o.optBoolean("__jz_oauth_multi_user", false));
+                            obj.put("__jz_oauth_ts", o.optLong("__jz_oauth_ts", nowMs));
+                            obj.put("__jz_oauth_exp", oauthSnapExpiry(o));
+                        }
+                    }
+                    if (obj == null) continue;
+                    LinkedHashMap<String, String> snapMap = oauthObjToMap(obj);
+                    if (!hasOAuthSavableSession(origin, snapMap, sessNames)) continue;
+                    String snapIdentity = oauthIdentityOfObj(origin, obj);
+                    String boundUser = obj.optString("__jz_oauth_user",
+                            obj.optString("dotcom_user", ""));
+                    long remainingSec = (oauthSnapExpiry(obj) - nowMs) / 1000L;
+                    if (remainingSec < 60L) remainingSec = 60L;
+                    if (remainingSec > 2592000L) remainingSec = 2592000L;
+
+                    // Migration write-back: merged snapshot lands in the own
+                    // slot + identity global slot; legacy/orphan forms go.
+                    if (sawLegacyForm || usable.size() > 1) {
+                        if (!globalOnly) {
+                            JSONObject ownMerged = mergeOAuthSnapshot(origin, null, snapMap,
+                                    acctKey, obj.optLong("__jz_oauth_ts", nowMs), false, false);
+                            ownMerged.put("__jz_oauth_ts", obj.optLong("__jz_oauth_ts", nowMs));
+                            ownMerged.put("__jz_oauth_exp", oauthSnapExpiry(obj));
+                            ed.putString(ownKey, MirrorNativeKit.encryptPrefValue(ctx, ownMerged.toString()));
+                        }
+                        if (snapIdentity.length() > 0) {
+                            JSONObject gMerged = mergeOAuthSnapshot(origin, null, snapMap,
+                                    obj.optString("__jz_oauth_acct", acctKey),
+                                    obj.optLong("__jz_oauth_ts", nowMs), true,
+                                    obj.optBoolean("__jz_oauth_multi_user", false));
+                            gMerged.put("__jz_oauth_ts", obj.optLong("__jz_oauth_ts", nowMs));
+                            gMerged.put("__jz_oauth_exp", oauthSnapExpiry(obj));
+                            ed.putString(oauthGlobalIdentityKey(origin, snapIdentity),
+                                    MirrorNativeKit.encryptPrefValue(ctx, gMerged.toString()));
+                        }
+                        for (String k : usable.keySet()) {
+                            if (k.endsWith("|__oauth_global__")
+                                    || k.endsWith("|__oauth__:__global__")) {
+                                ed.remove(k);
+                            }
+                        }
+                        edChanged = true;
+                    }
+
+                    // Live-vs-snapshot decision. A live session that differs
+                    // from the snapshot is assumed newer (rotation / fresh
+                    // login) and is never rolled back to the old snapshot.
+                    boolean liveFull = hasOAuthLiveSession(origin, live, sessNames);
+                    boolean liveSavable = hasOAuthSavableSession(origin, live, sessNames);
                     String liveUser = oauthLiveIdentity(origin, live);
-                    if (liveSession && (boundUser.length() == 0 || boundUser.equals(liveUser))) continue;
-                    boolean identityMismatch = liveSession && boundUser.length() > 0 && !boundUser.equals(liveUser);
-                    if (identityMismatch) {
+                    boolean userMismatch = boundUser.length() > 0 && liveUser.length() > 0
+                            && !boundUser.equalsIgnoreCase(liveUser);
+                    boolean coreSame = true;
+                    boolean coreConflict = false;
+                    for (String sk : sessNames) {
+                        String sv = snapMap.get(sk);
+                        String lv = live.get(sk);
+                        if (sv != null && sv.length() > 0 && lv != null && lv.length() > 0
+                                && !sv.equals(lv)) coreConflict = true;
+                        if (sv == null || !sv.equals(lv)) coreSame = false;
+                    }
+                    final int MODE_GROUP = 1, MODE_FILL = 2, MODE_SKIP = 0;
+                    int mode;
+                    if (userMismatch) {
+                        // Proven different user live: replace as a group.
                         clearWebViewCookiesForOrigin(origin);
                         live.clear();
+                        mode = MODE_GROUP;
+                    } else if (liveFull) {
+                        if (coreSame) {
+                            mode = MODE_FILL;
+                        } else if ("https://github.com".equals(origin)
+                                && boundUser.length() > 0 && boundUser.equalsIgnoreCase(liveUser)) {
+                            mode = MODE_FILL; // same user, rotated live core wins
+                        } else {
+                            mode = MODE_SKIP; // opaque/unknown: live wins entirely
+                        }
+                    } else if (liveSavable) {
+                        // Partial live: complete it from the snapshot only
+                        // when the present core agrees with the snapshot.
+                        mode = coreConflict ? MODE_SKIP : MODE_GROUP;
+                    } else {
+                        mode = MODE_GROUP;
                     }
-                    String boundAcct = obj.optString("__jz_oauth_acct", "");
-                    if (boundAcct.length() > 0 && !boundAcct.equals(acctKey)) continue;
-                    LinkedHashMap<String, String> snapMap = new LinkedHashMap<String, String>();
-                    Iterator<String> sit0 = obj.keys();
-                    while (sit0.hasNext()) { String k0 = sit0.next(); if (k0 != null) snapMap.put(k0, obj.optString(k0, "")); }
-                    if (!hasOAuthLiveSession(origin, snapMap, sessNames)) continue;
-                    Iterator<String> it = obj.keys();
+                    if (mode == MODE_SKIP) continue;
+
                     boolean any = false;
+                    Iterator<String> it = obj.keys();
                     while (it.hasNext()) {
                         String k = it.next();
                         String v = obj.optString(k, "");
@@ -680,28 +1218,54 @@ public class MainActivity extends Activity {
                         if (k.startsWith("__jz_")) continue;
                         if ("https://github.com".equals(origin) && "_gh_sess".equals(k)) continue;
                         String curLive = live.get(k);
-                        boolean forceOverwrite = identityMismatch
-                                || ("logged_in".equals(k) && "yes".equalsIgnoreCase(v) && !"yes".equalsIgnoreCase(curLive))
-                                || ("dotcom_user".equals(k) && (curLive == null || curLive.length() == 0));
-                        if (!forceOverwrite && curLive != null && curLive.length() > 0) continue;
                         boolean isSessCk = false;
                         for (String sk : sessNames) { if (sk.equals(k)) { isSessCk = true; break; } }
+                        boolean isCoreOAuthCk = isSessCk || "saved_user_sessions".equals(k)
+                                || "_device_id".equals(k) || "logged_in".equals(k)
+                                || "dotcom_user".equals(k)
+                                || k.startsWith("__Host-") || k.startsWith("__Secure-");
+                        if (mode == MODE_FILL) {
+                            // Live session is authoritative: only fill missing
+                            // non-core cookies, never overwrite live values.
+                            if (isCoreOAuthCk) continue;
+                            if (curLive != null && curLive.length() > 0) continue;
+                        }
+                        if (v.equals(curLive)) continue;
                         String attrs;
                         if ("__Host-user_session_same_site".equals(k)) {
-                            attrs = "; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict";
-                        } else if (k.startsWith("__Host-") || "user_session".equals(k) || "saved_user_sessions".equals(k) || "_device_id".equals(k) || isSessCk || k.startsWith("__Secure-")) {
-                            attrs = "; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax";
+                            attrs = "; Path=/; Max-Age=" + remainingSec + "; Secure; HttpOnly; SameSite=Strict";
+                        } else if (k.startsWith("__Host-") || "user_session".equals(k)
+                                || "saved_user_sessions".equals(k) || "_device_id".equals(k)
+                                || isSessCk || k.startsWith("__Secure-")) {
+                            attrs = "; Path=/; Max-Age=" + remainingSec + "; Secure; HttpOnly; SameSite=Lax";
                         } else {
-                            attrs = "; Path=/; Max-Age=2592000; Secure; SameSite=Lax";
+                            attrs = "; Path=/; Max-Age=" + remainingSec + "; Secure; SameSite=Lax";
                         }
                         cm.setCookie(origin, k + "=" + v + attrs);
-                        if ("https://github.com".equals(origin) && ("logged_in".equals(k) || "dotcom_user".equals(k))) {
-                            cm.setCookie(origin, k + "=" + v + "; Path=/; Domain=.github.com; Max-Age=2592000; Secure; SameSite=Lax");
+                        if ("https://github.com".equals(origin)
+                                && ("logged_in".equals(k) || "dotcom_user".equals(k))) {
+                            cm.setCookie(origin, k + "=" + v + "; Path=/; Domain=.github.com; Max-Age="
+                                    + remainingSec + "; Secure; SameSite=Lax");
                         }
                         any = true;
                     }
+                    if (mode == MODE_GROUP) {
+                        // Group consistency: identity cookies absent from the
+                        // snapshot must not linger from another session.
+                        String[] identityCks = new String[]{"logged_in", "dotcom_user",
+                                "saved_user_sessions", "_device_id"};
+                        for (String ik : identityCks) {
+                            String lv = live.get(ik);
+                            String sv = snapMap.get(ik);
+                            if (lv != null && lv.length() > 0 && (sv == null || sv.length() == 0)) {
+                                cm.setCookie(origin, ik + "=; Path=/; Max-Age=0; Secure; SameSite=Lax");
+                                any = true;
+                            }
+                        }
+                    }
                     if (any) awaitCookieManagerBarrier(cm, origin);
                 }
+                if (edChanged) ed.commit();
                 cm.flush();
             } catch (Exception ignored) {}
         }
@@ -715,31 +1279,64 @@ public class MainActivity extends Activity {
                 SharedPreferences sp = ctx.getApplicationContext()
                         .getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
                 SharedPreferences.Editor ed = sp.edit();
-                boolean changed = false;
-                boolean hasAk = acctKey != null && acctKey.length() > 0 && acctKey.length() <= 128;
+                boolean hasAk = acctKey != null && acctKey.length() > 0 && acctKey.length() <= 128
+                        && !"__global__".equals(acctKey) && !"__oauth_global__".equals(acctKey);
+                long nowMs = System.currentTimeMillis();
                 for (String origin : OAUTH_COOKIE_ORIGINS) {
+                    LinkedHashMap<String, JSONObject> slots = scanOAuthSlots(ctx, sp, origin);
                     if (hasAk) {
-                        // P1: 清单账号只删本账号快照，不连带删全局、不清 live cookie 影响其他账号
-                        ed.remove(acctCookieKey(origin, "__oauth__:" + acctKey));
-                        changed = true;
+                        // Per-account clear: own slot + global slots bound to
+                        // this account (legacy, orphan and identity forms —
+                        // the global slot is deletable too), plus a tombstone
+                        // so the shared pool cannot resurrect the cleared
+                        // login on the next restore. Live cookies stay, so
+                        // other accounts are unaffected.
+                        String clearedIdentity = "";
+                        for (Map.Entry<String, JSONObject> ent : slots.entrySet()) {
+                            String k = ent.getKey();
+                            JSONObject o = ent.getValue();
+                            boolean ownSlot = k.equals(acctCookieKey(origin, "__oauth__:" + acctKey));
+                            boolean boundGlobal = isOAuthGlobalSlotKey(k)
+                                    && acctKey.equals(o.optString("__jz_oauth_acct", ""));
+                            if (ownSlot || boundGlobal) {
+                                String cid = oauthIdentityOfObj(origin, o);
+                                if (cid.length() > 0) clearedIdentity = cid;
+                                ed.remove(k);
+                            }
+                        }
+                        if (clearedIdentity.length() > 0) {
+                            boolean usedByOther = false;
+                            String peerPfx = "ck|" + origin + "|__oauth__:";
+                            for (Map.Entry<String, JSONObject> ent2 : slots.entrySet()) {
+                                String k2 = ent2.getKey();
+                                if (!k2.startsWith(peerPfx)) continue;
+                                String ak2 = k2.substring(peerPfx.length());
+                                if (ak2.length() == 0 || ak2.equals(acctKey) || "__global__".equals(ak2)) continue;
+                                if (clearedIdentity.equals(oauthIdentityOfObj(origin, ent2.getValue()))) {
+                                    usedByOther = true;
+                                    break;
+                                }
+                            }
+                            if (!usedByOther) {
+                                ed.remove(oauthGlobalIdentityKey(origin, clearedIdentity));
+                            }
+                        }
+                        JSONObject tomb = new JSONObject();
+                        tomb.put("__jz_oauth_acct", acctKey);
+                        tomb.put("__jz_oauth_ts", nowMs);
+                        tomb.put("__jz_oauth_exp", nowMs + OAUTH_SNAP_TTL_MS);
+                        if (clearedIdentity.length() > 0) {
+                            tomb.put("__jz_oauth_identity", clearedIdentity);
+                        }
+                        ed.putString(acctCookieKey(origin, "__oauth_cleared__:" + acctKey),
+                                MirrorNativeKit.encryptPrefValue(ctx, tomb.toString()));
                     } else {
-                        ed.remove(acctCookieKey(origin, "__oauth_global__"));
-                        changed = true;
+                        // Clear everything: every OAuth slot form + live.
+                        for (String k : slots.keySet()) ed.remove(k);
                         clearWebViewCookiesForOrigin(origin);
                     }
                 }
-                if (!hasAk) {
-                    Map<String, ?> all = sp.getAll();
-                    if (all != null) {
-                        for (String k : all.keySet()) {
-                            if (k != null && (k.contains("|__oauth__:") || k.endsWith("|__oauth_global__"))) {
-                                ed.remove(k);
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-                if (changed) ed.commit();
+                ed.commit();
                 CookieManager.getInstance().flush();
             } catch (Exception ignored) {}
         }
@@ -755,35 +1352,42 @@ public class MainActivity extends Activity {
             if (ctx == null) return out.toString();
             synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
                 CookieManager cm = CookieManager.getInstance();
+                SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                long nowMs = System.currentTimeMillis();
+                boolean hasAk = acctKey != null && acctKey.length() > 0;
+
                 LinkedHashMap<String, String> ghLive = new LinkedHashMap<String, String>();
                 parseCookieStringIntoMap(cm.getCookie("https://github.com"), ghLive);
                 parseCookieStringIntoMap(cm.getCookie("https://github.com/login"), ghLive);
-                boolean liveGh = !"no".equalsIgnoreCase(ghLive.get("logged_in"))
-                        && ghLive.get("user_session") != null && ghLive.get("user_session").length() > 0
-                        && ghLive.get("__Host-user_session_same_site") != null && ghLive.get("__Host-user_session_same_site").length() > 0;
+                boolean liveGh = hasOAuthLiveSession("https://github.com", ghLive, OAUTH_SESSION_COOKIES[0]);
+                boolean liveGhPartial = isOAuthPartialSession("https://github.com", ghLive, OAUTH_SESSION_COOKIES[0]);
                 String ghUser = ghLive.get("dotcom_user") != null ? ghLive.get("dotcom_user") : "";
-                SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
-                boolean savedGh = false;
-                String[] ghKeys = (acctKey != null && acctKey.length() > 0)
-                        ? new String[]{acctCookieKey("https://github.com", "__oauth__:" + acctKey)}
-                        : new String[]{acctCookieKey("https://github.com", "__oauth_global__")};
-                for (String gk : ghKeys) {
-                    String sj = MirrorNativeKit.decryptAndMigratePref(ctx, sp, gk, sp.getString(gk, null));
-                    if (sj != null && sj.length() > 2) {
-                        try {
-                            JSONObject o = new JSONObject(sj);
-                            if (o.optString("user_session", "").length() > 0 || o.optString("__Host-user_session_same_site", "").length() > 0) {
-                                savedGh = true;
-                            }
-                            if (ghUser.length() == 0 && o.optString("dotcom_user", "").length() > 0) {
-                                ghUser = o.optString("dotcom_user", "");
-                            }
-                        } catch (Exception ignoredObj) {}
+                boolean savedGh = false, savedGhPartial = false;
+                LinkedHashMap<String, JSONObject> ghSlots = scanOAuthSlots(ctx, sp, "https://github.com");
+                String ghOwnKey = hasAk ? acctCookieKey("https://github.com", "__oauth__:" + acctKey) : null;
+                for (Map.Entry<String, JSONObject> ent : ghSlots.entrySet()) {
+                    String k = ent.getKey();
+                    if (k.contains("|__oauth_cleared__:")) continue;
+                    if (!k.equals(ghOwnKey) && !isOAuthGlobalSlotKey(k)) continue;
+                    JSONObject o = ent.getValue();
+                    if (oauthSnapExpired(o, nowMs)) continue;
+                    if (k.endsWith("|__oauth_global__") && hasAk
+                            && o.optBoolean("__jz_oauth_multi_user", false)) continue;
+                    LinkedHashMap<String, String> sm = oauthObjToMap(o);
+                    if (hasOAuthSavableSession("https://github.com", sm, OAUTH_SESSION_COOKIES[0])) {
+                        savedGh = true;
+                        if (isOAuthPartialSession("https://github.com", sm, OAUTH_SESSION_COOKIES[0])) {
+                            savedGhPartial = true;
+                        }
+                    }
+                    if (ghUser.length() == 0 && o.optString("dotcom_user", "").length() > 0) {
+                        ghUser = o.optString("dotcom_user", "");
                     }
                 }
-                out.put("github", liveGh || savedGh);
+                out.put("github", liveGh || liveGhPartial || savedGh);
                 out.put("githubLive", liveGh);
                 out.put("githubSaved", savedGh);
+                out.put("githubPartial", liveGhPartial || savedGhPartial);
                 out.put("githubUser", ghUser);
 
                 LinkedHashMap<String, String> ldLive = new LinkedHashMap<String, String>();
@@ -796,22 +1400,22 @@ public class MainActivity extends Activity {
                 boolean liveLdConn = hasOAuthLiveSession("https://connect.linux.do", ldConnLive, OAUTH_SESSION_COOKIES[1]);
                 boolean savedLd = false, savedLdConn = false;
                 String[] ldOrigins = new String[]{"https://linux.do", "https://connect.linux.do"};
+                int[] ldIdx = new int[]{2, 1};
                 for (int oi = 0; oi < ldOrigins.length; oi++) {
                     String lo = ldOrigins[oi];
-                    String[] lKeys = (acctKey != null && acctKey.length() > 0)
-                            ? new String[]{acctCookieKey(lo, "__oauth__:" + acctKey)}
-                            : new String[]{acctCookieKey(lo, "__oauth_global__")};
-                    for (String lk : lKeys) {
-                        String sj = MirrorNativeKit.decryptAndMigratePref(ctx, sp, lk, sp.getString(lk, null));
-                        if (sj != null && sj.length() > 2) {
-                            try {
-                                JSONObject o = new JSONObject(sj);
-                                LinkedHashMap<String, String> sm = new LinkedHashMap<String, String>();
-                                Iterator<String> kit = o.keys();
-                                while (kit.hasNext()) { String kk = kit.next(); if (kk != null) sm.put(kk, o.optString(kk, "")); }
-                                if (oi == 0 && hasOAuthLiveSession(lo, sm, OAUTH_SESSION_COOKIES[2])) savedLd = true;
-                                if (oi == 1 && hasOAuthLiveSession(lo, sm, OAUTH_SESSION_COOKIES[1])) savedLdConn = true;
-                            } catch (Exception ignoredLdObj) {}
+                    String ownKey = hasAk ? acctCookieKey(lo, "__oauth__:" + acctKey) : null;
+                    LinkedHashMap<String, JSONObject> slots = scanOAuthSlots(ctx, sp, lo);
+                    for (Map.Entry<String, JSONObject> ent : slots.entrySet()) {
+                        String k = ent.getKey();
+                        if (k.contains("|__oauth_cleared__:")) continue;
+                        if (!k.equals(ownKey) && !isOAuthGlobalSlotKey(k)) continue;
+                        JSONObject o = ent.getValue();
+                        if (oauthSnapExpired(o, nowMs)) continue;
+                        if (k.endsWith("|__oauth_global__") && hasAk
+                                && o.optBoolean("__jz_oauth_multi_user", false)) continue;
+                        LinkedHashMap<String, String> sm = oauthObjToMap(o);
+                        if (hasOAuthSavableSession(lo, sm, OAUTH_SESSION_COOKIES[ldIdx[oi]])) {
+                            if (oi == 0) savedLd = true; else savedLdConn = true;
                         }
                     }
                 }
@@ -861,7 +1465,7 @@ public class MainActivity extends Activity {
                     }
                 }
             });
-            latch.await(700L, TimeUnit.MILLISECONDS);
+            latch.await(180L, TimeUnit.MILLISECONDS);
         } catch (Exception ignored) {}
         try { cm.flush(); } catch (Exception ignored) {}
     }
@@ -905,6 +1509,10 @@ public class MainActivity extends Activity {
                 for (String p : parts) {
                     String name = p.trim().split("=", 2)[0].trim();
                     if (name.length() == 0) continue;
+                    String lowName = name.toLowerCase(Locale.US);
+                    if ("cf_clearance".equals(lowName) || "__cf_bm".equals(lowName) || "_cfuvid".equals(lowName)
+                            || "acw_tc".equals(lowName) || "acw_sc__v2".equals(lowName) || "acw_sc__v3".equals(lowName)
+                            || "cdn_sec_tc".equals(lowName)) continue;
                     for (String cp : paths) {
                         String exp = name + "=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=" + cp;
                         cm.setCookie(url, exp);
@@ -1383,7 +1991,7 @@ public class MainActivity extends Activity {
     private static final long WEB_ACT_QUEUE_TTL_MS = 30000L;
     private static final long WEB_LS_QUEUE_TTL_MS = 15000L;
     private static final long WEB_COPY_QUEUE_TTL_MS = 30000L;
-    private static final long WEB_LOGIN_QUEUE_TTL_MS = 20000L;
+    private static final long WEB_LOGIN_QUEUE_TTL_MS = 90000L;
     private static final int WEB_FETCH_QUEUE_CAP = 128;
     private static final int WEB_ACT_QUEUE_CAP = 128;
     private static final int WEB_LS_QUEUE_CAP = 64;
@@ -2408,7 +3016,8 @@ public class MainActivity extends Activity {
             + "var CL=/签到|领取|打卡|福利|补满|check[\\s-]?in|daily\\s?check|claim/i;"
             + "var EXACT=/^(签到|领取|打卡|立即领取|立即签到|点击签到|每日签到|马上签到|领取额度|领取福利|补满额度|每日打卡|check[\\s-]?in|claim|claim\\s?now)$/i;"
             + "var STRONG=/立即签到|点击签到|每日签到|马上签到|签到领|打卡签到|领取今日|领取奖励|立即领取|领取额度|每日打卡|check[\\s-]?in|claim\\s?now/i;"
-            + "var AL=/已签到|已领取|已打卡|签到完成|已连续签到|明日再来|明天再来|今日已签|今日已领|已完成签到|已补满|额度已满|今日已满|无可领|无需领取|暂不可领|已领完|already.*check|claimed/i;"
+            + "var AL=/已签到|已领取|已打卡|签到完成|已连续签到|明日再来|明天再来|今日已签|今日已领|已完成签到|已补满|余额已满|额度已满|今日已满|用掉.{0,6}再来领|无可领|无需领取|暂不可领|已领完|already.*check|claimed/i;"
+            + "function pickPageStatus(bt,btnT){try{var out=[];var b=String(btnT||'').replace(/\\s+/g,' ').trim();if(b&&b!=='disabled-btn'&&b!=='page-text'&&b!=='quota-zero'&&b.length<=24)out.push(b);var s=String(bt||'');var m=s.match(/(余额已满|额度已满|已补满|今日已满|用掉[^\\n，。,.]{0,10}再来领|暂不可领|暂停签到|维护中|今日已签到|今日已领|明日再来|明天再来|未达标[^\\n，。,.]{0,12}|已领完|无需领取|当前不可签到|不可领取)/);if(m&&m[1]){var h=m[1].trim();if(out.indexOf(h)<0&&(!b||b.indexOf(h)<0))out.unshift(h);}if(!out.length){var t0=pt();if(t0&&t0.length<=36)out.push(t0);}return out.join(' · ').slice(0,36);}catch(e){return '';}}"
             + "var OK=/签到成功|领取成功|打卡成功|成功签到|成功领取|已到账|补满成功|已补满|补足成功|额度已发放|奖励已发放|发放成功|恭喜获得|check[\\s-]?in.*success|claimed.*success/i;"
             + "var BD=/退出|注销|删除|重置|logout|delete|说明|规则|记录|历史|日志|排行|新窗口|打开|加入|邀请|教程|文档|保存|修改|更新|编辑|取消|关闭|返回|设置|评论|推广|发帖|转发|抽奖|兑换/i;"
             + "var DEL_BD=/退出|注销|删除|logout|delete/i;"
@@ -2465,7 +3074,7 @@ public class MainActivity extends Activity {
             + "if(READ_BAL){setTimeout(readBalGo,450);return;}"
             + "function go(){armAll();if(location.href!==lastHref){lastHref=location.href;startAt=Date.now();chScr=0;}var pth=location.pathname||'/';"
             + "var sPre=sc();if(sPre.waitEnable)sawDisBtn=1;"
-            + "if(sPre.a&&sPre.a.alTxt&&!sPre.c&&tr>=2){rp({dry:DRY,triggerable:true,found:true,already:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:sPre.a.t,chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
+            + "if(sPre.a&&sPre.a.alTxt&&!sPre.c&&tr>=2){rp({dry:DRY,triggerable:true,found:true,already:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:sPre.a.t,pageStatus:pickPageStatus(bodyAll(),sPre.a.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
             + "var _chNow=ch();if(_chNow&&!hasCfField()&&sPre.c&&!sPre.c.nav&&(sawDisBtn||(Date.now()-startAt>=Math.max(preDelayMs,5500)))){_chNow=0;setChVis(0);if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}}"
             + "if(_chNow){if(cw<14){cw++;setTimeout(go,1000);return;}rp({dry:DRY,triggerable:false,challenge:true,found:false,clicked:false,url:pth,href:location.href});return;}"
             + "if(hasSkeleton()&&tr<8){tr++;setTimeout(go,600);return;}"
@@ -2474,19 +3083,19 @@ public class MainActivity extends Activity {
             + "var s=sc();"
             + "if(DRY&&s.waitEnable&&tr>=2){rp({dry:true,triggerable:true,found:true,clicked:false,matchedBy:'btn',stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:'立即签到（待人机验证后启用）',chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
             + "if(s.loading||s.waitEnable||(hasLoadingBtn()&&!s.c&&!s.a)){if(tr<24){setTimeout(go,650);return;}}"
-            + "if(s.c){if(s.c.nav&&navd<3){navd++;clickedNavs[elKey(s.c.e)]=1;startAt=Date.now();safeClick(s.c.e);setTimeout(go,1200);return;}if(DRY){rp({dry:true,triggerable:true,found:true,clicked:false,matchedBy:s.c.by,viaIframe:!!s.c.inIf,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:s.c.t,chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}if(preDelayMs>0&&!chDone&&!cf()){var remMs=preDelayMs-(Date.now()-startAt);if(remMs>0){setChVis(1);setTimeout(go,Math.min(700,Math.max(250,remMs)));return;}}var preN=claimableNum(bodyAll()),preAl=snapAlKeys();var targetE=s.c.e,targetT=s.c.t,targetIf=s.c.inIf;try{targetE.scrollIntoView({behavior:'instant',block:'center',inline:'center'});}catch(e){try{targetE.scrollIntoView(true);}catch(e2){}}setTimeout(function(){if(dn)return;net={ok:0,al:0,exp:0,err:'',chErr:0,amt:null,quota:null,msg:'',hits:0,req:null};armedClick=1;if(!safeClick(targetE)){rp({found:true,clicked:false,text:targetT});return;}wt(targetT,targetE,preN,targetIf,preAl);},350);return;}"
-            + "if(s.a&&s.a.alTxt&&tr>=5){rp({dry:DRY,triggerable:true,found:true,already:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:s.a.t,chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
-            + "if(s.a&&!s.a.alTxt&&tr>=8){rp({dry:DRY,triggerable:false,found:true,alreadyHint:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:'disabled-btn',chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
+            + "if(s.c){if(s.c.nav&&navd<3){navd++;clickedNavs[elKey(s.c.e)]=1;startAt=Date.now();safeClick(s.c.e);setTimeout(go,1200);return;}if(DRY){rp({dry:true,triggerable:true,found:true,clicked:false,matchedBy:s.c.by,viaIframe:!!s.c.inIf,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:s.c.t,pageStatus:pickPageStatus(bodyAll(),s.c.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}if(preDelayMs>0&&!chDone&&!cf()){var remMs=preDelayMs-(Date.now()-startAt);if(remMs>0){setChVis(1);setTimeout(go,Math.min(700,Math.max(250,remMs)));return;}}var preN=claimableNum(bodyAll()),preAl=snapAlKeys();var targetE=s.c.e,targetT=s.c.t,targetIf=s.c.inIf;try{targetE.scrollIntoView({behavior:'instant',block:'center',inline:'center'});}catch(e){try{targetE.scrollIntoView(true);}catch(e2){}}setTimeout(function(){if(dn)return;net={ok:0,al:0,exp:0,err:'',chErr:0,amt:null,quota:null,msg:'',hits:0,req:null};armedClick=1;if(!safeClick(targetE)){rp({found:true,clicked:false,text:targetT});return;}wt(targetT,targetE,preN,targetIf,preAl);},350);return;}"
+            + "if(s.a&&s.a.alTxt&&tr>=5){rp({dry:DRY,triggerable:true,found:true,already:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:s.a.t,pageStatus:pickPageStatus(bodyAll(),s.a.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
+            + "if(s.a&&!s.a.alTxt&&tr>=8){rp({dry:DRY,triggerable:false,found:true,alreadyHint:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:(s.a&&s.a.t?s.a.t:'disabled-btn'),pageStatus:pickPageStatus(bodyAll(),s.a&&s.a.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
             + "var _btAct=bodyAll();"
-            + "if(!s.c&&!s.a&&tr>=3&&/今日已签到|今日已领|奖励已发放|已完成今日签到/i.test(_btAct)&&!/立即签到|点击签到/.test(_btAct)){rp({dry:DRY,triggerable:true,found:true,alreadyHint:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:'page-text',chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
+            + "if(!s.c&&!s.a&&tr>=3&&/今日已签到|今日已领|奖励已发放|已完成今日签到/i.test(_btAct)&&!/立即签到|点击签到/.test(_btAct)){rp({dry:DRY,triggerable:true,found:true,alreadyHint:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:'page-text',pageStatus:pickPageStatus(_btAct,''),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
             + "var _onCkAct=/每日签到|DAILY\\s+CHECK-?IN|签到前需完成|正在读取当前登录用户|今日已签到|立即签到/i.test(_btAct);"
             + "if(!_onCkAct&&tr>=2&&tryExpandMenu()){setTimeout(go,850);return;}"
             + "if(tr>=4&&tryScrollScan()){setTimeout(go,700);return;}"
             + "if(tr>=2){var fu=findFrameUrl();var jk='__act_j_'+CB;var jumped=0;try{jumped=sessionStorage.getItem(jk)==='1'?1:0;}catch(e){}if(fu&&!jumped){try{sessionStorage.setItem(jk,'1');}catch(e){}location.href=fu;return;}}"
             + "if(isLg()&&tr>=3){rp({dry:DRY,triggerable:false,needLogin:true,found:false,clicked:false,url:pth});return;}"
-            + "if(tr>=7){var bt=bodyAll();var cn0=claimableNum(bt);if(cn0!=null&&cn0<=0.0001){rp({dry:DRY,triggerable:true,found:true,already:true,clicked:false,text:'quota-zero',chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}}"
+            + "if(tr>=7){var bt=bodyAll();var cn0=claimableNum(bt);if(cn0!=null&&cn0<=0.0001){rp({dry:DRY,triggerable:true,found:true,already:true,clicked:false,text:'quota-zero',pageStatus:pickPageStatus(bt,''),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}}"
             + "if(tr<26){setTimeout(go,550);return;}"
-            + "rp({dry:DRY,triggerable:false,found:false,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,url:pth});}"
+            + "rp({dry:DRY,triggerable:false,found:false,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,pageStatus:pickPageStatus(bodyAll(),''),url:pth});}"
             + "setTimeout(go,220);})";
     // ==ACT-JS-END==
 
@@ -3755,12 +4364,14 @@ public class MainActivity extends Activity {
                                 + JSONObject.quote(pwc[1]) + ")";
                         webLoginView.evaluateJavascript(callJs, null);
                     } else {
+                        String ghUserHint = getSavedGithubLoginUser(MainActivity.this, webLoginAcctKey);
                         String callJs = LOGIN_JS + "("
                                 + JSONObject.quote(nonce) + ","
                                 + JSONObject.quote(cbId) + ","
                                 + JSONObject.quote(webLoginOriginHost) + ","
                                 + JSONObject.quote(webLoginOAuthPref != null ? webLoginOAuthPref : "auto") + ","
-                                + (webLoginPromoted ? "1" : "0") + ")";
+                                + (webLoginPromoted ? "1" : "0") + ","
+                                + JSONObject.quote(ghUserHint) + ")";
                         webLoginView.evaluateJavascript(callJs, null);
                     }
                 } catch (Exception e) {
@@ -3918,7 +4529,7 @@ public class MainActivity extends Activity {
 
     // ==LOGIN-JS-BEGIN==
     private static final String LOGIN_JS =
-            "(function(__NONCE__,CB,OH,PREF,PROMOTED){if(window.__JZ_WL_RUN__===CB)return;window.__JZ_WL_RUN__=CB;PREF=String(PREF||'auto').toLowerCase();PROMOTED=!!PROMOTED;var MAX=96;var done=false;"
+            "(function(__NONCE__,CB,OH,PREF,PROMOTED,GH_USER){if(window.__JZ_WL_RUN__===CB)return;window.__JZ_WL_RUN__=CB;PREF=String(PREF||'auto').toLowerCase();PROMOTED=!!PROMOTED;GH_USER=String(GH_USER||'').trim();var MAX=96;var done=false;"
             + "function report(o){if(done)return;done=true;window.__JZ_WL_RUN__='';try{MuseWebLoginSink.report(__NONCE__,CB,JSON.stringify(o||{}));}catch(e){}}"
             + "if(!window.__WL_OPEN__){window.__WL_OPEN__=1;try{var _wo=window.open;window.open=function(u){if(u&&typeof u==='string'&&!/^javascript:/i.test(u)){location.href=u;return window;}return _wo?_wo.apply(this,arguments):null;};}catch(e){}}"
             + "function vis(el){if(!el||el.nodeType!==1)return false;var p=el;while(p&&p.nodeType===1){if(p.hidden||p.getAttribute('aria-hidden')==='true')return false;try{var s=getComputedStyle(p);if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0')return false;}catch(e){}if(p.tagName==='BODY')break;p=p.parentElement;}if(window.innerWidth>40){var r=el.getClientRects();if(!r||!r.length)return false;}return true;}"
@@ -3938,7 +4549,7 @@ public class MainActivity extends Activity {
             + "function scanStore(st,S,collect){var keys=['auth_user','user'];try{for(var i=0;i<st.length;i++){var k=st.key(i);if(k&&keys.indexOf(k)<0)keys.push(k);}}catch(e){}var sz=0;for(var j=0;j<keys.length;j++){var k2=keys[j],v='';try{v=st.getItem(k2)||'';}catch(e){}if(!v)continue;if(collect&&k2.length<=128&&v.length<=16384&&k2.indexOf('__wl_')!==0&&k2.indexOf('__jz')!==0&&k2.indexOf('__pw')!==0&&sz+k2.length+v.length<=65536){S.lsSnap[k2]=v;sz+=k2.length+v.length;}if(!S.bearer&&(k2==='chatgpt2api.web-user.bearer.v1'||/(?:^|[._-])(access_?token|auth_?token|token|bearer|jwt)$/i.test(k2)||/^eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}$/.test(v))&&v.length>=10&&v.charAt(0)!=='{'&&v.charAt(0)!=='['){S.bearer=v;}var o=null;try{o=JSON.parse(v);}catch(e){}if(o&&typeof o==='object')walkJson(o,0,k2,S);}}"
             + "function scanCapture(){var S={token:ls('auth_token')||ss('chatgpt2api.web-user.bearer.v1')||ss('auth_token'),refresh:ls('refresh_token')||ss('refresh_token'),userRaw:'',userId:'',bearer:'',lsSnap:{}};scanStore(localStorage,S,true);scanStore(sessionStorage,S,false);if(!S.userRaw)S.userRaw=ls('auth_user')||ls('user')||ss('auth_user')||ss('user');S.bearer=S.token||ls('access_token')||ls('token')||ss('access_token')||ss('token')||S.bearer||'';return S;}"
             + "var apiOauthTried=0;"
-            + "function tryApiOAuth(){if(apiOauthTried||window.__WL_OAUTH_GO__)return false;apiOauthTried=1;window.__WL_OAUTH_GO__=1;fetch('/api/status',{credentials:'include'}).then(function(r){return r.json();}).then(function(sj){var d=sj&&sj.data;if(!d){window.__WL_OAUTH_GO__=0;return;}var ghOn=!!(d.github_oauth||d.oauth_github_enabled||d.github_oauth_enabled);var cid=d.github_client_id||d.oauth_github_client_id||'';var ldOn=!!(d.linuxdo_oauth||d.oauth_linuxdo_enabled||d.linuxdo_oauth_enabled);var lcid=d.linuxdo_client_id||d.oauth_linuxdo_client_id||'';function goGh(){return fetch('/api/oauth/state',{credentials:'include'}).then(function(r2){return r2.json();}).then(function(stj){var st=stj&&stj.data;if(!st){window.__WL_OAUTH_GO__=0;return;}try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'github');}catch(e){}window.__WL_ACT_AT__=Date.now();location.href='https://github.com/login/oauth/authorize?client_id='+encodeURIComponent(cid)+'&state='+encodeURIComponent(st)+'&scope=user:email';report({stage:'acted',what:'github-api'});});}function goLd(){return fetch('/api/oauth/state',{credentials:'include'}).then(function(r2){return r2.json();}).then(function(stj){var st=stj&&stj.data;if(!st){window.__WL_OAUTH_GO__=0;return;}try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}window.__WL_ACT_AT__=Date.now();location.href='https://connect.linux.do/oauth2/authorize?client_id='+encodeURIComponent(lcid)+'&state='+encodeURIComponent(st)+'&response_type=code';report({stage:'acted',what:'linuxdo-api'});});}if(PREF==='linuxdo'){if(ldOn&&lcid)return goLd();if(ghOn&&cid)return goGh();}else{if(ghOn&&cid)return goGh();if(ldOn&&lcid)return goLd();}window.__WL_OAUTH_GO__=0;}).catch(function(){window.__WL_OAUTH_GO__=0;});return true;}"
+            + "function tryApiOAuth(){if(apiOauthTried||window.__WL_OAUTH_GO__)return false;apiOauthTried=1;window.__WL_OAUTH_GO__=1;fetch('/api/status',{credentials:'include'}).then(function(r){return r.json();}).then(function(sj){var d=sj&&sj.data;if(!d){window.__WL_OAUTH_GO__=0;return;}var ghOn=!!(d.github_oauth||d.oauth_github_enabled||d.github_oauth_enabled);var cid=d.github_client_id||d.oauth_github_client_id||'';var ldOn=!!(d.linuxdo_oauth||d.oauth_linuxdo_enabled||d.linuxdo_oauth_enabled);var lcid=d.linuxdo_client_id||d.oauth_linuxdo_client_id||'';function goGh(){return fetch('/api/oauth/state',{credentials:'include',headers:{'Accept':'application/json'}}).then(function(r2){return r2.json();}).then(function(stj){var st=stj&&stj.data;if(!st){window.__WL_OAUTH_GO__=0;return;}try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'github');}catch(e){}window.__WL_ACT_AT__=Date.now();location.href='https://github.com/login/oauth/authorize?client_id='+encodeURIComponent(cid)+'&state='+encodeURIComponent(st)+'&scope=user:email'+(GH_USER?('&login='+encodeURIComponent(GH_USER)):'');report({stage:'acted',what:'github-api'});});}function goLd(){return fetch('/api/oauth/state',{credentials:'include'}).then(function(r2){return r2.json();}).then(function(stj){var st=stj&&stj.data;if(!st){window.__WL_OAUTH_GO__=0;return;}try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}window.__WL_ACT_AT__=Date.now();location.href='https://connect.linux.do/oauth2/authorize?client_id='+encodeURIComponent(lcid)+'&state='+encodeURIComponent(st)+'&response_type=code';report({stage:'acted',what:'linuxdo-api'});});}if(PREF==='linuxdo'){if(ldOn&&lcid)return goLd();if(ghOn&&cid)return goGh();}else{if(ghOn&&cid)return goGh();if(ldOn&&lcid)return goLd();}window.__WL_OAUTH_GO__=0;}).catch(function(){window.__WL_OAUTH_GO__=0;});return true;}"
             + "var vBusy=0,vState=0,vUser=null,vHits=[],vVia='cookie',vRefreshed=null,vBearer='',vStd401=0;"
             + "function fg(p,hd){return fetch(p,{credentials:'include',headers:hd}).then(function(r){return r.text().then(function(t){return{path:p.split('?')[0],status:r.status,body:(r.status>=200&&r.status<300)?t.slice(0,20000):''};});}).catch(function(){return{path:p.split('?')[0],status:0,body:''};});}"
             + "function okNewApi(x,u,hd,via){vUser=u;vVia=via;vHits=[x];var hd2=Object.assign({},hd);if(u.id!=null&&!hd2['New-Api-User']){hd2['New-Api-User']=String(u.id);hd2['Veloera-User']=String(u.id);}var t0=new Date();t0.setHours(0,0,0,0);var ds=Math.floor(t0.getTime()/1000),ns=Math.floor(Date.now()/1000);var auxP=Promise.all([fg('/api/status',hd2),fg('/api/log/self/stat?type=2&start_timestamp='+ds+'&end_timestamp='+ns,hd2)]).then(function(ex){for(var i=0;i<ex.length;i++)if(ex[i]&&ex[i].status>=200&&ex[i].status<300&&ex[i].body)vHits.push(ex[i]);});return Promise.race([auxP,new Promise(function(rs){setTimeout(rs,1100);})]).then(function(){vState=1;vBusy=0;});}"
@@ -3954,7 +4565,7 @@ public class MainActivity extends Activity {
             + "function checkBanDom(){if(window.__WL_BAN_MSG__)return window.__WL_BAN_MSG__;var els=document.querySelectorAll('[role=dialog],[role=alert],[class*=modal],[class*=dialog],[class*=toast],[class*=alert],[class*=message]');for(var i=0;i<els.length;i++){if(!vis(els[i]))continue;var b=extractBan(txt(els[i]));if(b)return b;}var bt=((document.body&&document.body.innerText)||'').slice(0,1800);if(/账号已被封禁|用户已被封禁|封禁理由/.test(bt))return extractBan(bt);return '';}"
             + "if(!window.__WL_BAN_HOOK__){window.__WL_BAN_HOOK__=1;try{var _ofb=window.fetch;if(_ofb)window.fetch=function(){var u0='';try{u0=String(arguments[0]&&(arguments[0].url||arguments[0])||'');}catch(e){}return _ofb.apply(this,arguments).then(function(r){try{r.clone().text().then(function(t){if(t&&t.length<4000){var bm=extractBan(t);if(bm)window.__WL_BAN_MSG__=bm;}if(r.status>=200&&r.status<300&&/\\/api\\//i.test(u0)&&t&&t.length>12&&t.charAt(0)==='{'&&/(?:credits|points|balance|quota|user_info|userInfo|username|email)/i.test(t)&&!/success[^a-z0-9]{1,4}false/i.test(t)){window.__WL_OK_API__=1;}});}catch(e){}return r;});};}catch(e){}}"
             + "var steps=0,chWait=0,landedUrl='',landedSteps=0,homeGoLogin=0,vRetries=0;"
-            + "function step(){if(done)return;steps++;var banHit=checkBanDom();if(banHit){report({stage:'human',reason:'banned',detail:banHit});return;}var host=(location.hostname||'').toLowerCase();var pth=location.pathname||'';var _canBypassFormCf=false;if(sameSiteOh(host)&&isLoginLoc()&&!fullShield()){var _bGh=findGh(),_bLd=findLd();var _ghT=window.__WL_GH_TRIES__||0,_ldT=window.__WL_LD_TRIES__||0;if((PREF==='linuxdo'&&_bLd&&_ldT<2)||(PREF!=='linuxdo'&&((_bGh&&_ghT<2)||(PREF!=='github'&&_bLd&&_ldT<2))))_canBypassFormCf=true;}if(!_canBypassFormCf&&challenge()){if(PROMOTED||chWait<18){chWait++;report({stage:'challenge'});return;}report({stage:'human',reason:'challenge'});return;}if(host==='github.com'||/\\.github\\.com$/.test(host)){if(document.querySelector('input[type=password]')){report({stage:'interact',reason:'github-password'});return;}if(document.querySelector('input[autocomplete=one-time-code],input[name*=otp],input[id*=otp],input[name*=totp]')){report({stage:'interact',reason:'github-2fa'});return;}if(/verified-device|device-verification|two-factor|sessions\\/webauthn|sessions\\/sudo|account_verifications/i.test(pth)){report({stage:'interact',reason:'github-device'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<8000){if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}var az=document.querySelector('button#js-oauth-authorize-btn,button[name=authorize],input[name=authorize],form[action*=\"/login/oauth/authorize\"] button[type=submit]');if(!az||!vis(az))az=findBtn(/authorize|授权|允许/i,null);if(az){if(az.disabled){if(steps<MAX){setTimeout(step,350);return;}}window.__WL_AUTH_AT__=Date.now();try{az.click();}catch(e){}report({stage:'acted',what:'authorize'});return;}if(steps>=8&&/confirm access|sign in with a passkey|verify your account|device verification/i.test((document.body&&document.body.innerText)||'')){report({stage:'interact',reason:'github-device'});return;}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(host==='connect.linux.do'||host==='linux.do'||/\\.linux\\.do$/.test(host)){if(document.querySelector('input[type=password]')){report({stage:'interact',reason:'linuxdo-password'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<8000){if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}var laz=findBtn(/^(允许|授权|同意|确认授权|继续|allow|authorize|approve|continue)$/i,null)||document.querySelector('button[type=submit],a.btn-primary,button.btn-primary');if(laz&&vis(laz)&&!laz.disabled&&!/拒绝|取消|deny|cancel/i.test(txt(laz))){window.__WL_AUTH_AT__=Date.now();try{laz.click();}catch(e){}report({stage:'acted',what:'linuxdo-authorize'});return;}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&/\\/(oauth|auth\\/)/i.test(pth+' '+(location.hash||''))){try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&!isLoginLoc()){if(landedUrl!==location.href){landedUrl=location.href;landedSteps=0;vState=0;vUser=null;vHits=[];vRetries=0;vRefreshed=null;vBearer='';}landedSteps++;var S=scanCapture();if(vState===1){var oa=0,op='';try{oa=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;op=sessionStorage.getItem('__wl_op_'+CB)||'';}catch(e){}if(oa&&landedSteps<2&&/\\/dashboard|\\/overview/i.test(pth)&&steps<MAX){setTimeout(step,350);return;}var uid=S.userId||(vUser&&vUser.id!=null?String(vUser.id):'');var ur=S.userRaw||(vUser?JSON.stringify(vUser):'');report({stage:'done',verified:true,oauth:!!oa,oauthProvider:op,via:vVia,token:S.token,refresh:S.refresh,user:ur,userId:uid,bearer:S.bearer||vBearer,refreshed:vRefreshed,hits:vHits,lsSnap:S.lsSnap});return;}if(vState===0&&landedSteps>=1){verifyOnHome(S);}if(vState===-1){var oaSeen=0;try{oaSeen=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;}catch(e){}var maxVr=oaSeen?10:4;if(vRetries<maxVr){vRetries++;vState=0;if(steps<MAX){setTimeout(step,oaSeen?420:260);return;}}if(tryGenericDom(S)){if(steps<MAX){setTimeout(step,100);return;}}if(!homeGoLogin){homeGoLogin=1;var glk='__wl_gl_'+CB,glc=0,oaDone=oaSeen;try{glc=parseInt(sessionStorage.getItem(glk)||'0',10)||0;sessionStorage.setItem(glk,String(glc+1));}catch(e){}if(glc>=2){report({stage:'human',reason:'oauth-fail'});return;}if(glc===1&&vStd401&&!oaDone){try{localStorage.clear();}catch(e){}}var targetLp='/login';try{var slp=sessionStorage.getItem('__wl_lp_'+CB);if(slp&&slp.charAt(0)==='/')targetLp=slp;else if(/freegg\\.app$|wududu\\.edu\\.kg$/i.test(host))targetLp='/sign-in';}catch(e){}location.href=targetLp;report({stage:'acted',what:'goto-login'});return;}if(steps>=28){report({stage:'human',reason:'oauth-fail'});return;}}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(window.__WL_ACT_AT__&&Date.now()-window.__WL_ACT_AT__<3600){if(steps<MAX){setTimeout(step,180);return;}report({stage:'wait'});return;}tickAgree();var ghTries=window.__WL_GH_TRIES__||0,ldTries=window.__WL_LD_TRIES__||0;var gh=findGh(),ld=findLd();if(PREF==='linuxdo'){if(ld&&ldTries<2){window.__WL_LD_TRIES__=ldTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(sameSiteOh(host)&&!apiOauthTried&&(ldTries>=2||steps>=6)){tryApiOAuth();if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}}else{if(gh&&ghTries<2){window.__WL_GH_TRIES__=ghTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'github');}catch(e){}try{gh.click();}catch(e){}report({stage:'acted',what:'github'});return;}if(sameSiteOh(host)&&ghTries>=2&&!apiOauthTried){tryApiOAuth();if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(PREF!=='github'&&ld&&ldTries<2){window.__WL_LD_TRIES__=ldTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(sameSiteOh(host)&&steps>=6&&!apiOauthTried){tryApiOAuth();}}var pw=document.querySelector('input[type=password]');var un=document.querySelector('input[autocomplete=username],input[type=email],input[name*=user],input[name*=email]');var lb=findBtn(/登录|登入|sign\\s?in|log\\s?in/i,/github|linux/i);if(lb&&(!pw||pw.value)&&(!un||!vis(un)||un.value)){window.__WL_ACT_AT__=Date.now();try{lb.click();}catch(e){}report({stage:'acted',what:'form'});return;}if(pw&&!pw.value&&!window.__WL_OAUTH_GO__&&steps>=12){var oth=findBtn(/其他登录|第三方登录|oauth|sso/i,null);if(oth&&!window.__WL_OTH_TRIED__){window.__WL_OTH_TRIED__=1;try{oth.click();}catch(e){}report({stage:'acted',what:'oauth-tab'});return;}if(!findGh()&&!findLd()){report({stage:'human',reason:'password'});return;}}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});}setTimeout(step,40);})";
+            + "function step(){if(done)return;steps++;var banHit=checkBanDom();if(banHit){report({stage:'human',reason:'banned',detail:banHit});return;}var host=(location.hostname||'').toLowerCase();var pth=location.pathname||'';var _canBypassFormCf=false;if(sameSiteOh(host)&&isLoginLoc()&&!fullShield()){var _bGh=findGh(),_bLd=findLd();var _ghT=window.__WL_GH_TRIES__||0,_ldT=window.__WL_LD_TRIES__||0;if((PREF==='linuxdo'&&_bLd&&_ldT<2)||(PREF!=='linuxdo'&&((_bGh&&_ghT<2)||(PREF!=='github'&&_bLd&&_ldT<2))))_canBypassFormCf=true;}if(!_canBypassFormCf&&challenge()){if(PROMOTED||chWait<18){chWait++;report({stage:'challenge'});return;}report({stage:'human',reason:'challenge'});return;}if(host==='github.com'||/\\.github\\.com$/.test(host)){var ghBt=((document.body&&document.body.innerText)||'').slice(0,2000);if(document.querySelector('input[autocomplete=one-time-code],input[name*=otp],input[id*=otp],input[name*=totp]')||/two-factor/i.test(pth)){report({stage:'interact',reason:'github-2fa'});return;}if(/verified-device|device-verification|sessions\\/webauthn|sessions\\/sudo|account_verifications/i.test(pth)){report({stage:'interact',reason:'github-device'});return;}if(/error=access_denied/i.test(location.search||'')||/authorization has expired|this authorization request has expired|access denied/i.test(ghBt)){report({stage:'human',reason:'oauth-fail',detail:'GitHub 授权已过期或被拒绝'});return;}if(document.querySelector('input[type=password]')){report({stage:'interact',reason:'github-password'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<8000){if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}var az=document.querySelector('button#js-oauth-authorize-btn,button[name=authorize][value=\"1\"],input[name=authorize][value=\"1\"]');if(!az||!vis(az))az=findBtn(/^(authorize|授权|允许|确认授权)/i,/cancel|deny|拒绝|取消/i);if(az&&String(az.value||'')!=='0'&&!/cancel|deny|拒绝|取消/i.test(txt(az))){if(az.disabled){if(steps<MAX){setTimeout(step,350);return;}}window.__WL_AUTH_AT__=Date.now();try{az.click();}catch(e){}report({stage:'acted',what:'authorize'});return;}if(steps>=8&&/confirm access|sign in with a passkey|verify your account|device verification/i.test(ghBt)){report({stage:'interact',reason:'github-device'});return;}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(host==='connect.linux.do'||host==='linux.do'||/\\.linux\\.do$/.test(host)){if(document.querySelector('input[type=password]')){report({stage:'interact',reason:'linuxdo-password'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<8000){if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}var laz=findBtn(/^(允许|授权|同意|确认授权|继续|allow|authorize|approve|continue)$/i,null)||document.querySelector('button[type=submit],a.btn-primary,button.btn-primary');if(laz&&vis(laz)&&!laz.disabled&&!/拒绝|取消|deny|cancel/i.test(txt(laz))){window.__WL_AUTH_AT__=Date.now();try{laz.click();}catch(e){}report({stage:'acted',what:'linuxdo-authorize'});return;}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&/\\/(oauth|auth\\/)/i.test(pth+' '+(location.hash||''))){try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&!isLoginLoc()){if(landedUrl!==location.href){landedUrl=location.href;landedSteps=0;vState=0;vUser=null;vHits=[];vRetries=0;vRefreshed=null;vBearer='';}landedSteps++;var S=scanCapture();if(vState===1){var oa=0,op='';try{oa=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;op=sessionStorage.getItem('__wl_op_'+CB)||'';}catch(e){}if(oa&&landedSteps<2&&/\\/dashboard|\\/overview/i.test(pth)&&steps<MAX){setTimeout(step,350);return;}var uid=S.userId||(vUser&&vUser.id!=null?String(vUser.id):'');var ur=S.userRaw||(vUser?JSON.stringify(vUser):'');report({stage:'done',verified:true,oauth:!!oa,oauthProvider:op,via:vVia,token:S.token,refresh:S.refresh,user:ur,userId:uid,bearer:S.bearer||vBearer,refreshed:vRefreshed,hits:vHits,lsSnap:S.lsSnap});return;}if(vState===0&&landedSteps>=1){verifyOnHome(S);}if(vState===-1){var oaSeen=0;try{oaSeen=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;}catch(e){}var maxVr=oaSeen?10:4;if(vRetries<maxVr){vRetries++;vState=0;if(steps<MAX){setTimeout(step,oaSeen?420:260);return;}}if(tryGenericDom(S)){if(steps<MAX){setTimeout(step,100);return;}}if(!homeGoLogin){homeGoLogin=1;var glk='__wl_gl_'+CB,glc=0,oaDone=oaSeen;try{glc=parseInt(sessionStorage.getItem(glk)||'0',10)||0;sessionStorage.setItem(glk,String(glc+1));}catch(e){}if(glc>=2){report({stage:'human',reason:'oauth-fail'});return;}if(glc===1&&vStd401&&!oaDone){try{localStorage.clear();}catch(e){}}var targetLp='/login';try{var slp=sessionStorage.getItem('__wl_lp_'+CB);if(slp&&slp.charAt(0)==='/')targetLp=slp;else if(/freegg\\.app$|wududu\\.edu\\.kg$/i.test(host))targetLp='/sign-in';}catch(e){}location.href=targetLp;report({stage:'acted',what:'goto-login'});return;}if(steps>=28){report({stage:'human',reason:'oauth-fail'});return;}}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(window.__WL_ACT_AT__&&Date.now()-window.__WL_ACT_AT__<3600){if(steps<MAX){setTimeout(step,180);return;}report({stage:'wait'});return;}tickAgree();var ghTries=window.__WL_GH_TRIES__||0,ldTries=window.__WL_LD_TRIES__||0;var gh=findGh(),ld=findLd();if(PREF==='linuxdo'){if(ld&&ldTries<2){window.__WL_LD_TRIES__=ldTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(sameSiteOh(host)&&!apiOauthTried&&(ldTries>=2||steps>=6)){tryApiOAuth();if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}}else{if(gh&&ghTries<2){window.__WL_GH_TRIES__=ghTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'github');}catch(e){}try{gh.click();}catch(e){}report({stage:'acted',what:'github'});return;}if(sameSiteOh(host)&&ghTries>=2&&!apiOauthTried){tryApiOAuth();if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(PREF!=='github'&&ld&&ldTries<2){window.__WL_LD_TRIES__=ldTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(sameSiteOh(host)&&steps>=6&&!apiOauthTried){tryApiOAuth();}}var pw=document.querySelector('input[type=password]');var un=document.querySelector('input[autocomplete=username],input[type=email],input[name*=user],input[name*=email]');var lb=findBtn(/登录|登入|sign\\s?in|log\\s?in/i,/github|linux/i);if(lb&&(!pw||pw.value)&&(!un||!vis(un)||un.value)){window.__WL_ACT_AT__=Date.now();try{lb.click();}catch(e){}report({stage:'acted',what:'form'});return;}if(pw&&!pw.value&&!window.__WL_OAUTH_GO__&&steps>=12){var oth=findBtn(/其他登录|第三方登录|oauth|sso/i,null);if(oth&&!window.__WL_OTH_TRIED__){window.__WL_OTH_TRIED__=1;try{oth.click();}catch(e){}report({stage:'acted',what:'oauth-tab'});return;}if(!findGh()&&!findLd()){report({stage:'human',reason:'password'});return;}}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});}setTimeout(step,40);})";
     // ==LOGIN-JS-END==
 
     // ==LOGIN-PW-JS-BEGIN==
@@ -4155,7 +4766,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void oauthCookieSave(final String acctKey) {
-            saveOAuthCookieSnapshot(MainActivity.this, acctKey);
+            saveOAuthCookieSnapshotAsync(MainActivity.this, acctKey);
         }
 
         @JavascriptInterface
@@ -4982,7 +5593,7 @@ public class MainActivity extends Activity {
                     pendingWebAcctKey = acctKey;
                     clearPendingWebStash();
                     persistPendingWebCtx();
-                    Intent i = new Intent(MainActivity.this, LoginActivity.class);
+                    final Intent i = new Intent(MainActivity.this, LoginActivity.class);
                     i.putExtra(LoginActivity.EXTRA_URL, url);
                     i.putExtra(LoginActivity.EXTRA_MODE, mode);
                     i.putExtra(LoginActivity.EXTRA_TITLE, title);
@@ -4993,8 +5604,19 @@ public class MainActivity extends Activity {
                     if (acctKey != null && acctKey.length() > 0) {
                         i.putExtra(LoginActivity.EXTRA_ACCT_KEY, acctKey);
                     }
-                    startActivityForResult(i, REQ_WEB);
-                    try { overridePendingTransition(R.anim.ios_push_enter, R.anim.ios_push_exit); } catch (Throwable ignore) {}
+                    final String launchAk = normalizeWebLoginAcctKey(acctKey);
+                    pool.execute(new Runnable() {
+                        @Override public void run() {
+                            try { restoreOAuthCookieSnapshot(MainActivity.this, launchAk); } catch (Throwable ignoredOAuthPre) {}
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    if (isFinishing() || isDestroyed()) return;
+                                    startActivityForResult(i, REQ_WEB);
+                                    try { overridePendingTransition(R.anim.ios_push_enter, R.anim.ios_push_exit); } catch (Throwable ignore) {}
+                                }
+                            });
+                        }
+                    });
                 }
             });
         }
@@ -5761,7 +6383,9 @@ public class MainActivity extends Activity {
                         while (it.hasNext()) {
                             String k = it.next();
                             String v = acctObj.optString(k, "");
-                            if (k != null && k.startsWith("ck|") && v.length() > 2) {
+                            // OAuth snapshots are never imported from a backup
+                            // either (mirrors the export exclusion above).
+                            if (k != null && k.startsWith("ck|") && !k.contains("|__oauth") && v.length() > 2) {
                                 String rest = k.substring(3);
                                 int bar = rest.indexOf('|');
                                 if (bar <= 0) continue;
@@ -8247,7 +8871,11 @@ public class MainActivity extends Activity {
                         for (Map.Entry<String, ?> ent : allC.entrySet()) {
                             String k = ent.getKey();
                             Object v = ent.getValue();
-                            if (k != null && k.startsWith("ck|") && !k.contains("|__oauth__:") && v instanceof String && ((String) v).length() > 2) {
+                            // Exclude EVERY OAuth snapshot form (per-account,
+                            // identity global, legacy global, orphan, clear
+                            // tombstone): decrypted OAuth cookies must never
+                            // enter a backup export.
+                            if (k != null && k.startsWith("ck|") && !k.contains("|__oauth") && v instanceof String && ((String) v).length() > 2) {
                                 String dec = MirrorNativeKit.decryptAndMigratePref(MainActivity.this, sp, k, (String) v);
                                 if (dec != null && dec.length() > 2) {
                                     acctCkObj.put(k, dec);
@@ -8273,6 +8901,9 @@ public class MainActivity extends Activity {
                         if (o2.length() > 0) orgs.add(o2);
                     }
                     for (String org : orgs) {
+                        boolean oauthOrg = false;
+                        for (String oo : OAUTH_COOKIE_ORIGINS) if (oo.equals(org)) { oauthOrg = true; break; }
+                        if (oauthOrg) continue; // live OAuth cookies stay out of backups too
                         String ck = cm.getCookie(org);
                         if (ck != null && ck.length() > 0) {
                             liveCkObj.put(org, ck);
