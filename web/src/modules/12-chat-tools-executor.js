@@ -378,7 +378,8 @@
     opts = opts || {};
     var base = effApiBase(st), fam = detectModelFamily(model), cached = getModelRouteCache(st, model);
     var pSlot = getStationProbeSlot(st, model);
-    var shape = opts.forceShape || (cached && cached.shape) || '';
+    var manualShape = (st && st.probeProtoManual && ['chat', 'responses', 'messages', 'gemini'].indexOf(st.probeProtoManual) >= 0) ? st.probeProtoManual : '';
+    var shape = opts.forceShape || manualShape || (cached && cached.shape) || '';
     if (!shape) {
       if (pSlot && pSlot.shape) {
         shape = pSlot.shape;
@@ -580,7 +581,7 @@
         ? (sysPrompt ? [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude.", cache_control: { type: 'ephemeral' } }, { type: 'text', text: String(sysPrompt) }] : [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude.", cache_control: { type: 'ephemeral' } }])
         : (sysPrompt ? [{ type: 'text', text: String(sysPrompt) }] : []);
       if (opts && opts.ccBilling) {
-        var ccVerStr = (typeof CLAUDE_CLI_VER === 'string' && CLAUDE_CLI_VER) ? CLAUDE_CLI_VER : '2.1.353';
+        var ccVerStr = (typeof CLAUDE_CLI_VER === 'string' && CLAUDE_CLI_VER) ? CLAUDE_CLI_VER : '2.1.355';
         ccSysBlocks.unshift({ type: 'text', text: 'x-anthropic-billing-header: cc_version=' + ccVerStr + '; cc_entrypoint=cli; cch=00000;' });
       }
       var bodyM = { model: model, max_tokens: claudeMaxOutputTokens(model, opts), stream: wantStream, system: ccSysBlocks, metadata: { user_id: _buildClaudeCodeUserId(opts.stId || 'chat') }, messages: cMsgs };

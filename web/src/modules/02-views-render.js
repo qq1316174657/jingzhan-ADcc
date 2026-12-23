@@ -96,6 +96,7 @@ function onOvTickerTap(act) {
   else if (act === 'add') openAdd();
   else if (act === 'assets') openAssetBreakdownSheet();
   else if (act === 'spend') openSpendLedger('today');
+  else if (act === 'income') openCkLedger('today');
   else if (act === 'refresh') refreshAll();
 }
 function buildOverview() {
@@ -269,7 +270,7 @@ function buildOverview() {
   } else if (ov.lowBalStations && ov.lowBalStations.length > 0) {
     pulseCls = ' warn'; pulseTxt = '低余额 ' + ov.lowBalStations.length; pulseAct = 'assets';
   } else if (ov.todayCkUsd > 0.0001) {
-    pulseCls = ''; pulseTxt = '今签 ' + fmtUsdCompact(ov.todayCkUsd); pulseAct = 'checkin';
+    pulseCls = ''; pulseTxt = '今签 ' + fmtUsdCompact(ov.todayCkUsd); pulseAct = 'income';
   } else if (todoAcctN > 0) {
     pulseCls = ' warn'; pulseTxt = '待签 ' + todoAcctN; pulseAct = 'checkin';
   } else if (warnN > 0) {
@@ -367,7 +368,7 @@ function buildOverview() {
                 '<div class="ov-lh-cv ' + (cm.bad ? 'warn' : 'ok') + '" id="ovCkDone">' + (cm.tested ? cm.ok : conn) + '<span class="ov-lh-cden">/' + (cm.tested ? cm.tested : totalN) + ' 路</span></div>' +
                 '<div class="ov-lh-bar ' + (cm.bad ? 'warn' : 'ok') + '"><i id="ovCkFill" style="transform:scaleX(' + ((cm.tested ? (cm.ok / cm.tested) : connRatio) > 0 ? Math.max(0.04, cm.tested ? (cm.ok / cm.tested) : connRatio) : 0).toFixed(3) + ')"></i></div>' +
               '</button>')
-            : ('<button type="button" class="ov-lh-cell" onclick="setFilter(\'todo\')">' +
+            : ('<button type="button" class="ov-lh-cell" onclick="' + (todoAcctN > 0 ? 'setFilter(\'todo\')' : 'openCkLedger(\'today\')') + '">' +
                 '<div class="ov-lh-ck">今日签到</div>' +
                 '<div class="ov-lh-cv ' + (todoAcctN ? 'warn' : 'ok') + '" id="ovCkDone">' + doneCkN + '<span class="ov-lh-cden">/' + ckDen + ' 号</span></div>' +
                 '<div class="ov-lh-bar ' + (todoAcctN ? 'warn' : 'ok') + '"><i id="ovCkFill" style="transform:scaleX(' + (ckRatio > 0 ? Math.max(0.04, ckRatio) : 0).toFixed(3) + ')"></i></div>' +
@@ -652,8 +653,102 @@ function onSpendLedgerBarTap(idx) {
 }
 /* 账本柱状图共享渲染（消耗/签到收益两处共用，颜色/阈值/数值格式由 opts 区分） */
 function renderLedgerBarChartSvg(svgWrap, days, maxV, animateBars, opts) {
+  if (!svgWrap || !Array.isArray(days) || !days.length) return;
+  opts = opts || {};
   var n = days.length;
-  renderLedgerBarChartSvg(chartSvg, days, maxV, animateBars, {
+  var W = 320, H = 124, padL = 8, padR = 8, padT = 20, padB = 22;
+  var chartW = W - padL - padR;
+  var chartH = H - padT - padB;
+  var baseY = padT + chartH;
+  var step = chartW / n;
+  var barW = n <= 7 ? Math.min(26, Math.max(12, step * 0.54)) : Math.max(4, Math.min(9, step * 0.64));
+  var rx = n <= 7 ? 5 : 2.5;
+  var safeMax = maxV > 0 ? maxV : 1;
+  var valTh = typeof opts.valThreshold === 'number' ? opts.valThreshold : 0;
+  var activeIdx = typeof opts.activeIdx === 'number' ? opts.activeIdx : -1;
+  var tapFn = opts.tapFn || '';
+  var todayFill = opts.todayFill || 'var(--green)';
+  var todayCls = opts.todayCls || ' is-today';
+  var barFill = opts.barFill || 'var(--blue)';
+  var fmtVal = typeof opts.fmtVal === 'function' ? opts.fmtVal : function (v) { return '$' + v.toFixed(1); };
+  var peakIdx = -1;
+  if (maxV > valTh) {
+    for (var pi = 0; pi < n; pi++) {
+      if (days[pi].val >= maxV - 1e-9) peakIdx = pi;
+    }
+  }
+  var parts = [];
+  parts.push('<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="' + H + '" role="img" aria-label="趋势柱状图" style="display:block;overflow:visible">');
+  parts.push('<line x1="' + padL + '" y1="' + padT + '" x2="' + (W - padR) + '" y2="' + padT + '" stroke="var(--hair2)" stroke-width="0.8" stroke-dasharray="3 3"/>');
+  parts.push('<line x1="' + padL + '" y1="' + (padT + chartH / 2).toFixed(1) + '" x2="' + (W - padR) + '" y2="' + (padT + chartH / 2).toFixed(1) + '" stroke="var(--hair2)" stroke-width="0.8" stroke-dasharray="3 3"/>');
+  parts.push('<line x1="' + padL + '" y1="' + baseY + '" x2="' + (W - padR) + '" y2="' + baseY + '" stroke="var(--hair)" stroke-width="1"/>');
+  for (var i = 0; i < n; i++) {
+    var it = days[i];
+    var isToday = i === n - 1;
+    var isActive = i === activeIdx;
+    var hasVal = it.val > valTh;
+    var cx = padL + step * i + step / 2;
+    var bx = cx - barW / 2;
+    var bh = hasVal ? Math.max(5, (it.val / safeMax) * chartH) : 3;
+    var by = baseY - bh;
+    var fill = hasVal ? (isToday ? todayFill : barFill) : 'var(--hair)';
+    var op = hasVal ? (isToday || isActive ? '1' : '0.82') : '0.55';
+    var cls = 'ledger-bar-col' + (animateBars ? ' anim-in' : '') + (isToday ? todayCls : '') + (isActive ? ' is-active' : '');
+    var dly = Math.min(i * (n <= 7 ? 38 : 12), 260);
+    var tapAttr = tapFn ? (' onclick="' + tapFn + '(' + i + ')"') : '';
+    parts.push('<g class="' + cls + '" style="--bar-dly:' + dly + 'ms"' + tapAttr + '>');
+    parts.push('<rect x="' + (padL + step * i).toFixed(1) + '" y="0" width="' + step.toFixed(1) + '" height="' + H + '" fill="transparent"/>');
+    parts.push('<rect class="ledger-bar-rect" x="' + bx.toFixed(1) + '" y="' + by.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="' + rx + '" fill="' + fill + '" opacity="' + op + '"/>');
+    var showVal = hasVal && (n <= 7 || isToday || isActive || i === peakIdx);
+    if (showVal) {
+      parts.push('<text class="ledger-bar-val" x="' + cx.toFixed(1) + '" y="' + Math.max(11, by - 4).toFixed(1) + '" text-anchor="middle" font-size="9.5" font-weight="650" fill="' + (isToday || isActive ? 'var(--ink)' : 'var(--sub)') + '">' + esc(fmtVal(it.val)) + '</text>');
+    }
+    var showLbl = (n <= 7) || i === 0 || isToday || (i % 5 === 0 && i < n - 2);
+    if (showLbl) {
+      parts.push('<text class="ledger-bar-lbl" x="' + cx.toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="9.5"' + (isToday ? ' font-weight="700" fill="var(--ink)"' : ' fill="var(--dim)"') + '>' + esc(it.short) + '</text>');
+    }
+    parts.push('</g>');
+  }
+  parts.push('</svg>');
+  svgWrap.innerHTML = parts.join('');
+}
+function renderSpendLedgerTrendChart(animateBars, spOpt) {
+  var box = document.getElementById('spendLedgerChartBox');
+  var svgWrap = document.getElementById('spendLedgerChartSvg');
+  var titleEl = document.getElementById('spendLedgerChartTitle');
+  if (!box || !svgWrap) return;
+  var sp = spOpt || aggregateSpendMetrics();
+  var byDay = (sp && sp.byDayUsd) ? sp.byDayUsd : {};
+  if ((!Array.isArray(spendLedger.entries) || !spendLedger.entries.length) && !Object.keys(byDay).length) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = '';
+  var b7 = document.getElementById('spendChartBtn7'), b30 = document.getElementById('spendChartBtn30');
+  if (b7) b7.classList.toggle('on', spendLedgerChartDays === 7);
+  if (b30) b30.classList.toggle('on', spendLedgerChartDays === 30);
+
+  var n = spendLedgerChartDays === 30 ? 30 : 7;
+  var days = [];
+  var now = new Date();
+  var sumWin = 0;
+  for (var i = n - 1; i >= 0; i--) {
+    var d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    var ds = fmtLocalDate(d);
+    var v = Number(byDay[ds]) || 0;
+    sumWin += v;
+    days.push({ day: ds, short: (d.getMonth() + 1) + '/' + d.getDate(), val: v });
+  }
+  var maxV = 0;
+  days.forEach(function (x) { if (x.val > maxV) maxV = x.val; });
+  _spendLedgerChartCache = { days: days, sumWin: sumWin, maxV: maxV };
+  if (_spendLedgerChartActiveIdx >= days.length) _spendLedgerChartActiveIdx = -1;
+  if (titleEl) titleEl.textContent = '近 ' + n + ' 天消耗趋势';
+  updateSpendLedgerChartStatsDisplay();
+  var statsEl0 = document.getElementById('spendLedgerChartStats');
+  if (animateBars && statsEl0 && typeof popUpdatedNum === 'function') popUpdatedNum(statsEl0);
+
+  renderLedgerBarChartSvg(svgWrap, days, maxV, animateBars, {
     todayFill: 'var(--amber)', todayCls: ' is-today is-spend-today',
     activeIdx: _spendLedgerChartActiveIdx, tapFn: 'onSpendLedgerBarTap', valThreshold: 0.0001,
     fmtVal: function (val) { return val >= 100 ? ('$' + Math.round(val)) : ('$' + val.toFixed(val >= 10 ? 0 : 1)); }
@@ -1362,7 +1457,7 @@ function computeToolsLeftCardModel() {
     valHtml: valHtmlI, ratio: ratioI,
     barCls: inc.todayUsd > 0 ? 'done' : '',
     subHtml: metaSubRowHtml(infoI, 'onToolsLeftCardChevTap()', '查看全部签到收益账本'),
-    aria: '签到收益 · 点中间一键签到，点右下角看账本'
+    aria: '签到收益 · 点击查看签到收益账本与趋势'
   };
 }
 function syncToolsLeftCardInPlace(animateSwap) {
@@ -1413,7 +1508,7 @@ function cycleToolsLeftCard() {
 }
 function onToolsLeftCardTap() {
   if (toolsLeftCard === 'spend') { openSpendLedger(); return; }
-  if (toolsLeftCard === 'income') { openCkModeSheet(); return; }
+  if (toolsLeftCard === 'income') { openCkLedger(); return; }
   if (toolsLeftCard === 'latency') { runLatencyBgTest(); return; }
   if (connBatch.running) { openConnOverlay(); return; }
   testConnectivity();
@@ -2279,11 +2374,19 @@ function buildDetailInner(st) {
     rowsMore += '<div class="sess-row link-row pw-link" onclick="openPwEdit(\'' + escJs(st.id) + '\')">' +
       '<span class="k">自动重登方式</span>' +
       '<span class="v' + relogRowCls + '"><span class="v-text">' + esc(relogRowVal) + '</span><span class="chev">›</span></span></div>';
+    rowsMore += '<div class="sess-row link-row" onclick="openBrowserLoginStateChooser(\'' + escJs(st.id) + '\')">' +
+      '<span class="k">查看登录态与浏览器</span>' +
+      '<span class="v"><span class="v-text">内置查看 / 外部打开</span><span class="chev">›</span></span></div>';
   }
   var isUsageOff = isAcctUsageDisabled(st, actA);
   rowsMore += '<div class="sess-row link-row" onclick="toggleAcctUsageDisabled(\'' + escJs(st.id) + '\',\'' + escJs(actA.id) + '\')">' +
     '<span class="k">模型与测活状态</span>' +
     '<span class="v' + (isUsageOff ? ' warn' : '') + '"><span class="v-text">' + (isUsageOff ? '已停用（仅签到）· 点此启用' : '启用中 · 点此停用') + '</span><span class="chev">›</span></span></div>';
+  var protoSummaryVal = (typeof probeProtoSummaryText === 'function') ? probeProtoSummaryText(st) : (st.probeProtoManual ? ('手动 · ' + st.probeProtoManual) : (st.probeShape ? ('自动 · ' + st.probeShape) : '自动识别'));
+  var protoSummaryCls = st.probeProtoManual ? ' ok' : '';
+  rowsMore += '<div class="sess-row link-row" onclick="openProtoSheet(\'' + escJs(st.id) + '\')">' +
+    '<span class="k">探针连通协议</span>' +
+    '<span class="v' + protoSummaryCls + '"><span class="v-text">' + esc(protoSummaryVal) + '</span><span class="chev">›</span></span></div>';
   var acctRowText = isMulti ? ((actA.label || '主号') + ' · 共 ' + accts.length + ' 个') : ((actA.label || '主号') + ' · 添加账号');
   rowsMore += '<div class="sess-row link-row acct-link" onclick="openAcctSheet(\'' + escJs(st.id) + '\')">' +
     '<span class="k">多账号管理</span>' +
@@ -2654,7 +2757,7 @@ function buildDetailInner(st) {
               '</div>' +
             '</div>' +
             '<div class="det-hdr-preset-panel' + ((typeof _detHdrPresetOpen !== 'undefined' && _detHdrPresetOpen) ? ' show' : '') + '" id="detHdrPresetPanel">' + (typeof buildDetailHeaderPresetsHtml === 'function' ? buildDetailHeaderPresetsHtml(st.id) : '') + '</div>' +
-            '<textarea id="detCustomHeadersInp" class="det-hdr-inp mono" rows="3" placeholder=\'{"User-Agent":"claude-cli/2.1.353 (external, cli)"}\' aria-label="自定义请求头 JSON" onblur="saveDetailCustomHeaders(\'' + escJs(st.id) + '\',true)">' + esc(typeof formatDetailHeadersJson === 'function' ? formatDetailHeadersJson(st) : '') + '</textarea>' +
+            '<textarea id="detCustomHeadersInp" class="det-hdr-inp mono" rows="3" placeholder=\'{"User-Agent":"claude-cli/2.1.355 (external, cli)"}\' aria-label="自定义请求头 JSON" onblur="saveDetailCustomHeaders(\'' + escJs(st.id) + '\',true)">' + esc(typeof formatDetailHeadersJson === 'function' ? formatDetailHeadersJson(st) : '') + '</textarea>' +
           '</div>' +
         '</div></div></div>' +
       '</div>' +

@@ -532,22 +532,38 @@
   /* v4.0.87：OAuth 登录域（github/linux.do/google）cookie 快照——
      按站账号隔离存原生加密快照（relay_acct_cookies 同口径），
      WebView 存储被清后重登前先恢复，不再直接撞密码页 */
+  var _oauthStatusCache = {};
+  function invalidateOAuthStatusCache(ak) {
+    if (ak) delete _oauthStatusCache[ak];
+    else _oauthStatusCache = {};
+  }
   function saveOAuthCookieSnapshot(st) {
     if (!st || !window.MuseBridge || typeof MuseBridge.oauthCookieSave !== 'function') return;
-    try { MuseBridge.oauthCookieSave(acctKeyOf(st)); } catch (e) {}
+    var ak = acctKeyOf(st);
+    invalidateOAuthStatusCache(ak);
+    try { MuseBridge.oauthCookieSave(ak); } catch (e) {}
   }
   function restoreOAuthCookieSnapshot(st) {
     if (!st || !window.MuseBridge || typeof MuseBridge.oauthCookieRestore !== 'function') return;
-    try { MuseBridge.oauthCookieRestore(acctKeyOf(st)); } catch (e) {}
+    var ak = acctKeyOf(st);
+    invalidateOAuthStatusCache(ak);
+    try { MuseBridge.oauthCookieRestore(ak); } catch (e) {}
   }
-  function getOAuthCookieStatus(st) {
+  function getOAuthCookieStatus(st, opts) {
     if (!window.MuseBridge || typeof MuseBridge.oauthCookieStatus !== 'function') {
       return { github: false, githubLive: false, githubSaved: false, githubUser: '', linuxdo: false, linuxdoLive: false, linuxdoSaved: false, linuxdoConnect: false };
     }
+    var ak = st ? acctKeyOf(st) : '';
+    var now = Date.now();
+    var hit = _oauthStatusCache[ak];
+    if (hit && !(opts && opts.fresh) && (now - hit.at) < 4000) return hit.val;
     try {
-      var raw = MuseBridge.oauthCookieStatus(st ? acctKeyOf(st) : '');
+      var raw = MuseBridge.oauthCookieStatus(ak);
       var j = parseJsonSafe(raw);
-      if (j && typeof j === 'object') return j;
+      if (j && typeof j === 'object') {
+        _oauthStatusCache[ak] = { at: now, val: j };
+        return j;
+      }
     } catch (e) {}
     return { github: false, githubLive: false, githubSaved: false, githubUser: '', linuxdo: false, linuxdoLive: false, linuxdoSaved: false, linuxdoConnect: false };
   }
@@ -829,14 +845,14 @@
   var ACCT_FIELDS = [
     'live', 'state', 'models', 'modelsSource', 'checkin', 'checkinDay', 'ckWitnessDay', 'ckTriggerDiag', '_ckLogSeenKey',
     'note', 'seed', 'hasCred', 'hasPw', 'pwUser', 'reloginBlock', 'reloginBlockText',
-    'reloginBlockDay', 'reloginBlockAt', 'reloginBlockNetSig', 'sub2NoRefresh', 'kcStamp', 'appCleanupPending',
+    'reloginBlockDay', 'reloginBlockAt', 'reloginBlockNetSig', 'reloginBackoffUntil', 'sub2NoRefresh', 'kcStamp', 'appCleanupPending',
     'testModel', 'testModelStale', 'testModelPendingVerify', 'deletedModels', 'chainStale', 'tokenError', 'sessionError', 'lastFail',
     'lastOkTransport', '_srvMs', '_srvRecvMs', '_srvFbDay', '_statusAt', 'balAnchor', 'loginCheck', 'lastKnownBal', 'lastKnownBalAt', 'usageDisabled', 'localSpend', 'acctStatus', 'banReason', 'banAt'
   ];
   var SHARED_FIELDS = [
     'adapterResolved', 'transportResolved', 'checkinStyle', 'veloera', 'veloeraCk',
     'quotaPerUnit', 'quotaDay', 'dispType', 'usdRate', 'customSymbol', 'customRate',
-    'voCurrency', 'probeShape', 'probeDialect', 'probePath', 'probeStream', 'probeCompat', 'probeUa', 'probeCache', 'customHeaders', 'lastOkModel',
+    'voCurrency', 'probeProtoManual', 'probeShape', 'probeDialect', 'probePath', 'probeStream', 'probeCompat', 'probeUa', 'probeCache', 'customHeaders', 'lastOkModel',
     'ckFound', 'ckTriedAt', 'ckAbsentDay', 'ckApi', 'ckNeedVisible', 'ckDelaySec', 'ckBtnAnchor',
     'visitCk', 'genStyle', 'loginPath', 'checkinDisabled', 'remark', 'reloginMode'
   ];
@@ -1271,9 +1287,9 @@
   }
   var _detHdrPresetOpen = false;
   var DET_HEADER_PRESETS = [
-    { name: 'Claude CLI', desc: '模拟 Claude Code 官方客户端', headers: { 'User-Agent': 'claude-cli/2.1.353 (external, cli)', 'anthropic-version': '2023-06-01' } },
-    { name: 'Codex CLI', desc: '模拟 Codex CLI 客户端', headers: { 'User-Agent': 'codex_cli_rs/0.178.0 (Linux 6.6.0; aarch64) xterm-256color', 'originator': 'codex_cli_rs' } },
-    { name: 'OpenCode', desc: '模拟 OpenCode 客户端', headers: { 'User-Agent': 'opencode/2.4.1', 'HTTP-Referer': 'https://opencode.ai', 'X-Title': 'opencode' } },
+    { name: 'Claude CLI', desc: '模拟 Claude Code 官方客户端', headers: { 'User-Agent': 'claude-cli/2.1.355 (external, cli)', 'anthropic-version': '2023-06-01' } },
+    { name: 'Codex CLI', desc: '模拟 Codex CLI 客户端', headers: { 'User-Agent': 'codex_cli_rs/0.179.0 (Linux 6.6.0; aarch64) xterm-256color', 'originator': 'codex_cli_rs' } },
+    { name: 'OpenCode', desc: '模拟 OpenCode 客户端', headers: { 'User-Agent': 'opencode/2.6.7', 'HTTP-Referer': 'https://opencode.ai', 'X-Title': 'opencode' } },
     { name: 'Roo Code', desc: '模拟 Roo Code 客户端', headers: { 'User-Agent': 'RooCode/3.0', 'HTTP-Referer': 'https://roocode.com', 'X-Title': 'Roo Code' } },
     { name: 'Cline', desc: '模拟 Cline 客户端', headers: { 'User-Agent': 'Cline/3.0', 'HTTP-Referer': 'https://cline.bot', 'X-Title': 'Cline' } },
     { name: 'Cherry Studio', desc: '模拟 Cherry Studio 桌面端', headers: { 'HTTP-Referer': 'https://cherry-ai.com', 'X-Title': 'Cherry Studio' } },
@@ -1648,9 +1664,32 @@
     });
   }
   function clearOAuthCookies(st) {
+    var akClr = st ? acctKeyOf(st) : '';
+    /* 手动清授权必须连原生快照一起删，否则下次手动登录入口
+       restoreOAuthCookieSnapshot 会把已清登录态复活。原生
+       oauthCookieClear(ak) 只删本账号槽、不删全局槽，故先比对
+       身份：本账号槽 GitHub 身份与全局槽一致（或两边都无身份、
+       纯 Linux.do/Google 场景）时，经 acctSessionClear 删各
+       OAuth 域的 __oauth_global__ 全局槽；身份不一致说明全局
+       槽是他人身份，保留不连带。无 st（全清）时原生空键本就
+       删全部快照，全局槽一并删。 */
+    var ownUser = '', globalUser = '';
+    try { ownUser = String((getOAuthCookieStatus(st, { fresh: true }) || {}).githubUser || '').trim().toLowerCase(); } catch (eOwnU) {}
+    try { globalUser = String((getOAuthCookieStatus(null, { fresh: true }) || {}).githubUser || '').trim().toLowerCase(); } catch (eGlobU) {}
     if (window.MuseBridge && typeof MuseBridge.oauthCookieClear === 'function') {
-      try { MuseBridge.oauthCookieClear(st ? acctKeyOf(st) : ''); } catch (e0) {}
+      try { MuseBridge.oauthCookieClear(akClr); } catch (e0) {}
     }
+    var globalSameIdentity = !akClr
+      || (ownUser && globalUser && ownUser === globalUser)
+      || (!ownUser && !globalUser);
+    if (globalSameIdentity && window.MuseBridge && typeof MuseBridge.acctSessionClear === 'function') {
+      ['https://github.com', 'https://connect.linux.do', 'https://linux.do', 'https://accounts.google.com']
+        .forEach(function (org) {
+          try { MuseBridge.acctSessionClear(org, '__oauth_global__'); } catch (eGlob) {}
+        });
+    }
+    invalidateOAuthStatusCache(akClr);
+    invalidateOAuthStatusCache('');
     if (!window.MuseBridge || typeof MuseBridge.clearSessionFor !== 'function') return;
     var providers = [
       'https://github.com', 'https://api.github.com',
@@ -1963,6 +2002,14 @@
         try { await Promise.race([webWriteLsNative('https://github.com/login', { __clearAll: '1' }), sleepMs(2200)]); } catch (e) {}
       }
       clearOAuthCookies(st);
+      /* _pendingClearOAuth 残留清理：本次已真清，同站各账号的
+         待清标记一并摘除落盘，防日后无关登录再触发一次清授权 */
+      var pendDirty = false;
+      ensureAccounts(st._parentSt || st).forEach(function (a) {
+        if (a && a._pendingClearOAuth) { delete a._pendingClearOAuth; pendDirty = true; }
+      });
+      if (st._pendingClearOAuth) { delete st._pendingClearOAuth; pendDirty = true; }
+      if (pendDirty) saveStations();
     }
   }
   /* v2.4.0 多密钥统一读口径：cred.keys 优先；只有老单值 apiKey 时
@@ -3310,7 +3357,7 @@ var _toolsDirty = false;
 var _detailDirtyIds = {};
 
 function isMotionBusy() {
-  return !!(tabSwiping || isTabSliding || drag || (document.body && document.body.classList.contains('detail-sliding')));
+  return !!(tabSwiping || isTabSliding || drag || (document.body && (document.body.classList.contains('detail-sliding') || document.body.classList.contains('msf-folding'))));
 }
 function flushDeferredUiSyncs() {
   if (isMotionBusy()) return;
@@ -3581,12 +3628,16 @@ function setFilter(f) {
     var box = document.getElementById('stationListBox');
     if (box && !reduceMotion.matches && fxMode !== 'simple') {
       clearTimeout(box._filterSwapT);
+      if (box._filterSwapRaf) { cancelAnimationFrame(box._filterSwapRaf); box._filterSwapRaf = null; }
       box.classList.remove('filter-swap-r', 'filter-swap-l');
-      void box.getBoundingClientRect().width;
-      box.classList.add(dirCls);
-      box._filterSwapT = setTimeout(function () {
-        if (box && box.isConnected) box.classList.remove('filter-swap-r', 'filter-swap-l');
-      }, 380);
+      box._filterSwapRaf = requestAnimationFrame(function () {
+        box._filterSwapRaf = null;
+        if (!box || !box.isConnected) return;
+        box.classList.add(dirCls);
+        box._filterSwapT = setTimeout(function () {
+          if (box && box.isConnected) box.classList.remove('filter-swap-r', 'filter-swap-l');
+        }, 380);
+      });
     }
   } else {
     renderAll(null);
@@ -4574,7 +4625,7 @@ function isAnyModalOpen() {
   var ids = ['editSheet', 'confirmSheet', 'appConfirmSheet', 'appSelectSheet', 'appDateTimeSheet', 'dupSheet', 'ckOverlay', 'modelOverlay',
     'renameSheet', 'keySheet', 'connOverlay', 'keysOverlay', 'ckCfgSheet',
     'ckHubOverlay', 'acctSheet', 'pwSheet', 'menuSheet', 'backupSheet', 'ckLedgerOverlay',
-    'modelsBatchOverlay', 'ckModeSheet', 'reloginOverlay',
+    'modelsBatchOverlay', 'ckModeSheet', 'browserStateSheet', 'protoSheet', 'reloginOverlay',
     'latOverlay', 'webdavSheet', 'bgSyncSheet', 'gatewaySheet', 'assetBreakdownSheet', 'spendLedgerOverlay', 'diagOverlay', 'updateSheet', 'chatModelOverlay', 'chatWsOverlay', 'chatSessOverlay', 'chatFilesOverlay', 'chatCfgSheet', 'chatPreviewOverlay', 'chatRunModal', 'chatImgViewer', 'chatSketchOverlay', 'chatPromptsOverlay', 'exportCfgOverlay'];
   for (var i = 0; i < ids.length; i++) {
     var el = document.getElementById(ids[i]);

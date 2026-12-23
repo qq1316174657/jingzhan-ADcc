@@ -34,6 +34,7 @@ import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -134,6 +135,34 @@ public class LoginActivity extends Activity {
                 try {
                     MainActivity.saveOAuthCookieSnapshot(appCtx, oauthAk);
                 } catch (Exception ignored) {}
+            }
+        }).start();
+    }
+    /** OAuth-only snapshot (no station-origin snapshot): safe to call on
+     *  authorize/login pages, on cancel and on backgrounding, where saving
+     *  the station slot mid-flow could overwrite it with pre-login cookies.
+     *  MainActivity gates on a live (or partial) OAuth session, so calling
+     *  this with no session — e.g. right after an explicit OAuth clear —
+     *  is a no-op and never resurrects a cleared login. */
+    private boolean suppressOAuthSave = false;
+
+    private void saveOAuthOnly() {
+        if (suppressOAuthSave) return;
+        try {
+            CookieManager.getInstance().flush();
+            MainActivity.saveOAuthCookieSnapshot(LoginActivity.this,
+                    (acctKey != null && acctKey.length() > 0) ? acctKey : "__global__");
+        } catch (Exception ignored) {}
+    }
+
+    private void saveOAuthOnlyAsync() {
+        if (suppressOAuthSave) return;
+        final android.content.Context appCtx = getApplicationContext();
+        final String oauthAk = (acctKey != null && acctKey.length() > 0) ? acctKey : "__global__";
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                try { MainActivity.saveOAuthCookieSnapshot(appCtx, oauthAk); } catch (Exception ignored) {}
             }
         }).start();
     }
@@ -254,6 +283,12 @@ public class LoginActivity extends Activity {
         public void oauthError(final String nonce, final String errUrl, final String errHint) {
             if (nonce == null || !nonce.equals(sessionNonce)) return;
             handler.post(new Runnable() { @Override public void run() { if (!finished) showOAuthRecoveryBanner(errUrl, errHint); } });
+        }
+
+        @JavascriptInterface
+        public void gatewayError(final String nonce, final String errUrl, final int statusCode) {
+            if (nonce == null || !nonce.equals(sessionNonce)) return;
+            handler.post(new Runnable() { @Override public void run() { if (!finished) showGatewayErrorBanner(errUrl, statusCode); } });
         }
 
         @JavascriptInterface
@@ -1393,6 +1428,21 @@ public class LoginActivity extends Activity {
                 MirrorNativeKit.appendDiagLogEx(LoginActivity.this, "ERR", "login-web", u, 0, msg, false);
             }
             @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                if (Build.VERSION.SDK_INT < 23 || request == null || !request.isForMainFrame() || errorResponse == null) return;
+                final int sc = errorResponse.getStatusCode();
+                if (sc >= 500 && sc <= 599) {
+                    final String u = request.getUrl() != null ? request.getUrl().toString() : startOrigin;
+                    MirrorNativeKit.appendDiagLogEx(LoginActivity.this, "WARN", "login-http", u, sc,
+                            "登录页网关返回 HTTP " + sc, false);
+                    if ("login".equals(mode) && !finished) {
+                        handler.post(new Runnable() {
+                            @Override public void run() { if (!finished) showGatewayErrorBanner(u, sc); }
+                        });
+                    }
+                }
+            }
+            @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 String u = error != null ? error.getUrl() : startOrigin;
                 int code = error != null ? error.getPrimaryError() : -1;
@@ -1410,8 +1460,13 @@ public class LoginActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String u) {
                 CookieManager.getInstance().flush();
-                if (isOAuthKeepAliveHost(u) && !isLoginFlowPath(u)) {
-                    saveAcctCookiesAsync();
+                // Authorize/login pages included: landing on
+                // /login/oauth/authorize with a live session is exactly
+                // when the snapshot must be taken (cancel/background after
+                // this must not lose it). OAuth-only, so the station slot
+                // is not overwritten mid-flow.
+                if (isOAuthKeepAliveHost(u)) {
+                    saveOAuthOnlyAsync();
                 }
                 if ("keys".equals(mode) && !finished && MirrorNativeKit.isHttpOrHttpsUrl(u) && sameSiteHost(u)) {
                     try { webView.evaluateJavascript(KEYS_PASSIVE_JS + "(" + JSONObject.quote(sessionNonce) + ")", null); } catch (Exception ignored) {}
@@ -1495,6 +1550,11 @@ public class LoginActivity extends Activity {
         } else {
             try { webView.clearCache(false); } catch (Exception ignored) {}
             webView.loadUrl(url);
+        }
+        if (hintJson != null && hintJson.contains("\"openExternal\":true")) {
+            handler.postDelayed(new Runnable() {
+                @Override public void run() { if (!finished) openInSystemBrowser(); }
+            }, 260L);
         }
     }
 
@@ -1684,6 +1744,8 @@ public class LoginActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String u) {
                 try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                // Popup authorize page: snapshot now, not only on success.
+                if (isOAuthKeepAliveHost(u)) saveOAuthOnlyAsync();
                 if (popupTitleView != null && u != null && u.length() > 0) {
                     String host = MirrorNativeKit.hostOfUrl(u);
                     if (host.length() > 0) popupTitleView.setText("授权 · " + host);
@@ -1821,6 +1883,7 @@ public class LoginActivity extends Activity {
         row.addView(makeOAuthChip("先登 Linux.do", den, night, new View.OnClickListener() { @Override public void onClick(View v) { startLinuxDoPreLogin(); } }));
         row.addView(makeOAuthChip("清缓存从首页重登", den, night, new View.OnClickListener() { @Override public void onClick(View v) { clearOAuthAndReloadRoot(); } }));
         row.addView(makeOAuthChip("切换电脑UA", den, night, new View.OnClickListener() { @Override public void onClick(View v) { toggleDesktopUaAndReload(); } }));
+        row.addView(makeOAuthChip("系统浏览器打开", den, night, new View.OnClickListener() { @Override public void onClick(View v) { openInSystemBrowser(); } }));
         row.addView(makeOAuthChip("用 Chrome 打开", den, night, new View.OnClickListener() { @Override public void onClick(View v) { openInExternalChrome(); } }));
         row.addView(makeOAuthChip("导入令牌/Cookie", den, night, new View.OnClickListener() { @Override public void onClick(View v) { showSmartCredentialImportDialog(); } }));
         hsv.addView(row); oauthHelpBar.addView(hsv);
@@ -1869,6 +1932,15 @@ public class LoginActivity extends Activity {
                     + "scanDom();}catch(e){}})(" + JSONObject.quote(sessionNonce) + ")";
             try { view.evaluateJavascript(banHookJs, null); } catch (Exception ignored) {}
         }
+        // Detect Cloudflare / origin 502/503/504 Bad Gateway error pages on station or OAuth hosts
+        String gwJs = "(function(N,U){try{var ti=String(document.title||'');var t=((document.body&&document.body.innerText)||'').slice(0,1600);"
+                + "var s=ti+' '+t;"
+                + "var m=s.match(/error code\\s*(50[234])|(50[234])\\s*bad gateway|(50[234])\\s*gateway/i);"
+                + "if(m||(/bad gateway/i.test(s)&&/host error|cloudflare/i.test(s))){"
+                + "var code=parseInt((m&&(m[1]||m[2]||m[3]))||'502',10)||502;"
+                + "if(window.MuseProbeSink&&MuseProbeSink.gatewayError)MuseProbeSink.gatewayError(N,location.href||U,code);}"
+                + "}catch(e){}})(" + JSONObject.quote(sessionNonce) + "," + JSONObject.quote(u) + ")";
+        try { view.evaluateJavascript(gwJs, null); } catch (Exception ignored) {}
         String host = MirrorNativeKit.hostOfUrl(u).toLowerCase(java.util.Locale.US);
         if (!(host.contains("connect.linux.do") || host.equals("linux.do") || host.contains("github.com") || host.contains("accounts.google.com"))) return;
         String detectJs = "(function(N,U){try{var t=((document.body&&document.body.innerText)||'').slice(0,1800);"
@@ -1901,6 +1973,13 @@ public class LoginActivity extends Activity {
         if (oauthHelpBar == null || oauthHelpMsg == null) return;
         oauthHelpMsg.setText("检测到授权报错 (invalid_request)" + (diag.length() > 0 ? (" · " + diag) : "")
                 + "\n建议点「先登 Linux.do」或「清缓存从首页重登」；也可直接「用 Chrome 打开」并导入令牌");
+        oauthHelpBar.setVisibility(View.VISIBLE);
+    }
+    private void showGatewayErrorBanner(String errUrl, int statusCode) {
+        int sc = (statusCode >= 500 && statusCode <= 599) ? statusCode : 502;
+        if (oauthHelpBar == null || oauthHelpMsg == null) return;
+        oauthHelpMsg.setText("检测到站点网关返回 HTTP " + sc + "（源站回源失败/代理节点被拒）"
+                + "\n建议在代理中将该站设为直连或换节点后点「清缓存从首页重登」；也可点「系统浏览器打开」登录后「导入令牌/Cookie」");
         oauthHelpBar.setVisibility(View.VISIBLE);
     }
     private void startLinuxDoPreLogin() {
@@ -1965,14 +2044,21 @@ public class LoginActivity extends Activity {
         }
     }
     private void doClearOAuthAndReloadRoot(boolean includeGlobalOAuth) {
+        // Explicit clear: the popup-close snapshot must not recreate what
+        // the user is clearing.
+        suppressOAuthSave = true;
         closePopupWindow(); linuxDoPreLoginActive = false;
         String[] targets = includeGlobalOAuth
                 ? new String[]{"https://connect.linux.do", "https://linux.do", "https://github.com", "https://accounts.google.com", startOrigin}
                 : new String[]{"https://connect.linux.do", startOrigin};
+        if (includeGlobalOAuth) {
+            try { MainActivity.clearOAuthCookieSnapshots(LoginActivity.this, ""); } catch (Exception ignored) {}
+        }
         for (String u : targets) {
             if (u != null && u.length() > 0) { try { MainActivity.clearCookiesForUrlStatic(u); } catch (Exception ignored) {} }
         }
         try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+        suppressOAuthSave = false;
         if (webView != null) { try { webView.clearCache(true); } catch (Exception ignored) {} }
         if (oauthHelpBar != null) oauthHelpBar.setVisibility(View.GONE);
         if (backOriginBtn != null) backOriginBtn.setVisibility(View.GONE);
@@ -1991,9 +2077,66 @@ public class LoginActivity extends Activity {
         if (oauthHelpBar != null) oauthHelpBar.setVisibility(View.GONE);
         showToast(desktopUaMode ? "已切换为桌面版 Chrome UA 并重试" : "已恢复手机版 Chrome UA 并重试", Toast.LENGTH_SHORT);
     }
+    private boolean pendingExternalBrowserImport = false;
+    private String preExternalClipSig = "";
+    private String snapshotClipboardSig() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (cs != null) {
+                    String s = cs.toString().trim();
+                    return s.length() + ":" + s.hashCode();
+                }
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+    private boolean looksLikeImportableCredential(String clip) {
+        if (clip == null) return false;
+        String s = clip.trim();
+        if (s.length() < 8 || s.length() > 8192) return false;
+        String sl = s.toLowerCase(java.util.Locale.US);
+        if (sl.startsWith("http://") || sl.startsWith("https://")) return false;
+        if (sl.startsWith("cookie:") || sl.startsWith("authorization:") || sl.startsWith("bearer ")) return true;
+        if (s.startsWith("sk-") || s.startsWith("eyJ") || (s.startsWith("{") && s.endsWith("}"))) return true;
+        return s.contains("=") && (s.contains(";") || sl.contains("session") || sl.contains("token") || sl.contains("auth"));
+    }
+    private void checkClipboardAutoImportAfterExternalBrowser() {
+        if (finished || isFinishing() || isDestroyed()) return;
+        try {
+            String curSig = snapshotClipboardSig();
+            if (curSig.length() == 0 || curSig.equals(preExternalClipSig)) return;
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip() || cm.getPrimaryClip() == null || cm.getPrimaryClip().getItemCount() == 0) return;
+            CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+            String clip = cs == null ? "" : cs.toString().trim();
+            if (!looksLikeImportableCredential(clip)) return;
+            preExternalClipSig = curSig;
+            showToast("检测到外部浏览器复制的凭据，确认即可导入", Toast.LENGTH_SHORT);
+            showSmartCredentialImportDialog();
+        } catch (Exception ignored) {}
+    }
+    private void openInSystemBrowser() {
+        String target = (startOrigin != null && startOrigin.length() > 0) ? (startOrigin + "/") : initialLoginUrl;
+        if (target == null || !MirrorNativeKit.isHttpOrHttpsUrl(target)) return;
+        try {
+            preExternalClipSig = snapshotClipboardSig();
+            pendingExternalBrowserImport = true;
+            Intent bi = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+            bi.addCategory(Intent.CATEGORY_BROWSABLE);
+            bi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(bi);
+            showToast("已用系统默认浏览器打开 · 登录后复制 Cookie/令牌，切回镜站自动识别导入", Toast.LENGTH_LONG);
+        } catch (Exception e) {
+            pendingExternalBrowserImport = false;
+            showToast("未找到可用的系统浏览器", Toast.LENGTH_SHORT);
+        }
+    }
     private void openInExternalChrome() {
         String target = (startOrigin != null && startOrigin.length() > 0) ? (startOrigin + "/") : initialLoginUrl;
         if (target == null || !MirrorNativeKit.isHttpOrHttpsUrl(target)) return;
+        preExternalClipSig = snapshotClipboardSig();
         boolean launched = false;
         for (String pkg : new String[]{"com.android.chrome", "com.chrome.beta"}) {
             try {
@@ -2009,7 +2152,10 @@ public class LoginActivity extends Activity {
                 startActivity(fb); launched = true;
             } catch (Exception e) { showToast("未找到可用的外部浏览器", Toast.LENGTH_SHORT); }
         }
-        if (launched) showToast("已在外部浏览器打开 · 登录后可复制令牌/密钥/Cookie回镜站导入", Toast.LENGTH_LONG);
+        if (launched) {
+            pendingExternalBrowserImport = true;
+            showToast("已在外部浏览器打开 · 登录后复制 Cookie/令牌，切回镜站自动识别导入", Toast.LENGTH_LONG);
+        }
     }
     private void showLoginToolsMenu() {
         if (finished) return;
@@ -2017,9 +2163,11 @@ public class LoginActivity extends Activity {
                 "1. 先登录 Linux.do（解决 Connect 报错）",
                 "2. 清 OAuth 缓存并从站点首页重试",
                 "3. " + (desktopUaMode ? "切回手机版 Chrome UA" : "切换为桌面版 Chrome UA"),
-                "4. 用手机 Chrome 浏览器打开登录",
-                "5. 从 Chrome 粘贴导入（Cookie / 令牌 / 密钥）",
-                "6. 刷新当前页面"
+                "4. 用系统自带浏览器打开登录（推荐）",
+                "5. 用 Chrome 浏览器打开登录",
+                "6. 粘贴导入（Cookie / 令牌 / 密钥）",
+                "7. 刷新当前页面",
+                "8. 查看 GitHub 登录态"
         };
         try {
             float den = getResources().getDisplayMetrics().density;
@@ -2059,9 +2207,11 @@ public class LoginActivity extends Activity {
                         if (which == 0) startLinuxDoPreLogin();
                         else if (which == 1) clearOAuthAndReloadRoot();
                         else if (which == 2) toggleDesktopUaAndReload();
-                        else if (which == 3) openInExternalChrome();
-                        else if (which == 4) showSmartCredentialImportDialog();
-                        else if (which == 5 && webView != null) { try { webView.reload(); } catch (Exception ignored) {} }
+                        else if (which == 3) openInSystemBrowser();
+                        else if (which == 4) openInExternalChrome();
+                        else if (which == 5) showSmartCredentialImportDialog();
+                        else if (which == 6 && webView != null) { try { webView.reload(); } catch (Exception ignored) {} }
+                        else if (which == 7 && webView != null) { try { webView.loadUrl("https://github.com/"); showToast("正在查看内置浏览器 GitHub 登录态", Toast.LENGTH_SHORT); } catch (Exception ignored) {} }
                     }
                 });
                 card.addView(rowBtn);
@@ -2083,7 +2233,7 @@ public class LoginActivity extends Activity {
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (16 * den); box.setPadding(pad, (int) (8 * den), pad, 0);
         TextView hint = new TextView(this); hint.setTextSize(12);
-        hint.setText("在 Chrome 登录成功后，可复制以下任意一种粘贴导入：\n• 站点 Cookie（如 session=xxx; ...）\n• 系统访问令牌 / JWT（如 eyJ... 或 Bearer ...）\n• API 密钥（如 sk-...）\n• JSON（{\"token\":\"...\",\"userId\":\"...\"}）");
+        hint.setText("在 Chrome 登录成功后，可复制以下任意一种粘贴导入：\n• 站点 Cookie（如 session=xxx; 或 new_api_refresh=xxx;）\n• 系统访问令牌 / PAT / JWT（如 pat_... / eyJ... / Bearer ...）\n• API 密钥（如 sk-...）\n• JSON（{\"token\":\"...\",\"userId\":\"...\"}）");
         box.addView(hint);
         final EditText input = new EditText(this); input.setHint("在此粘贴 Cookie / 令牌 / 密钥…"); input.setMinLines(3); input.setMaxLines(6);
         try {
@@ -2198,6 +2348,11 @@ public class LoginActivity extends Activity {
     }
 
     private void closePopupWindow() {
+        // Closing/cancelling the authorize popup still snapshots the live
+        // OAuth session before the popup WebView goes away.
+        if (popupWebView != null && isOAuthKeepAliveHost(popupWebView.getUrl())) {
+            saveOAuthOnly();
+        }
         if (popupWebView != null) {
             try {
                 popupWebView.stopLoading();
@@ -2670,6 +2825,9 @@ public class LoginActivity extends Activity {
             return;
         }
         finished = true;
+        // Cancel always snapshots the OAuth session first (the user may
+        // have completed GitHub login but cancelled the station flow).
+        saveOAuthOnly();
         if (!"login".equals(mode) || isOAuthKeepAliveHost(startOrigin) || (webView != null && isOAuthKeepAliveHost(webView.getUrl()))) {
             saveAcctCookiesIfNeeded();
         }
@@ -2720,6 +2878,12 @@ public class LoginActivity extends Activity {
         if (webView != null) {
             try { webView.onResume(); } catch (Exception ignored) {}
         }
+        if (pendingExternalBrowserImport && !finished) {
+            pendingExternalBrowserImport = false;
+            handler.postDelayed(new Runnable() {
+                @Override public void run() { checkClipboardAutoImportAfterExternalBrowser(); }
+            }, 320L);
+        }
     }
 
     @Override
@@ -2732,6 +2896,11 @@ public class LoginActivity extends Activity {
         }
         if (!"login".equals(mode) || isOAuthKeepAliveHost(startOrigin)) {
             saveAcctCookiesAsync();
+        } else {
+            // Backgrounding mid-OAuth (authorize page in main or popup
+            // WebView): snapshot the OAuth session even though the station
+            // slot must not be touched mid-flow.
+            saveOAuthOnlyAsync();
         }
         super.onPause();
     }
@@ -2744,6 +2913,9 @@ public class LoginActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        // Last-resort snapshot before the WebViews are destroyed (covers
+        // paths that finish without going through cancel/probe).
+        saveOAuthOnly();
         if (activeInstance == this) activeInstance = null;
         if (activeToast != null) { try { activeToast.cancel(); } catch (Exception ignored) {} activeToast = null; }
         handler.removeCallbacksAndMessages(null);
