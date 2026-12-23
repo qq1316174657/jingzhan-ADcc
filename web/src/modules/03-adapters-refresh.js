@@ -3505,6 +3505,18 @@ function renderKeysList() {
     }
     if (!deferState) {
       if (freshUser) {
+      try {
+        var _fuUrl = freshUser.invite_url || freshUser.aff_url || freshUser.referral_url || freshUser.share_url || '';
+        if (typeof _fuUrl === 'string' && /^https:\/\//i.test(_fuUrl.trim())) {
+          st.affUrl = _fuUrl.trim();
+        } else {
+          var _fuAff = freshUser.aff_code || freshUser.affCode || '';
+          if (typeof _fuAff === 'string' && /^[A-Za-z0-9_-]{2,64}$/.test(_fuAff.trim()) && (stationFamily(st) === 'newapi' || st.type === 'newapi')) {
+            var _fuBase = String(st.siteUrl || '').trim().replace(/\/+$/, '');
+            if (/^https:\/\//i.test(_fuBase)) st.affUrl = _fuBase + '/register?aff=' + encodeURIComponent(_fuAff.trim());
+          }
+        }
+      } catch (eAffCap) {}
         noteCheckinFromUser(st, freshUser);
       } else {
         noteCheckinFromUserJson(st, res.user);
@@ -3619,18 +3631,23 @@ function renderKeysList() {
     var hasPeer = hasSameOriginPeer(st);
     var wantClearOAuth = !!(opts.clearOAuth || (actA && actA._pendingClearOAuth));
     if (actA && actA._pendingClearOAuth) { delete actA._pendingClearOAuth; saveStations(); }
-    var needClean = !!(opts.clean || hasPeer || !hasSessionCred(credPre));
+    /* 待清授权必须真清：wantClearOAuth 时强制 needClean，否则
+       标记被摘、清理没跑，下次登录 restore 又把已清态复活 */
+    var needClean = !!(opts.clean || hasPeer || wantClearOAuth || !hasSessionCred(credPre));
     var loginOutcome = await withOriginWebLock(siteOrigin(st), async function () {
       if (needClean) {
         tipMsg(wantClearOAuth ? '正在清除站点与第三方登录态…' : '正在清除旧登录态…');
         await prepareCleanWebLogin(st, { clearOAuth: wantClearOAuth });
         if (!byId(id)) return { status: 'gone' };
       }
+      if (!wantClearOAuth) {
+        try { restoreOAuthCookieSnapshot(st); } catch (eOAuthPre) {}
+      }
       tipMsg('正在打开登录页…');
       var _loginUrl = stationLoginUrl(st);
       var _loginHost = hostOf(_loginUrl) || originOf(_loginUrl) || '';
       /* P1 登录窗域名显示：标题带真实域名，用户输密码前能核对是不是本站 */
-      var res = await openWebNative(_loginUrl, 'login', acctDisplayName(st, actA) + ' · 登录' + (_loginHost ? (' · ' + _loginHost) : ''), null, acctKeyOf(st, actA));
+      var res = await openWebNative(_loginUrl, 'login', acctDisplayName(st, actA) + ' · 登录' + (_loginHost ? (' · ' + _loginHost) : ''), opts.hint || null, acctKeyOf(st, actA));
       if (res && res.browser) return { status: 'browser' };
       if (!byId(id)) return { status: 'gone' };
       if (res && res.accountBanned) {
@@ -3824,6 +3841,81 @@ function renderKeysList() {
      本就是 fire-and-forget），不引入新竞态类别。 */
   var ckIntent = {};
   window.__ckIntent = ckIntent; /* 测试钩子 */
+
+  var _browserStateStId = null;
+  function closeBrowserLoginStateChooser() {
+    closeSheet2('browserState');
+  }
+  function openBrowserLoginStateChooser(id) {
+    var st = byId(id);
+    if (!st) return;
+    _browserStateStId = st.id;
+    var actA = activeAcctOf(st);
+    var disp = acctDisplayName(st, actA);
+    var isGhMode = (typeof isGithubReloginMode === 'function') && isGithubReloginMode(st);
+    var isLdMode = (typeof isLinuxDoReloginMode === 'function') && isLinuxDoReloginMode(st);
+    var pwAcctName = (typeof savedPwAccountOf === 'function') ? savedPwAccountOf(st, actA) : '';
+    var cred = getCred(st) || {};
+    var hasSiteSess = (typeof hasSessionCred === 'function') ? hasSessionCred(cred) : !!(cred.cookie || cred.accessToken);
+    var oauthSt = (isGhMode || isLdMode) && (typeof getOAuthCookieStatus === 'function') ? getOAuthCookieStatus(st) : null;
+    var ghTag = (oauthSt && oauthSt.github) ? ('已保活' + (oauthSt.githubUser ? (' @' + oauthSt.githubUser) : '')) : '未保活';
+    var ldTag = (oauthSt && oauthSt.linuxdo) ? '已保活' : '未保活';
+    var tEl = document.getElementById('browserStateTitle');
+    if (tEl) tEl.textContent = disp + ' · 登录态与浏览器';
+    var subEl = document.getElementById('browserStateSub');
+    if (subEl) {
+      if (isGhMode) subEl.textContent = '当前登录方式：GitHub OAuth · ' + ghTag;
+      else if (isLdMode) subEl.textContent = '当前登录方式：Linux.do (L站) · ' + ldTag;
+      else if (st.hasPw) subEl.textContent = '当前登录方式：账号密码' + (pwAcctName ? (' · ' + pwAcctName) : ' · 已保存');
+      else subEl.textContent = '当前站点会话：' + (hasSiteSess ? '已保存登录态' : '未保存登录态');
+    }
+    var sBtn = document.getElementById('bsBtnSite');
+    if (sBtn) sBtn.textContent = '内置浏览器 · 查看站点登录态（' + (hasSiteSess ? '已登录' : '未登录') + '）';
+    var gBtn = document.getElementById('bsBtnGithub');
+    if (gBtn) {
+      gBtn.style.display = isGhMode ? '' : 'none';
+      if (isGhMode) gBtn.textContent = '内置浏览器 · 查看 GitHub 登录态（' + ghTag + '）';
+    }
+    var lBtn = document.getElementById('bsBtnLinuxdo');
+    if (lBtn) {
+      lBtn.style.display = isLdMode ? '' : 'none';
+      if (isLdMode) lBtn.textContent = '内置浏览器 · 查看 Linux.do 登录态（' + ldTag + '）';
+    }
+    openSheet2('browserState');
+  }
+  async function launchBrowserLoginStateAction(kind) {
+    var id = _browserStateStId;
+    closeBrowserLoginStateChooser();
+    if (!id) return;
+    var st = byId(id);
+    if (!st) return;
+    var actA = activeAcctOf(st);
+    var ak = acctKeyOf(st, actA);
+    if (kind === 'external_import') {
+      await doLogin(id, { hint: { openExternal: true } });
+      return;
+    }
+    if (!hasWebBridge()) {
+      tipMsg('仅 Android 镜站客户端支持内置浏览器查看');
+      return;
+    }
+    try { restoreOAuthCookieSnapshot(st); } catch (e1) {}
+    if (kind === 'builtin_site') {
+      try { switchNativeAcctSession(st); } catch (e2) {}
+      try { await syncAcctWebStorage(st, getCred(st) || {}); } catch (e3) {}
+      var uSite = siteOrigin(st) + '/';
+      await openWebNative(uSite, 'browse', acctDisplayName(st, actA) + ' · 登录态查看', null, ak);
+      try { saveNativeAcctSession(st); saveOAuthCookieSnapshot(st); } catch (e4) {}
+    } else if (kind === 'builtin_github') {
+      await openWebNative('https://github.com/', 'browse', 'GitHub 登录态查看', null, ak);
+      try { saveOAuthCookieSnapshot(st); } catch (e5) {}
+    } else if (kind === 'builtin_linuxdo') {
+      await openWebNative('https://linux.do/', 'browse', 'Linux.do 登录态查看', null, ak);
+      try { saveOAuthCookieSnapshot(st); } catch (e6) {}
+    }
+    if (typeof renderAll === 'function') renderAll(st.id);
+  }
+
   async function doLoginThenCheckin(id) {
     var st = byId(id);
     if (!st) return;

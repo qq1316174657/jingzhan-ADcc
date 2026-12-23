@@ -62,7 +62,35 @@
     if (isPeer && !opts.skipLock) await withOriginWebLock(org, doWork);
     else await doWork();
   }
-  async function dryProbeCheckinPage(st, url, sel, text, steps, anchor) {
+  /* 签到重登失败回滚：恢复事前 cred 副本＋原生会话快照＋LS，
+   清掉本次失败落的 reloginBlock（健康站不被打成需重登），
+   同时落 30 分钟退避戳——自动签到冷却期内不再重试，手动
+   签到（非 silent）仍可绕过。banned/cross-account 不回滚。 */
+async function ckRollbackReloginSession(st, credBackup, lr) {
+  if (!st || !credBackup) return false;
+  if (lr && (lr.reason === 'banned' || lr.reason === 'cross-account' || lr.banned)) return false;
+  try {
+    setCred(st, Object.assign({}, credBackup));
+    switchNativeAcctSession(st);
+    if (typeof syncAcctWebStorage === 'function') {
+      await syncAcctWebStorage(st, credBackup, { forceSync: true });
+    }
+    if (typeof clearReloginBlock === 'function') clearReloginBlock(st);
+    st.reloginBackoffUntil = Date.now() + 30 * 60 * 1000;
+    st.sessionError = null;
+    if (st.loginCheck && st.loginCheck.state === 'expired') st.loginCheck = null;
+    if (st.state === 'needlogin') st.state = 'idle';
+    saveStations();
+    return true;
+  } catch (eRbCk) { return false; }
+}
+function ckReloginCooldownText(st) {
+  var cdMs = (typeof reloginCooldownRemainingMs === 'function') ? reloginCooldownRemainingMs(st) : 0;
+  var cdTxt = (cdMs > 0 && typeof fmtCooldownRemaining === 'function')
+    ? (' · ' + fmtCooldownRemaining(cdMs) + '后自动重试') : '';
+  return (st.reloginBlockText || '自动重登冷却中') + cdTxt;
+}
+async function dryProbeCheckinPage(st, url, sel, text, steps, anchor) {
     if (!hasWebAct()) {
       return { ok: false, kind: 'noact', mode: 'page', text: '当前为预览环境 · 真机可实测页面触发', at: Date.now() };
     }
@@ -1802,13 +1830,14 @@
       if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
       return { needLogin: true, info: ckHttpInfo('POST ' + path, res) };
     }
+    var jA = parseJsonSafe(res.text);
     if (res.status === 404 || res.status === 405) {
       /* POST 404/405 不证明未落账：守卫保留，调用方须状态复核后才许换变体 */
-      return { absent: true, ambiguous404: true, error: ckHttpInfo('POST ' + path, res) };
+      return { absent: true, ambiguous404: true, status: res.status, text: res.text, rawJson: jA, error: ckHttpInfo('POST ' + path, res) };
     }
     // Bare 2xx / WAF / 5xx / 429: submission may have landed. Ambiguous:
     // caller rechecks status only, never re-POSTs or page-clicks.
-    return { ambiguous: true, error: ckHttpInfo('POST ' + path, res) };
+    return { ambiguous: true, status: res.status, text: res.text, rawJson: jA, error: ckHttpInfo('POST ' + path, res) };
   }
   async function sub2CkStatusB(st, cred) {
     var path = '/api/checkin/status';
@@ -1857,9 +1886,9 @@
     }
     if (res.status === 404 || res.status === 405) {
       /* POST 404/405 不证明未落账：守卫保留，调用方须状态复核后才许换变体 */
-      return { absent: true, ambiguous404: true, error: ckHttpInfo('POST ' + path, res) };
+      return { absent: true, ambiguous404: true, status: res.status, text: res.text, rawJson: j, error: ckHttpInfo('POST ' + path, res) };
     }
-    return { ambiguous: true, error: ckHttpInfo('POST ' + path, res) };
+    return { ambiguous: true, status: res.status, text: res.text, rawJson: j, error: ckHttpInfo('POST ' + path, res) };
   }
   /* 签到页地址：站配了签到页路径（ckPage/checkinPath 非缺省）走
      源＋路径；只粘过深链、没配路径的站（webUrl 在、路径是缺省
@@ -2162,6 +2191,82 @@
     return { kind: 'unconfirmed', text: '提交结果不明确，未见进账，已只查状态未重提' };
   }
 
+  function extractCkRawMsg(r, j) {
+    try {
+      var o = j || (r && r.rawJson) || (r && typeof r.text === 'string' ? parseJsonSafe(r.text) : null);
+      if (o && typeof o === 'object') {
+        var cands = [
+          o.message, o.msg, o.detail, o.reason, o.err, o.tip, o.tips,
+          typeof o.error === 'string' ? o.error : (o.error && (o.error.message || o.error.msg || o.error.detail)),
+          o.data && typeof o.data === 'object' ? (o.data.message || o.data.msg || o.data.reason || o.data.detail || o.data.tip || o.data.status_text || (typeof o.data.error === 'string' ? o.data.error : '')) : ''
+        ];
+        for (var i = 0; i < cands.length; i++) {
+          var s = String(cands[i] || '').replace(/\s+/g, ' ').trim();
+          if (s && !/^ok$|^success$|^true$|^false$/i.test(s)) return s;
+        }
+      }
+      var rt = (r && typeof r.text === 'string') ? r.text.replace(/\s+/g, ' ').trim() : '';
+      if (rt && rt.length <= 120 && rt.charAt(0) !== '<' && rt.charAt(0) !== '{' && rt.charAt(0) !== '[') {
+        if (!/^ok$|^success$/i.test(rt)) return rt;
+      }
+    } catch (e) {}
+    return '';
+  }
+  function fmtCkAmbigReason(r, j) {
+    try {
+      if (r && wafShielded(r)) return '人机盾';
+      var msg = extractCkRawMsg(r, j);
+      if (msg) return msg.length > 22 ? (msg.slice(0, 22) + '…') : msg;
+      var st0 = r && Number(r.status);
+      if (st0 >= 500) return 'HTTP ' + st0;
+      if (st0 === 429) return '请求频繁 429';
+      if (st0 === 408) return '请求超时';
+      if (st0 === 404 || st0 === 405) return '接口 ' + st0;
+      if (st0 >= 400 && st0 < 500) return 'HTTP ' + st0;
+      if (r && r.error) {
+        var es = String(r.error).trim();
+        if (/timeout|timed out|abort/i.test(es)) return '请求超时';
+        return es.length > 18 ? (es.slice(0, 18) + '…') : es;
+      }
+      if (!r || !st0) return '网络超时';
+    } catch (e) {}
+    return '';
+  }
+  function ckAmbigText(r, j) {
+    var rawMsg = extractCkRawMsg(r, j);
+    if (rawMsg) {
+      return '站点提示：' + (rawMsg.length > 34 ? (rawMsg.slice(0, 34) + '…') : rawMsg);
+    }
+    var why = fmtCkAmbigReason(r, j);
+    return why ? ('提交结果不明确（' + why + '），已只查状态未重提') : '提交结果不明确，已只查状态未重提';
+  }
+  async function peekCheckinPageStatus(st) {
+    try {
+      if (!st || !hasWebAct()) return '';
+      var pUrl = st.ckPage ? sub2CkPageUrl(st) : await ckPageUrlResolved(st);
+      pUrl = sameOriginUrlResolve(st, pUrl);
+      if (!pUrl) return '';
+      var hint = Object.assign({}, buildCkHint(st) || {}, { dry: true });
+      var pres = await withOriginWebLock(siteOrigin(st), async function () {
+        switchNativeAcctSession(st);
+        await syncAcctWebStorage(st, getCred(st) || {}, { skipLock: true });
+        return await webActNative(pUrl, hint);
+      });
+      if (!pres || pres.cancelled || pres.error || pres.timeout || pres.needLogin || pres.challenge) return '';
+      return fmtPageRealStatus(pres);
+    } catch (e) { return ''; }
+  }
+  function fmtPageRealStatus(res) {
+    if (!res) return '';
+    var ps = String(res.pageStatus || '').replace(/\s+/g, ' ').trim();
+    if (ps) return ps.length > 36 ? (ps.slice(0, 36) + '…') : ps;
+    var tx = String(res.text || '').replace(/\s+/g, ' ').trim();
+    if (tx && tx !== 'disabled-btn' && tx !== 'page-text' && tx !== 'quota-zero') {
+      return tx.length > 36 ? (tx.slice(0, 36) + '…') : tx;
+    }
+    return '';
+  }
+
   var _reloginCkTail = Promise.resolve();
   function runWithReloginCkLock(fn) {
     var next = _reloginCkTail.then(fn, fn);
@@ -2224,7 +2329,7 @@
           if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
           continue;
         }
-        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+        return { kind: 'unconfirmed', text: ckAmbigText(cres, cres && cres.rawJson), action: 'openpage' };
       }
       if (cres.ambiguous) {
         var reS = style === 'a' ? await sub2CkStatusA(st, cred) : await sub2CkStatusB(st, cred);
@@ -2232,7 +2337,7 @@
           markCheckinDone(st); saveStations();
           return { kind: 'already', text: '今日已领（无新进账）' };
         }
-        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+        return { kind: 'unconfirmed', text: ckAmbigText(cres, cres && cres.rawJson), action: 'openpage' };
       }
       lastInfo = cres.error || lastInfo;
       break;
@@ -2293,7 +2398,7 @@
           if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
           continue;
         }
-        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+        return { kind: 'unconfirmed', text: ckAmbigText(pf, null), action: 'openpage' };
       }
       if (pf && (pf.status === 401 || pf.status === 403) && !wafShielded(pf)) {
         if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
@@ -2310,7 +2415,7 @@
         return await ckCreditedTail(st, before, 'newapi', qaF, { quotaAmt: true, explicit: true });
       }
       // WAF/5xx/ambiguous: stop the variant chain, never try next POST.
-      return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+      return { kind: 'unconfirmed', text: ckAmbigText(pf, pjf), action: 'openpage' };
     }
     return null;
   }
@@ -2400,7 +2505,7 @@
       var logVel2 = await ckConfirmAlreadyByLog(st, 'veloera_log');
       if (logVel2) return logVel2;
     }
-    return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提', action: 'openpage' };
+    return { kind: 'unconfirmed', text: ckAmbigText(p, pj), action: 'openpage' };
   }
   async function ckNewApi(st, cred, before, opts) {
     var force = !!(opts && opts.force);
@@ -2473,7 +2578,7 @@
       markCheckinDone(st); saveStations();
       return { kind: 'already', text: '今日已领（无新进账）' };
     }
-    return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提', action: 'openpage' };
+    return { kind: 'unconfirmed', text: ckAmbigText(p, pj), action: 'openpage' };
   }
   async function ckNewApiPageFallback(st, info, before, opts) {
     var b0 = before != null ? before : readLiveBal(st);
@@ -2525,13 +2630,13 @@
         markCheckinDone(st); saveStations();
         return { kind: 'already', text: '今日已领（无新进账）' };
       }
-      return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+      return { kind: 'unconfirmed', text: ckAmbigText(p, pj), action: 'openpage' };
     }
     if ((rCkVo && rCkVo.kind === 'done') || (pj && pj.code === 0)) {
       var voAmt = (rCkVo && rCkVo.amount != null && Number(rCkVo.amount) > 0) ? Number(rCkVo.amount) : null;
       return await ckCreditedTail(st, before, 'voapi', voAmt, { explicit: true });
     }
-    return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提', action: 'openpage' };
+    return { kind: 'unconfirmed', text: ckAmbigText(p, pj), action: 'openpage' };
   }
 
   /* ---------- 通用「首登 / 首访即领」型签到（v4.1.24：freegg 等每日首登发额站自动执行真退出重登，杜绝假阳性落戳） ---------- */
@@ -2565,21 +2670,30 @@
     }
     /* 阶段 2：如 freegg 每日首登才发额——仅访问未进账时，自动退出并执行一次完整真实重登触发服务器首登发额 */
     if (hasWebLogin() && st.webLogin) {
+      /* 冷却/退避检查：自动签到（silent）冷却期内不重登、不打健康站 */
+      if (typeof reloginBlockedNow === 'function' && reloginBlockedNow(st, !ckBatch.silent)) {
+        return { kind: 'manual', text: '需重登领额 · ' + ckReloginCooldownText(st), action: 'relogin' };
+      }
       return await runWithReloginCkLock(async function () {
         var beforeRl = readLiveBal(st);
         if (beforeRl == null) beforeRl = baseBefore;
-        await withOriginWebLock(org, function () { return prepareCleanRelogin(st); });
+        var hadSessV = hasSessionCred(getCred(st) || {});
+        var credBackupV = hadSessV ? Object.assign({}, getCred(st) || {}) : null;
+        if (hadSessV) {
+          try { saveNativeAcctSession(st); } catch (eBkV) {}
+          try { if (typeof saveNativeAcctLsSnapshot === 'function') saveNativeAcctLsSnapshot(st, credBackupV); } catch (eBkVL) {}
+        }
+        await withOriginWebLock(org, function () { return prepareCleanRelogin(st, { soft: hadSessV }); });
         var lrV = null;
         if (st.reloginMode === 'password' && st.hasPw && hasWebLoginPw()) {
-          lrV = await pwReloginStation(st);
+          lrV = await pwReloginStation(st, { preserveSession: hadSessV, preserveBackup: hadSessV });
         } else {
-          lrV = await autoReloginStation(st, { cleanRelogin: true });
+          lrV = await autoReloginStation(st, { cleanRelogin: true, preserveSession: hadSessV, preserveBackup: hadSessV });
         }
-        if ((!lrV || !lrV.ok) && (!lrV || !lrV.human) && !(st.reloginMode === 'password' && st.hasPw)) {
-          await sleepMs(800);
-          await withOriginWebLock(org, function () { return prepareCleanRelogin(st); });
-          lrV = await autoReloginStation(st, { cleanRelogin: true });
-        }
+        /* 失败退避：不再 800ms 立即重试第二枪；回滚清 block 并落
+           30 分钟退避戳，下轮自动签到冷却过后才再试 */
+        var blockTextV = st.reloginBlockText || '';
+        if (!lrV || !lrV.ok) await ckRollbackReloginSession(st, credBackupV, lrV);
         if (lrV && lrV.ok) {
           for (var vj = 0; vj < visitUrls.length; vj++) {
             try { await vf(visitUrls[vj], { acctKey: ak, timeoutMs: 6500 }); } catch (e2) {}
@@ -2605,7 +2719,7 @@
           return { kind: 'fail', reloginOk: true, text: '已重登但余额刷新未通 · 请稍后刷新', action: 'relogin' };
         }
         if (lrV && lrV.human) {
-          var whyV = st.reloginBlockText ? ('需重登领额 · ' + st.reloginBlockText) : '需重新登录触发今日首登额度';
+          var whyV = blockTextV ? ('需重登领额 · ' + blockTextV) : '需重新登录触发今日首登额度';
           return { kind: 'manual', text: whyV, action: 'relogin' };
         }
         return { kind: 'fail', text: '首登自动重登未通过 · 请点重试或手动登录', action: 'relogin' };
@@ -2726,14 +2840,14 @@
       var r = await ckApiFetch(st, fetcher, u, reqOpts);
       if (r && (r.status === 404 || r.status === 405)) {
         /* 404/405 不证明未落账：不回落家族/页面重复提交 */
-        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+        return { kind: 'unconfirmed', text: ckAmbigText(r, null), action: 'openpage' };
       }
       if (r && (r.status === 401 || r.status === 403) && !wafShielded(r)) {
         if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
         return { kind: 'expired', text: '登录已失效', action: 'login' };
       }
       if (!r || !r.status || wafShielded(r) || r.status >= 500 || r.status === 429 || r.status === 408) {
-        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+        return { kind: 'unconfirmed', text: ckAmbigText(r, null), action: 'openpage' };
       }
       var j = parseJsonSafe(r.text || '');
       var customOk = isCustomTpl && st.ckApi.okMatch ? matchCustomCkOkRule(st.ckApi.okMatch, j, r.text || '') : null;
@@ -2744,17 +2858,17 @@
         markCheckinDone(st); saveStations();
         return { kind: 'already', text: '今日已领（无新进账）' };
       }
-      if (!r.ok) return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
-      if (customOk === false) return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+      if (!r.ok) return { kind: 'unconfirmed', text: ckAmbigText(r, j), action: 'openpage' };
+      if (customOk === false) return { kind: 'unconfirmed', text: ckAmbigText(r, j), action: 'openpage' };
       /* 子串 okMatch 命中不许覆盖失败信封：success:false/code!=0 或
          失败文案一律未确认；只有用户显式 path=value 规则才可例外 */
       var envelopeFailed = !!(j && (j.success === false || (typeof j.code === 'number' && j.code !== 0)));
       var failureText = /失败|未成功|success\s*[:=]\s*false|"success"\s*:\s*false/i.test(String(r.text || ''));
       if ((envelopeFailed || failureText) && !ckCustomOkExplicitPath(st.ckApi.okMatch)) {
-        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+        return { kind: 'unconfirmed', text: ckAmbigText(r, j), action: 'openpage' };
       }
       if (customOk !== true && envelopeFailed) {
-        return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+        return { kind: 'unconfirmed', text: ckAmbigText(r, j), action: 'openpage' };
       }
       return await ckCreditedTail(st, before, 'recorded', null,
         { confirmedAllowed: customOk === true || !!(j && (j.success === true || j.code === 0)) });
@@ -2873,7 +2987,7 @@
           if (cres.ok) {
             return await ckCreditedTail(st, before, 'sub2', (cres.amount != null && cres.amount > 0) ? cres.amount : null, { explicit: true });
           }
-          if (cres.absent || cres.ambiguous) return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+          if (cres.absent || cres.ambiguous) return { kind: 'unconfirmed', text: ckAmbigText(cres, cres && cres.rawJson), action: 'openpage' };
           break;
         }
       } else if (fam === 'voapi' && cred.webToken) {
@@ -2892,11 +3006,11 @@
           }
           var pjV = parseJsonSafe(pV && pV.text);
           if (pjV && pjV.code === 2) return { kind: 'expired', text: '登录已失效', action: 'login' };
-          if (pjV && pjV.code === 1) return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+          if (pjV && pjV.code === 1) return { kind: 'unconfirmed', text: ckAmbigText(pV, pjV), action: 'openpage' };
           if (pjV && pjV.code === 0) {
             return await ckCreditedTail(st, before, 'voapi', null, { explicit: true });
           }
-          return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+          return { kind: 'unconfirmed', text: ckAmbigText(pV, pjV), action: 'openpage' };
         }
       } else {
         var useS = !(cred.token && cred.userId);
@@ -2927,7 +3041,7 @@
                 markCheckinDone(st); saveStations();
                 return { kind: 'already', text: '今日已领（无新进账）' };
               }
-              return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+              return { kind: 'unconfirmed', text: ckAmbigText(pVl, pjVl), action: 'openpage' };
             }
           }
         } else {
@@ -2947,7 +3061,7 @@
                 var qaVf = numOrNull(pjVf.data && (pjVf.data.quota_awarded != null ? pjVf.data.quota_awarded : pjVf.data.quota));
                 return await ckCreditedTail(st, before, 'veloera', qaVf, { quotaAmt: true, explicit: true, needLoginCheck: false });
               }
-              return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+              return { kind: 'unconfirmed', text: ckAmbigText(pVf, pjVf), action: 'openpage' };
             } else {
               var fkO = await tryNewApiForkCheckin(st, auth, base, before, opts);
               if (fkO) return fkO;
@@ -2977,7 +3091,7 @@
               markCheckinDone(st); saveStations();
               return { kind: 'already', text: '今日已领（无新进账）' };
             }
-            return { kind: 'unconfirmed', text: '提交结果不明确，已只查状态未重提' };
+            return { kind: 'unconfirmed', text: ckAmbigText(pN, pjN), action: 'openpage' };
           }
         }
       }
@@ -3027,6 +3141,7 @@
       }
       return { kind: 'fail', text: '签到失败 · ' + String(res.netErr).slice(0, 28), action: 'openpage' };
     }
+    var realPageTxt = fmtPageRealStatus(res);
     if (res.alreadyHint && !res.clicked) {
       var logEvP = await verifyReloginCheckinLog(st);
       if (logEvP && logEvP.found) {
@@ -3034,16 +3149,16 @@
         markCheckinDone(st); saveStations();
         return { kind: 'already', text: '流水已核实今日已签到' + chTag };
       }
-      return { kind: 'unconfirmed', text: '页面文案提示已签但未核实到流水 · 签到未确认，请打开页面确认', action: 'openpage' };
+      return { kind: 'unconfirmed', text: realPageTxt ? ('页面提示：' + realPageTxt) : '页面文案提示已签但未核实到流水 · 签到未确认，请打开页面确认', action: 'openpage' };
     }
     if ((res.already || res.netAlready) && !res.clicked) {
       if (res.text === 'page-text') {
-        return { kind: 'manual', text: '未找到可点按钮 · 请打开页面确认', action: 'openpage' };
+        return { kind: 'manual', text: realPageTxt ? ('页面提示：' + realPageTxt) : '未找到可点按钮 · 请打开页面确认', action: 'openpage' };
       }
       /* 按钮文案/额度为零等页面信号不落戳：流水核实才算已签 */
       var logPage = await ckConfirmAlreadyByLog(st, 'page_log');
       if (logPage) { logPage.text += chTag; return logPage; }
-      return { kind: 'unconfirmed', text: '页面文案提示已签但未核实到流水 · 签到未确认，请打开页面确认', action: 'openpage' };
+      return { kind: 'unconfirmed', text: realPageTxt ? ('页面提示：' + realPageTxt) : '页面文案提示已签但未核实到流水 · 签到未确认，请打开页面确认', action: 'openpage' };
     }
     if (res.clicked) {
       var v = await verifyBalanceCredited(st, before, { wait1: 280, wait2: 1000, wait3: 1800 });
@@ -3095,7 +3210,7 @@
       st.ckFound = null;
       saveStations();
     }
-    return { kind: 'manual', text: '未找到签到入口 · 可在详情页设置签到页', action: 'openpage' };
+    return { kind: 'manual', text: realPageTxt ? ('页面提示：' + realPageTxt) : '未找到签到入口 · 可在详情页设置签到页', action: 'openpage' };
   }
 
   /* 核验 AgentRouter / NewAPI 今日真实签到流水（type=4 且含 签到/check-in）
@@ -3204,24 +3319,33 @@
     }
     if (isReloginCk(st)) {
       if (hasWebLogin() && st.webLogin) {
+        /* 冷却/退避检查：自动签到（silent）冷却期内不重登、不打健康站 */
+        if (typeof reloginBlockedNow === 'function' && reloginBlockedNow(st, !ckBatch.silent)) {
+          return { kind: 'manual', text: '需重登 · ' + ckReloginCooldownText(st), action: 'relogin' };
+        }
         return await runWithReloginCkLock(async function () {
           var credPre = getCred(st) || {};
           if (hasSessionCred(credPre)) {
             try { await refreshStation(st, { fast: true, skipCheckinMark: true, forceBalance: true }); } catch (e) {}
           }
           var beforeA = readLiveBal(st);
-          var lrA = null;
-          await withOriginWebLock(siteOrigin(st), function () { return prepareCleanRelogin(st); });
-          if (st.reloginMode === 'password' && st.hasPw && hasWebLoginPw()) {
-            lrA = await pwReloginStation(st);
-          } else {
-            lrA = await autoReloginStation(st, { cleanRelogin: true });
-            if ((!lrA || !lrA.ok) && (!lrA || !lrA.human) && (!lrA || lrA.reason !== 'banned' && lrA.reason !== 'cross-account' && lrA.reason !== 'skipped')) {
-              await sleepMs(900);
-              await withOriginWebLock(siteOrigin(st), function () { return prepareCleanRelogin(st); });
-              lrA = await autoReloginStation(st, { cleanRelogin: true });
-            }
+          var hadSessA = hasSessionCred(getCred(st) || {});
+          var credBackupA = hadSessA ? Object.assign({}, getCred(st) || {}) : null;
+          if (hadSessA) {
+            try { saveNativeAcctSession(st); } catch (eBkA) {}
+            try { if (typeof saveNativeAcctLsSnapshot === 'function') saveNativeAcctLsSnapshot(st, credBackupA); } catch (eBkAL) {}
           }
+          var lrA = null;
+          await withOriginWebLock(siteOrigin(st), function () { return prepareCleanRelogin(st, { soft: hadSessA }); });
+          if (st.reloginMode === 'password' && st.hasPw && hasWebLoginPw()) {
+            lrA = await pwReloginStation(st, { preserveSession: hadSessA, preserveBackup: hadSessA });
+          } else {
+            lrA = await autoReloginStation(st, { cleanRelogin: true, preserveSession: hadSessA, preserveBackup: hadSessA });
+          }
+          /* 失败退避：不再 900ms 立即重试第二枪；回滚清 block 并落
+             30 分钟退避戳，下轮自动签到冷却过后才再试 */
+          var blockTextA = st.reloginBlockText || '';
+          if (!lrA || !lrA.ok) await ckRollbackReloginSession(st, credBackupA, lrA);
           if (lrA && lrA.ok) {
             var vA = await verifyBalanceCredited(st, beforeA, { wait1: 300, wait2: 1100, wait3: 2000 });
             if (vA.credited) {
@@ -3252,7 +3376,7 @@
             return { kind: 'fail', reloginOk: true, text: '已重登但未能核实余额与签到流水（可能被 WAF 拦截，请核对代理或稍后刷新）', action: 'relogin' };
           }
           if (lrA && lrA.human) {
-            var why = st.reloginBlockText ? ('需重登 · ' + st.reloginBlockText) : '需重新登录签到';
+            var why = blockTextA ? ('需重登 · ' + blockTextA) : '需重新登录签到';
             return { kind: 'manual', text: why, action: 'relogin' };
           }
           return { kind: 'fail', text: '重登校验未通过 · 请稍后重试', action: 'relogin' };
@@ -3355,6 +3479,13 @@
           var isSub2b = st.type === 'webview' || st.adapterResolved === 'sub2';
           if (isSub2b) return await ckSub2(st, cred2, before2, opts);
           return await ckNewApi(st, cred2, before2, opts);
+        }
+      }
+      if (ckRes && ckRes.kind === 'unconfirmed' && hasWebAct() &&
+          !/^页面提示：|^站点提示：|HTTP\s*5\d\d|人机盾|网络超时|请求超时/.test(String(ckRes.text || ''))) {
+        var _peekTxt = await peekCheckinPageStatus(st);
+        if (_peekTxt) {
+          ckRes = Object.assign({}, ckRes, { text: '页面提示：' + _peekTxt, action: ckRes.action || 'openpage' });
         }
       }
       return ckRes;
@@ -3590,9 +3721,17 @@ function renderCkList() {
     } else {
       var cls = e.kind === 'done' ? 'ok' : (e.kind === 'fail' ? 'err' : (e.kind === 'already' || e.kind === 'skip' ? '' : 'warn'));
       right = '<span class="ck-st' + (cls ? ' ' + cls : '') + '" title="' + esc(e.text) + '">' + esc(e.text) + '</span>';
-      if (e.action) {
-        right += '<button class="ck-act" onclick="ckRowAction(\'' + escJs(r.st.id) + '\',\'' + escJs(r.acct.id) + '\')">' +
-          ckActionLabel(e.action) + '</button>';
+      var canMarkDone = !ckBatch.running && e.kind !== 'done' && e.kind !== 'already' && e.kind !== 'skip';
+      if (e.action || canMarkDone) {
+        right += '<span class="ck-acts">';
+        if (e.action) {
+          right += '<button type="button" class="ck-act" onclick="ckRowAction(\'' + escJs(r.st.id) + '\',\'' + escJs(r.acct.id) + '\')">' +
+            ckActionLabel(e.action) + '</button>';
+        }
+        if (canMarkDone) {
+          right += '<button type="button" class="ck-act ok" onclick="ckRowMarkDone(\'' + escJs(r.st.id) + '\',\'' + escJs(r.acct.id) + '\')">设为已签</button>';
+        }
+        right += '</span>';
       }
     }
     ckSetRight(row, right);
@@ -3700,6 +3839,21 @@ function syncCkUi() {
     });
     syncCkUi();
     tipMsg('已停止签到');
+  }
+  function ckRowMarkDone(id, acctId) {
+    if (ckBatch.running) { tipMsg('请等当前批量签到完成或先点停止'); return; }
+    var st = byId(id);
+    if (!st || isCheckinDisabled(st)) return;
+    var acct = acctId ? acctById(st, acctId) : activeAcctOf(st);
+    var rk = acctKeyOf(st, acct);
+    var vst = makeAcctRunner(st, acct);
+    vst.ckWitnessDay = stationTodayStr(vst);
+    markCheckinDone(vst);
+    commitAcctRunner(vst, { saveNow: true });
+    ckBatch.per[rk] = { phase: 'done', kind: 'done', text: '今日已签到' };
+    renderCkList();
+    if (typeof renderAll === 'function') renderAll(null);
+    tipMsg('✓ ' + acctDisplayName(st, acct) + ' · 已设为今日已签', 0, 'ok');
   }
   async function ckRowAction(id, acctId) {
     if (ckBatch.running) { tipMsg('请等当前批量签到完成或先点停止'); return; }

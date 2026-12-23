@@ -1799,6 +1799,27 @@
     });
     return n ? out : null;
   }
+  /* OAuth 快照字段绝不进备份：原生快照键（ck|<域>|__oauth__:<ak>
+     与 __oauth_global__）、__jz_oauth_* 元数据、oauthCookie/
+     oauthSnapshot 形字段、_pendingClearOAuth 残留标记，一律
+     深删。JS 侧 payload 本无这些字段，此为防存量/未来字段
+     混入 cred/extras 的硬闸；原生注入 cookies 的排除在原生侧 */
+  var BACKUP_OAUTH_FIELD_RE = /(__oauth|__jz_oauth|oauthCookie|oauthSnapshot|_pendingClearOAuth)/i;
+  function scrubBackupOAuthFields(obj, depth) {
+    if (!obj || typeof obj !== 'object' || (depth || 0) > 12) return obj;
+    if (Array.isArray(obj)) {
+      obj.forEach(function (v) { scrubBackupOAuthFields(v, (depth || 0) + 1); });
+      return obj;
+    }
+    Object.keys(obj).forEach(function (k) {
+      if (BACKUP_OAUTH_FIELD_RE.test(k) || (k.indexOf('ck|') === 0 && k.indexOf('__oauth') >= 0)) {
+        delete obj[k];
+        return;
+      }
+      scrubBackupOAuthFields(obj[k], (depth || 0) + 1);
+    });
+    return obj;
+  }
   function buildBackupPayload(opts) {
     opts = opts || getBackupOptions();
     stations.forEach(function (st) { syncActiveToAccount(st); });
@@ -1829,7 +1850,7 @@
           ckBtnAnchor: normalizeCkAnchor(st.ckBtnAnchor) || null,
           /* P1 不勾密钥不得仍导出 ckApi/proxy：ckApi 可含请求头/体模板，
              proxy 含自建代理地址，均属凭据面，includeCreds 关时一律不带 */
-          ckApi: opts.includeCreds ? (st.ckApi || null) : null, reloginCk: !!st.reloginCk, reloginMode: (st.reloginMode === 'github' || st.reloginMode === 'password') ? st.reloginMode : null, visitCk: st.visitCk === true ? true : (st.visitCk === false ? false : null), ckNeedVisible: !!st.ckNeedVisible, ckDelaySec: (Number(st.ckDelaySec) > 0 ? Math.min(30, Math.round(Number(st.ckDelaySec))) : null),
+          ckApi: opts.includeCreds ? (st.ckApi || null) : null, reloginCk: !!st.reloginCk, reloginMode: (st.reloginMode === 'github' || st.reloginMode === 'linuxdo' || st.reloginMode === 'password') ? st.reloginMode : null, visitCk: st.visitCk === true ? true : (st.visitCk === false ? false : null), ckNeedVisible: !!st.ckNeedVisible, ckDelaySec: (Number(st.ckDelaySec) > 0 ? Math.min(30, Math.round(Number(st.ckDelaySec))) : null),
           checkinDisabled: isCheckinDisabled(st),
           remark: normalizeRemark(st.remark || '') || null,
           customGroup: (typeof normalizeCustomGroup === 'function' ? normalizeCustomGroup(st.customGroup || '') : '') || null,
@@ -1847,7 +1868,9 @@
           accounts: ensureAccounts(st).map(function (a) {
             var vk = vaultKeyOf(st, a);
             var ak = acctKeyOf(st, a);
-            var cObj = opts.includeCreds ? getCredFor(st, a) : null;
+            /* cred 克隆后再 scrub，绝不改动活凭据对象 */
+            var cObj = opts.includeCreds ? scrubBackupOAuthFields(Object.assign({}, getCredFor(st, a) || {})) : null;
+            if (cObj && !Object.keys(cObj).length) cObj = null;
             if (cObj && (cObj.token || keysOf(cObj).length || cObj.webToken || cObj.sessionOk)) credCount++;
             if (opts.includeSecrets) vaultKeys.push(vk);
             return {
@@ -1919,6 +1942,10 @@
       payload.extras = extras;
       payload.includes.extras = true;
     }
+    /* 出口硬闸：stations/extras 深 scrub OAuth 快照字段
+       （cred 已克隆、extras 为新解析对象，不伤活数据） */
+    scrubBackupOAuthFields(payload.stations);
+    if (payload.extras) scrubBackupOAuthFields(payload.extras);
     return { payload: payload, vaultKeys: vaultKeys, credCount: credCount, extrasNote: extrasNote };
   }
   function refreshBackupPreview() {
@@ -2519,7 +2546,7 @@
         if (cleanImpAnc && !normalizeCkAnchor(exist.ckBtnAnchor)) exist.ckBtnAnchor = cleanImpAnc;
         if (cleanCkApi && !exist.ckApi) exist.ckApi = cleanCkApi;
         if (item.reloginCk) exist.reloginCk = true; if (Number(item.ckDelaySec) > 0 && !(Number(exist.ckDelaySec) > 0)) exist.ckDelaySec = Math.min(30, Math.round(Number(item.ckDelaySec)));
-        if ((item.reloginMode === 'github' || item.reloginMode === 'password') && !exist.reloginMode) exist.reloginMode = item.reloginMode;
+        if ((item.reloginMode === 'github' || item.reloginMode === 'linuxdo' || item.reloginMode === 'password') && !exist.reloginMode) exist.reloginMode = item.reloginMode;
         if (typeof item.visitCk === 'boolean' && exist.visitCk === undefined) exist.visitCk = item.visitCk;
         if (item.ckNeedVisible) exist.ckNeedVisible = true;
         if (item.checkinDisabled === true) {
@@ -2576,7 +2603,7 @@
           ckSteps: (function () { var s = normalizeCkSteps(item.ckSteps); return s.length ? s : null; })(),
           ckBtnAnchor: normalizeCkAnchor(item.ckBtnAnchor) || null,
           ckApi: cleanCkApi,
-          reloginCk: !!item.reloginCk, reloginMode: (item.reloginMode === 'github' || item.reloginMode === 'password') ? item.reloginMode : undefined, visitCk: typeof item.visitCk === 'boolean' ? item.visitCk : undefined, ckNeedVisible: !!item.ckNeedVisible,
+          reloginCk: !!item.reloginCk, reloginMode: (item.reloginMode === 'github' || item.reloginMode === 'linuxdo' || item.reloginMode === 'password') ? item.reloginMode : undefined, visitCk: typeof item.visitCk === 'boolean' ? item.visitCk : undefined, ckNeedVisible: !!item.ckNeedVisible,
           checkinDisabled: !!item.checkinDisabled,
           remark: normalizeRemark(item.remark || '') || null,
           customGroup: (typeof normalizeCustomGroup === 'function' ? normalizeCustomGroup(item.customGroup || '') : '') || null,

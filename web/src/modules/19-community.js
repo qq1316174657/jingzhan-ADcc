@@ -15,7 +15,7 @@ var COMMUNITY_LS_API = 'mirror_community_api';
 var COMMUNITY_DEFAULT_API_BASE = 'https://adcc-ai-01-d8g5w0y0t00839d57-1539708611.ap-shanghai.app.tcloudbase.com';
 var COMMUNITY_LS_MINE = 'mirror_community_mine';
 var COMMUNITY_LS_DEVICE = 'mirror_community_device';
-var communityState = { tab: 'ann', annFilter: '', annDetail: null, demo: true, actDemo: true, stations: null, anns: null, activities: null, shareSel: {}, shareInvite: {}, shareKind: {}, shareRemark: {}, shareOpen: false, actForm: { title: '', description: '', url: '', remark: '', expiresAt: '' }, actPaste: '', loading: false, loadErr: '', apiCfgOpen: false, apiCfgDraft: null, _loadSeq: 0, _hasReal: false, _hasRealAct: false, _hasRealSt: false, _hasRealAnn: false, _enter: '', _prevTab: 'ann', _enteredOnce: false, _shareAnim: false, _shareClosing: false, submittingShare: false, submittingActivity: false, submitProgress: '' };
+var communityState = { tab: 'ann', annFilter: '', annDetail: null, demo: true, actDemo: true, stations: null, anns: null, activities: null, shareSel: {}, shareInvite: {}, shareInviteBusy: {}, shareInviteNote: {}, shareKind: {}, shareRemark: {}, shareOpen: false, actForm: { title: '', description: '', url: '', remark: '', expiresAt: '' }, actPaste: '', loading: false, loadErr: '', apiCfgOpen: false, apiCfgDraft: null, _loadSeq: 0, _hasReal: false, _hasRealAct: false, _hasRealSt: false, _hasRealAnn: false, _tabFetchedAt: { stations: 0, anns: 0, activities: 0 }, _loadPromise: null, _enter: '', _prevTab: 'ann', _enteredOnce: false, _shareAnim: false, _shareClosing: false, actOpen: false, _actAnim: false, _actClosing: false, customStOpen: false, _customStAnim: false, _customStClosing: false, customStForm: { name: '', url: '', stationKind: 'charity', type: 'unknown', inviteUrl: '', remark: '' }, submittingShare: false, submittingActivity: false, submittingCustomSt: false, submitProgress: '' };
 function communityOpenExternalUrl(url) {
   var u = String(url || '').trim();
   if (!u || !/^https?:\/\//i.test(u)) return false;
@@ -222,7 +222,7 @@ function communityShareCandidates() {
       url: communityStationUrl(st.siteUrl),
       type: communityCandidateType(st),
       stationKind: communityKindOf({ stationKind: st.stationKind, costTier: tier }),
-      checkin: ck, acctN: loggedN
+      checkin: ck, acctN: loggedN, stId: st.id, cachedInvite: String(st.affUrl || '').trim()
     });
   });
   return out;
@@ -302,6 +302,7 @@ function communityApiCfgHtml() {
 /* 批一: 这是双通道全程总预算, 不是每通道各一份。此前桥 15s 超时
    后 fetch 再来 15s, 投稿最长 30s+ 且 POST 被重发两次。 */
 var COMMUNITY_FETCH_TIMEOUT_MS = 15000;
+var COMMUNITY_LIST_TIMEOUT_MS = 8000;
 function communityNewClientSubmissionId() {
   var rnd = '';
   try {
@@ -360,15 +361,18 @@ function communityMineIsLive(st) {
    残留的「已进入审核队列」——自动通过回包曾无 message，前端兜底
    把已上架卡写成审核队列文案，与状态 pill 冲突（真机反馈）。 */
 function communityMineNormStatus(st) { return st === 'approved' ? 'listed' : st; }
-function communityMineStatusMessage(status, kind, fallback) {
+function communityMineStatusMessage(status, kind, fallback, reviewReason) {
   var st = communityMineNormStatus(status);
+  /* 下架/拒绝原因回传投稿人（2026-12-23 定）：云端 reviewReason 优先，
+     旧云端 message 已带「已下架：原因」时直接用 fallback，不吞原因。 */
+  var reason = String(reviewReason || '').trim();
   if (st === 'listed') return kind === 'activity' ? '已通过并上架，可在「活动分享」查看' : '已通过并上架，可在「新站分享」查看';
   if (st === 'needs_human') return fallback || '待人工审核，通过后会自动上架';
   if (st === 'pending') return fallback || '审核中，通过后会自动上架';
-  if (st === 'delisted') return '已下架';
+  if (st === 'delisted') return reason ? '已下架：' + reason : (/^已下架[：:]/.test(String(fallback || '')) ? fallback : '已下架');
   if (st === 'expired') return '活动已过期下架';
-  if (st === 'rejected') return '审核未通过';
-  if (st === 'auto_rejected') return '未通过自动检查';
+  if (st === 'rejected') return reason ? '审核未通过：' + reason : (/^审核未通过[：:]/.test(String(fallback || '')) ? fallback : '审核未通过');
+  if (st === 'auto_rejected') return reason ? '未通过自动检查：' + reason : (/^未通过自动检查[：:]/.test(String(fallback || '')) ? fallback : '未通过自动检查');
   return fallback || '';
 }
 function communityMineHasReviewing(mine) {
@@ -485,7 +489,7 @@ function communityFetch(path, opts) {
     Object.keys(req.headers).forEach(function (k) {
       foHeaders[k] = /^content-type$/i.test(k) ? 'text/plain;charset=UTF-8' : req.headers[k];
     });
-    var ctrl = null, timer = null, fo = { method: req.method, headers: foHeaders };
+    var ctrl = null, timer = null, fo = { method: req.method, headers: foHeaders, cache: 'no-store' };
     if (req.body) fo.body = req.body;
     if (typeof AbortController !== 'undefined') {
       ctrl = new AbortController(); fo.signal = ctrl.signal;
@@ -558,6 +562,7 @@ function communitySubmitErrText(e) {
 /* 加载：序号防竞态（旧请求晚回来不覆盖新结果）、单请求 10s 超时、
    三路各自结算。已有真实数据时刷新失败保留上次数据并明说，绝不被
    演示数据整体替换；从未拉到真实数据才演示兜底并标注。 */
+var COMMUNITY_PTR_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
 function communitySyncTopRefreshBtn() {
   var host = document.getElementById('communityHost');
   var btn = host ? host.querySelector('.cm-top-refresh') : null;
@@ -565,10 +570,18 @@ function communitySyncTopRefreshBtn() {
   var busy = !!communityState.loading;
   if (btn.disabled !== busy) btn.disabled = busy;
   btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+  btn.classList.toggle('spinning', busy);
+  var lbl = btn.querySelector('.cm-rf-txt');
   var text = busy ? '刷新中…' : '刷新';
-  if (btn.textContent !== text) btn.textContent = text;
+  if (lbl) { if (lbl.textContent !== text) lbl.textContent = text; }
+  else if (btn.textContent !== text) btn.textContent = text;
 }
-function communityLoad() {
+function communityLoad(opts) {
+  opts = opts || {};
+  var isManual = !!opts.manual;
+  if (communityState.loading && communityState._loadPromise && !opts.force) {
+    return communityState._loadPromise;
+  }
   var seq = ++communityState._loadSeq;
   /* 已有数据时刷新后台静默：保留旧画面原地更新，绝不先重渲染一帧
      制造空白/重影，只同步顶栏刷新钮，回来后 morph patch。 */
@@ -578,22 +591,49 @@ function communityLoad() {
   var silentRefresh = !!(_host0 && _host0.classList.contains('open') && communityState.stations);
   communityState.loading = true;
   if (silentRefresh) communitySyncTopRefreshBtn(); else renderCommunity();
-  var p1 = communitySettle(communityFetch('/listStations?pageSize=100').then(function (d) { return d.items || []; }));
-  var p2 = communitySettle(communityFetch('/listAnnouncements?pageSize=100').then(function (d) { return d.items || []; }));
-  var p3 = communitySettle(communityFetch('/listActivities?pageSize=100').then(function (d) { return d.items || []; }));
-  return Promise.all([p1, p2, p3]).then(function (r) {
+
+  var fa = communityState._tabFetchedAt || (communityState._tabFetchedAt = { stations: 0, anns: 0, activities: 0 });
+  /* 统一总览刷新：四路并行刷新全部数据与投稿状态（新站/公告/活动/我的投稿状态），
+     当前页签数据返回后立即渐进更新，不等待最慢一路，彻底消除冗余刷新按钮。 */
+  var readOpts = { timeoutMs: COMMUNITY_LIST_TIMEOUT_MS };
+  var p1 = communitySettle(communityFetch('/listStations?pageSize=100', readOpts).then(function (d) {
+    var items = d.items || [];
+    if (seq === communityState._loadSeq) {
+      communityState.stations = items; communityState._hasRealSt = true; fa.stations = Date.now();
+      if (communityState.tab === 'stations') renderCommunity();
+    }
+    return items;
+  }));
+  var p2 = communitySettle(communityFetch('/listAnnouncements?pageSize=100', readOpts).then(function (d) {
+    var items = d.items || [];
+    if (seq === communityState._loadSeq) {
+      communityState.anns = items; communityState._hasRealAnn = true; fa.anns = Date.now();
+    }
+    return items;
+  }));
+  var p3 = communitySettle(communityFetch('/listActivities?pageSize=100', readOpts).then(function (d) {
+    var items = d.items || [];
+    if (seq === communityState._loadSeq) {
+      communityState.activities = items; communityState.actDemo = false; communityState._hasRealAct = true; fa.activities = Date.now();
+      if (communityState.tab === 'activities') renderCommunity();
+    }
+    return items;
+  }));
+  var pMine = communitySettle(Promise.resolve(communityRefreshMineStatus()));
+
+  var prom = Promise.all([p1, p2, p3, pMine]).then(function (r) {
     if (seq !== communityState._loadSeq) return;
     /* 批二·列表部分失败误报：逐表记真实/演示/陈旧。旧逻辑任一成功
        即 _hasReal, 另一表首载失败留空冒充真实空列表; 活动失败被吞,
        陈旧活动冒充新鲜; 文案笼统「已保留上次数据」与实际更新不符。 */
     var failed = [], demoFilled = [], staleKept = [];
-    if (r[0].ok) { communityState.stations = r[0].v; communityState._hasRealSt = true; }
+    if (r[0].ok) { communityState.stations = r[0].v; if (!r[0].skipped) { communityState._hasRealSt = true; fa.stations = Date.now(); } }
     else if (!communityState._hasRealSt) { communityState.stations = COMMUNITY_DEMO_STATIONS; demoFilled.push('新站分享'); failed.push('新站分享'); }
     else { staleKept.push('新站分享'); failed.push('新站分享'); }
-    if (r[1].ok) { communityState.anns = r[1].v; communityState._hasRealAnn = true; }
+    if (r[1].ok) { communityState.anns = r[1].v; if (!r[1].skipped) { communityState._hasRealAnn = true; fa.anns = Date.now(); } }
     else if (!communityState._hasRealAnn) { communityState.anns = COMMUNITY_DEMO_ANNS; demoFilled.push('公告'); failed.push('公告'); }
     else { staleKept.push('公告'); failed.push('公告'); }
-    if (r[2].ok) { communityState.activities = r[2].v; communityState.actDemo = false; communityState._hasRealAct = true; }
+    if (r[2].ok) { communityState.activities = r[2].v; communityState.actDemo = false; if (!r[2].skipped) { communityState._hasRealAct = true; fa.activities = Date.now(); } }
     else if (!communityState._hasRealAct) { communityState.activities = communityDemoActivities(); communityState.actDemo = true; demoFilled.push('活动'); failed.push('活动'); }
     else { staleKept.push('活动'); failed.push('活动'); }
     communityState._hasReal = communityState._hasRealSt || communityState._hasRealAnn;
@@ -609,12 +649,20 @@ function communityLoad() {
       communityState.loadErr = parts.join('；');
     }
     communityState.loading = false;
+    communityState._loadPromise = null;
     if (silentMine && communityState.tab === 'mine') {
       communitySyncTopRefreshBtn();
       communityPatchMineDom(communityMine());
     } else renderCommunity();
-    communityRefreshMineStatus();
+
+    if (isManual) {
+      if (noApi) tipMsg('当前为演示模式，未配置分享接口', 2200, 'warn');
+      else if (!failed.length) tipMsg('已刷新成功', 1800, 'ok');
+      else tipMsg(communityState.loadErr || '刷新失败，请稍后重试', 2600, 'warn');
+    }
   });
+  communityState._loadPromise = prom;
+  return prom;
 }
 
 function communitySyncNav(open) {
@@ -671,8 +719,6 @@ function openCommunity() {
     var fromTools = (typeof activeTab !== 'undefined' && activeTab === 'tools');
     host.classList.add('no-anim');
     host.classList.toggle('from-left', fromTools);
-    void host.getBoundingClientRect().width;
-    host.classList.remove('no-anim');
     if (typeof markTabSliding === 'function') markTabSliding(communityCanMotion() ? 440 : 240);
   }
   if (!wasOpen || !communityState.stations) communityLoad();
@@ -681,10 +727,12 @@ function openCommunity() {
   host.setAttribute('aria-hidden', 'false');
   if (!wasOpen) {
     requestAnimationFrame(function () {
-      if (gen === _cmOpenGen) {
-        host.classList.remove('from-left');
-        host.classList.add('open');
-      }
+      requestAnimationFrame(function () {
+        if (gen === _cmOpenGen) {
+          host.classList.remove('no-anim', 'from-left');
+          host.classList.add('open');
+        }
+      });
     });
   }
   communitySyncNav(true);
@@ -849,12 +897,16 @@ function renderCommunity() {
         var cmDir = (enter === 'tab' && (COMMUNITY_TAB_ORDER[tab] || 0) < (COMMUNITY_TAB_ORDER[communityState._prevTab] || 0))
           ? 'filter-swap-l' : 'filter-swap-r';
         clearTimeout(existingBody._cmSwapT);
+        if (existingBody._cmSwapRaf) { cancelAnimationFrame(existingBody._cmSwapRaf); existingBody._cmSwapRaf = null; }
         existingBody.classList.remove('filter-swap-r', 'filter-swap-l');
-        void existingBody.getBoundingClientRect().width;
-        existingBody.classList.add(cmDir);
-        existingBody._cmSwapT = setTimeout(function () {
-          if (existingBody && existingBody.isConnected) existingBody.classList.remove('filter-swap-r', 'filter-swap-l');
-        }, 380);
+        existingBody._cmSwapRaf = requestAnimationFrame(function () {
+          existingBody._cmSwapRaf = null;
+          if (!existingBody || !existingBody.isConnected) return;
+          existingBody.classList.add(cmDir);
+          existingBody._cmSwapT = setTimeout(function () {
+            if (existingBody && existingBody.isConnected) existingBody.classList.remove('filter-swap-r', 'filter-swap-l');
+          }, 380);
+        });
       }
     } else {
       morphHtmlInPlace(existingBody, bodyHtml, {
@@ -866,13 +918,15 @@ function renderCommunity() {
     else if (_keepScroll && existingWrap.scrollTop !== _keepScroll) existingWrap.scrollTop = _keepScroll;
     if (enter === 'tab') communitySyncSegThumb(true);
   } else {
-    var h = '<div class="wrap cm-wrap">' +
+    var ptrSvg = (typeof PTR_SVG !== 'undefined' && PTR_SVG) ? PTR_SVG : COMMUNITY_PTR_SVG;
+    var h = '<div id="cmPtrIndicator"><div class="ptr-pill" id="cmPtrPill">' + ptrSvg + '<span id="cmPtrText">下拉刷新</span></div></div>' +
+      '<div class="wrap cm-wrap">' +
       '<div class="ov-head-row"><div class="cm-head-left">' +
       '<button type="button" class="tb-pill icon-only" onclick="closeCommunity()" aria-label="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>' +
       '<h1 class="ov-title" onpointerdown="communityTitlePressStart(event)" onpointermove="communityTitlePressMove(event)" onpointerup="communityTitlePressCancel()" onpointerleave="communityTitlePressCancel()" onpointercancel="communityTitlePressCancel()" oncontextmenu="return false">分享</h1><span class="cm-demo-badge-slot">' + demoBadge + '</span></div>' +
       '<div class="cm-head-actions">' +
       '<button type="button" class="tb-pill" onclick="communityAskAssistantTab()">问助手</button>' +
-      '<button type="button" class="tb-pill cm-top-refresh" ' + (communityState.loading ? 'disabled aria-busy="true"' : 'aria-busy="false"') + ' onclick="communityLoad()">' + (communityState.loading ? '刷新中…' : '刷新') + '</button></div></div>' +
+      '<button type="button" class="tb-pill cm-top-refresh' + (communityState.loading ? ' spinning' : '') + '" ' + (communityState.loading ? 'disabled aria-busy="true"' : 'aria-busy="false"') + ' onclick="communityLoad({manual:true})">' + ptrSvg + '<span class="cm-rf-txt">' + (communityState.loading ? '刷新中…' : '刷新') + '</span></button></div></div>' +
       '<div class="seg-wrap cm-seg" id="cmSegWrap"><div class="seg-thumb" id="cmSegThumb"></div>' + tabs.map(function (p) {
         return '<button type="button" class="seg-btn' + (tab === p[0] ? ' on' : '') + '" data-cm-tab="' + p[0] + '" onclick="communitySetTab(\'' + p[0] + '\')">' + p[1] + '</button>';
       }).join('') + '</div>' +
@@ -1146,6 +1200,8 @@ function communityToggleSharePanel() {
     return;
   }
   /* 展开：先以收拢态渲染，下一帧加 .open 播 400ms var(--jz-spring) 展开 */
+  communityState.customStOpen = false;
+  communityState._customStClosing = false;
   communityState.shareOpen = true;
   communityState._shareAnim = communityCanMotion();
   renderCommunity();
@@ -1194,15 +1250,139 @@ function communityRegisterCountText(item, isDemo) {
   var n = item && typeof item.registerCount === 'number' ? item.registerCount : 0;
   return '已被注册 ' + n + ' 次' + (isDemo ? '（演示计数）' : '');
 }
+function communityToggleCustomStationPanel() {
+  if (communityState._customStClosing) return;
+  if (communityState.customStOpen) {
+    var drawer = document.getElementById('cmCustomStDrawer');
+    if (drawer && communityCanMotion()) {
+      communityState._customStClosing = true;
+      var entryBtn = document.querySelector('#communityHost .cm-cus-entry');
+      if (entryBtn) entryBtn.textContent = '上传未适配公益站';
+      drawer.classList.remove('open');
+      setTimeout(function () {
+        communityState._customStClosing = false;
+        communityState.customStOpen = false;
+        if (communityState.tab === 'stations') renderCommunity();
+      }, 250);
+      return;
+    }
+    communityState.customStOpen = false;
+    renderCommunity();
+    return;
+  }
+  communityState.shareOpen = false;
+  communityState._shareClosing = false;
+  communityState.customStOpen = true;
+  communityState._customStAnim = communityCanMotion();
+  renderCommunity();
+  if (communityState._customStAnim) {
+    requestAnimationFrame(function () {
+      var d = document.getElementById('cmCustomStDrawer');
+      if (d) d.classList.add('open');
+      communityState._customStAnim = false;
+    });
+  }
+}
+function communityCustomStationFormHtml() {
+  var fm = communityState.customStForm || { name: '', url: '', stationKind: 'charity', type: 'unknown', inviteUrl: '', remark: '' };
+  return '<article class="card cm-form-card"><div class="doc-sec-head" style="margin-top:0"><h2 class="doc-h2">上传未适配公益站</h2></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmCusName">站点名称</label>' +
+    '<input class="f-input" id="cmCusName" type="text" maxlength="60" placeholder="如：某某公益中转站" value="' + esc(fm.name || '') + '" oninput="communityState.customStForm.name=this.value"></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmCusUrl">站点网址（必填，https）</label>' +
+    '<input class="f-input" id="cmCusUrl" type="url" placeholder="https://example.com" value="' + esc(fm.url || '') + '" oninput="communityState.customStForm.url=this.value"></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmCusKind">站点性质</label>' +
+    '<select class="f-input" id="cmCusKind" aria-label="站点性质" onchange="communityState.customStForm.stationKind=this.value">' +
+      '<option value="charity"' + (fm.stationKind !== 'paid' ? ' selected' : '') + '>公益站</option>' +
+      '<option value="paid"' + (fm.stationKind === 'paid' ? ' selected' : '') + '>付费站</option></select></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmCusType">站点架构 / 适配状态</label>' +
+    '<select class="f-input" id="cmCusType" aria-label="站点架构或适配状态" onchange="communityState.customStForm.type=this.value">' +
+      '<option value="unknown"' + ((fm.type !== 'newapi' && fm.type !== 'sub2api') ? ' selected' : '') + '>未适配 / 未知类型</option>' +
+      '<option value="newapi"' + (fm.type === 'newapi' ? ' selected' : '') + '>New API</option>' +
+      '<option value="sub2api"' + (fm.type === 'sub2api' ? ' selected' : '') + '>Sub2API</option></select></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmCusInvite">邀请链接（可选，https）</label>' +
+    '<input class="f-input" id="cmCusInvite" type="url" placeholder="https://…/register?aff=…" value="' + esc(fm.inviteUrl || '') + '" oninput="communityState.customStForm.inviteUrl=this.value"></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmCusRemark">备注（可选）</label>' +
+    '<textarea class="f-input" id="cmCusRemark" maxlength="2048" rows="3" placeholder="可填写未适配说明、额度/签到方式、长注册码等补充信息" oninput="communityState.customStForm.remark=this.value">' + esc(fm.remark || '') + '</textarea></div>' +
+    '<p class="f-note">适用于镜站暂未适配、无法在站内登录的公益站手动投稿。只收站名、网址、邀请链接与备注，绝不收密钥与令牌。</p>' +
+    '<button type="button" class="btn btn-primary cm-submit cm-cus-submit" ' + (communityState.submittingCustomSt ? 'disabled aria-busy="true"' : '') + ' onclick="communitySubmitCustomStation()">' + (communityState.submittingCustomSt ? '投稿中…请稍候' : '投稿未适配公益站') + '</button></article>';
+}
+function communitySubmitCustomStation() {
+  if (communityState.submittingCustomSt) return;
+  var fm = communityState.customStForm || {};
+  var name = (fm.name || '').trim();
+  var rawUrl = (fm.url || '').trim();
+  var inviteUrl = (fm.inviteUrl || '').trim();
+  var remark = (fm.remark || '').trim();
+  var stationKind = fm.stationKind === 'paid' ? 'paid' : 'charity';
+  var type = (fm.type === 'newapi' || fm.type === 'sub2api') ? fm.type : 'unknown';
+  if (name.length < 2) { tipMsg('站点名称至少 2 个字符'); return; }
+  if (/[<>"'`]/.test(name)) { tipMsg('站点名称不能包含非法字符'); return; }
+  if (!rawUrl) { tipMsg('请填写站点网址'); return; }
+  if (!/^https:\/\//i.test(rawUrl)) { tipMsg('站点网址须为 https:// 开头'); return; }
+  var normUrl = '';
+  try {
+    var pu = new URL(rawUrl);
+    if (pu.username || pu.password) { tipMsg('站点网址不能包含账号密码'); return; }
+    normUrl = communityStationUrl(pu.toString());
+  } catch (eU) { tipMsg('站点网址格式不正确'); return; }
+  if (inviteUrl) {
+    if (!/^https:\/\//i.test(inviteUrl)) { tipMsg('邀请链接须为 https:// 开头'); return; }
+    try {
+      var piu = new URL(inviteUrl);
+      if (piu.username || piu.password) { tipMsg('邀请链接不能包含账号密码'); return; }
+    } catch (eIu) { tipMsg('邀请链接格式不正确'); return; }
+  }
+  var badField = communityProfanityField([['站名', name], ['备注', remark]]);
+  if (badField) { tipMsg(badField + '含违禁词（骂人及谐音变体），请修改后再投稿'); return; }
+  var clientId = communityReusableClientId('station', normUrl, name) || communityNewClientSubmissionId();
+  var payload = {
+    name: name, url: normUrl, type: type, stationKind: stationKind,
+    note: '未适配站点手动投稿', deviceId: communityDeviceId(), clientSubmissionId: clientId
+  };
+  if (inviteUrl) payload.inviteUrl = inviteUrl;
+  if (remark) payload.remark = remark;
+  communityUpsertMine({ name: name, url: normUrl, remark: remark, payload: payload, clientSubmissionId: clientId, status: 'sending', message: '投稿发送中，结果未确认', at: Date.now() });
+  communityState.submittingCustomSt = true;
+  renderCommunity();
+  communityFetch('/submitStation', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+  }).then(function (d) {
+    communityState.submittingCustomSt = false;
+    communityUpsertMine({ name: name, url: normUrl, remark: remark, clientSubmissionId: clientId, submissionId: d.submissionId || '', status: d.status || 'pending', message: communityMineStatusMessage(d.status || 'pending', 'station', d.message), at: Date.now() });
+    communityState.customStForm = { name: '', url: '', stationKind: 'charity', type: 'unknown', inviteUrl: '', remark: '' };
+    communityState.customStOpen = false;
+    communityState.tab = 'mine';
+    renderCommunity();
+    if (communityMineNormStatus(d.status) === 'listed') communityLoad();
+    tipMsg(d.status === 'listed' ? '站点已自动通过并上架' : d.status === 'needs_human' ? '已提交人工审核，状态在「我的投稿」' : '投稿完成，审核状态在「我的投稿」');
+  }).catch(function (e) {
+    communityState.submittingCustomSt = false;
+    var demo = !communityApiBase();
+    var dup = !demo && communityIsDuplicateErr(e);
+    var unknown = !demo && !dup && e && (e.code === 'timeout' || e.code === 'network');
+    communityUpsertMine({ name: name, url: normUrl, remark: remark, clientSubmissionId: clientId, status: demo ? 'demo_pending' : (dup ? 'duplicate' : (unknown ? 'unknown' : 'failed')), message: demo ? '演示：未真正投稿' : (dup ? '这个站点已收录或已在审核队列中，分享已生效，不用重复投稿' : communitySubmitErrText(e)), at: Date.now() });
+    communityState.tab = 'mine';
+    renderCommunity();
+    tipMsg(demo ? '演示投稿已记录' : (dup ? '已在分享中，不用重复投稿' : (e && e.code === 'timeout' ? '投稿超时，请检查网络后重试' : '投稿失败，可在「我的投稿」重试')));
+  });
+}
 function communityStationsHtml() {
   var list = communityState.stations || [];
-  var h = '<button type="button" class="btn btn-primary cm-submit cm-share-entry" onclick="communityToggleSharePanel()">' +
-    ((communityState.shareOpen && !communityState._shareClosing) ? '收起分享我的站点' : '分享我的站点') + '</button>';
+  var h = '<div class="cm-share-bar">' +
+    '<button type="button" class="btn btn-primary cm-submit cm-share-entry" onclick="communityToggleSharePanel()">' +
+    ((communityState.shareOpen && !communityState._shareClosing) ? '收起分享我的站点' : '分享我的站点') + '</button>' +
+    '<button type="button" class="btn btn-ghost cm-submit cm-share-entry cm-cus-entry" onclick="communityToggleCustomStationPanel()">' +
+    ((communityState.customStOpen && !communityState._customStClosing) ? '收起未适配上传' : '上传未适配公益站') + '</button>' +
+    '</div>';
   if (communityState.shareOpen) {
     h += '<div class="cm-share-drawer' + ((communityState._shareAnim || communityState._shareClosing) ? '' : ' open') + '" id="cmShareDrawer">' +
       '<div class="cm-share-inner">' + communityShareHtml() + '</div></div>';
   }
-  if (!list.length) return h + '<div class="cm-empty">暂无分享站点，点上方「分享我的站点」投稿吧</div>';
+  if (communityState.customStOpen) {
+    h += '<div class="cm-share-drawer' + ((communityState._customStAnim || communityState._customStClosing) ? '' : ' open') + '" id="cmCustomStDrawer">' +
+      '<div class="cm-share-inner">' + communityCustomStationFormHtml() + '</div></div>';
+  }
+  if (!list.length) return h + '<div class="cm-empty">暂无分享站点，点上方「分享我的站点」或「上传未适配公益站」投稿吧</div>';
   return h + '<div class="doc-list-group cm-group"><div class="mini-list">' + list.map(function (s, i) {
     var added = (typeof stations !== 'undefined' ? stations : []).some(function (st) { return communitySiteKey(st.siteUrl) === communitySiteKey(s.url); });
     var isDemo = communityIsDemoItem(s);
@@ -1435,15 +1615,72 @@ function communityFullInviteLink(a) {
   return String(a.url);
 }
 
+function communityToggleActPanel() {
+  if (communityState._actClosing) return;
+  if (communityState.actOpen) {
+    var drawer = document.getElementById('cmActDrawer');
+    if (drawer && communityCanMotion()) {
+      communityState._actClosing = true;
+      var entryBtn = document.querySelector('#communityHost .cm-act-entry');
+      if (entryBtn) entryBtn.textContent = '分享我的活动';
+      drawer.classList.remove('open');
+      setTimeout(function () {
+        communityState._actClosing = false;
+        communityState.actOpen = false;
+        if (communityState.tab === 'activities') renderCommunity();
+      }, 250);
+      return;
+    }
+    communityState.actOpen = false;
+    renderCommunity();
+    return;
+  }
+  communityState.actOpen = true;
+  communityState._actAnim = communityCanMotion();
+  renderCommunity();
+  if (communityState._actAnim) {
+    requestAnimationFrame(function () {
+      var d = document.getElementById('cmActDrawer');
+      if (d) d.classList.add('open');
+      communityState._actAnim = false;
+    });
+  }
+}
+function communityActFormHtml() {
+  var fm = communityState.actForm;
+  return '<article class="card cm-form-card"><div class="doc-sec-head" style="margin-top:0"><h2 class="doc-h2">自定义分享投稿</h2></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmActPaste">粘贴活动文案智能提取</label>' +
+    '<textarea class="f-input" id="cmActPaste" rows="4" placeholder="把一键复制的活动文案粘贴到这里，自动提取标题、网址、有效期" oninput="communityState.actPaste=this.value" onpaste="setTimeout(communityApplyExtract,50)">' + esc(communityState.actPaste || '') + '</textarea></div>' +
+    '<button type="button" class="btn btn-ghost cm-submit" onclick="communityApplyExtract()">智能提取并回填</button>' +
+    '<div class="f-row"><label class="f-label lab" for="cmActTitle">标题</label>' +
+    '<input class="f-input" id="cmActTitle" type="text" maxlength="60" placeholder="如：支付宝 API 活动邀请得额度" value="' + esc(fm.title) + '" oninput="communityState.actForm.title=this.value"></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmActDesc">活动说明</label>' +
+    '<textarea class="f-input" id="cmActDesc" maxlength="500" rows="3" placeholder="怎么参加、得什么额度、有什么门槛" oninput="communityState.actForm.description=this.value">' + esc(fm.description) + '</textarea></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmActUrl">邀请链接（必填，含邀请码）</label>' +
+    '<input class="f-input" id="cmActUrl" type="url" placeholder="https://…/register?aff=…" value="' + esc(fm.url) + '" oninput="communityState.actForm.url=this.value"></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmActRemark">备注（长注册码等补充信息，可选）</label>' +
+    '<textarea class="f-input" id="cmActRemark" maxlength="2048" rows="3" placeholder="长注册码、参加方式等补充信息，完整保留" oninput="communityState.actForm.remark=this.value">' + esc(fm.remark || '') + '</textarea></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmActExp">有效期（选填，空=长期有效）</label>' +
+    '<input class="f-input" id="cmActExp" type="date" aria-label="有效期" value="' + esc(fm.expiresAt) + '" onchange="communityState.actForm.expiresAt=this.value"></div>' +
+    '<p class="f-note">邀请链接必填（邀请码已含在链接里）；有效期选填，不填长期有效；长注册码填备注。只收标题/说明/链接/备注/有效期，绝不收账号密钥。短链、钓鱼词会被拦下转人工。</p>' +
+    '<button type="button" class="btn btn-primary cm-submit cm-share-submit" ' + (communityState.submittingActivity ? 'disabled aria-busy="true"' : '') + ' onclick="communitySubmitActivity()">' + (communityState.submittingActivity ? '投稿中…请稍候' : '投稿活动分享') + '</button></article>';
+}
 function communityActivitiesHtml() {
   var now = Date.now();
   var list = (communityState.activities || []).filter(function (a) {
     return !a.expiresAt || new Date(a.expiresAt).getTime() > now;
   });
   var shown = list;
-  var h = communityState.actDemo
-    ? '<p class="cm-hint cm-load-err">以下为演示活动，演示链接不可打开。</p>' : '';
-  if (!shown.length) h += '<div class="cm-empty">暂无活动分享，在下方自定义投稿吧</div>';
+  var h = '<button type="button" class="btn btn-primary cm-submit cm-share-entry cm-act-entry" onclick="communityToggleActPanel()">' +
+    ((communityState.actOpen && !communityState._actClosing) ? '收起分享我的活动' : '分享我的活动') + '</button>';
+  if (communityState.actOpen) {
+    h += '<div class="cm-share-drawer' + ((communityState._actAnim || communityState._actClosing) ? '' : ' open') + '" id="cmActDrawer">' +
+      '<div class="cm-share-inner">' + communityActFormHtml() + '</div></div>';
+  }
+  if (communityState.actDemo) {
+    h += '<p class="cm-hint cm-load-err">以下为演示活动，演示链接不可打开。</p>';
+  }
+  if (!shown.length) h += '<div class="cm-empty">暂无活动分享，点上方「分享我的活动」投稿吧</div>';
   else h += '<div class="doc-list-group cm-group"><div class="mini-list">' + shown.map(function (a, i) {
     var days = a.expiresAt ? Math.max(0, Math.ceil((new Date(a.expiresAt).getTime() - now) / 86400e3)) : null;
     var isDemoAct = communityState.actDemo || communityIsDemoItem(a);
@@ -1465,23 +1702,6 @@ function communityActivitiesHtml() {
       '</div>' +
       '</div></article>';
   }).join('') + '</div></div>';
-  var fm = communityState.actForm;
-  h += '<article class="card cm-form-card"><div class="doc-sec-head" style="margin-top:0"><h2 class="doc-h2">自定义分享投稿</h2></div>' +
-    '<div class="f-row"><label class="f-label lab" for="cmActPaste">粘贴活动文案智能提取</label>' +
-    '<textarea class="f-input" id="cmActPaste" rows="4" placeholder="把一键复制的活动文案粘贴到这里，自动提取标题、网址、有效期" oninput="communityState.actPaste=this.value" onpaste="setTimeout(communityApplyExtract,50)">' + esc(communityState.actPaste || '') + '</textarea></div>' +
-    '<button type="button" class="btn btn-ghost cm-submit" onclick="communityApplyExtract()">智能提取并回填</button>' +
-    '<div class="f-row"><label class="f-label lab" for="cmActTitle">标题</label>' +
-    '<input class="f-input" id="cmActTitle" type="text" maxlength="60" placeholder="如：支付宝 API 活动邀请得额度" value="' + esc(fm.title) + '" oninput="communityState.actForm.title=this.value"></div>' +
-    '<div class="f-row"><label class="f-label lab" for="cmActDesc">活动说明</label>' +
-    '<textarea class="f-input" id="cmActDesc" maxlength="500" rows="3" placeholder="怎么参加、得什么额度、有什么门槛" oninput="communityState.actForm.description=this.value">' + esc(fm.description) + '</textarea></div>' +
-    '<div class="f-row"><label class="f-label lab" for="cmActUrl">邀请链接（必填，含邀请码）</label>' +
-    '<input class="f-input" id="cmActUrl" type="url" placeholder="https://…/register?aff=…" value="' + esc(fm.url) + '" oninput="communityState.actForm.url=this.value"></div>' +
-    '<div class="f-row"><label class="f-label lab" for="cmActRemark">备注（长注册码等补充信息，可选）</label>' +
-    '<textarea class="f-input" id="cmActRemark" maxlength="2048" rows="3" placeholder="长注册码、参加方式等补充信息，完整保留" oninput="communityState.actForm.remark=this.value">' + esc(fm.remark || '') + '</textarea></div>' +
-    '<div class="f-row"><label class="f-label lab" for="cmActExp">有效期（选填，空=长期有效）</label>' +
-    '<input class="f-input" id="cmActExp" type="date" aria-label="有效期" value="' + esc(fm.expiresAt) + '" onchange="communityState.actForm.expiresAt=this.value"></div>' +
-    '<p class="f-note">邀请链接必填（邀请码已含在链接里）；有效期选填，不填长期有效；长注册码填备注。只收标题/说明/链接/备注/有效期，绝不收账号密钥。短链、钓鱼词会被拦下转人工。</p>' +
-    '<button type="button" class="btn btn-primary cm-submit cm-share-submit" ' + (communityState.submittingActivity ? 'disabled aria-busy="true"' : '') + ' onclick="communitySubmitActivity()">' + (communityState.submittingActivity ? '投稿中…请稍候' : '投稿活动分享') + '</button></article>';
   return h;
 }
 function communityOpenActivity(i) {
@@ -1527,7 +1747,7 @@ function communitySubmitActivity() {
   }).then(function (d) {
     communityState.submittingActivity = false;
     communityUpsertMine({ kind: 'activity', name: title, url: url, remark: remark, clientSubmissionId: clientId, submissionId: d.submissionId || '', status: d.status || 'pending', message: communityMineStatusMessage(d.status || 'pending', 'activity', d.message), at: Date.now() });
-    communityState.actForm = { title: '', description: '', url: '', remark: '', expiresAt: '' }; communityState.actPaste = '';
+    communityState.actForm = { title: '', description: '', url: '', remark: '', expiresAt: '' }; communityState.actPaste = ''; communityState.actOpen = false;
     communityState.tab = 'mine'; renderCommunity();
     if (communityMineNormStatus(d.status) === 'listed') communityLoad();
     tipMsg(d.status === 'listed' ? '活动已自动通过并上架' : d.status === 'needs_human' ? '活动已转人工审核，状态在「我的投稿」' : '活动投稿完成，审核状态在「我的投稿」');
@@ -1541,35 +1761,199 @@ function communitySubmitActivity() {
     tipMsg(demo ? '演示投稿已记录' : (dup ? '已在分享中，不用重复投稿' : (e && e.code === 'timeout' ? '投稿超时，请检查网络后重试' : '投稿失败，可重试')));
   });
 }
+function communityCandidateShareStatus(key) {
+  if (!key) return '';
+  if (!communityState.demo && Array.isArray(communityState.stations)) {
+    for (var i = 0; i < communityState.stations.length; i++) {
+      var s = communityState.stations[i];
+      if (!s || communityIsDemoItem(s)) continue;
+      var sk = communitySiteKey(s.url || s.inviteUrl || '');
+      if (sk && sk === key) return 'shared';
+    }
+  }
+  var mine = communityMine();
+  var foundPending = false;
+  for (var j = 0; j < mine.length; j++) {
+    var m = mine[j];
+    if (!m || m.kind === 'activity') continue;
+    var mk = communitySiteKey(m.url || '');
+    if (!mk || mk !== key) continue;
+    var st = communityMineNormStatus(m.status);
+    if (st === 'listed' || st === 'duplicate') return 'shared';
+    if (st === 'pending' || st === 'needs_human' || st === 'sending' || st === 'unknown') foundPending = true;
+  }
+  return foundPending ? 'pending' : '';
+}
 function communityShareHtml() {
   var cands = communityShareCandidates();
   if (!cands.length) return '<div class="cm-empty">还没有已登录站点，先去站点页添加登录吧</div>';
   var h = '';
   h += '<div class="doc-list-group cm-group"><div class="mini-list">' + cands.map(function (c) {
-    var sel = !!communityState.shareSel[c.key];
+    var shSt = communityCandidateShareStatus(c.key);
+    var isShared = shSt === 'shared';
+    var isPending = shSt === 'pending';
+    var locked = isShared || isPending;
+    if (locked && communityState.shareSel[c.key]) delete communityState.shareSel[c.key];
+    var sel = !locked && !!communityState.shareSel[c.key];
     var kind = communityState.shareKind[c.key] || c.stationKind;
-    return '<article class="mini cm-row" data-cm-key="share:' + esc(c.key) + '"><div class="m-main">' +
+    var statusTail = isShared ? ' · 已在新站分享中' : (isPending ? ' · 已投稿审核中' : '');
+    return '<article class="mini cm-row' + (locked ? ' cm-row-shared' : '') + '" data-cm-key="share:' + esc(c.key) + '"><div class="m-main">' +
       '<div class="m-name-line"><span class="m-name">' + esc(c.name) + '</span>' +
       '<span class="mini-pill info">' + communityTypeLabel(c.type) + '</span>' +
-      '<span class="mini-pill ' + communityKindPillCls(kind) + '">' + communityKindLabel(kind) + '</span></div>' +
+      '<span class="mini-pill ' + communityKindPillCls(kind) + '">' + communityKindLabel(kind) + '</span>' +
+      (isShared ? '<span class="mini-pill ok">已分享</span>' : (isPending ? '<span class="mini-pill warn">审核中</span>' : '')) + '</div>' +
       '<div class="cm-url">' + esc(c.url) + '</div>' +
-      '<div class="m-status">签到：' + esc(c.checkin) + (c.acctN > 1 ? ' · ' + c.acctN + ' 个已登录账号已去重' : '') + '</div>' +
+      '<div class="m-status">签到：' + esc(c.checkin) + (c.acctN > 1 ? ' · ' + c.acctN + ' 个已登录账号已去重' : '') + statusTail + '</div>' +
+      (locked ? '' : (
       '<div class="cm-share-fields' + (sel ? ' open' : '') + '" data-fields="' + esc(c.key) + '"><div class="cm-share-fields-inner">' +
       '<select class="f-input cm-invite" aria-label="付费站还是公益站" onchange="communityState.shareKind[\'' + escJs(c.key) + '\']=this.value">' +
         '<option value="unknown"' + (kind === 'unknown' ? ' selected' : '') + '>请选择：付费站还是公益站</option>' +
         '<option value="charity"' + (kind === 'charity' ? ' selected' : '') + '>公益站</option>' +
         '<option value="paid"' + (kind === 'paid' ? ' selected' : '') + '>付费站</option></select>' +
-        '<input class="f-input cm-invite" data-focus-key="invite:' + esc(c.key) + '" type="url" placeholder="你的邀请链接（可选）" value="' + esc(communityState.shareInvite[c.key] || '') + '" oninput="communityState.shareInvite[\'' + escJs(c.key) + '\']=this.value">' +
-        '<textarea class="f-input cm-invite" data-focus-key="remark:' + esc(c.key) + '" maxlength="2048" rows="2" placeholder="备注：长注册码等补充信息（可选）" aria-label="备注" oninput="communityState.shareRemark[\'' + escJs(c.key) + '\']=this.value">' + esc(communityState.shareRemark[c.key] || '') + '</textarea></div></div>' +
-      '</div><label class="ar-sw"><input type="checkbox" class="cm-check" data-key="' + esc(c.key) + '"' + (sel ? ' checked' : '') + ' onchange="communityToggleShare(this)" aria-label="分享 ' + esc(c.name) + '"></label></article>';
+        '<div class="cm-invite-row"><input class="f-input cm-invite" data-focus-key="invite:' + esc(c.key) + '" type="url" placeholder="你的邀请链接（可选）" value="' + esc(communityState.shareInvite[c.key] || '') + '" oninput="communityState.shareInvite[\'' + escJs(c.key) + '\']=this.value">' +
+        '<button type="button" class="btn btn-ghost cm-invite-btn" data-invite-btn="' + esc(c.key) + '" ' + (communityState.shareInviteBusy[c.key] ? 'disabled' : '') + ' onclick="communityAutoFetchInvite(\'' + escJs(c.key) + '\',false)">' + (communityState.shareInviteBusy[c.key] ? '获取中…' : '自动获取') + '</button></div>' +
+        '<div class="cm-invite-st' + ((communityState.shareInviteNote[c.key] && communityState.shareInviteNote[c.key].indexOf('已') === 0) ? ' ok' : '') + '" data-invite-st="' + esc(c.key) + '">' + esc(communityState.shareInviteNote[c.key] || '') + '</div>' +
+        '<textarea class="f-input cm-invite" data-focus-key="remark:' + esc(c.key) + '" maxlength="2048" rows="2" placeholder="备注：长注册码等补充信息（可选）" aria-label="备注" oninput="communityState.shareRemark[\'' + escJs(c.key) + '\']=this.value">' + esc(communityState.shareRemark[c.key] || '') + '</textarea></div></div>')) +
+      '</div>' + (locked
+        ? '<span class="cm-shared-badge ' + (isShared ? 'ok' : 'warn') + '">' + (isShared ? '已分享' : '审核中') + '</span>'
+        : '<label class="ar-sw"><input type="checkbox" class="cm-check" data-key="' + esc(c.key) + '"' + (sel ? ' checked' : '') + ' onchange="communityToggleShare(this)" aria-label="分享 ' + esc(c.name) + '"></label>') + '</article>';
   }).join('') + '</div></div>';
-  var n = Object.keys(communityState.shareSel).filter(function (k) { return communityState.shareSel[k]; }).length;
+  var n = Object.keys(communityState.shareSel).filter(function (k) { return communityState.shareSel[k] && !communityCandidateShareStatus(k); }).length;
   h += '<button type="button" class="btn btn-primary cm-submit cm-share-submit" ' + ((n && !communityState.submittingShare) ? '' : 'disabled') + (communityState.submittingShare ? ' aria-busy="true"' : '') + ' onclick="communitySubmitShare()">' + (communityState.submittingShare ? ('投稿中…请稍候' + (communityState.submitProgress ? '（' + esc(communityState.submitProgress) + '）' : '')) : ('一键投稿分享（' + n + ' 个）')) + '</button>';
   return h;
+}
+function communityExtractInviteFromObj(st, obj, isNewApi) {
+  if (!obj || typeof obj !== 'object') return '';
+  var d = (obj.data && typeof obj.data === 'object') ? obj.data : obj;
+  var directKeys = ['invite_url', 'inviteUrl', 'aff_url', 'affUrl', 'referral_url', 'referralUrl', 'share_url', 'shareUrl'];
+  for (var i = 0; i < directKeys.length; i++) {
+    var v = d[directKeys[i]] || obj[directKeys[i]];
+    if (typeof v === 'string' && /^https:\/\//i.test(v.trim()) && v.trim().length <= 2048) {
+      if (!/[?&](token|access_token|api_key|key|secret|password)=/i.test(v)) return v.trim();
+    }
+  }
+  if (isNewApi) {
+    var code = '';
+    if (typeof obj.data === 'string' && obj.success !== false) code = obj.data.trim();
+    else code = String(d.aff_code || d.affCode || d.code || obj.aff_code || '').trim();
+    if (/^[A-Za-z0-9_-]{2,64}$/.test(code)) {
+      var baseUrl = communityStationUrl(st.siteUrl).replace(/\/+$/, '');
+      if (/^https:\/\//i.test(baseUrl)) return baseUrl + '/register?aff=' + encodeURIComponent(code);
+    }
+  }
+  return '';
+}
+function communitySyncInviteRowDom(key) {
+  var inp = document.querySelector('[data-focus-key="invite:' + key + '"]');
+  if (inp && document.activeElement !== inp && typeof communityState.shareInvite[key] === 'string') {
+    inp.value = communityState.shareInvite[key];
+  }
+  var b = document.querySelector('[data-invite-btn="' + key + '"]');
+  if (b) {
+    var busy = !!communityState.shareInviteBusy[key];
+    b.disabled = busy;
+    b.textContent = busy ? '获取中…' : '自动获取';
+  }
+  var stEl = document.querySelector('[data-invite-st="' + key + '"]');
+  if (stEl) {
+    var note = communityState.shareInviteNote[key] || '';
+    stEl.textContent = note;
+    stEl.classList.toggle('ok', note.indexOf('已') === 0);
+  }
+}
+async function communityAutoFetchInvite(key, silent) {
+  if (!key || communityState.shareInviteBusy[key]) return '';
+  var st = (typeof stations !== 'undefined' ? stations : []).find(function (s) {
+    return s && s.siteUrl && communitySiteKey(s.siteUrl) === key;
+  });
+  if (!st) return '';
+  var isNewApi = false;
+  try { isNewApi = (typeof stationFamily === 'function' && stationFamily(st) === 'newapi') || st.type === 'newapi' || st.adapterResolved === 'newapi'; } catch (eF) { isNewApi = st.type === 'newapi'; }
+  /* 第 1 层：本地缓存（st.affUrl 或已拉取的 webUserRaw），零网络耗时 */
+  if (silent && st.affUrl && /^https:\/\//i.test(String(st.affUrl))) {
+    communityState.shareInvite[key] = String(st.affUrl).trim();
+    communityState.shareInviteNote[key] = '已自动填入本站邀请链接';
+    communitySyncInviteRowDom(key);
+    return communityState.shareInvite[key];
+  }
+  var acct = null, cred = null;
+  try {
+    var accts = typeof ensureAccounts === 'function' ? ensureAccounts(st) : [{ id: st.activeAcctId || 'default' }];
+    acct = accts.find(function (a) { return communityAcctLoggedIn(st, a); }) || accts[0];
+    cred = (typeof getCredFor === 'function' && acct) ? getCredFor(st, acct) : (typeof getCred === 'function' ? getCred(st) : null);
+  } catch (eAc) {}
+  if (silent && cred && cred.webUserRaw) {
+    try {
+      var rawObj = typeof cred.webUserRaw === 'string' ? JSON.parse(cred.webUserRaw) : cred.webUserRaw;
+      var hit0 = communityExtractInviteFromObj(st, rawObj, isNewApi);
+      if (hit0) {
+        st.affUrl = hit0;
+        if (typeof saveStations === 'function') saveStations();
+        communityState.shareInvite[key] = hit0;
+        communityState.shareInviteNote[key] = '已自动填入本站邀请链接';
+        communitySyncInviteRowDom(key);
+        return hit0;
+      }
+    } catch (eRaw) {}
+  }
+  /* 第 2/3 层：复用已登录会话/系统访问令牌实拉接口 */
+  if (typeof stationFetcher !== 'function' || typeof siteOrigin !== 'function') {
+    if (!silent) tipMsg('当前环境不支持自动获取邀请链接');
+    return '';
+  }
+  communityState.shareInviteBusy[key] = true;
+  communityState.shareInviteNote[key] = '正在自动获取邀请链接…';
+  communitySyncInviteRowDom(key);
+  var found = '';
+  try {
+    var runner = (typeof makeAcctRunner === 'function' && acct) ? makeAcctRunner(st, acct) : st;
+    var base = siteOrigin(runner);
+    var fetcher = stationFetcher(runner);
+    var headers = {};
+    var uid = cred ? (cred.userId || cred.webUserId) : '';
+    if (uid && typeof attachNewApiUser === 'function') attachNewApiUser(headers, runner, uid);
+    if (cred) {
+      if (cred.webAccessToken) headers['Authorization'] = 'Bearer ' + cred.webAccessToken;
+      else if (cred.webToken) headers['Authorization'] = 'Bearer ' + cred.webToken;
+      else if (cred.token) headers['Authorization'] = 'Bearer ' + cred.token;
+    }
+    var paths = isNewApi
+      ? ['/api/user/aff', '/api/user/self']
+      : ['/api/v1/user/aff', '/api/v1/user/invite', '/api/v1/auth/me', '/api/user/profile', '/api/user/info'];
+    for (var pi = 0; pi < paths.length; pi++) {
+      var res = null;
+      try { res = await fetcher(base + paths[pi], { method: 'GET', headers: headers, timeoutMs: 6500 }); } catch (eReq) {}
+      if (!res || !res.ok || !res.text) continue;
+      var parsed = null;
+      try { parsed = JSON.parse(res.text); } catch (eJ) {}
+      if (!parsed || typeof parsed !== 'object') continue;
+      found = communityExtractInviteFromObj(st, parsed, isNewApi);
+      if (found) break;
+    }
+  } catch (eAll) {}
+  communityState.shareInviteBusy[key] = false;
+  if (found) {
+    st.affUrl = found;
+    if (typeof saveStations === 'function') saveStations();
+    communityState.shareInvite[key] = found;
+    communityState.shareInviteNote[key] = '已自动获取邀请链接，可按需修改';
+    if (!silent) tipMsg('已自动获取邀请链接');
+  } else {
+    communityState.shareInviteNote[key] = '该站未返回邀请链接，可手动粘贴';
+    if (!silent) tipMsg('该站未开启邀请或暂不支持自动获取，请手动填写');
+  }
+  communitySyncInviteRowDom(key);
+  return found;
 }
 function communityToggleShare(el) {
   /* 原地展开/收起，不整页重渲染：重渲染会让列表跳动闪烁（真机实证） */
   var key = el.getAttribute('data-key');
+  if (communityCandidateShareStatus(key)) {
+    el.checked = false;
+    delete communityState.shareSel[key];
+    tipMsg('该站点已在分享列表，无需重复投稿');
+    return;
+  }
   communityState.shareSel[key] = el.checked;
   var fields = document.querySelector('[data-fields="' + key + '"]');
   if (fields) fields.classList.toggle('open', el.checked);
@@ -1579,12 +1963,15 @@ function communityToggleShare(el) {
     btn.disabled = !n;
     btn.textContent = '一键投稿分享（' + n + ' 个）';
   }
+  if (el.checked && !(communityState.shareInvite[key] || '').trim()) {
+    communityAutoFetchInvite(key, true);
+  }
 }
 /* 串行投稿：逐个发、逐个记结果。并行投稿会撞限频且部分失败被报成
    全部完成；这里成功/失败/演示分别计数如实汇报，失败的保留勾选可重试。 */
 function communitySubmitShare() {
   if (communityState.submittingShare) return Promise.resolve(); // 防连点：投稿中重复点击直接忽略
-  var cands = communityShareCandidates().filter(function (c) { return communityState.shareSel[c.key]; });
+  var cands = communityShareCandidates().filter(function (c) { return communityState.shareSel[c.key] && !communityCandidateShareStatus(c.key); });
   if (!cands.length) return Promise.resolve();
   var badShare = null;
   cands.forEach(function (c) {
@@ -1677,7 +2064,7 @@ function communityMineDisplay(m) {
     ? '这个站点已收录或已在审核队列中，分享已生效，不用重复投稿'
     : communityMineStatusMessage(st, m.kind || 'station',
         /已进入审核队列|已转人工审核队列/.test(String(m.message || '')) && (st === 'listed' || st === 'approved')
-          ? '' : communityZhErrText(m.message || ''));
+          ? '' : communityZhErrText(m.message || ''), m.reviewReason || '');
   return { st: st, label: label[st] || st, pillCls: pill[st] || 'info', msg: msg };
 }
 function communityMineBaseKey(m) {
@@ -1746,10 +2133,7 @@ function communityMineEnsureListDom(body) {
   if (listEl) return listEl;
   var empty = body.querySelector('.cm-mine-empty');
   if (empty) empty.remove();
-  var h = (communityApiBase()
-    ? '<button type="button" class="btn btn-ghost cm-submit cm-share-entry cm-mine-refresh" onclick="communityMineManualRefresh()">' + (communityMineHasReviewing() ? '刷新审核状态' : '刷新投稿状态') + '</button>'
-    : '') +
-    '<p class="cm-hint cm-mine-hint">长按卡片可删除投稿</p>' +
+  var h = '<p class="cm-hint cm-mine-hint">长按卡片可删除投稿</p>' +
     '<div class="doc-list-group cm-group cm-mine-group"><div class="mini-list cm-mine-list"></div></div>';
   body.insertAdjacentHTML('beforeend', h);
   communitySyncMineRefreshBtn();
@@ -1924,12 +2308,13 @@ function communityRefreshMineStatus() {
   }).slice(0, 20).map(function (m) {
     return { kind: m.kind || 'station', url: m.url, title: m.name || '' };
   });
-  if (!ids.length && !clientIds.length && !lookups.length) return Promise.resolve('empty');
+  /* 本地一张卡都没有也要查：卡丢光时正是靠 mode:'mine' 从云端找回。
+     旧云端不认 mode 时只按 ids 回，行为与以前一致、不会假找回。 */
   communityMineRefreshing = true;
   communitySyncMineRefreshBtn();
   _cmMineRefreshPromise = communityFetch('/submissionStatus', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deviceId: communityDeviceId(), ids: ids, clientIds: clientIds, lookups: lookups })
+    body: JSON.stringify({ deviceId: communityDeviceId(), mode: 'mine', ids: ids, clientIds: clientIds, lookups: lookups })
   }).then(function (d) {
     var items = d.items || [];
     var byId = {}, byClientId = {};
@@ -1942,8 +2327,8 @@ function communityRefreshMineStatus() {
       var it = (m.submissionId && byId[m.submissionId]) ||
         (m.clientSubmissionId && byClientId[m.clientSubmissionId]);
       if (!it) return m;
-      if (m.status !== it.status || m.message !== it.message || m.registerCount !== it.registerCount || !m.submissionId) changed = true;
-      return Object.assign({}, m, { submissionId: it.submissionId || m.submissionId, status: communityMineNormStatus(it.status), message: communityMineStatusMessage(it.status, m.kind || it.kind || 'station', it.message || m.message), registerCount: it.registerCount });
+      if (m.status !== it.status || m.message !== it.message || (m.reviewReason || '') !== (it.reviewReason || '') || m.registerCount !== it.registerCount || !m.submissionId) changed = true;
+      return Object.assign({}, m, { submissionId: it.submissionId || m.submissionId, status: communityMineNormStatus(it.status), message: communityMineStatusMessage(it.status, m.kind || it.kind || 'station', it.message || m.message, it.reviewReason || ''), reviewReason: it.reviewReason || '', registerCount: it.registerCount });
     });
     /* URL 对账命中：云端已有同投稿且在审核/已上架。本地已有该
        submissionId 的卡则删旧失败卡；没有则把旧卡转成真状态。 */
@@ -1964,9 +2349,60 @@ function communityRefreshMineStatus() {
       m.submissionId = hit.submissionId;
       if (hit.clientSubmissionId && !m.clientSubmissionId) m.clientSubmissionId = hit.clientSubmissionId;
       m.status = communityMineNormStatus(hit.status);
-      m.message = communityMineStatusMessage(hit.status, m.kind || hit.kind || 'station', hit.message || m.message);
+      m.message = communityMineStatusMessage(hit.status, m.kind || hit.kind || 'station', hit.message || m.message, hit.reviewReason || '');
+      m.reviewReason = hit.reviewReason || '';
       m.registerCount = hit.registerCount;
       return true;
+    });
+    /* 找回回填：云端有、本地没有的本人投稿重建本地卡。去重按
+       submissionId/clientSubmissionId；无 id 的旧卡按同投稿判定合并
+       进旧卡不新增（发送中的卡不合并，那是另一条在途投稿）。
+       本人已删除的云端不回（mode:'mine' 已排除），这里再挡一层
+       deleted，绝不复活。按投稿时间插入，不打乱已有卡顺序。 */
+    var haveSub = {}, haveClient = {};
+    next.forEach(function (m) {
+      if (m.submissionId) haveSub[m.submissionId] = true;
+      if (m.clientSubmissionId) haveClient[m.clientSubmissionId] = true;
+    });
+    items.forEach(function (it) {
+      if (!it.submissionId || it.status === 'deleted') return;
+      if (haveSub[it.submissionId]) return;
+      if (it.clientSubmissionId && haveClient[it.clientSubmissionId]) return;
+      var twin = null;
+      for (var i = 0; i < next.length; i++) {
+        if (next[i].status !== 'sending' && communityMineSameSubmission(next[i], it)) { twin = next[i]; break; }
+      }
+      if (twin) {
+        twin.submissionId = it.submissionId;
+        if (it.clientSubmissionId && !twin.clientSubmissionId) twin.clientSubmissionId = it.clientSubmissionId;
+        twin.status = communityMineNormStatus(it.status);
+        twin.message = communityMineStatusMessage(it.status, twin.kind || it.kind || 'station', it.message || twin.message, it.reviewReason || '');
+        twin.reviewReason = it.reviewReason || '';
+        twin.registerCount = it.registerCount;
+        haveSub[it.submissionId] = true;
+        if (twin.clientSubmissionId) haveClient[twin.clientSubmissionId] = true;
+        changed = true;
+        return;
+      }
+      var at = Date.parse(it.createdAt || it.updatedAt || '') || Date.now();
+      var card = {
+        kind: it.kind || 'station', name: it.name || '', url: it.url || '',
+        type: it.type || 'unknown', stationKind: it.stationKind || 'unknown',
+        inviteUrl: it.inviteUrl || '', inviteCode: it.inviteCode || '', remark: it.remark || '',
+        description: it.description || '', expiresAt: it.expiresAt || null,
+        clientSubmissionId: it.clientSubmissionId || '', submissionId: it.submissionId,
+        status: communityMineNormStatus(it.status),
+        message: communityMineStatusMessage(it.status, it.kind || 'station', it.message || '', it.reviewReason || ''),
+        reviewReason: it.reviewReason || '', registerCount: it.registerCount, at: at
+      };
+      var pos = next.length;
+      for (var j = 0; j < next.length; j++) {
+        if ((next[j].at || 0) < at) { pos = j; break; }
+      }
+      next.splice(pos, 0, card);
+      haveSub[it.submissionId] = true;
+      if (card.clientSubmissionId) haveClient[card.clientSubmissionId] = true;
+      changed = true;
     });
     var reconciled = communityReconcileMineList(next);
     if (reconciled.length !== next.length) changed = true;
@@ -1986,10 +2422,7 @@ function communityRefreshMineStatus() {
 function communityMineHtml() {
   var mine = communityReconcileMine().mine;
   if (!mine.length) return '<div class="cm-empty cm-mine-empty">还没有投稿，去「新站分享」或「活动分享」投稿吧</div>';
-  var h = communityApiBase()
-    ? '<button type="button" class="btn btn-ghost cm-submit cm-share-entry cm-mine-refresh" ' + (communityMineRefreshing ? 'disabled aria-busy="true"' : 'aria-busy="false"') + ' onclick="communityMineManualRefresh()">' + (communityMineRefreshing ? '刷新中…' : (communityMineHasReviewing(mine) ? '刷新审核状态' : '刷新投稿状态')) + '</button>'
-    : '';
-  return h + '<p class="cm-hint cm-mine-hint">长按卡片可删除投稿</p><div class="doc-list-group cm-group cm-mine-group"><div class="mini-list cm-mine-list">' +
+  return '<p class="cm-hint cm-mine-hint">长按卡片可删除投稿</p><div class="doc-list-group cm-group cm-mine-group"><div class="mini-list cm-mine-list">' +
     communityMineEntries(mine).map(function (entry, mi) {
       return communityMineCardHtml(entry.m, mi, entry.key);
     }).join('') + '</div></div>';

@@ -172,8 +172,11 @@ function renderModelItems() {
     var mi = idxByName[m];
     if (mi === undefined) continue;
     var sel = st.testModel === m, vr = vMap ? vMap[m] : null;
-    var vTag = modelKindSelfTestTag(m) || (vr ? (vr.skipped ? '<span class="mo-tag"> · ' + esc(vr.text || '模型自测') + '</span>' : (vr.ok ? ('<span class="mo-tag ok"> · 畅通 ' + (vr.ms ? ((vr.ms / 1000).toFixed(1) + 's') : '') + '</span>') : '<span class="mo-tag err"> · 不通</span>')) : '');
-    items.push('<div class="mo-item' + (sel ? ' mo-sel' : '') + '" data-morph-key="model:' + esc(m) + '"><span class="mo-name" onclick="setTestModelByIdx(' + mi + ')">' + esc(m) + (sel ? '<span class="mo-tag"> · 测试用</span>' : '') + vTag + '</span><span class="mo-ops"><button class="mini-act' + (sel ? ' on' : '') + '" onclick="setTestModelByIdx(' + mi + ')">' + (sel ? '取消测试' : '设为测试') + '</button><button class="mini-act" onclick="copyModelNameByIdx(' + mi + ')">复制</button><button class="mini-act mo-del" aria-label="删除模型" onclick="deleteModelByIdx(' + mi + ')">删除</button></span></div>');
+    var testing = !!_moTestingMap[acctKeyOf(st) + '|' + m];
+    var vTag = testing
+      ? '<span class="mo-tag"> · 测试中…</span>'
+      : (modelKindSelfTestTag(m) || (vr ? (vr.skipped ? '<span class="mo-tag"> · ' + esc(vr.text || '模型自测') + '</span>' : (vr.ok ? ('<span class="mo-tag ok"> · 畅通 ' + (vr.ms ? ((vr.ms / 1000).toFixed(1) + 's') : '') + '</span>') : ('<span class="mo-tag err"' + (vr.text ? (' style="cursor:pointer;text-decoration:underline dotted" onclick="event.stopPropagation();showModelFailReasonByIdx(' + mi + ')"') : '') + '> · 不通</span>'))) : ''));
+    items.push('<div class="mo-item' + (sel ? ' mo-sel' : '') + '" data-morph-key="model:' + esc(m) + '"><span class="mo-name" onclick="setTestModelByIdx(' + mi + ')">' + esc(m) + (sel ? '<span class="mo-tag"> · 测试用</span>' : '') + vTag + '</span><span class="mo-ops"><button type="button" class="mini-act' + (testing ? ' on' : '') + '" onclick="testSingleModelByIdx(' + mi + ')"' + (testing ? ' disabled' : '') + '>' + (testing ? '测中…' : '测试') + '</button><button type="button" class="mini-act' + (sel ? ' on' : '') + '" onclick="setTestModelByIdx(' + mi + ')">' + (sel ? '取消测试' : '设为测试') + '</button><button type="button" class="mini-act" onclick="copyModelNameByIdx(' + mi + ')">复制</button><button type="button" class="mini-act mo-del" aria-label="删除模型" onclick="deleteModelByIdx(' + mi + ')">删除</button></span></div>');
   }
   if (filtered.length > showN) {
     items.push('<button type="button" class="mo-more-btn" onclick="loadMoreModelItems()">显示更多（剩余 ' + (filtered.length - showN) + ' 个）</button>');
@@ -182,6 +185,74 @@ function renderModelItems() {
     items.push('<div class="mo-item"><span class="mo-name">已手动删除 ' + st.deletedModels.length + ' 个模型<span class="mo-tag"> · 拉取不再加回</span></span><span class="mo-ops"><button class="mini-act" onclick="restoreDeletedModels()">恢复</button></span></div>');
   }
   morphHtmlInPlace(document.getElementById('moList'), items.length ? items.join('') : '<div class="mo-empty">没有匹配的模型</div>', { listSelector: '.mo-item', animateRemove: true });
+}
+var _moTestingMap = {};
+async function testSingleModelByIdx(idx) {
+  var st = byId(modelsId);
+  if (!st || !st.models || idx < 0 || idx >= st.models.length) return;
+  var m = st.models[idx];
+  var ak = acctKeyOf(st);
+  var tk = ak + '|' + m;
+  if (_moTestingMap[tk]) return;
+  var cred = getCred(st) || {};
+  var ks = typeof callKeysOf === 'function' ? callKeysOf(cred, st) : keysOf(cred);
+  if (!ks.length) {
+    tipMsg('当前账号暂无可用密钥，请先获取或配置密钥');
+    return;
+  }
+  if (typeof probeExplicitModelWithKey !== 'function') {
+    tipMsg('检测引擎尚未就绪');
+    return;
+  }
+  _moTestingMap[tk] = true;
+  doHaptic('tick');
+  renderModelItems();
+  var t0 = Date.now();
+  try {
+    var r = await probeExplicitModelWithKey(st, Object.assign({}, cred, { apiKey: ks[0] }), m);
+    var ms = (r && Number(r.ms) > 0) ? Number(r.ms) : Math.max(1, Date.now() - t0);
+    if (!st._modelVerifyMap || typeof st._modelVerifyMap !== 'object') st._modelVerifyMap = {};
+    if (!st._modelVerifyMap[ak] || typeof st._modelVerifyMap[ak] !== 'object') st._modelVerifyMap[ak] = {};
+    st._modelVerifyMap[ak][m] = {
+      ok: !!(r && r.ok),
+      skipped: false,
+      ms: ms,
+      stream: !!(r && r.stream),
+      respModel: (r && r.respModel) || null,
+      text: (r && r.ok) ? '' : String((r && r.text) || '不通').slice(0, 120),
+      at: Date.now()
+    };
+    saveStations();
+    if (r && r.ok) {
+      doHaptic('ok');
+      tipMsg(m + ' · 畅通 ' + (ms / 1000).toFixed(1) + 's');
+    } else {
+      doHaptic('err');
+      tipMsg(m + ' · ' + ((r && r.text) ? r.text : '不通'));
+    }
+  } catch (e) {
+    doHaptic('err');
+    tipMsg(m + ' · 测试异常: ' + (e && e.message ? e.message : String(e || '未知错误')));
+  } finally {
+    delete _moTestingMap[tk];
+    if (modelsId === st.id) renderModelItems();
+    if (typeof renderDetail === 'function') renderDetail();
+  }
+}
+async function showModelFailReasonByIdx(idx) {
+  var st = byId(modelsId);
+  if (!st || !st.models || idx < 0 || idx >= st.models.length) return;
+  var m = st.models[idx];
+  var vMap = (st._modelVerifyMap && st._modelVerifyMap[acctKeyOf(st)]) || null;
+  var vr = vMap ? vMap[m] : null;
+  var msg = (vr && vr.text) ? vr.text : '暂无详细报错记录，可点右侧「测试」重新探测';
+  doHaptic('tick');
+  if (typeof appConfirm === 'function') {
+    var wantCopy = await appConfirm(msg, { title: m + ' · 异常详情', okText: '复制报错', cancelText: '关闭' });
+    if (wantCopy && typeof copyText === 'function') copyText(m + ': ' + msg, '已复制报错详情');
+  } else {
+    tipMsg(m + ' · ' + msg);
+  }
 }
 function setTestModelByIdx(idx) {
   var st = byId(modelsId);
@@ -361,6 +432,14 @@ function closeModels() {
     ckMode: {
       isOpen: function () { return document.getElementById('ckModeSheet').classList.contains('open'); },
       close: function () { closeCkModeSheet(); }
+    },
+    browserState: {
+      isOpen: function () { var el = document.getElementById('browserStateSheet'); return !!(el && el.classList.contains('open')); },
+      close: function () { closeBrowserLoginStateChooser(); }
+    },
+    proto: {
+      isOpen: function () { var el = document.getElementById('protoSheet'); return !!(el && el.classList.contains('open')); },
+      close: function () { if (typeof closeProtoSheet === 'function') closeProtoSheet(); }
     },
     relogin: {
       isOpen: function () { return document.getElementById('reloginOverlay').classList.contains('open'); },

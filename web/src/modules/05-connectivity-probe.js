@@ -53,13 +53,82 @@
         @opencode/cli 已到 2.4.3）：2026-12-06 本项目对星驰实测，
         裸令牌 opencode 与 codex_cli_rs、claude-cli 并列通过其客户
         端白名单（子串匹配的功劳）；本次改用带版本号的正格式
-        opencode/2.4.1，同属一个白名单子串，同样能过、更像真客户端。
+        opencode/2.6.7，同属一个白名单子串，同样能过、更像真客户端。
      版本号订正（2026-12-06 GitHub 复核，见 ua-pool-research-20261206.md）：
-     codex_cli_rs 0.20.0 → 0.178.0（rust-v0.178.0，12-04 发布），
+     codex_cli_rs 0.20.0 → 0.179.0（rust-v0.179.0，12-04 发布），
      claude-cli 2.0.14 → 2.1.258（当前 2.1.x，12-04 已发 2.1.337）。
      Cline/Roo 查无专属模型请求 UA（走 SDK/默认 fetch），不入池。 */
-  var CLAUDE_CLI_VER = '2.1.353';
-  var CODEX_CLI_VER = '0.178.0';
+  var CLAUDE_CLI_VER = '2.1.355';
+  var CODEX_CLI_VER = '0.179.0';
+  var CLAUDE_VER_LS = 'relay_claude_cli_ver_v1';
+  var _ccVerSyncAt = 0;
+  var _ccVerSyncP = null;
+  function _cmpSemver(a, b) {
+    var pa = String(a || '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+    var pb = String(b || '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+    for (var i = 0; i < 3; i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+  }
+  function _applyClaudeCliVer(ver) {
+    var v = String(ver || '').trim();
+    if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(v)) return false;
+    if (_cmpSemver(v, CLAUDE_CLI_VER) <= 0) return false;
+    CLAUDE_CLI_VER = v;
+    try { localStorage.setItem(CLAUDE_VER_LS, JSON.stringify({ v: v, at: Date.now() })); } catch (eLs) {}
+    if (Array.isArray(UA_POOL)) {
+      for (var ui = 0; ui < UA_POOL.length; ui++) {
+        if (/^claude-cli\/[0-9]+\.[0-9]+\.[0-9]+/.test(UA_POOL[ui])) {
+          UA_POOL[ui] = UA_POOL[ui].replace(/^claude-cli\/[0-9]+\.[0-9]+\.[0-9]+/, 'claude-cli/' + CLAUDE_CLI_VER);
+        }
+      }
+    }
+    return true;
+  }
+  (function _loadCachedClaudeVer() {
+    try {
+      var raw = localStorage.getItem(CLAUDE_VER_LS);
+      if (!raw) return;
+      var o = JSON.parse(raw);
+      if (o && o.v && /^[0-9]+\.[0-9]+\.[0-9]+$/.test(o.v) && _cmpSemver(o.v, CLAUDE_CLI_VER) > 0) {
+        CLAUDE_CLI_VER = o.v;
+      }
+      if (o && o.at) _ccVerSyncAt = Number(o.at) || 0;
+    } catch (eCv) {}
+  })();
+  function ensureLatestClaudeCliVer(force) {
+    var now = Date.now();
+    if (!force && _ccVerSyncAt && (now - _ccVerSyncAt < 6 * 3600 * 1000)) return Promise.resolve(false);
+    if (_ccVerSyncP) return _ccVerSyncP;
+    _ccVerSyncP = (async function () {
+      var urls = [
+        'https://registry.npmmirror.com/@anthropic-ai/claude-code/latest',
+        'https://registry.npmjs.org/@anthropic-ai/claude-code/latest'
+      ];
+      for (var i = 0; i < urls.length; i++) {
+        try {
+          var r = await httpFetch(urls[i], { method: 'GET', headers: { 'Accept': 'application/json' }, timeoutMs: 2800 });
+          if (r && r.ok && r.text) {
+            var j = parseJsonSafe(r.text);
+            if (j && typeof j.version === 'string' && /^[0-9]+\.[0-9]+\.[0-9]+$/.test(j.version.trim())) {
+              _ccVerSyncAt = Date.now();
+              var updated = _applyClaudeCliVer(j.version.trim());
+              if (!updated) {
+                try { localStorage.setItem(CLAUDE_VER_LS, JSON.stringify({ v: CLAUDE_CLI_VER, at: _ccVerSyncAt })); } catch (eLs2) {}
+              }
+              return updated;
+            }
+          }
+        } catch (eF) {}
+      }
+      _ccVerSyncAt = Date.now() - 5 * 3600 * 1000;
+      return false;
+    })();
+    _ccVerSyncP.then(function () { _ccVerSyncP = null; }, function () { _ccVerSyncP = null; });
+    return _ccVerSyncP;
+  }
+  setTimeout(function () { try { ensureLatestClaudeCliVer(false); } catch (eBootCc) {} }, 2500);
   function normalizeKnownClientUa(ua) {
     var u = String(ua || '').trim();
     if (!u) return '';
@@ -77,7 +146,7 @@
     'claude-cli/' + CLAUDE_CLI_VER + ' (external, sdk-cli)',
     'codex_cli_rs/' + CODEX_CLI_VER,
     'codex_vscode/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64)',
-    'opencode/2.4.1',
+    'opencode/2.6.7',
     'opencode-kilo-provider/1.0.0',
     'RooCode/3.18.0',
     'Cline/3.15.0',
@@ -98,12 +167,88 @@
     if (!_clientUuidCache[k]) _clientUuidCache[k] = _genPseudoUuidV4();
     return _clientUuidCache[k];
   }
-  function _buildClaudeCodeUserId(stId) {
-    var k = 'cc_uid:' + String(stId || 'global');
+  /* 同步纯 JS SHA-256（用于计算 Claude Code 2.1.x x-anthropic-billing-header 真实指纹） */
+  function _sha256HexSync(str) {
+    var bytes = [];
+    var s = String(str || '');
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) bytes.push(c);
+      else if (c < 0x800) { bytes.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f)); }
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+        var c2 = s.charCodeAt(++i);
+        var cp = 0x10000 + (((c & 0x3ff) << 10) | (c2 & 0x3ff));
+        bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      } else { bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f)); }
+    }
+    var K = [
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    ];
+    var H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    var bitLen = bytes.length * 8;
+    bytes.push(0x80);
+    while ((bytes.length % 64) !== 56) bytes.push(0);
+    var hi = Math.floor(bitLen / 4294967296), lo = bitLen >>> 0;
+    bytes.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255, (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+    var W = new Array(64);
+    for (var o = 0; o < bytes.length; o += 64) {
+      for (var t = 0; t < 16; t++) W[t] = ((bytes[o + t * 4] << 24) | (bytes[o + t * 4 + 1] << 16) | (bytes[o + t * 4 + 2] << 8) | bytes[o + t * 4 + 3]) >>> 0;
+      for (var t2 = 16; t2 < 64; t2++) {
+        var s0 = ((W[t2 - 15] >>> 7) | (W[t2 - 15] << 25)) ^ ((W[t2 - 15] >>> 18) | (W[t2 - 15] << 14)) ^ (W[t2 - 15] >>> 3);
+        var s1 = ((W[t2 - 2] >>> 17) | (W[t2 - 2] << 15)) ^ ((W[t2 - 2] >>> 19) | (W[t2 - 2] << 13)) ^ (W[t2 - 2] >>> 10);
+        W[t2] = (W[t2 - 16] + s0 + W[t2 - 7] + s1) >>> 0;
+      }
+      var a = H[0], b = H[1], c0 = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (var j = 0; j < 64; j++) {
+        var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        var ch = (e & f) ^ ((~e) & g);
+        var temp1 = (h + S1 + ch + K[j] + W[j]) >>> 0;
+        var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        var maj = (a & b) ^ (a & c0) ^ (b & c0);
+        var temp2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + temp1) >>> 0; d = c0; c0 = b; b = a; a = (temp1 + temp2) >>> 0;
+      }
+      H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c0) >>> 0; H[3] = (H[3] + d) >>> 0;
+      H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    var out = '';
+    for (var hi2 = 0; hi2 < 8; hi2++) out += ('00000000' + H[hi2].toString(16)).slice(-8);
+    return out;
+  }
+  function _buildClaudeCodeBillingHeader(msgText, ver, entrypoint) {
+    var txt = String(msgText || '');
+    var v = String(ver || CLAUDE_CLI_VER || '2.1.355');
+    var ep = String(entrypoint || 'cli');
+    var sampled = (txt.charAt(4) || '0') + (txt.charAt(7) || '0') + (txt.charAt(20) || '0');
+    var verHash = _sha256HexSync('59cf53e54c78' + sampled + v).slice(0, 3);
+    var cch = _sha256HexSync(txt).slice(0, 5);
+    return 'x-anthropic-billing-header: cc_version=' + v + '.' + verHash + '; cc_entrypoint=' + ep + '; cch=' + cch + ';';
+  }
+  function _getClaudeDeviceHex64(stId) {
+    var k = 'cc_dev:' + String(stId || 'global');
     if (!_clientUuidCache[k]) {
       var hex64 = '';
       while (hex64.length < 64) hex64 += Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
-      _clientUuidCache[k] = 'user_' + hex64.slice(0, 64) + '_account_' + _getClientSessionUuid(stId, 'claude_acct') + '_session_' + _getClientSessionUuid(stId, 'claude');
+      _clientUuidCache[k] = hex64.slice(0, 64);
+    }
+    return _clientUuidCache[k];
+  }
+  function _buildClaudeCodeUserId(stId, useJsonFormat) {
+    var hex64 = _getClaudeDeviceHex64(stId);
+    var sid = _getClientSessionUuid(stId, 'claude');
+    if (useJsonFormat) {
+      return JSON.stringify({ device_id: hex64, account_uuid: '', session_id: sid });
+    }
+    var k = 'cc_uid:' + String(stId || 'global');
+    if (!_clientUuidCache[k]) {
+      _clientUuidCache[k] = 'user_' + hex64 + '_account_' + _getClientSessionUuid(stId, 'claude_acct') + '_session_' + sid;
     }
     return _clientUuidCache[k];
   }
@@ -149,7 +294,7 @@
       pushU('codex_cli_rs/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64) xterm-256color');
       pushU('codex_cli_rs/' + CODEX_CLI_VER);
       pushU('codex_vscode/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64)');
-      pushU('opencode/2.4.1');
+      pushU('opencode/2.6.7');
       pushU('AiCode/1.0.0');
       pushU('claude-cli/' + CLAUDE_CLI_VER + ' (external, cli)');
       pushU('RooCode/3.18.0');
@@ -157,19 +302,19 @@
     } else if (ep === 'messages' || fk === 'claude') {
       pushU('claude-cli/' + CLAUDE_CLI_VER + ' (external, cli)');
       pushU('claude-cli/' + CLAUDE_CLI_VER + ' (external, sdk-cli)');
-      pushU('opencode/2.4.1');
+      pushU('opencode/2.6.7');
       pushU('AiCode/1.0.0');
       pushU('RooCode/3.18.0');
       pushU('Cline/3.15.0');
     } else if (ep === 'gemini' || fk === 'gemini') {
       pushU('GeminiCLI/0.1.21');
-      pushU('opencode/2.4.1');
+      pushU('opencode/2.6.7');
       pushU('AiCode/1.0.0');
       pushU('RooCode/3.18.0');
     } else {
       pushU('codex_cli_rs/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64) xterm-256color');
       pushU('claude-cli/' + CLAUDE_CLI_VER + ' (external, cli)');
-      pushU('opencode/2.4.1');
+      pushU('opencode/2.6.7');
       pushU('AiCode/1.0.0');
       pushU('RooCode/3.18.0');
       pushU('Cline/3.15.0');
@@ -205,9 +350,9 @@
       var isVs = u.indexOf('codex_vscode') === 0;
       h['originator'] = isVs ? 'codex_vscode' : 'codex_cli_rs';
       var vm = u.match(/\/([0-9]+\.[0-9]+\.[0-9]+)/);
-      h['version'] = vm ? vm[1] : '0.178.0';
+      h['version'] = vm ? vm[1] : '0.179.0';
       if (!opts.stripBeta) {
-        /* v4.3.4：对齐 GitHub openai/codex rust-v0.178.0 完整官方请求头集
+        /* v4.3.4：对齐 GitHub openai/codex rust-v0.179.0 完整官方请求头集
            (codex-rs/core/src/client.rs + codex-api/src/endpoint/responses.rs) */
         var codexSid = _getClientSessionUuid(opts.stId, 'codex');
         h['session_id'] = codexSid;
@@ -233,7 +378,7 @@
           h['anthropic-beta'] = 'claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,prompt-caching-2024-07-31';
           h['anthropic-dangerous-direct-browser-access'] = 'true';
           h['x-stainless-lang'] = 'js';
-          h['x-stainless-package-version'] = '1.20.0';
+          h['x-stainless-package-version'] = '1.24.0';
           h['x-stainless-os'] = 'Linux';
           h['x-stainless-arch'] = 'arm64';
           h['x-stainless-runtime'] = 'node';
@@ -1078,7 +1223,7 @@
       var targetStream = !curStream;
       var targetTried = targetStream ? triedStream : triedNonStream;
       if (!genericFlipDone && !targetTried && flipCandidate(r)
-          && (ep === 'chat' || ep === 'responses')
+          && (ep === 'chat' || ep === 'responses' || ep === 'messages' || ep === 'gemini')
           && !((streamOnly || (cred && cred._budget && cred._budget._streamOnly)) && !targetStream)
           && !(ep === 'responses' && dialect === 5 && !targetStream)) {
         var budget = cred && cred._budget;
@@ -1237,14 +1382,15 @@
       if (isCcProbe && !cp.oneToken) {
         var ccSys = [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude.", cache_control: { type: 'ephemeral' } }];
         if (cp.ccBilling) {
-          ccSys.unshift({ type: 'text', text: 'x-anthropic-billing-header: cc_version=' + CLAUDE_CLI_VER + '; cc_entrypoint=cli; cch=00000;' });
+          var ccEp = String(cred._probeUa || '').indexOf('sdk-cli') >= 0 ? 'sdk-cli' : 'cli';
+          ccSys.unshift({ type: 'text', text: _buildClaudeCodeBillingHeader('ping', CLAUDE_CLI_VER, ccEp) });
         }
         payload.system = ccSys;
-        payload.metadata = { user_id: _buildClaudeCodeUserId(st && st.id) };
+        payload.metadata = { user_id: _buildClaudeCodeUserId(st && st.id, !!cp.ccBilling) };
       }
       if (streamMode) payload.stream = true;
     } else if (shape === 'gemini') {
-      payload = { contents: [{ parts: [{ text: 'ping' }] }] };
+      payload = { contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: defMaxTok } };
     } else if (shape === 'completions') {
       payload = { model: model, prompt: 'ping', max_tokens: defMaxTok };
       if (streamMode) payload.stream = true;
@@ -1297,7 +1443,7 @@
         method: 'POST',
         headers: headers,
         body: JSON.stringify(payload),
-        timeoutMs: isReasonM ? 15000 : 10000
+        timeoutMs: (cred && cred._reqTimeoutMs) ? cred._reqTimeoutMs : (isReasonM ? 15000 : 10000)
       });
     } catch (e) {
       if (probeIsAborted(cred)) return { ok: false, aborted: true, text: probeAbortText(cred) };
@@ -1571,7 +1717,6 @@
     var triedUaMap = {};
     var last = null;
     if (knownUa && knownUa !== 'OpenAI/JS 4.77.0') {
-      triedUaMap[knownUa] = true;
       var cKnown = Object.assign({}, cred, { _probeUa: knownUa });
       var rKnown = await probeEndpointTry(st, cKnown, model, ep, true, opts);
       if (rKnown.r.dead) { rKnown.r.tier = 2; rKnown.r.ua = null; return rKnown; }
@@ -1581,6 +1726,10 @@
         rKnown.r.ua = evK ? knownUa : null;
         if (rKnown.r.ok || rKnown.r.modelMissing) persistLearnedHeader(st, model, ep, knownUa, { path: rKnown.path, dialect: rKnown.dialect, stream: rKnown.stream, compat: rKnown.compat });
         return rKnown;
+      }
+      /* 若已知 UA 为 claude-cli 且被 403/身份拦截，不标记已耗尽，交给下方主循环执行 cc_billing + 2.1.x 指纹升档重试 */
+      if (!(knownUa.indexOf('claude-cli') === 0 && ep === 'messages' && (rKnown.r.blocked || rKnown.r.identity || rKnown.r.status === 403))) {
+        triedUaMap[knownUa] = true;
       }
       last = rKnown;
     }
@@ -1615,6 +1764,16 @@
           var resNb = await probeEndpointTry(st, c2, model, ep, true, optsNoBeta);
           if (resNb.r.ok || (!resNb.r.blocked && !resNb.r.identity)) res = resNb;
         } else if (candUa.indexOf('claude-cli') === 0 && ep === 'messages') {
+          if (/升级客户端|最新版本|upgrade[^\n]{0,20}client|outdated|version[^\n]{0,20}old/i.test(String(res.r.text || ''))) {
+            var bumpedVer = await ensureLatestClaudeCliVer(true);
+            if (bumpedVer) {
+              candUa = normalizeKnownClientUa(candUa);
+              c2 = Object.assign({}, cred, { _probeUa: candUa });
+              var resFresh = await probeEndpointTry(st, c2, model, ep, true, opts);
+              if (resFresh.r.ok || (!resFresh.r.blocked && !resFresh.r.identity)) res = resFresh;
+            }
+          }
+          if ((res.r.blocked || res.r.identity) && !res.r.budgetOut) {
           /* 先保留完整 Claude Code 头试 cc_billing + Bearer（覆盖 2026 严审 Claude Code 网关），再试纯 Bearer */
           var optsCcB = Object.assign({}, opts || {}, { compatLock: mergeProbeCompat(mergeProbeCompat(opts && opts.compatLock, 'cc_billing'), 'bearer_auth') });
           var resCcB = await probeEndpointTry(st, c2, model, ep, true, optsCcB);
@@ -1628,6 +1787,7 @@
               var resBb = await probeEndpointTry(st, c2, model, ep, true, optsB);
               if (resBb.r.ok || (!resBb.r.blocked && !resBb.r.identity)) res = resBb;
             }
+          }
           }
         }
       }
@@ -1680,6 +1840,10 @@
      completions 恒末位兜底）；已有胜出端点（probeShape）时它
      排最前、下次直打胜出组合，失败再全矩阵重搜 */
   function probeEndpointOrder(st, model) {
+    var manual = st && st.probeProtoManual;
+    if (manual === 'chat' || manual === 'responses' || manual === 'messages' || manual === 'gemini') {
+      return [manual];
+    }
     var m = String(model || '').toLowerCase();
     var fk = probeFamilySlotKey(m);
     var sub2First = st.type === 'webview' || st.adapterResolved === 'sub2' || fk === 'codex';
@@ -2017,6 +2181,21 @@
     if (e && e.web) s += ' · 网页通道';
     return s;
   }
+async function onConnRowTap(idx) {
+  var rows = connBatch.entries && connBatch.entries.length ? connBatch.entries : null;
+  if (!rows || idx < 0 || idx >= rows.length) return;
+  var e = rows[idx];
+  if (!e || e.phase === 'head' || !e.phase || e.phase === 'doing') return;
+  var detail = String(e.text || '') + connMarks(e);
+  if (!detail) return;
+  doHaptic('tick');
+  if (typeof appConfirm === 'function') {
+    var wantCopy = await appConfirm(detail, { title: (e.label || '检测结果') + ' · 完整详情', okText: '复制详情', cancelText: '关闭' });
+    if (wantCopy && typeof copyText === 'function') copyText((e.label || '') + ': ' + detail, '已复制检测详情');
+  } else {
+    tipMsg((e.label || '') + ' · ' + detail);
+  }
+}
 function renderConnList() {
   var el = document.getElementById('connList');
   if (!el) return;
@@ -2030,11 +2209,11 @@ function renderConnList() {
     return (e ? e.label : '') + (e && e.phase === 'head' ? '/h' : '') + (e && e.sub ? '/s' : '');
   }).join('|');
   if (el.getAttribute('data-sig') !== sig) {
-    el.innerHTML = rows.map(function (e) {
+    el.innerHTML = rows.map(function (e, idx) {
       if (e && e.phase === 'head') {
         return '<div class="ck-row head">' + ckRowShell(e.label) + '</div>';
       }
-      return '<div class="ck-row' + (e && e.sub ? ' sub' : '') + '">' + ckRowShell(e ? e.label : '') + '</div>';
+      return '<div class="ck-row' + (e && e.sub ? ' sub' : '') + '" style="cursor:pointer" onclick="onConnRowTap(' + idx + ')">' + ckRowShell(e ? e.label : '') + '</div>';
     }).join('');
     el.setAttribute('data-sig', sig);
   }
@@ -2850,6 +3029,405 @@ function renderConnList() {
       if (document.getElementById('modelOverlay') && document.getElementById('modelOverlay').classList.contains('open')) renderModelItems();
       if (document.getElementById('chatModelOverlay') && document.getElementById('chatModelOverlay').classList.contains('open')) renderChatModelPicker();
       flushQueuedShortcut();
+    }
+  }
+
+  /* ===== 探针连通协议：手动选择 + 自动全协议测通（对齐 GitHub yetone/magpie detect.go / test.go） ===== */
+  var PROTO_SPECS = [
+    { id: '', pill: '自动识别', label: '自动', short: '自动', path: '' },
+    { id: 'chat', pill: 'OpenAI 兼容', label: 'OpenAI', short: 'Chat', path: '/v1/chat/completions' },
+    { id: 'responses', pill: 'OpenAI Responses', label: 'Responses', short: 'Responses', path: '/v1/responses' },
+    { id: 'messages', pill: 'Anthropic 兼容', label: 'Anthropic', short: 'Messages', path: '/v1/messages' },
+    { id: 'gemini', pill: 'Gemini 兼容', label: 'Gemini', short: 'Gemini', path: '/v1beta/models/{model}:generateContent' }
+  ];
+  var _protoSheetStId = null;
+  var _protoTestState = Object.create(null); /* stId -> { running, abort, modelPick, results: { ep -> { state, ok, ms, text, fullErr, status, model, url, stream, res } } } */
+
+  function protoShortName(ep) {
+    for (var i = 0; i < PROTO_SPECS.length; i++) {
+      if (PROTO_SPECS[i].id === ep) return PROTO_SPECS[i].short;
+    }
+    return ep || '自动';
+  }
+  function probeProtoSummaryText(st) {
+    if (!st) return '自动识别';
+    var m = st.probeProtoManual;
+    if (m === 'chat' || m === 'responses' || m === 'messages' || m === 'gemini') {
+      return '手动 · ' + protoShortName(m);
+    }
+    if (st.probeShape) return '自动 · ' + protoShortName(st.probeShape);
+    return '自动识别';
+  }
+  function _protoStateOf(stId) {
+    if (!_protoTestState[stId]) {
+      _protoTestState[stId] = { running: false, abort: null, modelPick: '', results: {} };
+    }
+    return _protoTestState[stId];
+  }
+  function _pickProtoTestModel(st, ep, catalog, manualModel) {
+    if (manualModel) return manualModel;
+    var list = Array.isArray(catalog) ? catalog.filter(Boolean) : [];
+    var chatMs = list.filter(function (m) {
+      var k = (typeof modelKindOf === 'function') ? modelKindOf(m).kind : 'chat';
+      return k === 'chat' && (typeof isNonChatUtilityModel !== 'function' || !isNonChatUtilityModel(m));
+    });
+    if (chatMs.length) list = chatMs;
+    var pinned = st && st.testModel ? String(st.testModel) : '';
+    var lastOk = (probeAcctOf(st) && probeAcctOf(st).lastOkModel) || (probeSharedAllowed(st) ? st.lastOkModel : '') || '';
+    var shared = pinned || lastOk || list[0] || 'gpt-4o-mini';
+    if (ep === 'messages') {
+      if (/(^|[\/:_])claude/i.test(pinned)) return pinned;
+      /* 参考 magpie #7135：优先选 haiku 等轻量模型，避开昂贵/受限旗舰 */
+      var ch = list.find(function (m) { return /(^|[\/:_])claude.*haiku/i.test(m); });
+      var cm = ch || list.find(function (m) { return /(^|[\/:_])claude/i.test(m); });
+      return cm || shared;
+    }
+    if (ep === 'gemini') {
+      if (/(^|[\/:_])gemini/i.test(pinned)) return pinned;
+      var gf = list.find(function (m) { return /(^|[\/:_])gemini.*flash/i.test(m); });
+      var gm = gf || list.find(function (m) { return /(^|[\/:_])gemini/i.test(m); });
+      return gm || shared;
+    }
+    if (ep === 'responses') {
+      if (pinned) return pinned;
+      var rm = list.find(function (m) { return /codex|(^|[\/:_])(gpt-5|gpt-6|gpt-4o|o3|o4)/i.test(m); });
+      return rm || shared;
+    }
+    if (pinned) return pinned;
+    var om = list.find(function (m) { return /(^|[\/:_])(gpt-|deepseek|qwen|glm|kimi|minimax)/i.test(m); });
+    return om || shared;
+  }
+  function _formatProtoFailBrief(rr) {
+    if (!rr) return '检测失败';
+    if (rr.timedOut) return '超时（>20s）';
+    var raw = String(rr.text || '不通');
+    /* 提取 HTTP 状态码与真实报错正文，对齐 magpie 的 "400 · 原文" 格式 */
+    raw = raw.replace(/^不通\s*·\s*/, '');
+    var status = rr.status ? String(rr.status) : '';
+    if (status && raw.indexOf(status) === 0) return raw;
+    if (status) {
+      var cleaned = raw.replace(/^接口异常\s*\d+\s*·?\s*/, '').replace(/^客户端身份被拒\s*·?\s*/, '');
+      if (cleaned) return status + ' · ' + cleaned;
+      return status + ' · ' + raw;
+    }
+    return raw;
+  }
+  function _renderProtoModelSelect(st, stRun) {
+    var sel = document.getElementById('protoModelSel');
+    if (!sel) return;
+    var list = (Array.isArray(st.models) && st.models.length) ? st.models.slice() : [];
+    var chatMs = list.filter(function (m) {
+      var k = (typeof modelKindOf === 'function') ? modelKindOf(m).kind : 'chat';
+      return k === 'chat' && (typeof isNonChatUtilityModel !== 'function' || !isNonChatUtilityModel(m));
+    });
+    if (chatMs.length) list = chatMs;
+    var seen = Object.create(null);
+    var ordered = [];
+    function pushM(m) { if (m && !seen[m]) { seen[m] = true; ordered.push(m); } }
+    if (st.testModel) pushM(st.testModel);
+    if (st.lastOkModel) pushM(st.lastOkModel);
+    list.slice(0, 60).forEach(pushM);
+    var curPick = stRun.modelPick || '';
+    if (curPick && !seen[curPick]) ordered.unshift(curPick);
+    var optsHtml = '<option value="">试用的模型 · 自动选模</option>' + ordered.map(function (m) {
+      return '<option value="' + esc(m) + '"' + (curPick === m ? ' selected' : '') + '>' + esc(m) + '</option>';
+    }).join('');
+    if (sel.getAttribute('data-sig') !== (st.id + '|' + ordered.length + '|' + curPick)) {
+      sel.innerHTML = optsHtml;
+      sel.setAttribute('data-sig', st.id + '|' + ordered.length + '|' + curPick);
+    }
+    sel.disabled = !!stRun.running;
+  }
+  function onProtoModelChange() {
+    var st = byId(_protoSheetStId);
+    if (!st) return;
+    var sel = document.getElementById('protoModelSel');
+    var stRun = _protoStateOf(st.id);
+    stRun.modelPick = sel ? String(sel.value || '') : '';
+  }
+  function renderProtoSheet() {
+    var st = byId(_protoSheetStId);
+    if (!st) return;
+    var actA = activeAcctOf(st);
+    var disp = acctDisplayName(st, actA);
+    var cur = (st.probeProtoManual && ['chat', 'responses', 'messages', 'gemini'].indexOf(st.probeProtoManual) >= 0) ? st.probeProtoManual : '';
+    var stRun = _protoStateOf(st.id);
+    var titleEl = document.getElementById('protoSheetTitle');
+    if (titleEl) titleEl.textContent = disp + ' · 探针连通协议';
+    var okEps = ['chat', 'responses', 'messages', 'gemini'].filter(function (ep) {
+      return stRun.results[ep] && stRun.results[ep].ok;
+    });
+    var subEl = document.getElementById('protoSheetSub');
+    if (subEl) {
+      if (stRun.running) {
+        subEl.textContent = '正在并发检测 4 种协议的真实连通性…';
+      } else if (Object.keys(stRun.results || {}).length) {
+        subEl.textContent = okEps.length
+          ? ('检测完成：' + okEps.map(protoShortName).join(' · ') + ' 连通（' + okEps.length + '/4）')
+          : '检测完成：暂无连通协议，点红条可查看/复制完整报错';
+      } else {
+        subEl.textContent = cur
+          ? ('当前锁定：' + protoShortName(cur))
+          : ('当前：自动识别' + (st.probeShape ? ('（已记 ' + protoShortName(st.probeShape) + '）') : ''));
+      }
+    }
+    var pillsEl = document.getElementById('protoPills');
+    if (pillsEl) {
+      pillsEl.innerHTML = PROTO_SPECS.map(function (sp) {
+        var active = cur === sp.id;
+        return '<button type="button" class="proto-pill-btn' + (active ? ' active' : '') + '" onclick="selectStationProto(\'' + escJs(st.id) + '\',\'' + escJs(sp.id) + '\')">' + esc(sp.pill) + '</button>';
+      }).join('');
+    }
+    var baseEl = document.getElementById('protoBaseUrl');
+    if (baseEl) {
+      baseEl.textContent = effApiBase(st);
+    }
+    _renderProtoModelSelect(st, stRun);
+    var btn = document.getElementById('protoAutoTestBtn');
+    if (btn) {
+      btn.textContent = stRun.running ? '停止检测' : '检测协议';
+      btn.classList.toggle('btn-primary', !stRun.running);
+      btn.classList.toggle('btn-ghost', !!stRun.running);
+    }
+    var listEl = document.getElementById('protoSheetList');
+    if (listEl) {
+      var eps = PROTO_SPECS.slice(1);
+      var apiBaseDisp = effApiBase(st);
+      listEl.innerHTML = eps.map(function (sp) {
+        var rr = stRun.results && stRun.results[sp.id];
+        var isSel = cur === sp.id;
+        var mainHtml = '';
+        var rowCls = 'proto-res-row' + (isSel ? ' selected' : '');
+        var rowClick = '';
+        if (rr && rr.state === 'testing') {
+          mainHtml = '<span class="proto-res-url muted">' + esc(rr.model || sp.path) + '</span>' +
+            '<span class="proto-badge warn"><i class="mini-spin"></i>检测中…</span>';
+        } else if (rr && rr.ok) {
+          rowCls += ' clickable';
+          rowClick = ' onclick="selectStationProto(\'' + escJs(st.id) + '\',\'' + escJs(sp.id) + '\')"';
+          var secTxt = ((rr.ms || 0) / 1000).toFixed(1) + ' 秒';
+          var showUrl = rr.baseDisp || apiBaseDisp;
+          mainHtml = '<span class="proto-res-url" title="' + esc(rr.model || '') + '">' + esc(showUrl) + '</span>' +
+            '<span class="proto-badge ok">✓ ' + esc(secTxt) + '</span>';
+        } else if (rr && rr.state === 'done') {
+          var brief = _formatProtoFailBrief(rr);
+          mainHtml = '<span class="proto-badge err" onclick="showProtoErrDetail(\'' + escJs(st.id) + '\',\'' + escJs(sp.id) + '\')" title="' + esc(rr.fullErr || brief) + '">× ' + esc(brief) + '</span>' +
+            '<button type="button" class="proto-copy-btn" aria-label="复制报错" onclick="copyProtoErr(\'' + escJs(st.id) + '\',\'' + escJs(sp.id) + '\')">⧉</button>';
+        } else {
+          rowCls += ' clickable';
+          rowClick = ' onclick="selectStationProto(\'' + escJs(st.id) + '\',\'' + escJs(sp.id) + '\')"';
+          var hint = (st.probeShape === sp.id) ? '已记命中' : '待检测';
+          mainHtml = '<span class="proto-res-url muted">' + esc(sp.path) + '</span>' +
+            '<span class="ck-st' + (st.probeShape === sp.id ? ' ok' : '') + '" style="flex:none">' + esc(hint) + '</span>';
+        }
+        return '<div class="' + rowCls + '"' + rowClick + '>' +
+          '<span class="proto-res-lbl">' + esc(sp.label) + '</span>' +
+          '<div class="proto-res-main">' + mainHtml + '</div>' +
+        '</div>';
+      }).join('');
+    }
+    var applyRow = document.getElementById('protoApplyRow');
+    var applyBtn = document.getElementById('protoApplyBtn');
+    if (applyRow && applyBtn) {
+      applyRow.style.display = (!stRun.running && okEps.length > 0) ? 'flex' : 'none';
+      if (okEps.length === 1) {
+        applyBtn.textContent = '使用检测结果（' + protoShortName(okEps[0]) + '）';
+      } else if (okEps.length > 1) {
+        applyBtn.textContent = '使用检测结果（应用 ' + okEps.length + ' 项）';
+      }
+    }
+  }
+  function showProtoErrDetail(stId, ep) {
+    var stRun = _protoTestState[stId];
+    var rr = stRun && stRun.results && stRun.results[ep];
+    if (!rr) return;
+    var msg = (protoShortName(ep) + (rr.model ? (' · ' + rr.model) : '') + '\n' + (rr.fullErr || rr.text || '检测失败'));
+    tipMsg(msg, 4500, 'warn');
+  }
+  function copyProtoErr(stId, ep) {
+    var stRun = _protoTestState[stId];
+    var rr = stRun && stRun.results && stRun.results[ep];
+    if (!rr) return;
+    var txt = rr.fullErr || rr.text || '';
+    if (!txt) return;
+    if (typeof copyText === 'function') copyText(txt, '已复制报错信息');
+    else if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { tipMsg('已复制报错信息'); }).catch(function () {});
+    }
+  }
+  function openProtoSheet(id) {
+    var st = byId(id);
+    if (!st) return;
+    _protoSheetStId = st.id;
+    renderProtoSheet();
+    openSheet2('proto');
+  }
+  function closeProtoSheet() {
+    var stId = _protoSheetStId;
+    if (stId && _protoTestState[stId] && _protoTestState[stId].running && _protoTestState[stId].abort) {
+      _protoTestState[stId].abort.stop();
+      _protoTestState[stId].running = false;
+    }
+    closeSheet2('proto');
+  }
+  function selectStationProto(id, ep) {
+    var st = byId(id);
+    if (!st) return;
+    var val = (ep === 'chat' || ep === 'responses' || ep === 'messages' || ep === 'gemini') ? ep : null;
+    st.probeProtoManual = val;
+    if (val) st.probeShape = val;
+    saveStations();
+    renderProtoSheet();
+    if (typeof renderAll === 'function') renderAll(st.id);
+    tipMsg(val ? ('已切换协议：' + protoShortName(val)) : '已切回自动识别协议', 0, 'ok');
+  }
+  function applyProtoDetectResult() {
+    var st = byId(_protoSheetStId);
+    if (!st) return;
+    var stRun = _protoTestState[st.id];
+    if (!stRun || !stRun.results) return;
+    var okEps = ['chat', 'responses', 'messages', 'gemini'].filter(function (ep) {
+      return stRun.results[ep] && stRun.results[ep].ok;
+    });
+    if (!okEps.length) return;
+    okEps.forEach(function (ep) {
+      var item = stRun.results[ep];
+      if (item && item.res) persistProbeCombo(st, ep, item.res, item.model);
+    });
+    if (okEps.length === 1) {
+      st.probeProtoManual = okEps[0];
+      st.probeShape = okEps[0];
+      saveStations();
+      renderProtoSheet();
+      if (typeof renderAll === 'function') renderAll(st.id);
+      tipMsg('✓ 已锁定连通协议：' + protoShortName(okEps[0]), 0, 'ok');
+    } else {
+      st.probeProtoManual = null;
+      st.probeShape = okEps[0];
+      saveStations();
+      renderProtoSheet();
+      if (typeof renderAll === 'function') renderAll(st.id);
+      tipMsg('✓ 已保存 ' + okEps.length + ' 种连通协议组合（自动识别）', 0, 'ok');
+    }
+  }
+  async function runProtoAutoTest() {
+    var st = byId(_protoSheetStId);
+    if (!st) return;
+    var stId = st.id;
+    var stRun = _protoStateOf(stId);
+    if (stRun.running) {
+      if (stRun.abort) stRun.abort.stop();
+      stRun.running = false;
+      renderProtoSheet();
+      tipMsg('已停止协议检测');
+      return;
+    }
+    var cred = getCred(st) || {};
+    var keys = callKeysOf(cred, st);
+    var apiKey = cred.apiKey || keys[0];
+    if (!apiKey) {
+      tipMsg('当前站点暂无可用 API 密钥，请先获取密钥', 0, 'warn');
+      return;
+    }
+    var ctl = makeBatchAbort();
+    var eps = ['chat', 'responses', 'messages', 'gemini'];
+    var resMap = {};
+    eps.forEach(function (ep) { resMap[ep] = { state: 'testing', ok: false, text: '检测中…', model: '' }; });
+    stRun.running = true;
+    stRun.abort = ctl;
+    stRun.results = resMap;
+    renderProtoSheet();
+    var puid = (stationFamily(st) === 'newapi') ? (cred.userId || cred.webUserId || '') : '';
+    var catalog = (Array.isArray(st.models) && st.models.length) ? st.models.slice() : [];
+    if (!catalog.length && !stRun.modelPick && !st.testModel) {
+      try {
+        var lr = await keyFetch(st, effApiBase(st) + '/models', {
+          headers: { 'Authorization': 'Bearer ' + apiKey },
+          timeoutMs: 8000
+        });
+        if (lr && lr.ok && lr.text) {
+          var j = JSON.parse(lr.text);
+          var extracted = (typeof extractModelIdsFromJson === 'function') ? extractModelIdsFromJson(j) : [];
+          if (extracted && extracted.length) {
+            catalog = extracted;
+            applyStationModelsCatalog(st, extracted, { complete: !lr.truncated, source: 'key' });
+            saveStations();
+          }
+        }
+      } catch (eCat) {}
+    }
+    if (ctl.stopped) {
+      stRun.running = false;
+      renderProtoSheet();
+      return;
+    }
+    var apiBaseNow = effApiBase(st);
+    async function testOneEp(ep) {
+      if (ctl.stopped) return;
+      var m = _pickProtoTestModel(st, ep, catalog, stRun.modelPick);
+      resMap[ep] = { state: 'testing', ok: false, text: '检测中…', model: m };
+      renderProtoSheet();
+      var t0 = Date.now();
+      /* 参考 magpie testWait=20s：给每条协议独立 35s 窗口与 12 枪预算，不因慢站被误判「已停止」 */
+      var epCred = Object.assign({}, cred, {
+        apiKey: apiKey,
+        _abort: ctl,
+        _budget: { left: 12, last: null, netFails: 0 },
+        _deadlineAt: Date.now() + 35000,
+        _reqTimeoutMs: 20000
+      }, puid ? { probeUserId: puid } : {});
+      try {
+        /* 参考 magpie DetectBase：先锁定主路径探测，避免主路径返回真实 JSON 403/400 后被次级路径变体 HTML 404 覆盖 */
+        var res = await probeWithEscalation(st, epCred, m, ep, { reserveShots: 0, pathLock: null });
+        var rr = (res && res.r) || { ok: false, text: '不通' };
+        /* 仅当主路径明确 404/HTML (pathDead) 时再放开路径变体兜底 */
+        if (!ctl.stopped && !rr.ok && rr.pathDead && !rr.timedOut && epCred._budget.left > 1) {
+          var resVar = await probeWithEscalation(st, epCred, m, ep, { reserveShots: 0 });
+          if (resVar && resVar.r && (resVar.r.ok || !resVar.r.pathDead)) {
+            res = resVar;
+            rr = resVar.r;
+          }
+        }
+        var ms = Date.now() - t0;
+        if (ctl.stopped) {
+          resMap[ep] = { state: 'done', ok: false, ms: ms, text: '已停止', fullErr: '用户已停止检测', model: m };
+        } else {
+          var isTimeout = !!(rr.timedOut || (rr.aborted && !ctl.stopped));
+          var baseDisp = (ep === 'gemini') ? (probeRootBase(st) + '/v1beta') : apiBaseNow;
+          resMap[ep] = {
+            state: 'done',
+            ok: !!rr.ok,
+            timedOut: isTimeout,
+            status: rr.status || 0,
+            ms: ms,
+            stream: !!(res && res.stream),
+            baseDisp: baseDisp,
+            text: isTimeout ? '超时（>20s）' : (rr.text || (rr.ok ? '连通' : '不通')),
+            fullErr: isTimeout ? '检测超时（上游未在时限内回应）' : (rr.text || ''),
+            model: m,
+            res: res
+          };
+          if (rr.ok && (!st.probeShape || st.probeProtoManual === ep)) {
+            persistProbeCombo(st, ep, res, m);
+          }
+        }
+      } catch (eEp) {
+        resMap[ep] = { state: 'done', ok: false, ms: Date.now() - t0, text: '网络异常', fullErr: String((eEp && eEp.message) || eEp || '网络异常'), model: m };
+      }
+      renderProtoSheet();
+    }
+    /* 参考 magpie Detect()：4 种协议并发探测，总耗时取决于最慢单协议 */
+    await Promise.all(eps.map(testOneEp));
+    stRun.running = false;
+    renderProtoSheet();
+    if (typeof renderAll === 'function') renderAll(stId);
+    if (!ctl.stopped) {
+      var passed = eps.filter(function (ep) { return resMap[ep] && resMap[ep].ok; });
+      if (passed.length) {
+        tipMsg('检测到 ' + passed.map(protoShortName).join(' / ') + ' 连通，点「使用检测结果」一键应用', 0, 'ok');
+      } else {
+        tipMsg('4 种协议均未连通，可点击红条查看完整报错', 0, 'warn');
+      }
     }
   }
 
