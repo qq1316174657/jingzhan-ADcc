@@ -122,7 +122,7 @@ textarea.f-input { resize: none; }
 /* 全界面原地 morph：列表新增淡入、删除折叠移除（与分享我的投稿同参数） */
 .morph-leaving {
   pointer-events: none;
-  will-change: height, opacity, transform;
+  will-change: transform, opacity;
   transition: height 340ms cubic-bezier(.22,1,.36,1), opacity 220ms ease,
     transform 340ms cubic-bezier(.22,1,.36,1),
     padding-top 340ms cubic-bezier(.22,1,.36,1),

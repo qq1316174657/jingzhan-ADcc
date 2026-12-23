@@ -3,11 +3,11 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
-pub const CODEX_CLI_VERSION: &str = "0.178.0";
-pub const CODEX_CLI_UA: &str = "codex_cli_rs/0.178.0 (Linux 6.6.0; aarch64) xterm-256color";
-pub const CODEX_VSCODE_UA: &str = "codex_vscode/0.178.0 (Linux 6.6.0; aarch64)";
-pub const CLAUDE_CLI_UA: &str = "claude-cli/2.1.353 (external, cli)";
-pub const OPENCODE_UA: &str = "opencode/2.4.1";
+pub const CODEX_CLI_VERSION: &str = "0.179.0";
+pub const CODEX_CLI_UA: &str = "codex_cli_rs/0.179.0 (Linux 6.6.0; aarch64) xterm-256color";
+pub const CODEX_VSCODE_UA: &str = "codex_vscode/0.179.0 (Linux 6.6.0; aarch64)";
+pub const CLAUDE_CLI_UA: &str = "claude-cli/2.1.355 (external, cli)";
+pub const OPENCODE_UA: &str = "opencode/2.6.7";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,7 +70,7 @@ pub fn build_client_headers_json(req_json: &str) -> String {
             h.insert("anthropic-beta".to_string(), Value::String("claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,prompt-caching-2024-07-31".to_string()));
             h.insert("anthropic-dangerous-direct-browser-access".to_string(), Value::String("true".to_string()));
             h.insert("x-stainless-lang".to_string(), Value::String("js".to_string()));
-            h.insert("x-stainless-package-version".to_string(), Value::String("1.20.0".to_string()));
+            h.insert("x-stainless-package-version".to_string(), Value::String("1.24.0".to_string()));
             h.insert("x-stainless-os".to_string(), Value::String("Linux".to_string()));
             h.insert("x-stainless-arch".to_string(), Value::String("arm64".to_string()));
             h.insert("x-stainless-runtime".to_string(), Value::String("node".to_string()));

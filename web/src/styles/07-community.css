@@ -37,6 +37,15 @@ html:not(.fx-simple) #communityHost.open {
   transition: transform var(--dur-page, 400ms) var(--page-ease, cubic-bezier(0.22, 1, 0.36, 1)), visibility 0s linear 0s;
 }
 .cm-wrap { padding-top: calc(1rem + var(--safe-t)); }
+.cm-wrap.ptr-snap { transition: transform .24s var(--ease-out); }
+#cmPtrIndicator {
+  position: absolute; left: 0; right: 0; top: calc(0.5rem + var(--safe-t));
+  height: 2.75rem; overflow: visible; pointer-events: none; z-index: 6;
+  display: flex; align-items: center; justify-content: center;
+  transform: translate3d(0, -48px, 0);
+  transition: transform .24s var(--ease-out);
+}
+.cm-top-refresh svg { width: 0.875rem; height: 0.875rem; flex: none; }
 .cm-head-left { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
 .cm-head-actions { display: flex; align-items: center; gap: 0.5rem; flex: none; margin-left: auto; }
 .cm-seg { grid-template-columns: repeat(4, 1fr); margin-bottom: 0.75rem; }
@@ -63,9 +72,17 @@ html:not(.fx-simple) #communityHost.open {
 .cm-act-row { display: flex; gap: 0.5rem; }
 .cm-act-row .f-input { flex: 1; min-width: 0; }
 .cm-invite { margin-top: 0.625rem; }
+.cm-invite-row { display: flex; align-items: stretch; gap: 0.5rem; margin-top: 0.625rem; }
+.cm-invite-row .cm-invite { flex: 1 1 auto; min-width: 0; margin-top: 0; }
+.cm-invite-btn { flex: none; height: auto; min-height: 2.375rem; padding: 0 0.75rem; white-space: nowrap; font-size: calc(0.75rem * var(--font-scale, 1)); }
+.cm-invite-st { margin-top: 0.25rem; font-size: calc(0.75rem * var(--font-scale, 1)); color: var(--sub); line-height: 1.4; }
+.cm-invite-st.ok { color: var(--green); }
+.cm-invite-st:empty { display: none; }
 .cm-submit { width: 100%; flex: none; }
 
 .cm-share-entry { margin-bottom: 0.75rem; }
+.cm-share-bar { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
+.cm-share-bar .cm-share-entry { flex: 1 1 0; min-width: 0; width: auto; margin-bottom: 0; padding-left: 0.625rem; padding-right: 0.625rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* 分享我的站点抽屉：参数与 .live-prog-bar/.live-prog-inner 逐项一致 */
 .cm-share-drawer {
@@ -118,13 +135,17 @@ html:not(.fx-simple) .cm-share-drawer.open .cm-share-inner {
 .cm-share-fields.open { grid-template-rows: 1fr; opacity: 1; }
 .cm-share-fields-inner { overflow: hidden; min-height: 0; }
 .cm-row .ar-sw { margin-top: 0.125rem; }
+.cm-row-shared { opacity: .78; }
+.cm-shared-badge { flex: none; align-self: center; font-size: 0.75rem; font-weight: 600; padding: 0.25rem 0.625rem; border-radius: 999px; white-space: nowrap; }
+.cm-shared-badge.ok { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.cm-shared-badge.warn { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
 
 /* 我的投稿流畅化：删除原地折叠移除（高度+淡出+右滑，兄弟卡平滑上移，
    不整页重渲染闪烁）；静默刷新只 patch 字段，状态徽标颜色平滑过渡；
    patch 新增卡/空状态淡入。曲线与全 App 一致 cubic-bezier(.22,1,.36,1)。 */
 #communityHost .cm-mine-row.cm-mine-leaving {
   pointer-events: none;
-  will-change: height, opacity, transform;
+  will-change: transform, opacity;
   transition: height 340ms cubic-bezier(.22,1,.36,1), opacity 220ms ease,
     transform 340ms cubic-bezier(.22,1,.36,1),
     padding-top 340ms cubic-bezier(.22,1,.36,1),

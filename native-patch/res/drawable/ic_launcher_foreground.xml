@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive-icon foreground: inset the existing mipmap launcher art so it
+     sits inside the adaptive safe zone. (The 432px foreground PNG cannot be
+     pushed through the GitHub connector, which is UTF-8 only; referencing
+     the already-committed mipmap keeps private/public builds compiling with
+     the same artwork.) -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@mipmap/ic_launcher"
+    android:insetLeft="15%"
+    android:insetTop="15%"
+    android:insetRight="15%"
+    android:insetBottom="15%" />

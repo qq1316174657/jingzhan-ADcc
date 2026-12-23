@@ -125,11 +125,11 @@ html.dark .ym-gyro-sheen {
 }
 
 /* 4. 下拉蓄力气泡（Pull-to-Refresh Bubble） */
-#ptrPill.ym-ptr-charged {
+#ptrPill.ym-ptr-charged, #cmPtrPill.ym-ptr-charged {
   background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(45, 212, 191, 0.22));
   border-color: rgba(14, 165, 233, 0.45);
 }
-#ptrPill.ym-ptr-burst {
+#ptrPill.ym-ptr-burst, #cmPtrPill.ym-ptr-burst {
   animation: ymPtrBubblePop .34s cubic-bezier(.22, 1.35, .36, 1) both;
 }
 @keyframes ymPtrBubblePop {
@@ -456,25 +456,14 @@ html.dark .mini.mini-multi.expanded .m-exp-btn {
   color: var(--blue);
 }
 
-/* CSS Grid 0fr -> 1fr 零闪烁平滑展开抽屉（外层仅过渡高度，内层合成层淡入，不触发下方行重绘闪烁） */
-.ma-drawer {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows .24s cubic-bezier(.22, 1, .36, 1);
-}
-.mini.mini-multi.expanded .ma-drawer {
-  grid-template-rows: 1fr;
-}
+/* 抽屉动画统一由 MirrorSpringFold WAAPI 驱动，CSS 仅保留静止态，杜绝新旧过渡打架闪烁 */
 .ma-drawer-inner {
   overflow: hidden;
   min-height: 0;
   opacity: 0;
-  transform: translate3d(0, -4px, 0);
-  transition: opacity .20s ease-out, transform .24s cubic-bezier(.22, 1, .36, 1);
 }
 .mini.mini-multi.expanded .ma-drawer-inner {
   opacity: 1;
-  transform: translate3d(0, 0, 0);
 }
 .ma-sub-list {
   margin: 0 0.75rem;
@@ -1423,19 +1412,10 @@ html.dark .ov-cat-chev {
 .ov-cat-card.open .ov-cat-chev svg {
   transform: rotate(90deg);
 }
-.ov-cat-drawer {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows .24s cubic-bezier(.22, 1, .36, 1);
-}
-.ov-cat-card.open .ov-cat-drawer {
-  grid-template-rows: 1fr;
-}
 .ov-cat-drawer-inner {
   overflow: hidden;
   min-height: 0;
   opacity: 0;
-  transition: opacity .18s ease-out;
 }
 .ov-cat-card.open .ov-cat-drawer-inner {
   opacity: 1;
@@ -2128,7 +2108,11 @@ html.fx-simple .msf-det-inner {
    ========================================================================== */
 
 /* ---------- 0. 动效防掉帧：折叠期暂停背景光斑与大面积实时模糊 ---------- */
-body.msf-folding .ym-mesh-blob {
+body.msf-folding .ym-mesh-blob,
+body.tab-sliding .ym-mesh-blob,
+body.detail-sliding .ym-mesh-blob,
+body.ptr-pulling .ym-mesh-blob,
+body.jz-modal-open .ym-mesh-blob {
   animation-play-state: paused !important;
 }
 /* v4.1.24: 不再在折叠瞬间反复开关顶栏/底栏模糊与背景，彻底根治顶部与底栏白闪 */

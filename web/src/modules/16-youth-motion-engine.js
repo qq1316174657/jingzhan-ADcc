@@ -427,6 +427,11 @@
       if (activeFoldCount > 0) activeFoldCount--;
       if (activeFoldCount === 0 && document.body) {
         document.body.classList.remove('msf-folding');
+        if (typeof flushDeferredUiSyncs === 'function') {
+          requestAnimationFrame(function () {
+            if (activeFoldCount === 0) flushDeferredUiSyncs();
+          });
+        }
       }
     }
 
@@ -497,6 +502,8 @@
 
       releaseAncestors(drawer);
       drawer.style.transition = 'none';
+      inner.style.transition = 'none';
+      if (chevSvg) chevSvg.style.transition = 'none';
       drawer.style.display = 'block';
       drawer.style.overflow = 'hidden';
 
@@ -506,27 +513,24 @@
       if (open && Math.abs(startH - targetH) < 1) startH = 0;
 
       drawer.style.height = startH + 'px';
-      drawer.style.contain = 'layout style paint';
-      inner.style.willChange = 'transform, opacity';
 
       var state = { anim: null, innerAnim: null, chevAnim: null, timer: null, locked: true };
       beginFoldLock();
       if (animMap) animMap.set(drawer, state);
 
-      var dur = open ? 420 : 210;
-      var ease = open ? 'cubic-bezier(0.22, 1.12, 0.36, 1)' : 'cubic-bezier(0.2, 0, 0, 1)';
+      /* 零过冲曲线 + 260ms/180ms 干脆时长：减少高度回流帧数、杜绝过冲回弹与 contain 边界切换闪烁 */
+      var dur = open ? 260 : 180;
+      var ease = open ? 'cubic-bezier(0.22, 1, 0.36, 1)' : 'cubic-bezier(0.2, 0, 0, 1)';
       var finished = false;
 
       function finish(isOpen) {
         if (finished) return;
         finished = true;
         if (state.timer) { clearTimeout(state.timer); state.timer = null; }
-        if (state.locked) {
-          state.locked = false;
-          endFoldLock();
-        }
-        drawer.style.contain = '';
-        inner.style.willChange = '';
+        /* 先写死终态内联样式并同步 class，再 cancel WAAPI 句柄，彻底杜绝 cancel 先行导致的 1 帧回弹闪烁 */
+        drawer.style.transition = 'none';
+        inner.style.transition = 'none';
+        if (chevSvg) chevSvg.style.transition = 'none';
         inner.style.transform = '';
         if (isOpen) {
           drawer.style.display = 'block';
@@ -542,66 +546,42 @@
           inner.style.opacity = '0';
           if (chevSvg) chevSvg.style.transform = 'rotate(0deg)';
         }
-        if (animMap) animMap.delete(drawer);
         if (typeof opts.onDone === 'function') opts.onDone(isOpen);
+        if (state.anim) { try { state.anim.cancel(); } catch (e1) {} state.anim = null; }
+        if (state.innerAnim) { try { state.innerAnim.cancel(); } catch (e2) {} state.innerAnim = null; }
+        if (state.chevAnim) { try { state.chevAnim.cancel(); } catch (e3) {} state.chevAnim = null; }
+        if (animMap) animMap.delete(drawer);
+        if (state.locked) {
+          state.locked = false;
+          endFoldLock();
+        }
       }
 
-      /* 纯 WAAPI 驱动高度、内容淡入位移与箭头旋转，由浏览器合成管线按屏幕刷新率原生插值 */
+      /* 纯 WAAPI 驱动高度、内容淡入位移与箭头旋转，单层透明度过渡杜绝子项双重淡入闪烁 */
       state.anim = drawer.animate(
         [{ height: startH + 'px' }, { height: targetH + 'px' }],
         { duration: dur, easing: ease, fill: 'forwards' }
       );
       state.innerAnim = inner.animate(
         open
-          ? [{ opacity: 0, transform: 'translate3d(0, -10px, 0)' }, { opacity: 1, transform: 'translate3d(0, 0, 0)' }]
-          : [{ opacity: 1, transform: 'translate3d(0, 0, 0)' }, { opacity: 0, transform: 'translate3d(0, -6px, 0)' }],
-        { duration: open ? 320 : 170, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+          ? [{ opacity: 0, transform: 'translate3d(0, -8px, 0)' }, { opacity: 1, transform: 'translate3d(0, 0, 0)' }]
+          : [{ opacity: 1, transform: 'translate3d(0, 0, 0)' }, { opacity: 0, transform: 'translate3d(0, -5px, 0)' }],
+        { duration: open ? 230 : 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
       );
       if (chevSvg && typeof chevSvg.animate === 'function') {
         state.chevAnim = chevSvg.animate(
           open
             ? [{ transform: 'rotate(0deg)' }, { transform: 'rotate(' + rotDeg + 'deg)' }]
             : [{ transform: 'rotate(' + rotDeg + 'deg)' }, { transform: 'rotate(0deg)' }],
-          { duration: open ? 380 : 200, easing: ease, fill: 'forwards' }
+          { duration: dur, easing: ease, fill: 'forwards' }
         );
       }
 
-      /* 仅对前 6 行可见子项做轻量 GPU 错峰入场，零冲突、120Hz 满帧 */
-      if (open && staggerSel) {
-        var rows = inner.querySelectorAll(staggerSel);
-        var cap = Math.min(rows.length, 6);
-        for (var i = 0; i < cap; i++) {
-          var rw = rows[i];
-          if (rw && typeof rw.animate === 'function') {
-            rw.animate(
-              [
-                { opacity: 0, transform: 'translate3d(0, 14px, 0) scale(.97)' },
-                { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' }
-              ],
-              {
-                duration: 380,
-                delay: 24 + i * 36,
-                easing: 'cubic-bezier(0.22, 1.18, 0.36, 1)',
-                fill: 'backwards'
-              }
-            );
-          }
-        }
-      }
-
       state.anim.onfinish = function () {
-        if (state.anim) { try { state.anim.cancel(); } catch (e1) {} state.anim = null; }
-        if (state.innerAnim) { try { state.innerAnim.cancel(); } catch (e2) {} state.innerAnim = null; }
-        if (state.chevAnim) { try { state.chevAnim.cancel(); } catch (e3) {} state.chevAnim = null; }
         finish(open);
       };
       state.timer = setTimeout(function () {
-        if (!finished) {
-          if (state.anim) { try { state.anim.cancel(); } catch (e4) {} state.anim = null; }
-          if (state.innerAnim) { try { state.innerAnim.cancel(); } catch (e5) {} state.innerAnim = null; }
-          if (state.chevAnim) { try { state.chevAnim.cancel(); } catch (e6) {} state.chevAnim = null; }
-          finish(open);
-        }
+        if (!finished) finish(open);
       }, dur + 120);
     }
 

@@ -94,19 +94,33 @@
     'skipped': '已手动跳过'
   };
   function clearReloginBlock(st) {
-    if (!st || !st.reloginBlock) return;
+    if (!st) return;
     delete st.reloginBlock;
     delete st.reloginBlockText;
     delete st.reloginBlockDay;
     delete st.reloginBlockAt;
     delete st.reloginBlockNetSig;
+    delete st.reloginBackoffUntil;
   }
-  async function prepareCleanRelogin(st) {
+  async function prepareCleanRelogin(st, opts) {
+    var soft = !!(opts && opts.soft);
     var org = siteOrigin(st);
     var akRl = acctKeyOf(st);
     var isPeerRl = hasSameOriginPeer(st);
     var hasVaultRl = !!(window.MuseBridge && typeof MuseBridge.acctSessionPrepareBlank === 'function');
     var c0 = getCred(st) || {};
+    /* soft（签到重登且原会话健康）：不清站点 Cookie/LS、不登出、
+       不 prepareBlank（原生 blank 会删本账号快照＝毁备份）。
+       只切回本账号会话供登录页触发首登，失败可原样回滚。 */
+    if (soft) {
+      switchNativeAcctSession(st);
+      if (typeof syncAcctWebStorage === 'function') {
+        try { await syncAcctWebStorage(st, c0, { skipLock: true, forceSync: true }); } catch (eSoftLs) {}
+      }
+      delete mergeUserByStation[akRl];
+      delete probeHitsByStation[akRl];
+      return;
+    }
     if (!isPeerRl && (c0.sessionOk || c0.webToken || c0.webAccessToken)) {
       var lf = hasWebFetch() ? webFetch : sessionFetch;
       var lh = { 'Origin': org, 'Referer': org + '/' };
@@ -126,9 +140,11 @@
         ]);
       } catch (e) {}
     }
-    clearStationSession(st, true);
-    if (typeof clearNativeAcctSessionAllOrigins === 'function') {
-      try { clearNativeAcctSessionAllOrigins(st); } catch (eClrNat) {}
+    if (!soft) {
+      clearStationSession(st, true);
+      if (typeof clearNativeAcctSessionAllOrigins === 'function') {
+        try { clearNativeAcctSessionAllOrigins(st); } catch (eClrNat) {}
+      }
     }
     if (isPeerRl && hasVaultRl) {
       prepareBlankNativeAcctSession(st);
@@ -159,16 +175,26 @@
   async function autoReloginStation(st, opts) {
     var isPeer = hasSameOriginPeer(st);
     var cleanRelogin = !!(opts && opts.cleanRelogin);
+    /* preserveSession：签到 soft 重登，原健康会话不清 Cookie/LS；
+       preserveBackup：done 阶段不落原生/LS/OAuth 快照覆盖事前备份，
+       真实回读 verify 通过后才落，失败回滚仍有原备份可用 */
+    var preserveSession = !!(opts && opts.preserveSession);
+    var preserveBackup = !!(opts && opts.preserveBackup);
     var lockRes = await withOriginWebLock(siteOrigin(st), async function () {
-      if (isPeer) {
+      if (preserveSession) {
+        switchNativeAcctSession(st);
+        if (typeof syncAcctWebStorage === 'function') {
+          try { await syncAcctWebStorage(st, getCred(st) || {}, { skipLock: true, forceSync: true }); } catch (ePresLs) {}
+        }
+      } else if (isPeer) {
         prepareBlankNativeAcctSession(st);
         await clearSharedWebStorageOnly(st);
       } else if (cleanRelogin) {
         /* 退出重登模式：严禁 switchNativeAcctSession 回填旧站 Cookie，仅清站点 Cookie 并保留 OAuth 快照 */
         clearOriginCookies(st);
       } else {
-        /* 仅当确认失效/卡死或本地已无会话凭据时清本站点旧 Cookie；若上次只是网络/超时/人机盾波动且仍有会话则先保留恢复 */
-        var transientBlk = st.reloginBlock === 'timeout' || st.reloginBlock === 'net-error' || st.reloginBlock === 'challenge';
+        /* 仅当确认失效/卡死或本地已无会话凭据时清本站点旧 Cookie；若上次只是网络/超时/人机盾/verify 回读波动且仍有会话则先保留恢复，绝不预清刚建会话 */
+        var transientBlk = st.reloginBlock === 'timeout' || st.reloginBlock === 'net-error' || st.reloginBlock === 'challenge' || st.reloginBlock === 'verify';
         var hasSessNow = hasSessionCred(getCred(st) || {});
         if (!hasSessNow || (!transientBlk && (st.state === 'needlogin' || !!st.reloginBlock))) clearOriginCookies(st);
         else switchNativeAcctSession(st);
@@ -204,9 +230,11 @@
           st.reloginMode = res.oauthProvider;
         }
         setCred(st, cred);
-        saveNativeAcctSession(st);
-        saveOAuthCookieSnapshot(st);
-        saveNativeAcctLsSnapshot(st, cred, (res && res.lsSnap) ? res.lsSnap : null);
+        if (!preserveBackup) {
+          saveNativeAcctSession(st);
+          saveOAuthCookieSnapshot(st);
+          saveNativeAcctLsSnapshot(st, cred, (res && res.lsSnap) ? res.lsSnap : null);
+        }
         st.note = null;
         return { stage: 'done', res: res, hitsArr: hitsArr };
       }
@@ -238,6 +266,12 @@
         sessAlive = hasSessionCred(credChk);
       }
       if (r === 'ok' && sessAlive) {
+        if (preserveBackup) {
+          /* verify 真通过才落快照，此前事前备份一直完整可回滚 */
+          saveNativeAcctSession(st);
+          saveOAuthCookieSnapshot(st);
+          saveNativeAcctLsSnapshot(st, getCred(st) || {}, (res && res.lsSnap) ? res.lsSnap : null);
+        }
         runPostLoginChain(st); /* v2.5.2：静默重登成功后整链自动跑 */
         clearReloginBlock(st);
         saveStations('now');
@@ -245,11 +279,21 @@
         return { ok: true, oauth: !!res.oauth };
       }
       mergeProbeDiag(st);
+      /* verify 失败只落短冷却退避（reloginCooldownRemainingMs 对
+         verify 按 RELOGIN_COOLDOWN_MS 计），不是永久 block；刚建
+         会话仍在时不判 expired，下轮先验后清、不预清会话 */
       st.reloginBlock = 'verify';
       st.reloginBlockText = RELOGIN_REASON_TEXT.verify;
       st.reloginBlockDay = todayStr();
       st.reloginBlockAt = Date.now();
-      syncAcctLoginState(st, 'expired', { skipCred: true, lastFail: st.lastFail || st.reloginBlockText, text: st.reloginBlockText });
+      st.reloginBackoffUntil = Date.now() + RELOGIN_COOLDOWN_MS;
+      if (sessAlive) {
+        st.lastFail = st.lastFail || st.reloginBlockText;
+        if (st.loginCheck && st.loginCheck.state === 'expired') st.loginCheck = null;
+        if (st.state === 'needlogin') st.state = 'idle';
+      } else {
+        syncAcctLoginState(st, 'expired', { skipCred: true, lastFail: st.lastFail || st.reloginBlockText, text: st.reloginBlockText });
+      }
       saveStations();
       return { ok: false, reason: 'verify' };
     }
@@ -497,10 +541,18 @@
      用户本人在详情页录入、只进原生 Keystore 加密库）时启用；
      成功口径与 autoReloginStation 完全一致——落凭据→真实回
      读→ok 才算恢复 */
-  async function pwReloginStation(st) {
+  async function pwReloginStation(st, opts) {
     var isPeer = hasSameOriginPeer(st);
+    var preserveSession = !!(opts && opts.preserveSession);
+    var preserveBackup = !!(opts && opts.preserveBackup);
     var lockRes = await withOriginWebLock(siteOrigin(st), async function () {
-      if (isPeer) {
+      if (preserveSession) {
+        /* soft 签到重登：不清站点 Cookie/LS、不 prepareBlank 毁备份 */
+        switchNativeAcctSession(st);
+        if (typeof syncAcctWebStorage === 'function') {
+          try { await syncAcctWebStorage(st, getCred(st) || {}, { skipLock: true, forceSync: true }); } catch (ePresPwLs) {}
+        }
+      } else if (isPeer) {
         prepareBlankNativeAcctSession(st);
         await clearSharedWebStorageOnly(st);
       } else {
@@ -530,8 +582,10 @@
         }
         applyWebLoginResult(st, cred, pwPayload);
         setCred(st, cred);
-        saveNativeAcctSession(st);
-        saveNativeAcctLsSnapshot(st, cred, (res && res.lsSnap) ? res.lsSnap : null);
+        if (!preserveBackup) {
+          saveNativeAcctSession(st);
+          saveNativeAcctLsSnapshot(st, cred, (res && res.lsSnap) ? res.lsSnap : null);
+        }
         st.note = null;
         return { stage: 'done', res: res, hitsArr: hitsArr };
       }
@@ -562,17 +616,30 @@
         sessAlive = hasSessionCred(credChk);
       }
       if (r === 'ok' && sessAlive) {
+        if (preserveBackup) {
+          saveNativeAcctSession(st);
+          saveNativeAcctLsSnapshot(st, getCred(st) || {}, (lockRes.res && lockRes.res.lsSnap) ? lockRes.res.lsSnap : null);
+        }
         runPostLoginChain(st);
         clearReloginBlock(st);
         saveStations('now');
         return { ok: true };
       }
       mergeProbeDiag(st);
+      /* 同 autoReloginStation：verify 只短冷却退避，会话仍在不判
+         expired，下轮先验后清、不预清刚建会话 */
       st.reloginBlock = 'verify';
       st.reloginBlockText = RELOGIN_REASON_TEXT.verify;
       st.reloginBlockDay = todayStr();
       st.reloginBlockAt = Date.now();
-      syncAcctLoginState(st, 'expired', { skipCred: true, lastFail: st.lastFail || st.reloginBlockText, text: st.reloginBlockText });
+      st.reloginBackoffUntil = Date.now() + RELOGIN_COOLDOWN_MS;
+      if (sessAlive) {
+        st.lastFail = st.lastFail || st.reloginBlockText;
+        if (st.loginCheck && st.loginCheck.state === 'expired') st.loginCheck = null;
+        if (st.state === 'needlogin') st.state = 'idle';
+      } else {
+        syncAcctLoginState(st, 'expired', { skipCred: true, lastFail: st.lastFail || st.reloginBlockText, text: st.reloginBlockText });
+      }
       saveStations();
       return { ok: false, reason: 'verify' };
     }
@@ -635,18 +702,38 @@
           return { ok: true, via: 'token' };
         }
         /* 直刷给了新对却回读不过：不拿任何材料重试，落 verify
-           戳转人工（页面级此刻再上只会重复消耗） */
+           短冷却退避（非永久 block）；新令牌对保留，下轮先验后清 */
         st.reloginBlock = 'verify';
         st.reloginBlockText = RELOGIN_REASON_TEXT.verify;
         st.reloginBlockDay = todayStr();
         st.reloginBlockAt = Date.now();
+        st.reloginBackoffUntil = Date.now() + RELOGIN_COOLDOWN_MS;
         st.lastFail = '自动重登：' + RELOGIN_REASON_TEXT.verify;
-        syncAcctLoginState(st, 'expired', { skipCred: true, lastFail: st.lastFail, text: st.reloginBlockText });
+        if (hasSessionCred(getCred(st) || {})) {
+          if (st.loginCheck && st.loginCheck.state === 'expired') st.loginCheck = null;
+          if (st.state === 'needlogin') st.state = 'idle';
+        } else {
+          syncAcctLoginState(st, 'expired', { skipCred: true, lastFail: st.lastFail, text: st.reloginBlockText });
+        }
         saveStations();
         return { ok: false, reason: 'verify' };
       }
     }
-    if (st.reloginBlock === 'stuck' || st.reloginBlock === 'oauth-fail' || st.reloginBlock === 'verify') {
+    /* verify 先验后清：上轮刚建会话可能只是回读波动，先真实回读
+       一次，通过即清戳收工；不通过才进下面重登链（其内部按
+       transient 口径保留会话）。verify 绝不进预清名单——旧逻辑
+       verify 落戳→下轮预清刚建会话→再 verify 的循环就此断开 */
+    if (st.reloginBlock === 'verify' && hasSessionCred(getCred(st) || {})) {
+      var rvVerify = null;
+      try { rvVerify = await refreshStation(st, { fast: true }); } catch (eRvV) {}
+      if (rvVerify === 'ok' && hasSessionCred(getCred(st) || {})) {
+        clearReloginBlock(st);
+        saveStations('now');
+        runPostLoginChain(st);
+        return { ok: true, via: 'verify' };
+      }
+    }
+    if (st.reloginBlock === 'stuck' || st.reloginBlock === 'oauth-fail') {
       var isPeerR = hasSameOriginPeer(st);
       var hasVaultR = !!(window.MuseBridge && typeof MuseBridge.acctSessionPrepareBlank === 'function');
       var orgR = siteOrigin(st);
@@ -1294,25 +1381,29 @@
     return r === 'github-password' || r === 'github-2fa' || r === 'github-device' || r === 'linuxdo-password';
   }
   function reloginCooldownRemainingMs(st) {
-    if (!st || !st.reloginBlock) return 0;
+    if (!st) return 0;
+    /* 回滚/verify 退避戳：无 block 也生效，防健康站被反复打 */
+    var backoffMs = Math.max(0, (Number(st.reloginBackoffUntil) || 0) - Date.now());
+    if (!st.reloginBlock) return backoffMs;
     var r = st.reloginBlock;
     var at = Number(st.reloginBlockAt) || 0;
     if (r === 'password' || r === 'cross-account') {
-      if (st.reloginBlockDay !== todayStr()) return 0;
+      if (st.reloginBlockDay !== todayStr()) return backoffMs;
       var mid = new Date(); mid.setHours(24, 0, 0, 0);
-      return Math.max(0, mid.getTime() - Date.now());
+      return Math.max(backoffMs, mid.getTime() - Date.now());
     }
     if (isGithubReloginBlock(r)) {
       if (st.reloginBlockNetSig && st.reloginBlockNetSig !== reloginNetSig(st)) return 0;
-      return at ? Math.max(0, at + RELOGIN_GITHUB_COOLDOWN_MS - Date.now()) : 0;
+      return Math.max(backoffMs, at ? at + RELOGIN_GITHUB_COOLDOWN_MS - Date.now() : 0);
     }
     if (r === 'net-error' || r === 'timeout' || r === 'queue_full' || r === 'queue_timeout' || r === 'session_switched') {
-      return at ? Math.max(0, at + 90 * 1000 - Date.now()) : 0;
+      return Math.max(backoffMs, at ? at + 90 * 1000 - Date.now() : 0);
     }
-    return at ? Math.max(0, at + RELOGIN_COOLDOWN_MS - Date.now()) : 0;
+    /* verify 及其余瞬时类：8 分钟短冷却，非永久 block */
+    return Math.max(backoffMs, at ? at + RELOGIN_COOLDOWN_MS - Date.now() : 0);
   }
   function reloginBlockedNow(st, force) {
-    if (force || !st || !st.reloginBlock) return false;
+    if (force || !st) return false;
     return reloginCooldownRemainingMs(st) > 0;
   }
   function fmtCooldownRemaining(ms) {

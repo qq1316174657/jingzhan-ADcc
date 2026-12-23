@@ -490,12 +490,10 @@
   .ar-sw input:checked { background: var(--green-dot); }
   .ar-sw input:checked::after { transform: translate3d(20px, 0, 0); }
   .acc-wrap {
-    display: grid; grid-template-rows: 0fr; opacity: 0;
-    transition: grid-template-rows 210ms var(--ease-out), opacity 160ms ease;
+    display: none; height: 0; overflow: hidden; opacity: 0;
   }
   .acc-wrap.open {
-    grid-template-rows: 1fr; opacity: 1;
-    transition: grid-template-rows var(--dur-soft) var(--spring-jelly-soft), opacity 200ms ease;
+    display: block; height: auto; overflow: visible; opacity: 1;
   }
   .acc-inner { overflow: hidden; min-height: 0; }
   .acc-wrap:not(.open) .acc-inner { pointer-events: none; }
@@ -1126,11 +1124,14 @@
   .ck-st.ok { color: var(--green); font-weight: 600; }
   .ck-st.warn { color: var(--amber); font-weight: 600; }
   .ck-st.err { color: var(--red); font-weight: 600; }
+  .ck-acts { display: inline-flex; align-items: center; gap: 0.3125rem; flex: none; }
   .ck-act {
-    position: relative; flex: none; height: 2rem; padding: 0 0.6875rem; border-radius: 999px; border: none;
+    position: relative; flex: none; height: 2rem; padding: 0 0.625rem; border-radius: 999px; border: none;
     background: var(--blue-soft); color: var(--blue);
     font-family: inherit; font-size: calc(0.75rem * var(--font-scale, 1)); font-weight: 600; cursor: pointer;
+    white-space: nowrap;
   }
+  .ck-act.ok { background: var(--livebg); color: var(--green); }
   .ck-act::after { content: ""; position: absolute; left: -2px; right: -2px; top: -0.375rem; bottom: -0.375rem; }
   .ck-foot { padding: 0.75rem 1.125rem 0.875rem; border-top: 1px solid var(--hair2); display: none; gap: 0.625rem; flex: none; }
   .ck-foot.show { display: flex; }
@@ -1416,4 +1417,84 @@
     border-bottom: 1px solid var(--hair2);
   }
   .ckhub-bar .btn { height: 2.375rem; font-size: calc(0.8125rem * var(--font-scale, 1)); border-radius: 0.625rem; }
+
+  /* 探针连通协议弹层（参考 magpie 紧凑布局，100% 复用镜站原生 Token） */
+  .proto-pills {
+    display: flex; flex-wrap: wrap; gap: 0.25rem;
+    padding: 0.25rem; border-radius: 0.75rem;
+    background: var(--bg-sub); border: 1px solid var(--hair2);
+  }
+  .proto-pill-btn {
+    appearance: none; border: none; background: transparent; cursor: pointer;
+    padding: 0.375rem 0.625rem; border-radius: 0.5625rem;
+    font-size: calc(0.7813rem * var(--font-scale, 1)); font-weight: 500;
+    color: var(--sub); line-height: 1.25; white-space: nowrap;
+    transition: background-color .14s ease, color .14s ease;
+  }
+  .proto-pill-btn.active {
+    background: var(--card); color: var(--blue); font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .14);
+  }
+  .proto-base-box {
+    margin-top: 0.5rem; padding: 0.5rem 0.75rem; border-radius: 0.625rem;
+    background: var(--bg-sub); border: 1px solid var(--hair2);
+    font-family: var(--mono); font-size: calc(0.7813rem * var(--font-scale, 1));
+    color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .proto-act-row {
+    margin-top: 0.5625rem; display: flex; align-items: center; gap: 0.5rem;
+  }
+  .proto-act-row .btn {
+    flex: none; height: 2.25rem; padding: 0 0.875rem; border-radius: 0.625rem;
+    font-size: calc(0.8125rem * var(--font-scale, 1));
+  }
+  .proto-model-sel {
+    flex: 1; min-width: 0; height: 2.25rem; padding: 0 0.625rem; border-radius: 0.625rem;
+    background: var(--bg-sub); border: 1px solid var(--hair); color: var(--ink);
+    font-size: calc(0.7813rem * var(--font-scale, 1)); font-family: var(--mono);
+  }
+  .proto-res-list {
+    margin-top: 0.625rem; display: flex; flex-direction: column; gap: 0.4375rem;
+  }
+  .proto-res-row {
+    display: flex; align-items: center; gap: 0.5rem; min-height: 2.25rem;
+    padding: 0.25rem 0.125rem; border-radius: 0.5rem;
+  }
+  .proto-res-row.clickable { cursor: pointer; }
+  .proto-res-lbl {
+    width: 4.5rem; flex: none;
+    font-size: calc(0.8125rem * var(--font-scale, 1)); font-weight: 600;
+    color: var(--sub); white-space: nowrap;
+  }
+  .proto-res-row.selected .proto-res-lbl { color: var(--blue); }
+  .proto-res-main {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.375rem;
+  }
+  .proto-res-url {
+    flex: 1; min-width: 0; font-family: var(--mono);
+    font-size: calc(0.75rem * var(--font-scale, 1)); color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .proto-res-url.muted { color: var(--sub); }
+  .proto-badge {
+    display: inline-flex; align-items: center; gap: 0.25rem;
+    padding: 0.25rem 0.5625rem; border-radius: 0.5rem;
+    font-size: calc(0.75rem * var(--font-scale, 1)); font-weight: 600; line-height: 1.25;
+    white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .proto-badge.ok { background: var(--livebg); color: var(--green); flex: none; }
+  .proto-badge.warn { background: var(--amber-bg); color: var(--amber); flex: none; }
+  .proto-badge.err { background: var(--red-bg); color: var(--red); flex: 1; min-width: 0; display: block; font-weight: 500; cursor: pointer; }
+  .proto-copy-btn {
+    appearance: none; border: 1px solid var(--hair2); background: var(--bg-sub); color: var(--sub);
+    width: 1.875rem; height: 1.875rem; border-radius: 0.5rem; flex: none; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 0.75rem;
+  }
+  .proto-apply-row {
+    margin-top: 0.625rem; display: flex; align-items: center; gap: 0.5rem;
+  }
+  .proto-apply-row .btn {
+    height: 2.25rem; padding: 0 0.875rem; border-radius: 0.625rem;
+    font-size: calc(0.8125rem * var(--font-scale, 1));
+  }
 

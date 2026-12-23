@@ -91,35 +91,43 @@
   function initBubbles(cvs) {
     var ctx = cvs.getContext && cvs.getContext('2d');
     if (!ctx) return;
-    var W = 0, H = 0, ps = [], scrollPaused = false, scrollTimer = null, lastTs = 0;
+    var W = 0, H = 0, ps = [], scrollPaused = false, scrollTimer = null, lastTs = 0, rafId = 0;
+    var SCALE = 0.5;
+    var FRAME_MS = 42; /* ~24fps 轻气泡背景，避免每帧触发顶/底栏 backdrop-filter 重算，保前景 60-120fps */
+    cvs.style.width = '100%';
+    cvs.style.height = '100%';
     function resize() {
-      W = cvs.width = window.innerWidth || 390;
-      H = cvs.height = window.innerHeight || 844;
+      W = cvs.width = Math.max(180, Math.round((window.innerWidth || 390) * SCALE));
+      H = cvs.height = Math.max(320, Math.round((window.innerHeight || 844) * SCALE));
     }
     resize();
     window.addEventListener('resize', resize, { passive: true });
-    for (var i = 0; i < 14; i++) {
+    for (var i = 0; i < 10; i++) {
       ps.push({
         x: Math.random() * W,
         y: Math.random() * H,
-        r: 2 + Math.random() * 5,
-        vy: 16 + Math.random() * 34,
+        r: (2 + Math.random() * 4.5) * SCALE,
+        vy: (14 + Math.random() * 28) * SCALE,
         w: Math.random() * 6.28,
         idx: i % 5
       });
     }
-    function onScrollPause() {
+    function pauseBriefly(ms) {
       scrollPaused = true;
       if (scrollTimer) clearTimeout(scrollTimer);
-      scrollTimer = setTimeout(function () { scrollPaused = false; lastTs = 0; }, 160);
+      scrollTimer = setTimeout(function () { scrollPaused = false; lastTs = 0; }, ms || 240);
     }
-    window.addEventListener('scroll', onScrollPause, { passive: true, capture: true });
+    window.addEventListener('scroll', function () { pauseBriefly(240); }, { passive: true, capture: true });
+    window.addEventListener('touchstart', function () { pauseBriefly(320); }, { passive: true, capture: true });
     function loop(now) {
-      requestAnimationFrame(loop);
-      if (document.hidden || scrollPaused || !canRunMotion()) { lastTs = 0; return; }
+      rafId = 0;
+      if (document.hidden) { lastTs = 0; return; }
+      rafId = requestAnimationFrame(loop);
+      if (scrollPaused || !canRunMotion()) { lastTs = 0; return; }
       var bc = document.body && document.body.classList;
       if (bc && (bc.contains('scrolling') || bc.contains('ptr-pulling') || bc.contains('tab-sliding') || bc.contains('detail-sliding') || bc.contains('detail-open') || bc.contains('msf-folding') || bc.contains('jz-modal-open'))) { lastTs = 0; return; }
-      var dt = lastTs ? Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000)) : 0.016;
+      if (lastTs && (now - lastTs) < FRAME_MS) return;
+      var dt = lastTs ? Math.min(0.08, Math.max(0.016, (now - lastTs) / 1000)) : 0.042;
       lastTs = now;
       var cols = getBubblePalette();
       var isDark = document.documentElement && document.documentElement.classList.contains('dark');
@@ -129,8 +137,8 @@
         var p = ps[j];
         p.y -= p.vy * dt;
         p.w += 1.25 * dt;
-        p.x += Math.sin(p.w) * 22 * dt;
-        if (p.y < -12) { p.y = H + 12; p.x = Math.random() * W; }
+        p.x += Math.sin(p.w) * 11 * dt;
+        if (p.y < -8) { p.y = H + 8; p.x = Math.random() * W; }
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r, 0, 6.29);
         ctx.fillStyle = cols[p.idx];
@@ -141,7 +149,10 @@
         ctx.fill();
       }
     }
-    requestAnimationFrame(loop);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !rafId) { lastTs = 0; rafId = requestAnimationFrame(loop); }
+    });
+    rafId = requestAnimationFrame(loop);
   }
 
   function cancelNativeRoll(el) {

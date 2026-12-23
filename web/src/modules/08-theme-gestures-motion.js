@@ -520,76 +520,8 @@ function goHome() { if (current !== 0) goPage(0); }
     }, { capture: true, passive: true });
   })();
 
-  /* GPU 优化（2026-12-22）：will-change 只给正在/即将 transform 动画的元素预建图层，
-     引用计数挂卸、动画结束即移除，不常驻占显存。无限循环动画本就走合成层，跳过；
-     伪元素动画挂宿主无益，跳过。动画参数与效果不变。 */
-  (function bindGpuAnimLayer() {
-    function inc(el) {
-      if (!el || el.nodeType !== 1) return;
-      el._gpuAnimN = (el._gpuAnimN || 0) + 1;
-      el.classList.add('gpu-anim');
-    }
-    function dec(el) {
-      if (!el || el.nodeType !== 1 || !el._gpuAnimN) return;
-      el._gpuAnimN -= 1;
-      if (el._gpuAnimN <= 0) { el._gpuAnimN = 0; el.classList.remove('gpu-anim'); }
-    }
-    function animHasTransform(el, name) {
-      try {
-        var list = el.getAnimations ? el.getAnimations() : [];
-        for (var i = 0; i < list.length; i++) {
-          var a = list[i];
-          if (a.animationName !== name || !a.effect) continue;
-          var timing = a.effect.getTiming ? a.effect.getTiming() : null;
-          if (timing && timing.iterations === Infinity) return false;
-          var frames = a.effect.getKeyframes ? a.effect.getKeyframes() : [];
-          for (var j = 0; j < frames.length; j++) {
-            if (frames[j].transform || frames[j].translate || frames[j].scale || frames[j].rotate) return true;
-          }
-          return false;
-        }
-      } catch (e) {}
-      return false;
-    }
-    document.addEventListener('transitionstart', function (e) {
-      if (e.propertyName === 'transform') inc(e.target);
-    }, { capture: true, passive: true });
-    document.addEventListener('transitionend', function (e) {
-      if (e.propertyName === 'transform') dec(e.target);
-    }, { capture: true, passive: true });
-    document.addEventListener('transitioncancel', function (e) {
-      if (e.propertyName === 'transform') dec(e.target);
-    }, { capture: true, passive: true });
-    document.addEventListener('animationstart', function (e) {
-      if (e.pseudoElement) return;
-      var el = e.target;
-      if (!animHasTransform(el, e.animationName)) return;
-      inc(el);
-      /* 登记名称供 animDone 精确配对，不误减 transition 的计数 */
-      el._gpuAnimNames = el._gpuAnimNames || {};
-      el._gpuAnimNames[e.animationName] = (el._gpuAnimNames[e.animationName] || 0) + 1;
-    }, { capture: true, passive: true });
-    function animDone(e) {
-      if (e.pseudoElement) return;
-      /* start 时判定过才计数；end 时动画可能已不在 getAnimations 里，
-         用计数存在与否兜底，避免误减 transition 的计数需靠名称标记 */
-      var el = e.target;
-      if (!el || !el._gpuAnimNames || !el._gpuAnimNames[e.animationName]) return;
-      el._gpuAnimNames[e.animationName] -= 1;
-      if (el._gpuAnimNames[e.animationName] <= 0) delete el._gpuAnimNames[e.animationName];
-      dec(el);
-    }
-    document.addEventListener('animationend', animDone, { capture: true, passive: true });
-    document.addEventListener('animationcancel', animDone, { capture: true, passive: true });
-    /* 即将动画：按下可按压元素先预建图层，700ms 后自动释放（transition 计数独立叠加） */
-    document.addEventListener('pointerdown', function (e) {
-      if (reduceMotion.matches || fxMode === 'simple') return;
-      var t = e.target && e.target.closest ? e.target.closest(PRESS_SEL) : null;
-      if (!t || t.disabled) return;
-      inc(t);
-      setTimeout(function () { dec(t); }, 700);
-    }, { capture: true, passive: true });
-  })();
+  /* 已移除动态增删 .gpu-anim (will-change: transform) 监听：在 Android WebView 上，
+     按下/transitionstart 时临时提升图层并在结束后降级图层会引起 1 帧闪烁与主线程 getAnimations 卡顿。 */
 
   var resetRubberBand = function () {};
   (function bindGlobalRubberBand() {
@@ -1009,7 +941,16 @@ function goHome() { if (current !== 0) goPage(0); }
   (function bindPullToRefresh() {
     var sx = 0, sy = 0, pulling = false, engaged = false, crossed = false, dist = 0, ptrKind = 'ov';
     var ptrMoveRaf = null, ptrCleanT = null;
-    function getPtrEls() {
+    function getPtrEls(kind) {
+      if (kind === 'cm') {
+        var cmHost = document.getElementById('communityHost');
+        return {
+          wrap: cmHost ? cmHost.querySelector('.cm-wrap') : null,
+          ind: document.getElementById('cmPtrIndicator'),
+          pill: document.getElementById('cmPtrPill'),
+          txt: document.getElementById('cmPtrText')
+        };
+      }
       return {
         wrap: document.getElementById('overviewWrap'),
         ind: document.getElementById('ptrIndicator'),
@@ -1075,13 +1016,28 @@ function goHome() { if (current !== 0) goPage(0); }
     function resetPtrVisual() {
       if (ptrMoveRaf) { cancelAnimationFrame(ptrMoveRaf); ptrMoveRaf = null; }
       resetOne('ov');
+      resetOne('cm');
       dist = 0; pulling = false; engaged = false; crossed = false; ptrActiveFlag = false;
     }
     resetPtrIndicator = resetPtrVisual;
 
     document.addEventListener('touchstart', function (e) {
       pulling = false; engaged = false; crossed = false; dist = 0;
-      if (current !== 0 || activeTab !== 'stations' || manageMode || dragSortActive || refreshing || layerStack.length || e.touches.length !== 1) return;
+      if (e.touches.length !== 1) return;
+      /* 分享页下拉刷新（与站点页 100% 一致的水滴弹簧动效） */
+      var cmHost = document.getElementById('communityHost');
+      if (cmHost && cmHost.classList.contains('open') && e.target && e.target.closest && e.target.closest('#communityHost .cm-wrap')) {
+        var annSheet = document.getElementById('cmAnnSheet');
+        if (annSheet && annSheet.classList.contains('open')) return;
+        if (typeof communityState !== 'undefined' && communityState && communityState.loading) return;
+        var cmEls = getPtrEls('cm');
+        if (!cmEls.wrap || cmEls.wrap.scrollTop > 0) return;
+        ptrKind = 'cm';
+        sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+        pulling = true;
+        return;
+      }
+      if (current !== 0 || activeTab !== 'stations' || manageMode || dragSortActive || refreshing || layerStack.length) return;
       var els = getPtrEls('ov');
       if (!els.wrap || els.wrap.scrollTop > 0) return;
       if (!e.target || !e.target.closest || !e.target.closest('#overviewWrap')) return;
@@ -1117,8 +1073,11 @@ function goHome() { if (current !== 0) goPage(0); }
 
     function endPtr() {
       if (!pulling && !engaged) return;
-      var fire = engaged && dist >= 52 && !refreshing;
       var k = ptrKind;
+      var busyNow = (k === 'cm')
+        ? (typeof communityState !== 'undefined' && communityState && communityState.loading)
+        : refreshing;
+      var fire = engaged && dist >= 52 && !busyNow;
       pulling = false; engaged = false; crossed = false; ptrActiveFlag = false; dist = 0;
       if (ptrMoveRaf) { cancelAnimationFrame(ptrMoveRaf); ptrMoveRaf = null; }
       var els = getPtrEls(k);
@@ -1138,8 +1097,11 @@ function goHome() { if (current !== 0) goPage(0); }
         if (sv) sv.style.transform = '';
         if (els.txt) els.txt.textContent = '正在刷新…';
         requestAnimationFrame(function () {
-          Promise.resolve(refreshAll()).finally(function () {
-            resetPtrVisual();
+          var task = (k === 'cm' && typeof communityLoad === 'function')
+            ? communityLoad({ manual: true, viaPtr: true })
+            : refreshAll();
+          Promise.resolve(task).finally(function () {
+            resetOne(k);
           });
         });
       } else {

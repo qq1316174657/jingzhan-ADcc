@@ -715,6 +715,51 @@
   <div class="sheet-foot"><button type="button" class="btn" onclick="closeCkModeSheet()">取消</button></div>
 </div>
 
+<!-- ===== 查看登录态与浏览器选择弹层 ===== -->
+<div id="browserStateBackdrop" class="backdrop2" onclick="closeBrowserLoginStateChooser()"></div>
+<div id="browserStateSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="查看登录态与浏览器">
+  <div class="pop-head">
+    <div>
+      <div class="rename-title" id="browserStateTitle">查看登录态与浏览器</div>
+      <div class="mo-sub lab" id="browserStateSub">选择内置浏览器查看登录态，或用外部浏览器打开</div>
+    </div>
+    <button type="button" class="mo-close" onclick="closeBrowserLoginStateChooser()" aria-label="关闭">✕</button>
+  </div>
+  <div class="sheet-body sheet-body-menu">
+    <button type="button" class="action-item primary" id="bsBtnSite" onclick="launchBrowserLoginStateAction('builtin_site')">内置浏览器 · 查看站点登录态</button>
+    <button type="button" class="action-item" id="bsBtnGithub" onclick="launchBrowserLoginStateAction('builtin_github')">内置浏览器 · 查看 GitHub 登录态</button>
+    <button type="button" class="action-item" id="bsBtnLinuxdo" onclick="launchBrowserLoginStateAction('builtin_linuxdo')">内置浏览器 · 查看 Linux.do 登录态</button>
+    <button type="button" class="action-item" id="bsBtnExternal" onclick="launchBrowserLoginStateAction('external_import')">外部浏览器打开（切回自动识别导入）</button>
+    <div class="demo-note" style="margin:6px 4px 2px;font-size:12px;opacity:.78">受 Android 沙盒限制，外部浏览器无法静默读取 HttpOnly Cookie；登录后复制 Cookie / 令牌切回镜站会自动弹窗一键导入。</div>
+  </div>
+  <div class="sheet-foot"><button type="button" class="btn" onclick="closeBrowserLoginStateChooser()">取消</button></div>
+</div>
+
+<!-- ===== 探针连通协议选择与自动检测弹层 ===== -->
+<div id="protoBackdrop" class="backdrop2" onclick="closeProtoSheet()"></div>
+<div id="protoSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="探针连通协议">
+  <div class="pop-head">
+    <div>
+      <div class="rename-title" id="protoSheetTitle">探针连通协议</div>
+      <div class="mo-sub lab" id="protoSheetSub">自动识别或手动指定接口协议</div>
+    </div>
+    <button class="mo-close" onclick="closeProtoSheet()" aria-label="关闭">✕</button>
+  </div>
+  <div class="sheet-body" style="padding-top:0.25rem">
+    <div class="proto-pills" id="protoPills"></div>
+    <div class="proto-base-box" id="protoBaseUrl"></div>
+    <div class="proto-act-row">
+      <button type="button" class="btn btn-primary" id="protoAutoTestBtn" onclick="runProtoAutoTest()">检测协议</button>
+      <select class="proto-model-sel" id="protoModelSel" aria-label="试用的模型" onchange="onProtoModelChange()"></select>
+    </div>
+    <div class="proto-res-list" id="protoSheetList"></div>
+    <div class="proto-apply-row" id="protoApplyRow" style="display:none">
+      <button type="button" class="btn btn-primary" id="protoApplyBtn" onclick="applyProtoDetectResult()">使用检测结果</button>
+    </div>
+  </div>
+  <div class="sheet-foot"><button type="button" class="btn" onclick="closeProtoSheet()">关闭</button></div>
+</div>
+
 <!-- ===== v3.9.34：检测重新登录进度与跳过控制弹层 ===== -->
 <div id="reloginOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="检测与重新登录" onclick="if(event.target===this)closeReloginOverlay()">
   <div class="pop-card">

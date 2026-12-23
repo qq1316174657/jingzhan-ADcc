@@ -1397,41 +1397,24 @@
   .tool-ver-row, .mg-row-wrap, .disp-preview-card {
     contain: layout style;
   }
-  /* 流畅度：屏外站点行跳过布局/绘制（含其玻璃层），入屏自动恢复；
-     intrinsic 占位防滚动条跳动，auto 记住实测高。动画参数与模糊不变。 */
+  /* 禁用 content-visibility: auto：Android WebView 屏外子树跳过重绘会在上方
+     多账号/分组抽屉反复展开收起时闪现旧缓存瓦片（余额/状态短暂回退旧值）；
+     大列表已有 JS 虚拟化（OV_VIRT_MIN），此处仅保留 contain: layout style。 */
   .mini {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 4.5rem;
     contain: layout style;
   }
   .mini.virt-off { cursor: default; }
   .mo-item, .model-row {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 4.25rem;
-  }
-  @supports not (content-visibility: auto) {
-    .mo-item, .model-row {
-      contain: layout style paint;
-    }
+    contain: layout style;
   }
 
   /* GPU 优化（2026-12-22）：静止模糊原样；滚动期半径降约三成，停滚平滑恢复。
      半径抽变量 --bfN（原值即静止值），body.scrolling 由 08 模块滚动门控挂卸；
      @property 注册后变量可过渡，降/恢复都走 160ms 缓动无闪烁；老 WebView 无
      @property 时瞬时切换，降幅保守肉眼难辨。fx-simple 的 none !important 仍优先。 */
-  @property --bf7 { syntax: '<length>'; inherits: true; initial-value: 7px; }
-  @property --bf8 { syntax: '<length>'; inherits: true; initial-value: 8px; }
-  @property --bf9 { syntax: '<length>'; inherits: true; initial-value: 9px; }
-  @property --bf10 { syntax: '<length>'; inherits: true; initial-value: 10px; }
-  @property --bf12 { syntax: '<length>'; inherits: true; initial-value: 12px; }
-  @property --bf14 { syntax: '<length>'; inherits: true; initial-value: 14px; }
+  /* 静态轻量模糊半径：禁止滚动时动态过渡 blur 半径，杜绝 Android WebView 着色器重建掉帧与顶/底栏闪烁 */
   body {
-    --bf7: 7px; --bf8: 8px; --bf9: 9px; --bf10: 10px; --bf12: 12px; --bf14: 14px;
-    transition: --bf7 160ms ease-out, --bf8 160ms ease-out, --bf9 160ms ease-out,
-      --bf10 160ms ease-out, --bf12 160ms ease-out, --bf14 160ms ease-out;
-  }
-  body.scrolling {
-    --bf7: 5px; --bf8: 5.5px; --bf9: 6px; --bf10: 7px; --bf12: 8px; --bf14: 9.5px;
+    --bf7: 6px; --bf8: 7px; --bf9: 8px; --bf10: 8px; --bf12: 9px; --bf14: 10px;
   }
   /* GPU 优化：动画期临时预建图层，08 模块按动画事件引用计数挂卸，结束即移除不常驻 */
   .gpu-anim { will-change: transform; }

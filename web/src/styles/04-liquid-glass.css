@@ -194,8 +194,8 @@
   html:not(.fx-simple) #renameSheet {
     background: var(--glass-liquid-bg) !important;
     border: 1px solid var(--glass-liquid-border) !important;
-    -webkit-backdrop-filter: blur(var(--bf12)) saturate(160%) !important;
-    backdrop-filter: blur(var(--bf12)) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
+    backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
   html.dark:not(.fx-simple) .detail-dock,
@@ -206,8 +206,8 @@
   html.dark:not(.fx-simple) .pop-card,
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet {
-    -webkit-backdrop-filter: blur(var(--bf14)) saturate(155%) !important;
-    backdrop-filter: blur(var(--bf14)) saturate(155%) !important;
+    -webkit-backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
+    backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
   }
   /* 液态玻璃内嵌高亮胶囊 */
   html:not(.fx-simple) .tab-liquid-pill {
@@ -226,7 +226,8 @@
   }
   /* 推页/拖动瞬间临时关闭大面积 blur 保 120Hz 满帧，停稳自动恢复液态玻璃 */
   body.detail-sliding .liquid-tabbar,
-  body.detail-sliding .detail-dock {
+  body.detail-sliding .detail-dock,
+  body.tab-sliding .liquid-tabbar {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
@@ -591,8 +592,8 @@
     background: var(--mirror-glass-float) !important;
     border: 1px solid var(--mirror-rim) !important;
     box-shadow: var(--mirror-shadow-float) !important;
-    -webkit-backdrop-filter: blur(var(--bf12)) saturate(160%) !important;
-    backdrop-filter: blur(var(--bf12)) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
+    backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
   html.dark:not(.fx-simple) .detail-dock,
@@ -607,8 +608,8 @@
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet,
   html.dark:not(.fx-simple) #toast {
-    -webkit-backdrop-filter: blur(var(--bf14)) saturate(155%) !important;
-    backdrop-filter: blur(var(--bf14)) saturate(155%) !important;
+    -webkit-backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
+    backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
   }
   /* 顶栏贴边去掉多余左右/顶边框，只留底部镜面折射分界线 */
   html:not(.fx-simple) #ovTopbar.scrolled,
@@ -982,11 +983,10 @@
     color: var(--red);
     animation: jzDotAlert 2.0s ease-in-out infinite !important;
   }
-  html:not(.fx-simple) .ov-lh-dot {
-    animation: jzDotBreath 2.8s ease-in-out infinite !important;
-  }
+  /* 仅由 06-demo-motion.css 的 .ov-lh-dot.live 单轨轻呼吸，取消三层叠加无限动画防过绘 */
+  html:not(.fx-simple) .ov-lh-dot,
   html:not(.fx-simple) .ov-lh-dot::after {
-    animation: jzDotRipple 2.8s cubic-bezier(0.2, 0.8, 0.3, 1) infinite;
+    animation: none !important;
   }
   /* 站点列表圆点错峰闪烁，如星光呼吸般自然不呆板 */
   html:not(.fx-simple) .mini:nth-child(2n) .dot,
