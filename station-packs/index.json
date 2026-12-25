@@ -1,0 +1,285 @@
+{
+  "schemaVersion": 2,
+  "seq": 1,
+  "generatedAt": "2026-12-25T00:00:00Z",
+  "items": [
+    {
+      "packId": "gh-new-api-checkin",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/QuantumNous/new-api",
+      "sourceLicense": "AGPL-3.0 facts-only",
+      "template": {
+        "id": "gh-new-api-checkin",
+        "name": "New API 标准签到",
+        "version": "1.0.0",
+        "method": "api_checkin",
+        "siteTypes": [
+          "new-api",
+          "newapi"
+        ],
+        "statusPath": "/api/user/checkin",
+        "actionPath": "/api/user/checkin",
+        "description": "New API 上游标准签到端点，社区广泛验证"
+      },
+      "hash": "d9dc5f7e6c28275f069757121849a520318e7b5265fe57304564a5f4c304c99d"
+    },
+    {
+      "packId": "gh-one-api-signin",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/songquanpeng/one-api",
+      "sourceLicense": "MIT",
+      "template": {
+        "id": "gh-one-api-signin",
+        "name": "One API 签到",
+        "version": "1.0.0",
+        "method": "sign_in",
+        "siteTypes": [
+          "one-api"
+        ],
+        "statusPath": "/api/user/checkin",
+        "actionPath": "/api/user/sign_in",
+        "description": "One API 家族 sign_in 式签到"
+      },
+      "hash": "d7f80e4e6aba6bd44be1b6885ebb2ee3eb9b223b2265e4a0e57cecc27d383be1"
+    },
+    {
+      "packId": "gh-anyrouter-signin",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/millylee/anyrouter-check-in",
+      "sourceLicense": "BSD-2-Clause",
+      "template": {
+        "id": "gh-anyrouter-signin",
+        "name": "AnyRouter 签到",
+        "version": "1.0.0",
+        "method": "sign_in",
+        "siteTypes": [
+          "anyrouter"
+        ],
+        "domains": [
+          "anyrouter.top",
+          "*.anyrouter.top"
+        ],
+        "statusPath": "/api/user/self",
+        "actionPath": "/api/user/sign_in",
+        "claimedWhen": "resp.data.checked_in == true",
+        "uncheckedWhen": "resp.data.checked_in == false",
+        "okWhen": "resp.success == true",
+        "alreadyWhen": "resp.data.checked_in == true",
+        "description": "AnyRouter 显式 POST sign_in（anyrouter-check-in 社区验证）"
+      },
+      "hash": "ca5d7dea3ee2938daac242ff6056ecf2724929ff1fb7ed9f3b7bd1c4b909199b"
+    },
+    {
+      "packId": "gh-agentrouter-self",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/millylee/anyrouter-check-in",
+      "sourceLicense": "BSD-2-Clause",
+      "template": {
+        "id": "gh-agentrouter-self",
+        "name": "AgentRouter 访问触发",
+        "version": "1.0.0",
+        "method": "self_trigger",
+        "siteTypes": [
+          "agentrouter"
+        ],
+        "domains": [
+          "agentrouter.org",
+          "*.agentrouter.org"
+        ],
+        "visitPath": "/api/user/self",
+        "description": "AgentRouter 无独立签到 API，访问 self 自动触发（社区验证）"
+      },
+      "hash": "321ae95b0f85ba8cd8b65fffddc6e854f7bfdee81f6d257c1d545dca985bae54"
+    },
+    {
+      "packId": "gh-veloera-checkin",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/qixing-jk/all-api-hub",
+      "sourceLicense": "AGPL-3.0 facts-only",
+      "template": {
+        "id": "gh-veloera-checkin",
+        "name": "Veloera 签到",
+        "version": "1.0.0",
+        "method": "api_checkin",
+        "siteTypes": [
+          "veloera"
+        ],
+        "statusPath": "/api/user/checkin",
+        "actionPath": "/api/user/checkin",
+        "description": "Veloera 为 New API 下游，标准签到端点（All API Hub 兼容桶）"
+      },
+      "hash": "44e9d58916fcf5d7fff6fbae3ff02749a08b15cd94377b0e334baad6dbacefcf"
+    },
+    {
+      "packId": "gh-donehub-checkin",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/qixing-jk/all-api-hub",
+      "sourceLicense": "AGPL-3.0 facts-only",
+      "template": {
+        "id": "gh-donehub-checkin",
+        "name": "DoneHub 签到",
+        "version": "1.0.0",
+        "method": "api_checkin",
+        "siteTypes": [
+          "done-hub",
+          "one-hub"
+        ],
+        "statusPath": "/api/user/checkin",
+        "actionPath": "/api/user/checkin",
+        "description": "one-hub/DoneHub 家族标准签到（All API Hub 兼容桶）"
+      },
+      "hash": "c170368ce214e42591d55e6f96c1465dae0da64dfd2f14e160e4ba978c58036a"
+    },
+    {
+      "packId": "gh-sub2api-page",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/Wei-Shaw/sub2api",
+      "sourceLicense": "LGPL-3.0 facts-only",
+      "template": {
+        "id": "gh-sub2api-page",
+        "name": "Sub2API 页面签到",
+        "version": "1.0.0",
+        "method": "page",
+        "siteTypes": [
+          "sub2api",
+          "sub2"
+        ],
+        "pagePath": "/checkin/",
+        "description": "Sub2API 独立 JWT 鉴权，页面自定义词点击签到"
+      },
+      "hash": "b5e5567921efa0dced0d0fbe0be7d93424177558d8700048b84597be14253fec"
+    },
+    {
+      "packId": "gh-voapi-page",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/VoAPI/VoAPI",
+      "sourceLicense": "facts-only",
+      "template": {
+        "id": "gh-voapi-page",
+        "name": "VoAPI 页面签到",
+        "version": "1.0.0",
+        "method": "page",
+        "siteTypes": [
+          "voapi"
+        ],
+        "pagePath": "/checkin",
+        "description": "VoAPI 新版与 common 适配不兼容，页面兜底（All API Hub 兼容关系）"
+      },
+      "hash": "0ad2a06ce0bc4ae2763cee40356cbdfac77d0906712f87f22f12978831af7bb7"
+    },
+    {
+      "packId": "gh-claim-generic",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/JINGTU0V0/newapi-checkin",
+      "sourceLicense": "facts-only",
+      "template": {
+        "id": "gh-claim-generic",
+        "name": "通用领取式签到",
+        "version": "1.0.0",
+        "method": "claim",
+        "siteTypes": [
+          "new-api",
+          "newapi",
+          "one-api"
+        ],
+        "statusPath": "/api/user/check-in",
+        "actionPath": "/api/user/check-in",
+        "claimedWhen": "resp.data.checked_in == true",
+        "uncheckedWhen": "resp.data.checked_in == false",
+        "okWhen": "resp.data.checked_in == true",
+        "alreadyWhen": "resp.data.checked_in == true",
+        "rewardPath": "data.reward_points",
+        "description": "claim 模式直调领取（newapi-checkin 声明模式）"
+      },
+      "hash": "297f2454b1fbc0504542173e59a01bddfa06f06c035e13c08340594ef391f1ad"
+    },
+    {
+      "packId": "gh-visit-generic",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/JINGTU0V0/newapi-checkin",
+      "sourceLicense": "facts-only",
+      "template": {
+        "id": "gh-visit-generic",
+        "name": "首访即领",
+        "version": "1.0.0",
+        "method": "visit",
+        "siteTypes": [
+          "new-api",
+          "newapi"
+        ],
+        "visitPaths": [
+          "/dashboard/overview",
+          "/keys"
+        ],
+        "description": "首访/首登发额站型，delta 裁定"
+      },
+      "hash": "2070f34eee43ce78f159d3646e29fc30f11ac433d3bd1f9b2a3063f35e988d8b"
+    },
+    {
+      "packId": "gh-relogin-generic",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/millylee/anyrouter-check-in",
+      "sourceLicense": "BSD-2-Clause",
+      "template": {
+        "id": "gh-relogin-generic",
+        "name": "重登即签",
+        "version": "1.0.0",
+        "method": "relogin",
+        "siteTypes": [
+          "new-api",
+          "newapi"
+        ],
+        "statusPath": "/api/user/checkin",
+        "description": "登录即签到站型，退出重登触发"
+      },
+      "hash": "cbaeb540da2e721786d98b9f28d9129da55bb5de89f5737967374e151bca2aeb"
+    },
+    {
+      "packId": "gh-proof-page",
+      "version": "1.0.0",
+      "reviewed": true,
+      "status": "active",
+      "sourceRepo": "https://github.com/JINGTU0V0/newapi-checkin",
+      "sourceLicense": "facts-only",
+      "template": {
+        "id": "gh-proof-page",
+        "name": "人机验证站页面兜底",
+        "version": "1.0.0",
+        "method": "proof",
+        "siteTypes": [
+          "new-api",
+          "newapi",
+          "sub2api",
+          "sub2",
+          "voapi"
+        ],
+        "pagePath": "/checkin/",
+        "description": "proof/ocr 反自动化模式无执行器，前台页面自定义词兜底，不假装能签"
+      },
+      "hash": "80d4e3ac16ab9c302bf93bbdb3a59069c0d1d5c90b75c3d22850d0a226f9f932"
+    }
+  ],
+  "tombstones": []
+}
