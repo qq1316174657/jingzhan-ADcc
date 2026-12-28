@@ -1,6 +1,7 @@
 package com.adcc.relaypreview;
 
 import android.app.Activity;
+import java.util.concurrent.Executors;
 import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -116,7 +117,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
 
     private static final int BG_LIGHT = Color.parseColor("#f5f5f7");
-    private static final int BG_DARK = Color.parseColor("#000000");
+    private static final int BG_DARK = Color.parseColor("#080A0F"); /* 与 Web 深色 --bg 对齐，登录回跳 surface 未画时不读作纯黑屏 */
 
     private static final int REQ_WEB = 4101;
     private static final int REQ_PICK_BACKUP = 4102;
@@ -172,6 +173,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> pendingFileChooserCb = null;
     private String pendingBiometricCb = null;
     private final AtomicReference<String> pendingShortcutAction = new AtomicReference<String>(null);
+    private final AtomicReference<String> pendingExternalShareUrl = new AtomicReference<String>(null);
     private volatile boolean mainPageLoaded = false;
     private CancellationSignal activeBioCancel = null;
     private volatile long lastNativeBioAuthAt = 0L;
@@ -380,6 +382,9 @@ public class MainActivity extends Activity {
         return e.incrementAndGet();
     }
     private static volatile WeakReference<MainActivity> activeMainRef = null;
+    private static volatile boolean mainResumed = false;
+
+    static boolean isMainResumed() { return mainResumed; }
 
     static long originSessionGeneration(String origin) {
         String norm = MirrorNativeKit.originOfUrl(origin);
@@ -427,8 +432,103 @@ public class MainActivity extends Activity {
         }
     }
 
-    static void saveOriginCookieSnapshot(Context ctx, String origin, String acctKey) {
-        saveOriginCookieSnapshotChecked(ctx, origin, acctKey, -1L);
+    // J-30: cookie attribute table cka|<origin>|<acctKey> (encrypted JSON):
+    // name -> {path,domain,samesite,httponly,secure,expiresAt,session,attrsKnown}
+    // Sources: Set-Cookie parsing (mergeAcctSetCookies / bg persist / import)
+    // carries real attributes; live snapshots (CookieManager exposes no
+    // attributes) preserve known entries and mark unknown ones attrsKnown=false.
+    static JSONObject parseSetCookieAttrs(String sc) {
+        JSONObject at = new JSONObject();
+        try {
+            at.put("path", "/"); at.put("domain", ""); at.put("samesite", "");
+            at.put("httponly", false); at.put("secure", false);
+            at.put("expiresAt", 0L); at.put("session", true); at.put("attrsKnown", true);
+            String[] attrs = sc.split(";");
+            for (int i = 1; i < attrs.length; i++) {
+                String attr = attrs[i].trim();
+                int eq = attr.indexOf('=');
+                String ak = (eq > 0 ? attr.substring(0, eq) : attr).trim().toLowerCase(Locale.US);
+                String av = eq > 0 ? attr.substring(eq + 1).trim() : "";
+                if ("path".equals(ak) && av.startsWith("/")) at.put("path", av);
+                else if ("domain".equals(ak)) at.put("domain", av.toLowerCase(Locale.US));
+                else if ("samesite".equals(ak)) at.put("samesite", av);
+                else if ("httponly".equals(ak)) at.put("httponly", true);
+                else if ("secure".equals(ak)) at.put("secure", true);
+                else if ("max-age".equals(ak)) {
+                    try {
+                        long ma = Long.parseLong(av);
+                        at.put("session", false);
+                        at.put("expiresAt", ma > 0L ? System.currentTimeMillis() + ma * 1000L : 0L);
+                    } catch (Exception ignored) {}
+                } else if ("expires".equals(ak)) {
+                    String[] fmts = new String[]{"EEE, dd MMM yyyy HH:mm:ss zzz",
+                            "EEE, dd-MMM-yyyy HH:mm:ss zzz", "EEE, dd MMM yy HH:mm:ss zzz"};
+                    for (String fmt : fmts) {
+                        try {
+                            SimpleDateFormat sdf = new SimpleDateFormat(fmt, Locale.US);
+                            sdf.setTimeZone(TimeZone.getTimeZone("GMT"));
+                            sdf.setLenient(false);
+                            java.text.ParsePosition pp = new java.text.ParsePosition(0);
+                            Date d = sdf.parse(av, pp);
+                            if (d != null && pp.getIndex() == av.length()) {
+                                at.put("session", false);
+                                at.put("expiresAt", d.getTime());
+                                break;
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return at;
+    }
+
+    static JSONObject loadCookieAttrs(Context ctx, SharedPreferences sp, String origin, String acctKey) {
+        try {
+            String key = "cka|" + origin + "|" + acctKey;
+            String raw = MirrorNativeKit.decryptAndMigratePref(ctx, sp, key, sp.getString(key, null));
+            if (raw != null && raw.length() > 2) return new JSONObject(raw);
+        } catch (Exception ignored) {}
+        return new JSONObject();
+    }
+
+    /** Restore attribute string for one cookie; null = expired, delete.
+     *  Session cookies get a bounded 7-day Max-Age (kill-process relief:
+     *  the vault snapshot already persists the value, J-45 no-Max-Age
+     *  only made CM drop it on every kill); legacy unknown-attr cookies
+     *  keep the historical 30-day restore for compatibility. */
+    static String cookieRestoreAttrs(JSONObject attr, String fallbackPath, boolean isHttps) {
+        long nowMs = System.currentTimeMillis();
+        if (attr == null || !attr.optBoolean("attrsKnown", false)) {
+            String ckPath = fallbackPath == null || !fallbackPath.startsWith("/") ? "/" : fallbackPath;
+            return "; Path=" + ckPath + "; Max-Age=2592000" + (isHttps ? "; Secure" : "");
+        }
+        long maxAgeSec = ResidualFixLogic.sessionRestoreMaxAgeSec(attr, nowMs);
+        if (maxAgeSec < 0L) return null;
+        StringBuilder sb = new StringBuilder();
+        String ckPath = attr.optString("path", "/");
+        if (!ckPath.startsWith("/")) ckPath = "/";
+        sb.append("; Path=").append(ckPath);
+        String dom = attr.optString("domain", "");
+        if (dom.length() > 0 && !dom.contains("\r") && !dom.contains("\n")) {
+            sb.append("; Domain=").append(dom);
+        }
+        if (maxAgeSec > 0L) {
+            sb.append("; Max-Age=").append(maxAgeSec);
+        }
+        if (attr.optBoolean("secure", false) || isHttps) sb.append("; Secure");
+        if (attr.optBoolean("httponly", false)) sb.append("; HttpOnly");
+        String ss = attr.optString("samesite", "");
+        if ("Strict".equalsIgnoreCase(ss) || "Lax".equalsIgnoreCase(ss) || "None".equalsIgnoreCase(ss)) {
+            sb.append("; SameSite=").append(ss);
+        }
+        return sb.toString();
+    }
+
+    /** @return true=快照已写入且 commit 成功; false=未保存（参数无效/
+        代际变化/他人活跃/无 cookie 可存/commit 失败），调用方不得假报成功。 */
+    static boolean saveOriginCookieSnapshot(Context ctx, String origin, String acctKey) {
+        return saveOriginCookieSnapshotChecked(ctx, origin, acctKey, -1L);
     }
 
     /**
@@ -437,15 +537,15 @@ public class MainActivity extends Activity {
      * that account, not acctKey) or when expectedGen no longer matches the
      * origin session generation (R-10 async snapshot race).
      */
-    static void saveOriginCookieSnapshotChecked(Context ctx, String origin, String acctKey,
+    static boolean saveOriginCookieSnapshotChecked(Context ctx, String origin, String acctKey,
                                                 long expectedGen) {
         if (ctx == null || origin == null || origin.length() == 0
-                || acctKey == null || acctKey.length() == 0) return;
+                || !MirrorNativeKit.isValidAcctKey(acctKey)) return false;
         String normOrigin = MirrorNativeKit.originOfUrl(origin);
-        if (normOrigin.length() == 0) return;
-        if (expectedGen >= 0L && originSessionGeneration(normOrigin) != expectedGen) return;
+        if (normOrigin.length() == 0) return false;
+        if (expectedGen >= 0L && originSessionGeneration(normOrigin) != expectedGen) return false;
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
-            if (expectedGen >= 0L && originSessionGeneration(normOrigin) != expectedGen) return;
+            if (expectedGen >= 0L && originSessionGeneration(normOrigin) != expectedGen) return false;
             try {
                 CookieManager cm = CookieManager.getInstance();
                 cm.flush();
@@ -465,18 +565,17 @@ public class MainActivity extends Activity {
                 SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
                 String curActive = sp.getString(activeOriginAcctKey(normOrigin), null);
                 if (curActive != null && curActive.length() > 0 && !curActive.equals(acctKey)) {
-                    return;
+                    return false;
                 }
                 if (map.isEmpty()) {
                     // Never overwrite an existing non-empty cookie snapshot with "{}"
                     // (e.g. after cold restart cleared session cookies); explicit clears use clearAcctCookieSnapshot.
-                    String existingEnc = sp.getString(acctCookieKey(normOrigin, acctKey), null);
-                    String existingDec = MirrorNativeKit.decryptAndMigratePref(
-                            ctx, sp, acctCookieKey(normOrigin, acctKey), existingEnc);
-                    if (existingDec != null && existingDec.length() > 2) {
-                        return;
+                    // Still record act when nobody owns the origin, so CM fallback
+                    // isolation has an owner after a token-only manual login.
+                    if (curActive == null || curActive.length() == 0) {
+                        sp.edit().putString(activeOriginAcctKey(normOrigin), acctKey).commit();
                     }
-                    return;
+                    return false;
                 }
                 JSONObject obj = new JSONObject();
                 for (Map.Entry<String, String> ent : map.entrySet()) {
@@ -486,14 +585,32 @@ public class MainActivity extends Activity {
                 for (Map.Entry<String, String> pe : pathMap.entrySet()) {
                     if (!"/".equals(pe.getValue())) pObj.put(pe.getKey(), pe.getValue());
                 }
+                // J-30: preserve known attrs; unknown live cookies marked.
+                JSONObject attrs = loadCookieAttrs(ctx, sp, normOrigin, acctKey);
+                JSONObject newAttrs = new JSONObject();
+                for (String cname : map.keySet()) {
+                    JSONObject prevAt = attrs.optJSONObject(cname);
+                    if (prevAt != null && prevAt.optBoolean("attrsKnown", false)) {
+                        newAttrs.put(cname, prevAt);
+                    } else {
+                        JSONObject at = new JSONObject();
+                        at.put("path", pathMap.containsKey(cname) ? pathMap.get(cname) : "/");
+                        at.put("attrsKnown", false);
+                        at.put("session", true);
+                        newAttrs.put(cname, at);
+                    }
+                }
                 SharedPreferences.Editor edSave = sp.edit()
+                        .remove("ckblank|" + normOrigin + "|" + acctKey)
                         .putString(acctCookieKey(normOrigin, acctKey), MirrorNativeKit.encryptPrefValue(ctx, obj.toString()))
+                        .putString("cka|" + normOrigin + "|" + acctKey, MirrorNativeKit.encryptPrefValue(ctx, newAttrs.toString()))
                         .putString(activeOriginAcctKey(normOrigin), acctKey);
                 if (pObj.length() > 0) edSave.putString("ckp|" + normOrigin + "|" + acctKey, pObj.toString());
                 else edSave.remove("ckp|" + normOrigin + "|" + acctKey);
-                edSave.commit();
+                return edSave.commit();
             } catch (Exception ignored) {}
         }
+        return false;
     }
 
     /* v4.0.87: OAuth login-domain cookie snapshots (github/linux.do/google).
@@ -550,8 +667,14 @@ public class MainActivity extends Activity {
                 String k = ent.getKey() == null ? "" : ent.getKey().toLowerCase(Locale.US);
                 String v = ent.getValue();
                 if (k.length() == 0 || v == null || v.length() < 4) continue;
-                if (k.startsWith("__cf") || k.startsWith("_cf") || k.equals("cf_clearance") || k.startsWith("_ga") || k.startsWith("_gid") || k.startsWith("__jz_")) continue;
-                return true;
+                if (k.startsWith("__cf") || k.startsWith("_cf") || k.equals("cf_clearance")
+                        || k.startsWith("_ga") || k.startsWith("_gid") || k.startsWith("__jz_")
+                        || k.equals("theme") || k.equals("lang") || k.equals("locale") || k.equals("timezone")) continue;
+                if (k.contains("session") || k.contains("sess") || k.contains("auth")
+                        || k.contains("token") || k.contains("sid") || k.equals("_t")
+                        || k.startsWith("__secure-") || k.startsWith("__host-")) {
+                    return true;
+                }
             }
         }
         return false;
@@ -597,6 +720,22 @@ public class MainActivity extends Activity {
         for (String sk : oauthSessNamesFor(origin)) {
             String sv = map.get(sk);
             if (sv != null && sv.length() > 0) sb.append(sk).append('=').append(sv).append(';');
+        }
+        if (sb.length() == 0 && ("https://connect.linux.do".equals(origin) || "https://linux.do".equals(origin))) {
+            java.util.TreeMap<String, String> sorted = new java.util.TreeMap<String, String>(map);
+            for (Map.Entry<String, String> ent : sorted.entrySet()) {
+                String k = ent.getKey() == null ? "" : ent.getKey().toLowerCase(Locale.US);
+                String v = ent.getValue();
+                if (k.length() == 0 || v == null || v.length() < 4) continue;
+                if (k.startsWith("__cf") || k.startsWith("_cf") || k.equals("cf_clearance")
+                        || k.startsWith("_ga") || k.startsWith("_gid") || k.startsWith("__jz_")
+                        || k.equals("theme") || k.equals("lang") || k.equals("locale") || k.equals("timezone")) continue;
+                if (k.contains("session") || k.contains("sess") || k.contains("auth")
+                        || k.contains("token") || k.contains("sid") || k.equals("_t")
+                        || k.startsWith("__secure-") || k.startsWith("__host-")) {
+                    sb.append(ent.getKey()).append('=').append(v).append(';');
+                }
+            }
         }
         if (sb.length() == 0) return "";
         try {
@@ -741,7 +880,8 @@ public class MainActivity extends Activity {
                     String v = existing.optString(k, "");
                     if (v.length() > 0) out.put(k, v);
                 }
-                if (coreSame && existing.optLong("__jz_oauth_ts", 0L) > 0L) {
+                // 仅在 partial 残缺核心时保留旧 ts 不续命；完整 live 核心活跃时滑动续期 30 天
+                if (coreSame && !hasOAuthLiveSession(origin, liveMap, sessNames) && existing.optLong("__jz_oauth_ts", 0L) > 0L) {
                     ts = existing.optLong("__jz_oauth_ts", nowMs);
                     exp = oauthSnapExpiry(existing);
                 }
@@ -789,12 +929,11 @@ public class MainActivity extends Activity {
         for (int gi = 0; gi < OAUTH_COOKIE_ORIGINS.length; gi++) {
             genAtCall[gi] = originSessionGeneration(OAUTH_COOKIE_ORIGINS[gi]);
         }
+        final long capturedAt = System.currentTimeMillis();
         final Runnable task = new Runnable() {
             @Override public void run() {
-                for (int gi = 0; gi < OAUTH_COOKIE_ORIGINS.length; gi++) {
-                    if (originSessionGeneration(OAUTH_COOKIE_ORIGINS[gi]) != genAtCall[gi]) return;
-                }
-                try { saveOAuthCookieSnapshot(appC, acctKey); } catch (Throwable ignored) {}
+                try { saveOAuthCookieSnapshotChecked(appC, acctKey, capturedAt, genAtCall); }
+                catch (Throwable ignored) {}
             }
         };
         try {
@@ -810,7 +949,7 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
-    private static String getSavedGithubLoginUser(Context ctx, String acctKey) {
+    static String getSavedGithubLoginUser(Context ctx, String acctKey) {
         try {
             CookieManager cm = CookieManager.getInstance();
             LinkedHashMap<String, String> live = new LinkedHashMap<String, String>();
@@ -846,9 +985,29 @@ public class MainActivity extends Activity {
         return "";
     }
 
-    static void saveOAuthCookieSnapshot(Context ctx, String acctKey) {
-        if (ctx == null || acctKey == null || acctKey.length() == 0 || acctKey.length() > 128) return;
-        boolean globalOnly = "__global__".equals(acctKey) || "__oauth_global__".equals(acctKey);
+    /** 调用时捕获 OAuth generation（异步快照必须在排队前捕获，
+     *  worker 内捕获会把切换后账号的 cookie 写进旧账号槽）。 */
+    static long[] captureOAuthGens() {
+        long[] gens = new long[OAUTH_COOKIE_ORIGINS.length];
+        for (int gi = 0; gi < OAUTH_COOKIE_ORIGINS.length; gi++) {
+            gens[gi] = originSessionGeneration(OAUTH_COOKIE_ORIGINS[gi]);
+        }
+        return gens;
+    }
+
+    /** @return true=至少一个 OAuth origin 快照已写入且 commit 成功。 */
+    static boolean saveOAuthCookieSnapshot(Context ctx, String acctKey) {
+        return saveOAuthCookieSnapshotChecked(ctx, acctKey, System.currentTimeMillis(), captureOAuthGens());
+    }
+
+    /** J-49: generation-stamped save. A late write (captured before a
+     *  session switch/clear, or older than the stored snapshot) is rejected
+     *  per origin and again before commit. J-24: no acctKey = no shared
+     *  slot at all (identity-less saves are dropped, never __global__). */
+    static boolean saveOAuthCookieSnapshotChecked(Context ctx, String acctKey,
+                                               long capturedAt, long[] genAtCapture) {
+        if (ctx == null || !MirrorNativeKit.isValidAcctKey(acctKey)) return false;
+        boolean globalOnly = false;
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
             try {
                 CookieManager cm = CookieManager.getInstance();
@@ -860,14 +1019,20 @@ public class MainActivity extends Activity {
                 String[] paths = new String[]{"", "/", "/login", "/login/oauth/authorize", "/session", "/oauth2/authorize", "/oauth2", "/u"};
                 for (int i = 0; i < OAUTH_COOKIE_ORIGINS.length; i++) {
                     String origin = OAUTH_COOKIE_ORIGINS[i];
+                    if (genAtCapture != null && i < genAtCapture.length
+                            && originSessionGeneration(origin) != genAtCapture[i]) continue;
                     LinkedHashMap<String, String> map = new LinkedHashMap<String, String>();
                     for (String path : paths) parseCookieStringIntoMap(cm.getCookie(origin + path), map);
+                    if ("https://github.com".equals(origin)) map.remove("_gh_sess");
                     if (!hasOAuthSavableSession(origin, map, OAUTH_SESSION_COOKIES[i])) continue;
                     String identity = oauthIdentityOf(origin, map);
                     String liveUser = oauthLiveIdentity(origin, map);
                     LinkedHashMap<String, JSONObject> slots = scanOAuthSlots(ctx, sp, origin);
                     String ownKey = acctCookieKey(origin, "__oauth__:" + acctKey);
-                    JSONObject existing = globalOnly ? null : slots.get(ownKey);
+                    JSONObject existing = slots.get(ownKey);
+                    // J-49: stored snapshot newer than this capture = late
+                    // write, reject for this origin.
+                    if (existing != null && existing.optLong("__jz_oauth_ts", 0L) > capturedAt) continue;
                     if (existing != null && oauthSnapExpired(existing, nowMs)) {
                         ed.remove(ownKey); changed = true; existing = null;
                     }
@@ -902,6 +1067,7 @@ public class MainActivity extends Activity {
                     }
                     if (!globalOnly) {
                         JSONObject merged = mergeOAuthSnapshot(origin, existing, map, acctKey, nowMs, false, false);
+                        merged.put("__jz_oauth_gen", originSessionGeneration(origin));
                         if (identity.length() > 0) merged.put("__jz_oauth_identity", identity);
                         ed.putString(ownKey, MirrorNativeKit.encryptPrefValue(ctx, merged.toString()));
                         // A real save supersedes an earlier explicit clear.
@@ -976,9 +1142,9 @@ public class MainActivity extends Activity {
                         if (!legacyForm) continue;
                         if (!oauthSnapExpired(o, nowMs)) {
                             String legacyId = oauthIdentityOfObj(origin, o);
-                            if (legacyId.equals(identity) || legacyId.length() == 0) {
+                            if (legacyId.length() > 0 && legacyId.equals(identity)) {
                                 if (gExisting == null) gExisting = o;
-                            } else {
+                            } else if (legacyId.length() > 0) {
                                 multiUser = true;
                                 String migKey = oauthGlobalIdentityKey(origin, legacyId);
                                 if (!slots.containsKey(migKey)) {
@@ -995,31 +1161,60 @@ public class MainActivity extends Activity {
                         }
                         ed.remove(k); changed = true;
                     }
-                    JSONObject gMerged = mergeOAuthSnapshot(origin, gExisting, map, acctKey, nowMs, true, multiUser);
-                    if (identity.length() > 0) gMerged.put("__jz_oauth_identity", identity);
-                    ed.putString(gKey, MirrorNativeKit.encryptPrefValue(ctx, gMerged.toString()));
-                    changed = true;
+                    if (identity.length() > 0) {
+                        JSONObject gMerged = mergeOAuthSnapshot(origin, gExisting, map, acctKey, nowMs, true, multiUser);
+                        gMerged.put("__jz_oauth_identity", identity);
+                        ed.putString(gKey, MirrorNativeKit.encryptPrefValue(ctx, gMerged.toString()));
+                        changed = true;
+                    }
                 }
-                if (changed) ed.commit();
+                // J-49: final generation check before commit.
+                if (genAtCapture != null) {
+                    for (int gi = 0; gi < OAUTH_COOKIE_ORIGINS.length && gi < genAtCapture.length; gi++) {
+                        if (originSessionGeneration(OAUTH_COOKIE_ORIGINS[gi]) != genAtCapture[gi]) {
+                            MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "oauth-snap", "save", 0,
+                                    "迟到 OAuth 快照写入已拒绝（代际变化）", false);
+                            return false;
+                        }
+                    }
+                }
+                // 无可存会话时 changed=false，如实回 false 不假报已保存。
+                return changed && ed.commit();
             } catch (Exception e) {
                 MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "oauth-snap", "save", 0,
                         MirrorNativeKit.formatThrowableBrief(e), false);
             }
         }
+        return false;
     }
 
-    static void restoreOAuthCookieSnapshot(Context ctx, String acctKey) {
-        if (ctx == null || acctKey == null || acctKey.length() == 0 || acctKey.length() > 128) return;
-        boolean globalOnly = "__global__".equals(acctKey) || "__oauth_global__".equals(acctKey);
-        for (String oAuthOrigin : OAUTH_COOKIE_ORIGINS) bumpOriginSessionGeneration(oAuthOrigin);
+    private static final java.util.concurrent.atomic.AtomicLong OAUTH_RESTORE_GEN =
+            new java.util.concurrent.atomic.AtomicLong(0L);
+
+    static long nextOAuthRestoreGen() {
+        return OAUTH_RESTORE_GEN.incrementAndGet();
+    }
+
+    static boolean restoreOAuthCookieSnapshot(Context ctx, String acctKey) {
+        return restoreOAuthCookieSnapshot(ctx, acctKey, 0L);
+    }
+
+    static boolean restoreOAuthCookieSnapshot(Context ctx, String acctKey, long expectedGen) {
+        // J-24: no identity = no shared-slot restore.
+        if (ctx == null || !MirrorNativeKit.isValidAcctKey(acctKey)) return false;
+        if (expectedGen > 0L && expectedGen != OAUTH_RESTORE_GEN.get()) return false;
+        boolean globalOnly = false;
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
+            if (expectedGen > 0L && expectedGen != OAUTH_RESTORE_GEN.get()) return false;
             try {
                 CookieManager cm = CookieManager.getInstance();
                 SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
                 SharedPreferences.Editor ed = sp.edit();
                 boolean edChanged = false;
                 long nowMs = System.currentTimeMillis();
+                boolean allBarriersOk = true;
                 for (int i = 0; i < OAUTH_COOKIE_ORIGINS.length; i++) {
+                    if (expectedGen > 0L && expectedGen != OAUTH_RESTORE_GEN.get()) return false;
                     String origin = OAUTH_COOKIE_ORIGINS[i];
                     String[] sessNames = OAUTH_SESSION_COOKIES[i];
                     LinkedHashMap<String, String> live = new LinkedHashMap<String, String>();
@@ -1166,6 +1361,8 @@ public class MainActivity extends Activity {
                         edChanged = true;
                     }
 
+                    LinkedHashMap<String, String> liveBeforeRestore =
+                            new LinkedHashMap<String, String>(live);
                     // Live-vs-snapshot decision. A live session that differs
                     // from the snapshot is assumed newer (rotation / fresh
                     // login) and is never rolled back to the old snapshot.
@@ -1207,10 +1404,12 @@ public class MainActivity extends Activity {
                         mode = MODE_GROUP;
                     }
                     if (mode == MODE_SKIP) continue;
-
+                    if (expectedGen > 0L && expectedGen != OAUTH_RESTORE_GEN.get()) return false;
+                    bumpOriginSessionGeneration(origin);
                     boolean any = false;
                     Iterator<String> it = obj.keys();
                     while (it.hasNext()) {
+                        if (expectedGen > 0L && expectedGen != OAUTH_RESTORE_GEN.get()) return false;
                         String k = it.next();
                         String v = obj.optString(k, "");
                         if (k == null || k.length() == 0 || v.length() == 0) continue;
@@ -1242,10 +1441,14 @@ public class MainActivity extends Activity {
                             attrs = "; Path=/; Max-Age=" + remainingSec + "; Secure; SameSite=Lax";
                         }
                         cm.setCookie(origin, k + "=" + v + attrs);
-                        if ("https://github.com".equals(origin)
-                                && ("logged_in".equals(k) || "dotcom_user".equals(k))) {
-                            cm.setCookie(origin, k + "=" + v + "; Path=/; Domain=.github.com; Max-Age="
-                                    + remainingSec + "; Secure; SameSite=Lax");
+                        if ("https://github.com".equals(origin)) {
+                            if ("user_session".equals(k) || "saved_user_sessions".equals(k) || "_device_id".equals(k)) {
+                                cm.setCookie(origin, k + "=" + v + "; Path=/; Domain=.github.com; Max-Age="
+                                        + remainingSec + "; Secure; HttpOnly; SameSite=Lax");
+                            } else if ("logged_in".equals(k) || "dotcom_user".equals(k)) {
+                                cm.setCookie(origin, k + "=" + v + "; Path=/; Domain=.github.com; Max-Age="
+                                        + remainingSec + "; Secure; SameSite=Lax");
+                            }
                         }
                         any = true;
                     }
@@ -1253,26 +1456,65 @@ public class MainActivity extends Activity {
                         // Group consistency: identity cookies absent from the
                         // snapshot must not linger from another session.
                         String[] identityCks = new String[]{"logged_in", "dotcom_user",
-                                "saved_user_sessions", "_device_id"};
+                                "saved_user_sessions", "_device_id", "_gh_sess", "user_session"};
                         for (String ik : identityCks) {
                             String lv = live.get(ik);
                             String sv = snapMap.get(ik);
-                            if (lv != null && lv.length() > 0 && (sv == null || sv.length() == 0)) {
+                            if ((lv != null && lv.length() > 0 && (sv == null || sv.length() == 0))
+                                    || "_gh_sess".equals(ik)) {
                                 cm.setCookie(origin, ik + "=; Path=/; Max-Age=0; Secure; SameSite=Lax");
+                                if ("https://github.com".equals(origin)) {
+                                    cm.setCookie(origin, ik + "=; Path=/; Domain=.github.com; Max-Age=0; Secure; SameSite=Lax");
+                                }
                                 any = true;
                             }
                         }
                     }
-                    if (any) awaitCookieManagerBarrier(cm, origin);
+                    if (any) {
+                        if (expectedGen > 0L && expectedGen != OAUTH_RESTORE_GEN.get()) return false;
+                        boolean barrierOk = awaitCookieManagerBarrier(cm, origin);
+                        boolean readbackOk = true;
+                        if (barrierOk && mode == MODE_GROUP) {
+                            LinkedHashMap<String, String> rb = new LinkedHashMap<String, String>();
+                            parseCookieStringIntoMap(cm.getCookie(origin), rb);
+                            parseCookieStringIntoMap(cm.getCookie(origin + "/login"), rb);
+                            for (String sk : sessNames) {
+                                String sv = snapMap.get(sk);
+                                if (sv != null && sv.length() > 0 && !sv.equals(rb.get(sk))) {
+                                    readbackOk = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!barrierOk || !readbackOk) {
+                            // J-27: roll back THIS origin only to its live
+                            // state before restore; other origins keep
+                            // their results.
+                            allBarriersOk = false;
+                            MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "oauth-restore", origin, 0,
+                                    "恢复校验失败，已回滚该 origin: barrier=" + barrierOk
+                                            + " readback=" + readbackOk, false);
+                            clearWebViewCookiesForOrigin(origin);
+                            for (Map.Entry<String, String> le : liveBeforeRestore.entrySet()) {
+                                cm.setCookie(origin, le.getKey() + "=" + le.getValue()
+                                        + "; Path=/; Max-Age=2592000; Secure; SameSite=Lax");
+                            }
+                            awaitCookieManagerBarrier(cm, origin);
+                        }
+                        if (expectedGen > 0L && expectedGen != OAUTH_RESTORE_GEN.get()) return false;
+                    }
                 }
                 if (edChanged) ed.commit();
                 cm.flush();
-            } catch (Exception ignored) {}
+                return allBarriersOk;
+            } catch (Exception ignored) {
+                return false;
+            }
         }
     }
 
-    static void clearOAuthCookieSnapshots(Context ctx, String acctKey) {
-        if (ctx == null) return;
+    static boolean clearOAuthCookieSnapshots(Context ctx, String acctKey) {
+        if (ctx == null) return false;
         for (String oAuthOrigin : OAUTH_COOKIE_ORIGINS) bumpOriginSessionGeneration(oAuthOrigin);
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
             try {
@@ -1301,6 +1543,37 @@ public class MainActivity extends Activity {
                             if (ownSlot || boundGlobal) {
                                 String cid = oauthIdentityOfObj(origin, o);
                                 if (cid.length() > 0) clearedIdentity = cid;
+                                ed.remove(k);
+                            }
+                        }
+                        // P1-11: legacy 全局槽真删（旧口径只靠墓碑兜底，
+                        // 槽本身残留且状态聚合仍可能计入）。peer 在用
+                        // 同身份时保留，防误删他人共享登录。
+                        for (Map.Entry<String, JSONObject> ent : slots.entrySet()) {
+                            String k = ent.getKey();
+                            boolean legacyForm = k.endsWith("|__oauth_global__")
+                                    || k.endsWith("|__oauth__:__global__");
+                            if (!legacyForm) continue;
+                            JSONObject o = ent.getValue();
+                            String lid = oauthIdentityOfObj(origin, o);
+                            boolean usedByOther = false;
+                            String peerPfx2 = "ck|" + origin + "|__oauth__:";
+                            for (Map.Entry<String, JSONObject> ent2 : slots.entrySet()) {
+                                String k2 = ent2.getKey();
+                                if (!k2.startsWith(peerPfx2)) continue;
+                                String ak2 = k2.substring(peerPfx2.length());
+                                if (ak2.length() == 0 || ak2.equals(acctKey)
+                                        || "__global__".equals(ak2)) continue;
+                                if (lid.length() > 0
+                                        && lid.equals(oauthIdentityOfObj(origin, ent2.getValue()))) {
+                                    usedByOther = true;
+                                    break;
+                                }
+                            }
+                            if (ResidualFixLogic.shouldRemoveLegacyGlobal(
+                                    o.optString("__jz_oauth_acct", ""), acctKey, lid,
+                                    clearedIdentity,
+                                    o.optBoolean("__jz_oauth_multi_user", false), usedByOther)) {
                                 ed.remove(k);
                             }
                         }
@@ -1336,10 +1609,12 @@ public class MainActivity extends Activity {
                         clearWebViewCookiesForOrigin(origin);
                     }
                 }
-                ed.commit();
+                boolean committed = ed.commit();
                 CookieManager.getInstance().flush();
+                return committed;
             } catch (Exception ignored) {}
         }
+        return false;
     }
 
     static String getOAuthCookieStatusJson(Context ctx, String acctKey) {
@@ -1362,7 +1637,7 @@ public class MainActivity extends Activity {
                 boolean liveGh = hasOAuthLiveSession("https://github.com", ghLive, OAUTH_SESSION_COOKIES[0]);
                 boolean liveGhPartial = isOAuthPartialSession("https://github.com", ghLive, OAUTH_SESSION_COOKIES[0]);
                 String ghUser = ghLive.get("dotcom_user") != null ? ghLive.get("dotcom_user") : "";
-                boolean savedGh = false, savedGhPartial = false;
+                boolean savedGh = false, savedGhPartial = false, savedGhFull = false;
                 LinkedHashMap<String, JSONObject> ghSlots = scanOAuthSlots(ctx, sp, "https://github.com");
                 String ghOwnKey = hasAk ? acctCookieKey("https://github.com", "__oauth__:" + acctKey) : null;
                 for (Map.Entry<String, JSONObject> ent : ghSlots.entrySet()) {
@@ -1371,20 +1646,29 @@ public class MainActivity extends Activity {
                     if (!k.equals(ghOwnKey) && !isOAuthGlobalSlotKey(k)) continue;
                     JSONObject o = ent.getValue();
                     if (oauthSnapExpired(o, nowMs)) continue;
-                    if (k.endsWith("|__oauth_global__") && hasAk
-                            && o.optBoolean("__jz_oauth_multi_user", false)) continue;
+                    // 全局槽绑他账号 / legacy multi_user 不计入本账号状态。
+                    if (!k.equals(ghOwnKey) && hasAk
+                            && !ResidualFixLogic.oauthSlotCountsForAcct(
+                                    o.optString("__jz_oauth_acct", ""), acctKey,
+                                    o.optBoolean("__jz_oauth_multi_user", false),
+                                    k.endsWith("|__oauth_global__"))) continue;
                     LinkedHashMap<String, String> sm = oauthObjToMap(o);
                     if (hasOAuthSavableSession("https://github.com", sm, OAUTH_SESSION_COOKIES[0])) {
                         savedGh = true;
                         if (isOAuthPartialSession("https://github.com", sm, OAUTH_SESSION_COOKIES[0])) {
                             savedGhPartial = true;
+                        } else {
+                            savedGhFull = true;
                         }
                     }
                     if (ghUser.length() == 0 && o.optString("dotcom_user", "").length() > 0) {
                         ghUser = o.optString("dotcom_user", "");
                     }
                 }
-                out.put("github", liveGh || liveGhPartial || savedGh);
+                // 聚合口径改准：partial（双 core 只剩一个）不算已保活，
+                // 只在 githubPartial 明示；githubSaved 仍含 partial 供恢复尝试。
+                out.put("github", ResidualFixLogic.oauthGithubAggregate(
+                        liveGh, liveGhPartial, savedGhFull, savedGhPartial));
                 out.put("githubLive", liveGh);
                 out.put("githubSaved", savedGh);
                 out.put("githubPartial", liveGhPartial || savedGhPartial);
@@ -1411,8 +1695,11 @@ public class MainActivity extends Activity {
                         if (!k.equals(ownKey) && !isOAuthGlobalSlotKey(k)) continue;
                         JSONObject o = ent.getValue();
                         if (oauthSnapExpired(o, nowMs)) continue;
-                        if (k.endsWith("|__oauth_global__") && hasAk
-                                && o.optBoolean("__jz_oauth_multi_user", false)) continue;
+                        if (!k.equals(ownKey) && hasAk
+                                && !ResidualFixLogic.oauthSlotCountsForAcct(
+                                        o.optString("__jz_oauth_acct", ""), acctKey,
+                                        o.optBoolean("__jz_oauth_multi_user", false),
+                                        k.endsWith("|__oauth_global__"))) continue;
                         LinkedHashMap<String, String> sm = oauthObjToMap(o);
                         if (hasOAuthSavableSession(lo, sm, OAUTH_SESSION_COOKIES[ldIdx[oi]])) {
                             if (oi == 0) savedLd = true; else savedLdConn = true;
@@ -1442,21 +1729,49 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static void awaitCookieManagerBarrier(final CookieManager cm, final String url) {
-        if (cm == null || url == null || url.length() == 0) return;
+    private static volatile ExecutorService webLoginRestoreExec = null;
+    private static ExecutorService getWebLoginRestoreExec() {
+        ExecutorService e = webLoginRestoreExec;
+        if (e == null || e.isShutdown()) {
+            synchronized (MainActivity.class) {
+                e = webLoginRestoreExec;
+                if (e == null || e.isShutdown()) {
+                    e = Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                        @Override public Thread newThread(Runnable r) {
+                            Thread t = new Thread(r, "jz-oauth-restore");
+                            t.setDaemon(true);
+                            return t;
+                        }
+                    });
+                    webLoginRestoreExec = e;
+                }
+            }
+        }
+        return e;
+    }
+
+    // P1-1: 确认 CookieManager 异步写入真正生效后再返回 true；等待上限提升至 1500ms，超时返回 false 不盲赌
+    static boolean awaitCookieManagerBarrier(final CookieManager cm, final String url) {
+        if (cm == null || url == null || url.length() == 0) return false;
         if (Looper.myLooper() == Looper.getMainLooper()) {
             try { cm.flush(); } catch (Exception ignored) {}
-            return;
+            return false;
         }
         final CountDownLatch latch = new CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicBoolean cbOk = new java.util.concurrent.atomic.AtomicBoolean(false);
+        boolean completed = false;
         try {
-            // Execute setCookie(..., ValueCallback) on a dedicated HandlerThread so Chromium
-            // dispatches onReceiveValue onto that thread's Looper instead of MainLooper (no UI AB-BA lock).
             getCmBarrierHandler().post(new Runnable() {
                 @Override public void run() {
                     try {
-                        cm.setCookie(url, "__jz_cm_barrier=1; Max-Age=0; Path=/", new ValueCallback<Boolean>() {
+                        final String secAttr = url.startsWith("https://") ? "; Secure" : "";
+                        cm.setCookie(url, "__jz_cm_barrier=1; Max-Age=60; Path=/" + secAttr, new ValueCallback<Boolean>() {
                             @Override public void onReceiveValue(Boolean value) {
+                                boolean accepted = value != null && value.booleanValue();
+                                cbOk.set(accepted);
+                                if (accepted) {
+                                    try { cm.setCookie(url, "__jz_cm_barrier=; Max-Age=0; Path=/" + secAttr, null); } catch (Exception ignoredDel) {}
+                                }
                                 latch.countDown();
                             }
                         });
@@ -1465,17 +1780,40 @@ public class MainActivity extends Activity {
                     }
                 }
             });
-            latch.await(180L, TimeUnit.MILLISECONDS);
+            completed = latch.await(1500L, TimeUnit.MILLISECONDS) && cbOk.get();
         } catch (Exception ignored) {}
         try { cm.flush(); } catch (Exception ignored) {}
+        return completed;
     }
 
     private static void clearWebViewCookiesForOrigin(String origin) {
         String norm = MirrorNativeKit.originOfUrl(origin);
         if (norm.length() == 0) return;
         String[] subPaths = new String[]{"", "/api", "/api/user", "/api/user/auth", "/api/user/auth/refresh", "/api/v1", "/api/auth", "/api/auth/session", "/api/auth/refresh", "/v2", "/user", "/auth", "/auth/status", "/auth/refresh", "/oauth", "/oauth2", "/console", "/panel", "/keys", "/tokens", "/login", "/sign-in", "/dashboard", "/checkin", "/sub2", "/v1", "/studio", "/account"};
-        for (String sp : subPaths) {
-            clearCookiesForUrlStatic(norm + sp);
+        /* 全局卡顿修复:先只清 Path=/ 并回读核验,无残留即止;
+           有深路径残留才升级 28 子路径全扫(原行为),正确性靠回读兜底。 */
+        clearCookiesForUrlStatic(norm);
+        boolean remainDeep = false;
+        try {
+            CookieManager cm0 = CookieManager.getInstance();
+            for (String sp : subPaths) {
+                String rem = cm0.getCookie(norm + sp);
+                if (rem == null || rem.length() == 0) continue;
+                for (String part : rem.split(";")) {
+                    String nm = part.trim().split("=", 2)[0].trim().toLowerCase(Locale.US);
+                    if (nm.length() == 0 || "cf_clearance".equals(nm) || "__cf_bm".equals(nm)
+                            || "_cfuvid".equals(nm) || nm.startsWith("acw_")
+                            || "cdn_sec_tc".equals(nm)) continue;
+                    remainDeep = true; break;
+                }
+                if (remainDeep) break;
+            }
+        } catch (Exception ignoredRem) { remainDeep = true; }
+        if (remainDeep) {
+            for (String sp : subPaths) {
+                if (sp.length() == 0) continue;
+                clearCookiesForUrlStatic(norm + sp);
+            }
         }
         awaitCookieManagerBarrier(CookieManager.getInstance(), norm);
     }
@@ -1503,9 +1841,46 @@ public class MainActivity extends Activity {
                 LinkedHashSet<String> domains = new LinkedHashSet<String>();
                 if (host != null && host.length() > 0) {
                     String lowH = host.toLowerCase(Locale.US);
+                    domains.add(lowH);
                     domains.add("." + lowH);
+                    String[] segs = lowH.split("\\.");
+                    if (segs.length >= 3 && !lowH.matches("^[0-9.]+$")) {
+                        for (int di = 1; di <= segs.length - 2; di++) {
+                            StringBuilder dsb = new StringBuilder();
+                            for (int dj = di; dj < segs.length; dj++) {
+                                if (dsb.length() > 0) dsb.append('.');
+                                dsb.append(segs[dj]);
+                            }
+                            String parentDom = dsb.toString();
+                            if (parentDom.length() >= 4) {
+                                domains.add("." + parentDom);
+                                domains.add(parentDom);
+                            }
+                        }
+                    }
                 }
-                String[] parts = existing.split(";");
+                // 父域 cookie 枚举：Domain=.parent 的 cookie 在父域 URL
+                // 下才完整可见，只枚举本 origin 会漏清父域会话。
+                java.util.LinkedHashSet<String> allNames = new java.util.LinkedHashSet<String>();
+                for (String p0 : existing.split(";")) {
+                    String n0 = p0.trim().split("=", 2)[0].trim();
+                    if (n0.length() > 0) allNames.add(n0);
+                }
+                if (host != null && host.length() > 0) {
+                    String scheme = isHttps ? "https" : "http";
+                    for (String pd : ResidualFixLogic.parentDomains(host)) {
+                        try {
+                            String pc = cm.getCookie(scheme + "://" + pd + "/");
+                            if (pc != null) {
+                                for (String p0 : pc.split(";")) {
+                                    String n0 = p0.trim().split("=", 2)[0].trim();
+                                    if (n0.length() > 0) allNames.add(n0);
+                                }
+                            }
+                        } catch (Exception ignoredPd) {}
+                    }
+                }
+                String[] parts = allNames.toArray(new String[0]);
                 for (String p : parts) {
                     String name = p.trim().split("=", 2)[0].trim();
                     if (name.length() == 0) continue;
@@ -1531,14 +1906,74 @@ public class MainActivity extends Activity {
                 }
             }
             cm.flush();
+            try {
+                String remain = cm.getCookie(url);
+                if (remain != null && remain.length() > 0) {
+                    StringBuilder names = new StringBuilder();
+                    for (String p : remain.split(";")) {
+                        String nm = p.trim().split("=", 2)[0].trim();
+                        String low = nm.toLowerCase(Locale.US);
+                        if (nm.length() == 0 || "cf_clearance".equals(low) || "__cf_bm".equals(low)
+                                || "_cfuvid".equals(low) || low.startsWith("acw_")) continue;
+                        if (names.length() > 0) names.append(",");
+                        names.append(nm);
+                    }
+                    if (names.length() > 0 && activeMainRef != null && activeMainRef.get() != null) {
+                        MirrorNativeKit.appendDiagLogEx(activeMainRef.get(), "WARN", "cookie-clear",
+                                url, 0, "清理后仍残留 cookie: " + names.toString()
+                                        + "（注：HttpOnly/其它 path 的不可见 cookie 无法枚举，残留检查仅覆盖可见项）", false);
+                    }
+                }
+            } catch (Exception ignoredRb) {}
         } catch (Exception ignored) {}
     }
 
-    static void ensureOriginAcctActive(Context ctx, String origin, String targetAcctKey) {
+    /** 过期 cookie 从槽+属性表删除并落盘（P1-10，不只跳过恢复）。 */
+    private static void pruneExpiredSlotCookies(Context ctx, SharedPreferences sp,
+                                                String normOrigin, String acctKey,
+                                                JSONObject obj, JSONObject attrs) {
+        try {
+            if (ResidualFixLogic.pruneExpiredCookies(obj, attrs, System.currentTimeMillis()) <= 0) return;
+            SharedPreferences.Editor ed = sp.edit();
+            if (obj.length() == 0) ed.remove(acctCookieKey(normOrigin, acctKey));
+            else ed.putString(acctCookieKey(normOrigin, acctKey),
+                    MirrorNativeKit.encryptPrefValue(ctx, obj.toString()));
+            if (attrs.length() == 0) ed.remove("cka|" + normOrigin + "|" + acctKey);
+            else ed.putString("cka|" + normOrigin + "|" + acctKey,
+                    MirrorNativeKit.encryptPrefValue(ctx, attrs.toString()));
+            ed.commit();
+        } catch (Exception ignored) {}
+    }
+
+    /** LoginActivity 入口专用：目标账号已是当前活跃且处于 prepareBlank 状态时，不回填刚清掉的旧会话。 */
+    static boolean ensureOriginAcctActiveForLogin(Context ctx, String origin, String targetAcctKey) {
         if (ctx == null || origin == null || origin.length() == 0
-                || targetAcctKey == null || targetAcctKey.length() == 0) return;
+                || !MirrorNativeKit.isValidAcctKey(targetAcctKey)) return false;
         String normOrigin = MirrorNativeKit.originOfUrl(origin);
-        if (normOrigin.length() == 0) return;
+        if (normOrigin.length() == 0) return false;
+        synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
+            try {
+                SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                String curActive = sp.getString(activeOriginAcctKey(normOrigin), null);
+                if (targetAcctKey.equals(curActive) && sp.contains("ckblank|" + normOrigin + "|" + targetAcctKey)) {
+                    // prepareBlank 后紧接着打开登录页：保持空白态，不回填旧会话（回滚由显式 rollback / 正常 ensure 负责）
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return ensureOriginAcctActive(ctx, origin, targetAcctKey);
+    }
+
+    /** J-27: returns true only when restore barrier + business-cookie
+     *  readback pass; on failure this origin is rolled back to its previous
+     *  live cookies and previous act owner. */
+    static boolean ensureOriginAcctActive(Context ctx, String origin, String targetAcctKey) {
+        if (ctx == null || origin == null || origin.length() == 0
+                || !MirrorNativeKit.isValidAcctKey(targetAcctKey)) return false;
+        String normOrigin = MirrorNativeKit.originOfUrl(origin);
+        if (normOrigin.length() == 0) return false;
+        // 后台页面/后台重登真执行占用该 origin 时拒绝切槽，防串号点击或串会话。
+        if (BgPageActExecutor.isOriginExecuting(normOrigin) || BgReloginExecutor.isOriginExecuting(normOrigin)) return false;
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
             try {
                 SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
@@ -1552,111 +1987,327 @@ public class MainActivity extends Activity {
                 parseCookieStringIntoMap(cm.getCookie(normOrigin), liveMap);
                 parseCookieStringIntoMap(cm.getCookie(normOrigin + "/api/user/auth/refresh"), liveMap);
                 parseCookieStringIntoMap(cm.getCookie(normOrigin + "/auth/status"), liveMap);
+                LinkedHashMap<String, String> liveBefore = new LinkedHashMap<String, String>(liveMap);
                 JSONObject pathMeta = null;
                 try {
                     String pmRaw = sp.getString("ckp|" + normOrigin + "|" + targetAcctKey, null);
                     if (pmRaw != null && pmRaw.length() > 2) pathMeta = new JSONObject(pmRaw);
                 } catch (Exception ignoredPm) {}
+                JSONObject attrs = loadCookieAttrs(ctx, sp, normOrigin, targetAcctKey);
+                boolean isHttps = normOrigin.startsWith("https://");
                 if (targetAcctKey.equals(curActive)) {
-                    if (!hasSaved) return;
+                    boolean blankPending = sp.contains("ckblank|" + normOrigin + "|" + targetAcctKey);
+                    if (!hasSaved) {
+                        if (blankPending) sp.edit().remove("ckblank|" + normOrigin + "|" + targetAcctKey).commit();
+                        return true;
+                    }
                     JSONObject savedObj = new JSONObject(savedJson);
-                    boolean isHttps = normOrigin.startsWith("https://");
-                    boolean restoredMissing = false;
+                    pruneExpiredSlotCookies(ctx, sp, normOrigin, targetAcctKey, savedObj, attrs);
+                    LinkedHashMap<String, String> filled = new LinkedHashMap<String, String>();
                     Iterator<String> sit = savedObj.keys();
                     while (sit.hasNext()) {
                         String sk = sit.next();
                         String sv = savedObj.optString(sk, "");
                         if (sk == null || sk.length() == 0 || sv.length() == 0) continue;
+                        // 同账号日常补齐不填回旧 refresh：live 缺失=服务端已
+                        // 轮换/清除，填回快照旧值等于重放作废令牌。例外：
+                        // blankPending=prepareBlank 后重登失败切回回滚，
+                        // live 是被我们主动清空的，必须含 refresh 全量
+                        // 回填，否则旧会话恢复不完整被判失效（12300）。
+                        if (!blankPending && ResidualFixLogic.isRefreshCookieName(sk)) continue;
                         String lv = liveMap.get(sk);
                         if (lv == null || lv.length() == 0) {
                             String ckPath = (pathMeta != null) ? pathMeta.optString(sk, "/") : "/";
-                            if (ckPath == null || ckPath.length() == 0 || !ckPath.startsWith("/")) ckPath = "/";
-                            cm.setCookie(normOrigin + ("/".equals(ckPath) ? "" : ckPath), sk + "=" + sv + "; Path=" + ckPath + "; Max-Age=2592000" + (isHttps ? "; Secure" : ""));
-                            restoredMissing = true;
+                            String ra = cookieRestoreAttrs(attrs.optJSONObject(sk), ckPath, isHttps);
+                            if (ra == null) continue;
+                            String effPath = attrPathOf(attrs.optJSONObject(sk), ckPath);
+                            cm.setCookie(normOrigin + ("/".equals(effPath) ? "" : effPath), sk + "=" + sv + ra);
+                            filled.put(sk, sv);
                         }
                     }
-                    if (restoredMissing) awaitCookieManagerBarrier(cm, normOrigin);
-                    return;
+                    if (filled.isEmpty()) {
+                        if (blankPending) sp.edit().remove("ckblank|" + normOrigin + "|" + targetAcctKey).commit();
+                    } else {
+                        boolean ok = awaitCookieManagerBarrier(cm, normOrigin)
+                                && readbackCookies(cm, normOrigin, filled);
+                        if (ok && blankPending) {
+                            sp.edit().remove("ckblank|" + normOrigin + "|" + targetAcctKey).commit();
+                        }
+                        if (!ok) {
+                            for (String fk : filled.keySet()) {
+                                cm.setCookie(normOrigin, fk + "=; Path=/; Max-Age=0"
+                                        + (isHttps ? "; Secure" : ""));
+                            }
+                            awaitCookieManagerBarrier(cm, normOrigin);
+                            MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "cookie-restore", normOrigin, 0,
+                                    "补齐 cookie 回读失败，已回滚补齐项", false);
+                            return false;
+                        }
+                    }
+                    return true;
                 }
                 if (curActive != null && curActive.length() > 0 && !curActive.equals(targetAcctKey)) {
                     saveOriginCookieSnapshot(ctx, normOrigin, curActive);
                 }
-                // Session is about to be torn down/rebuilt: invalidate all
-                // queued and in-flight off-screen work for this origin.
                 bumpOriginSessionGeneration(normOrigin);
                 clearWebViewCookiesForOrigin(normOrigin);
                 if (hasSaved) {
                     JSONObject obj = new JSONObject(savedJson);
-                    boolean isHttps = normOrigin.startsWith("https://");
+                    pruneExpiredSlotCookies(ctx, sp, normOrigin, targetAcctKey, obj, attrs);
+                    LinkedHashMap<String, String> expect = new LinkedHashMap<String, String>();
                     Iterator<String> it = obj.keys();
                     while (it.hasNext()) {
                         String k = it.next();
                         String v = obj.optString(k, "");
-                        if (k != null && k.length() > 0) {
-                            String ckPath = (pathMeta != null) ? pathMeta.optString(k, "/") : "/";
-                            if (ckPath == null || ckPath.length() == 0 || !ckPath.startsWith("/")) ckPath = "/";
-                            cm.setCookie(normOrigin + ("/".equals(ckPath) ? "" : ckPath), k + "=" + v + "; Path=" + ckPath + "; Max-Age=2592000" + (isHttps ? "; Secure" : ""));
-                        }
+                        if (k == null || k.length() == 0 || v.length() == 0) continue;
+                        String ckPath = (pathMeta != null) ? pathMeta.optString(k, "/") : "/";
+                        String ra = cookieRestoreAttrs(attrs.optJSONObject(k), ckPath, isHttps);
+                        if (ra == null) continue; // expired already pruned above
+                        String effPath = attrPathOf(attrs.optJSONObject(k), ckPath);
+                        cm.setCookie(normOrigin + ("/".equals(effPath) ? "" : effPath), k + "=" + v + ra);
+                        expect.put(k, v);
                     }
-                    awaitCookieManagerBarrier(cm, normOrigin);
+                    boolean ok = awaitCookieManagerBarrier(cm, normOrigin)
+                            && readbackCookies(cm, normOrigin, expect);
+                    if (!ok) {
+                        // Roll back this origin: previous live + previous act.
+                        clearWebViewCookiesForOrigin(normOrigin);
+                        for (Map.Entry<String, String> le : liveBefore.entrySet()) {
+                            cm.setCookie(normOrigin, le.getKey() + "=" + le.getValue()
+                                    + "; Path=/; Max-Age=2592000" + (isHttps ? "; Secure" : ""));
+                        }
+                        awaitCookieManagerBarrier(cm, normOrigin);
+                        SharedPreferences.Editor edRb = sp.edit();
+                        if (curActive != null && curActive.length() > 0) {
+                            edRb.putString(activeOriginAcctKey(normOrigin), curActive);
+                        } else {
+                            edRb.remove(activeOriginAcctKey(normOrigin));
+                        }
+                        edRb.commit();
+                        MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "cookie-restore", normOrigin, 0,
+                                "切槽恢复校验失败，已回滚该 origin 至原账号 live/act", false);
+                        return false;
+                    }
                 }
-                sp.edit().putString(activeOriginAcctKey(normOrigin), targetAcctKey).commit();
-            } catch (Exception ignored) {}
+                return sp.edit().remove("ckblank|" + normOrigin + "|" + targetAcctKey)
+                        .putString(activeOriginAcctKey(normOrigin), targetAcctKey).commit();
+            } catch (Exception e) {
+                MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "cookie-restore", normOrigin, 0,
+                        "切槽异常: " + MirrorNativeKit.formatThrowableBrief(e), false);
+                return false;
+            }
         }
     }
 
-    private void switchOriginCookieSnapshot(String origin, String targetAcctKey) {
-        if (origin == null || origin.length() == 0
-                || targetAcctKey == null || targetAcctKey.length() == 0) return;
+    /** 当前 origin 会话槽归属账号（后台重登切槽前捕获，供回滚）。 */
+    static String activeAcctForOrigin(Context ctx, String origin) {
+        if (ctx == null || origin == null) return "";
         String normOrigin = MirrorNativeKit.originOfUrl(origin);
-        if (normOrigin.length() == 0) return;
-        ensureOriginAcctActive(this, normOrigin, targetAcctKey);
+        if (normOrigin.length() == 0) return "";
+        try {
+            SharedPreferences sp = ctx.getApplicationContext()
+                    .getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+            String cur = sp.getString(activeOriginAcctKey(normOrigin), null);
+            return cur != null ? cur : "";
+        } catch (Exception e) {
+            return "";
+        }
     }
 
-    private void prepareBlankOriginForAcct(String origin, String targetAcctKey) {
-        if (origin == null || origin.length() == 0
-                || targetAcctKey == null || targetAcctKey.length() == 0) return;
+    /** 身份不一致/未核实回滚：先清 live+归属（绝不把错误会话存回
+     * 目标槽），再切回切槽前账号恢复其快照；原无归属则保持清空。
+     * 目标账号旧快照保留不动。 */
+    static void rollbackOriginAcct(Context ctx, String origin, String prevAcct, String curAcct) {
+        if (ctx == null || origin == null) return;
         String normOrigin = MirrorNativeKit.originOfUrl(origin);
         if (normOrigin.length() == 0) return;
+        /* R3：prev==cur 也必须清 live——身份不一致/半成品会话正挂在
+           同一账号归属下，不清就把错误会话当该账号的留着串号。清
+           live+归属后 ensure(prev) 从该账号旧快照（未核实从未覆盖）
+           恢复；无快照则保持清空待前台登录。 */
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
             try {
-                SharedPreferences sp = getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                SharedPreferences sp = ctx.getApplicationContext()
+                        .getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                String activeNow = sp.getString(activeOriginAcctKey(normOrigin), null);
+                /* 归属已被前台/其他任务接管（active 为他账号）：放弃回滚，
+                   绝不误清刚切的新会话。 */
+                if (curAcct != null && curAcct.length() > 0 && activeNow != null
+                        && activeNow.length() > 0 && !curAcct.equals(activeNow)) return;
+                bumpOriginSessionGeneration(normOrigin);
+                clearWebViewCookiesForOrigin(normOrigin);
+                sp.edit().remove(activeOriginAcctKey(normOrigin)).commit();
+            } catch (Exception ignored) {}
+        }
+        if (prevAcct != null && prevAcct.length() > 0) {
+            try { ensureOriginAcctActive(ctx, normOrigin, prevAcct); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** R3：身份不一致/半成品回滚清 OAuth live Cookie（github/
+     * linux.do/google origin）：错误/半成品 OAuth 会话绝不留在 live
+     * 被后续前后台当已登录身份用，也绝不存进任何账号槽（归属处理：
+     * 先清 live+act 归属，再按 prevAcct 快照恢复；prev 为空只清不
+     * 恢复，待前台登录绑定）。调用方仅 OAuth 模式未核实才调。 */
+    static void clearOAuthLiveCookies(Context ctx, String prevAcct) {
+        if (ctx == null) return;
+        synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
+            try {
+                SharedPreferences sp = ctx.getApplicationContext()
+                        .getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
+                SharedPreferences.Editor ed = sp.edit();
+                for (String origin : OAUTH_COOKIE_ORIGINS) {
+                    bumpOriginSessionGeneration(origin);
+                    clearWebViewCookiesForOrigin(origin);
+                    ed.remove(activeOriginAcctKey(origin));
+                }
+                ed.commit();
+                try { CookieManager.getInstance().flush(); } catch (Exception ignoredFl) {}
+            } catch (Exception ignored) {}
+        }
+        if (prevAcct != null && prevAcct.length() > 0
+                && MirrorNativeKit.isValidAcctKey(prevAcct)) {
+            try { restoreOAuthCookieSnapshot(ctx, prevAcct); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String attrPathOf(JSONObject attr, String fallback) {
+        if (attr != null && attr.optBoolean("attrsKnown", false)) {
+            String ap = attr.optString("path", "/");
+            if (ap.startsWith("/")) return ap;
+        }
+        return fallback == null || !fallback.startsWith("/") ? "/" : fallback;
+    }
+
+    /** Business-cookie readback: every expected name=value must be live with no duplicate host/parent keys. */
+    private static boolean readbackCookies(CookieManager cm, String origin,
+                                           LinkedHashMap<String, String> expect) {
+        if (expect == null || expect.isEmpty()) return true;
+        LinkedHashMap<String, String> rb = new LinkedHashMap<String, String>();
+        String[] urls = new String[]{origin, origin + "/api/user/auth/refresh", origin + "/auth/status", origin + "/api"};
+        for (String u : urls) {
+            String raw = cm.getCookie(u);
+            if (raw == null || raw.length() == 0) continue;
+            java.util.HashMap<String, String> seenVal = new java.util.HashMap<String, String>();
+            for (String part : raw.split(";")) {
+                int eq = part.indexOf('=');
+                if (eq > 0) {
+                    String k = part.substring(0, eq).trim();
+                    String v = part.substring(eq + 1).trim();
+                    if (k.length() > 0 && expect.containsKey(k)) {
+                        String prevV = seenVal.get(k);
+                        /* 同名同值（父子域/多 Path 合法重复）不误判；异值双键才失败 */
+                        if (prevV != null && !prevV.equals(v)) return false;
+                        seenVal.put(k, v);
+                    }
+                }
+            }
+            parseCookieStringIntoMap(raw, rb);
+        }
+        for (Map.Entry<String, String> e : expect.entrySet()) {
+            if (!e.getValue().equals(rb.get(e.getKey()))) return false;
+        }
+        return true;
+    }
+
+    private boolean switchOriginCookieSnapshot(String origin, String targetAcctKey) {
+        if (origin == null || origin.length() == 0
+                || !MirrorNativeKit.isValidAcctKey(targetAcctKey)) return false;
+        String normOrigin = MirrorNativeKit.originOfUrl(origin);
+        if (normOrigin.length() == 0) return false;
+        return ensureOriginAcctActive(this, normOrigin, targetAcctKey);
+    }
+
+    /** Order: save old snapshot -> capture live/act -> clear live ->
+     *  readback empty -> write act. Target snapshot is RETAINED as
+     *  rollback backup (live is blank, vault copy is not live): if
+     *  relogin times out, switch-back restores the previous session
+     *  instead of destroying it (12300 multi-account regression).
+     *  Successful relogin overwrites the snapshot via save. */
+    static boolean prepareBlankOriginForAcct(Context ctx, String origin, String targetAcctKey) {
+        if (origin == null || origin.length() == 0
+                || !MirrorNativeKit.isValidAcctKey(targetAcctKey)) return false;
+        String normOrigin = MirrorNativeKit.originOfUrl(origin);
+        if (normOrigin.length() == 0) return false;
+        synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
+            try {
+                SharedPreferences sp = ctx.getSharedPreferences(ACCT_COOKIE_PREFS, Context.MODE_PRIVATE);
                 String curActive = sp.getString(activeOriginAcctKey(normOrigin), null);
+                CookieManager cm = CookieManager.getInstance();
+                LinkedHashMap<String, String> liveBefore = new LinkedHashMap<String, String>();
+                parseCookieStringIntoMap(cm.getCookie(normOrigin), liveBefore);
+                parseCookieStringIntoMap(cm.getCookie(normOrigin + "/api/user/auth/refresh"), liveBefore);
+                parseCookieStringIntoMap(cm.getCookie(normOrigin + "/auth/status"), liveBefore);
                 if (curActive != null && curActive.length() > 0 && !curActive.equals(targetAcctKey)) {
-                    saveOriginCookieSnapshot(this, normOrigin, curActive);
+                    saveOriginCookieSnapshot(ctx, normOrigin, curActive);
                 }
                 bumpOriginSessionGeneration(normOrigin);
                 clearWebViewCookiesForOrigin(normOrigin);
-                sp.edit()
-                        .remove(acctCookieKey(normOrigin, targetAcctKey))
+                LinkedHashMap<String, String> remain = new LinkedHashMap<String, String>();
+                parseCookieStringIntoMap(cm.getCookie(normOrigin), remain);
+                parseCookieStringIntoMap(cm.getCookie(normOrigin + "/api/user/auth/refresh"), remain);
+                parseCookieStringIntoMap(cm.getCookie(normOrigin + "/auth/status"), remain);
+                java.util.HashSet<String> waf = new java.util.HashSet<String>(
+                        java.util.Arrays.asList("cf_clearance", "__cf_bm", "_cfuvid",
+                                "acw_tc", "acw_sc__v2", "acw_sc__v3", "cdn_sec_tc"));
+                boolean residue = false;
+                for (String rn : remain.keySet()) {
+                    if (!waf.contains(rn.toLowerCase(Locale.US))) { residue = true; break; }
+                }
+                if (residue) {
+                    boolean isHttps = normOrigin.startsWith("https://");
+                    for (Map.Entry<String, String> le : liveBefore.entrySet()) {
+                        cm.setCookie(normOrigin, le.getKey() + "=" + le.getValue()
+                                + "; Path=/; Max-Age=2592000" + (isHttps ? "; Secure" : ""));
+                    }
+                    awaitCookieManagerBarrier(cm, normOrigin);
+                    MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "cookie-blank", normOrigin, 0,
+                            "清 live 后仍有残留，已回滚 live/act 且未删目标快照", false);
+                    return false;
+                }
+                // 保留目标账号快照作回滚备份：live 已清空防串号，
+                // 快照在 vault 不参与登录页；重登成功后 save 覆盖，
+                // 超时/失败切回本账号时 ensure 补齐恢复旧会话。
+                // ckblank 标记区分「主动清空待回滚」与日常补齐，
+                // 回滚时放行 refresh cookie 全量回填。
+                return sp.edit()
+                        .putString("ckblank|" + normOrigin + "|" + targetAcctKey,
+                                String.valueOf(System.currentTimeMillis()))
                         .putString(activeOriginAcctKey(normOrigin), targetAcctKey)
                         .commit();
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                return false;
+            }
         }
     }
 
-    private void clearAcctCookieSnapshot(String origin, String acctKey) {
+    private boolean clearAcctCookieSnapshot(String origin, String acctKey) {
         if (origin == null || origin.length() == 0
-                || acctKey == null || acctKey.length() == 0) return;
+                || !MirrorNativeKit.isValidAcctKey(acctKey)) return false;
         String normOrigin = MirrorNativeKit.originOfUrl(origin);
-        if (normOrigin.length() == 0) return;
+        if (normOrigin.length() == 0) return false;
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
             try {
                 SharedPreferences sp = getSharedPreferences(ACCT_COOKIE_PREFS, MODE_PRIVATE);
                 String curActive = sp.getString(activeOriginAcctKey(normOrigin), null);
-                SharedPreferences.Editor ed = sp.edit().remove(acctCookieKey(normOrigin, acctKey));
+                SharedPreferences.Editor ed = sp.edit().remove(acctCookieKey(normOrigin, acctKey))
+                        .remove("ckp|" + normOrigin + "|" + acctKey)
+                        .remove("cka|" + normOrigin + "|" + acctKey)
+                        .remove("ckblank|" + normOrigin + "|" + acctKey);
                 // Keep __oauth__:<acctKey> intact so GitHub/OAuth session snapshots survive station session resets
                 if (acctKey.equals(curActive)) {
                     ed.remove(activeOriginAcctKey(normOrigin));
                     bumpOriginSessionGeneration(normOrigin);
                     clearWebViewCookiesForOrigin(normOrigin);
                 }
-                ed.commit();
+                return ed.commit();
             } catch (Exception ignored) {}
         }
+        return false;
     }
 
     private String getAcctCookieHeader(String url, String acctKey) {
+        if (!MirrorNativeKit.isValidAcctKey(acctKey)) return null;
         String origin = originOfUrl(url);
         if (origin == null || origin.length() == 0) return null;
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
@@ -1692,6 +2343,13 @@ public class MainActivity extends Activity {
                         return cmCookie;
                     }
                     return null;
+                }
+                // prepareBlank 后正处于重登校验窗口（vault 存的是事前备份，CM 存的是刚登录的新会话）：
+                // 严禁把事前备份的陈旧 Cookie 混入校验请求导致 verify 失败或服务端踢下线。
+                if (curActive != null && acctKey.equals(curActive)
+                        && sp.contains("ckblank|" + origin + "|" + acctKey)) {
+                    String cmLive = CookieManager.getInstance().getCookie(url);
+                    return (cmLive != null && cmLive.length() > 0) ? cmLive : null;
                 }
                 if (raw == null || raw.length() <= 2) return null;
                 JSONObject obj = new JSONObject(raw);
@@ -1753,7 +2411,8 @@ public class MainActivity extends Activity {
     }
 
     private void mergeAcctSetCookies(String url, String acctKey, List<String> setCookies) {
-        if (setCookies == null || setCookies.isEmpty()) return;
+        if (setCookies == null || setCookies.isEmpty()
+                || !MirrorNativeKit.isValidAcctKey(acctKey)) return;
         String origin = originOfUrl(url);
         if (origin == null || origin.length() == 0) return;
         synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
@@ -1763,6 +2422,7 @@ public class MainActivity extends Activity {
                 String raw = MirrorNativeKit.decryptAndMigratePref(
                         this, sp, acctCookieKey(origin, acctKey), encRaw);
                 JSONObject obj = (raw != null && raw.length() > 2) ? new JSONObject(raw) : new JSONObject();
+                JSONObject attrs = loadCookieAttrs(this, sp, origin, acctKey);
                 String curActive = sp.getString(activeOriginAcctKey(origin), null);
                 boolean mirrorToCm = (curActive == null || curActive.length() == 0 || acctKey.equals(curActive));
                 CookieManager cm = mirrorToCm ? CookieManager.getInstance() : null;
@@ -1777,14 +2437,18 @@ public class MainActivity extends Activity {
                     String val = firstSeg.substring(eq + 1).trim();
                     if (isSetCookieExpired(sc, val)) {
                         obj.remove(name);
+                        attrs.remove(name);
                     } else {
                         obj.put(name, val);
+                        attrs.put(name, parseSetCookieAttrs(sc));
                     }
                     changed = true;
                 }
                 if (changed) {
-                    sp.edit().putString(acctCookieKey(origin, acctKey), MirrorNativeKit.encryptPrefValue(this, obj.toString())).commit();
-                    if (cm != null) cm.flush();
+                    sp.edit().putString(acctCookieKey(origin, acctKey), MirrorNativeKit.encryptPrefValue(this, obj.toString()))
+                            .putString("cka|" + origin + "|" + acctKey, MirrorNativeKit.encryptPrefValue(this, attrs.toString()))
+                            .commit();
+                    if (cm != null) awaitCookieManagerBarrier(cm, origin);
                 }
             } catch (Exception ignored) {}
         }
@@ -1982,16 +2646,25 @@ public class MainActivity extends Activity {
     //   webCopy  [url, cb, deadlineMs, gen]
     //   webLogin [url, cb, vaultKeyOrNull, deadlineMs, gen]
     /* 批二·离屏队列 TTL 迟到副作用：旧 TTL(180s/120s/90s)远超 JS 预算
-       (webFetch≤~24.5s/webAct 70s/webCopy 60s/webLogin 40s)，排队项在
-       JS 已超时放弃后才开跑，签到点击/登录/清存储等副作用迟到发生。
-       改为「最迟开跑」期限 = JS 预算 - 最小执行余量；过期项在 pump
+       (webFetch≤~24.5s/webAct 70s/webCopy 60s)，排队项在 JS 已超时
+       放弃后才开跑，签到点击/登录/清存储等副作用迟到发生。改为
+       「最迟开跑」期限 = JS 预算 - 最小执行余量；过期项在 pump
        直接回 queue timeout，永不执行。JS 超时另走 offscreenCancel
-       主动摘除排队项（双保险）。 */
+       主动摘除排队项（双保险）。
+       webLogin 同口径（B P2 对齐）：JS 预算 = 90s 无进度超时
+       (armTimer/armPwTimer 首臂) + 进度续期、240s 总上限硬顶，计时
+       从 JS 门内调用桥时起（排队等待在 JS 门里、不耗此预算）。故
+       原生队列 TTL = 90s - 45s 最小执行/首进度余量 = 45s：超过
+       45s 才轮到的项，JS 至多剩 45s 就放弃并 offscreenCancel，
+       迟到开跑只会产生 JS 已放弃的登录副作用。旧值 300s 远超
+       90/240s 预算（且与批量签到 5 分钟 batchDeadlineAt 只是数字
+       巧合——那是 JS 批量级 deadline，管整批收口，与单项原生队列
+       TTL 无关，本改动不触碰其语义）。 */
     private static final long WEB_FETCH_QUEUE_TTL_MS = 20000L;
-    private static final long WEB_ACT_QUEUE_TTL_MS = 30000L;
+    private static final long WEB_ACT_QUEUE_TTL_MS = 45000L;
     private static final long WEB_LS_QUEUE_TTL_MS = 15000L;
     private static final long WEB_COPY_QUEUE_TTL_MS = 30000L;
-    private static final long WEB_LOGIN_QUEUE_TTL_MS = 90000L;
+    private static final long WEB_LOGIN_QUEUE_TTL_MS = 45000L;
     private static final int WEB_FETCH_QUEUE_CAP = 128;
     private static final int WEB_ACT_QUEUE_CAP = 128;
     private static final int WEB_LS_QUEUE_CAP = 64;
@@ -2032,7 +2705,7 @@ public class MainActivity extends Activity {
             if (item.length > cbIdx && callbackId.equals(item[cbIdx])) {
                 cancelledOffscreenCbs.remove(callbackId);
                 if (kind == 0) deliverHttpResult(callbackId, "{\"status\":0,\"error\":\"cancelled\"}");
-                else if (kind == 1) deliverWebActResult(callbackId, "{\"cancelled\":true,\"error\":\"cancelled\"}");
+                else if (kind == 1) deliverWebActResult(callbackId, "{\"cancelled\":true,\"preClick\":true,\"error\":\"cancelled\"}");
                 else if (kind == 2) {
                     deliverWebLsResult(callbackId, "{\"error\":\"cancelled\"}");
                     long seq = queueItemLong(item, 6, -1L);
@@ -2117,7 +2790,7 @@ public class MainActivity extends Activity {
                     if (norm.equals(originOfUrl(item[0]))) {
                         if (item.length > 1 && item[1] != null) {
                             deliverWebActResult(item[1],
-                                    "{\"cancelled\":true,\"error\":\"session switched\"}");
+                                    "{\"cancelled\":true,\"preClick\":true,\"error\":\"session switched\"}");
                         }
                     } else {
                         webActQueue.add(item);
@@ -2130,13 +2803,16 @@ public class MainActivity extends Activity {
                         uiHandler.removeCallbacks(webActEvalTasks[i]);
                         webActEvalTasks[i] = null;
                     }
+                    boolean wasInjected = webActInjected[i];
                     webActCurrents[i] = null;
                     webActNonces[i] = null;
                     webActOrigins[i] = null;
                     webActHints[i] = null;
+                    webActInjected[i] = false;
                     detachWebActSlot(i);
-                    deliverWebActResult(cb,
-                            "{\"cancelled\":true,\"error\":\"session switched\"}");
+                    deliverWebActResult(cb, wasInjected
+                            ? "{\"cancelled\":true,\"error\":\"session switched\"}"
+                            : "{\"cancelled\":true,\"preClick\":true,\"error\":\"session switched\"}");
                 }
                 // webLs queue + current
                 qn = webLsQueue.size();
@@ -2270,7 +2946,7 @@ public class MainActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
-    private static void hardenRemoteWebSettings(WebSettings s) {
+    static void hardenRemoteWebSettings(WebSettings s) {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
@@ -2298,7 +2974,7 @@ public class MainActivity extends Activity {
         return maybeBlockOffscreenResource(req, false);
     }
 
-    private static WebResourceResponse maybeBlockOffscreenResource(WebResourceRequest req, boolean allowImages) {
+    static WebResourceResponse maybeBlockOffscreenResource(WebResourceRequest req, boolean allowImages) {
         if (req == null) return null;
         Uri u = req.getUrl();
         if (u == null) return null;
@@ -2616,6 +3292,7 @@ public class MainActivity extends Activity {
     private final Runnable[] webActEvalTasks = new Runnable[WEB_ACT_POOL_SIZE];
     private final long[] webActGens = new long[WEB_ACT_POOL_SIZE];
     private final boolean[] webActPromoted = new boolean[WEB_ACT_POOL_SIZE];
+    private final boolean[] webActInjected = new boolean[WEB_ACT_POOL_SIZE];
     private final ArrayDeque<String[]> webActQueue = new ArrayDeque<String[]>();
 
     /** Receives results from any slot in the off-screen webAct pool. */
@@ -2668,6 +3345,28 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private static boolean isReadOnlyWebActHint(String hintJson) {
+        if (hintJson == null || hintJson.length() == 0) return false;
+        try {
+            JSONObject o = new JSONObject(hintJson);
+            return o.optBoolean("dry", false)
+                    || o.optInt("dry", 0) == 1
+                    || o.optBoolean("readBalance", false);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void cancelActiveReadOnlyWebAct(String callbackId) {
+        if (callbackId == null || callbackId.length() == 0) return;
+        int slot = findWebActSlot(callbackId);
+        if (slot < 0) return;
+        boolean readOnly = isReadOnlyWebActHint(webActHints[slot]);
+        if (!readOnly && webActInjected[slot]) return;
+        cancelledOffscreenCbs.remove(callbackId);
+        finishWebActSlot(slot, callbackId, "{\"cancelled\":true,\"preClick\":true,\"error\":\"cancelled\"}");
+    }
+
     private void finishWebActSlot(int slot, String cbId, String payload) {
         if (webActEvalTasks[slot] != null) {
             uiHandler.removeCallbacks(webActEvalTasks[slot]);
@@ -2677,6 +3376,7 @@ public class MainActivity extends Activity {
         webActNonces[slot] = null;
         webActOrigins[slot] = null;
         webActHints[slot] = null;
+        webActInjected[slot] = false;
         deliverWebActResult(cbId, payload);
         pumpWebAct();
         if (webActCurrents[slot] == null && webActViews[slot] != null) {
@@ -2759,7 +3459,7 @@ public class MainActivity extends Activity {
         while (!webActQueue.isEmpty()) {
             String[] qItem = webActQueue.poll();
             if (qItem != null && qItem.length > 1 && qItem[1] != null) {
-                deliverWebActResult(qItem[1], "{\"cancelled\":true}");
+                deliverWebActResult(qItem[1], "{\"cancelled\":true,\"preClick\":true}");
             }
         }
         for (int i = 0; i < WEB_ACT_POOL_SIZE; i++) {
@@ -2768,13 +3468,17 @@ public class MainActivity extends Activity {
                 webActEvalTasks[i] = null;
             }
             String cb = webActCurrents[i];
+            boolean wasInjected = webActInjected[i];
             webActCurrents[i] = null;
             webActNonces[i] = null;
             webActOrigins[i] = null;
             webActHints[i] = null;
+            webActInjected[i] = false;
             detachWebActSlot(i);
             if (cb != null) {
-                deliverWebActResult(cb, "{\"cancelled\":true}");
+                deliverWebActResult(cb, wasInjected
+                        ? "{\"cancelled\":true}"
+                        : "{\"cancelled\":true,\"preClick\":true}");
             }
         }
     }
@@ -2860,26 +3564,32 @@ public class MainActivity extends Activity {
                     @Override public void run() {
                         if (!cbId.equals(webActCurrents[slot]) || webActViews[slot] == null) return;
                         if (currentGenStale(webActOrigins[slot], webActGens[slot])) {
-                            finishWebActSlot(slot, cbId,
-                                    "{\"cancelled\":true,\"error\":\"session switched\"}");
+                            finishWebActSlot(slot, cbId, webActInjected[slot]
+                                    ? "{\"cancelled\":true,\"error\":\"session switched\"}"
+                                    : "{\"cancelled\":true,\"preClick\":true,\"error\":\"session switched\"}");
                             return;
                         }
                         try {
                             String h = webActHints[slot];
                             String hintArg = (h != null && h.length() > 0) ? safeJsonObjectPayload(h) : "null";
+                            webActInjected[slot] = true;
                             webActViews[slot].evaluateJavascript(
-                                    ACT_JS + "(" + JSONObject.quote(nonce) + "," + JSONObject.quote(cbId) + "," + hintArg + ")", null);
+                                    actJs() + "(" + JSONObject.quote(nonce) + "," + JSONObject.quote(cbId) + "," + hintArg + ")", null);
                         } catch (Exception e) {
-                            finishWebActSlot(slot, cbId, "{\"error\":\"act eval failed\"}");
+                            webActInjected[slot] = false;
+                            finishWebActSlot(slot, cbId, "{\"error\":\"act eval failed\",\"preClick\":true}");
                         }
                     }
                 };
-                uiHandler.postDelayed(webActEvalTasks[slot], 220);
+                uiHandler.postDelayed(webActEvalTasks[slot], 120);
             }
             private void handleActMainError() {
                 if (webActCurrents[slot] != null) {
+                    boolean wasInjected = webActInjected[slot];
                     MirrorNativeKit.appendDiagLogEx(MainActivity.this, "ERR", "webact", webActOrigins[slot], 0, "签到离屏页加载失败", false);
-                    finishWebActSlot(slot, webActCurrents[slot], "{\"error\":\"load failed\"}");
+                    finishWebActSlot(slot, webActCurrents[slot], wasInjected
+                            ? "{\"error\":\"load failed\"}"
+                            : "{\"error\":\"load failed\",\"preClick\":true}");
                 }
             }
             @Override
@@ -2896,7 +3606,10 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {}
                 }
                 if (webActCurrents[slot] != null) {
-                    finishWebActSlot(slot, webActCurrents[slot], "{\"error\":\"render process gone\"}");
+                    boolean wasInjected = webActInjected[slot];
+                    finishWebActSlot(slot, webActCurrents[slot], wasInjected
+                            ? "{\"error\":\"render process gone\"}"
+                            : "{\"error\":\"render process gone\",\"preClick\":true}");
                 }
                 return true;
             }
@@ -2934,8 +3647,8 @@ public class MainActivity extends Activity {
                 int stale = queueItemStaleState(cand, 3, 4, 1);
                 if (stale != 0) {
                     deliverWebActResult(cand[1], stale == 1
-                            ? "{\"error\":\"queue timeout\"}"
-                            : "{\"cancelled\":true,\"error\":\"session switched\"}");
+                            ? "{\"error\":\"queue timeout\",\"preClick\":true}"
+                            : "{\"cancelled\":true,\"preClick\":true,\"error\":\"session switched\"}");
                     continue;
                 }
                 String orig = originOfUrl(cand[0]);
@@ -2954,18 +3667,23 @@ public class MainActivity extends Activity {
             webActOrigins[sIdx] = originOfUrl(picked[0]);
             webActHints[sIdx] = picked.length > 2 ? picked[2] : null;
             webActGens[sIdx] = queueItemLong(picked, 4, -1L);
+            webActInjected[sIdx] = false;
             attachWebActSlot(sIdx);
             try {
                 webActViews[sIdx].loadUrl(picked[0]);
             } catch (Exception e) {
-                finishWebActSlot(sIdx, cbId, "{\"error\":\"act load failed\"}");
+                finishWebActSlot(sIdx, cbId, "{\"error\":\"act load failed\",\"preClick\":true}");
                 continue;
             }
             uiHandler.postDelayed(new Runnable() {
                 @Override public void run() {
                     if (cbId.equals(webActCurrents[sIdx])) {
-                        MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "webact", webActOrigins[sIdx], 0, "离屏签到页执行超时 (38s)", false);
-                        finishWebActSlot(sIdx, cbId, "{\"timeout\":true}");
+                        boolean wasInjected = webActInjected[sIdx];
+                        MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "webact", webActOrigins[sIdx], 0,
+                                wasInjected ? "离屏签到页执行超时 (38s)" : "离屏签到页加载超时未注入 (38s)", false);
+                        finishWebActSlot(sIdx, cbId, wasInjected
+                                ? "{\"timeout\":true}"
+                                : "{\"timeout\":true,\"preClick\":true,\"error\":\"load timeout\"}");
                     }
                 }
             }, 38000);
@@ -2984,44 +3702,47 @@ public class MainActivity extends Activity {
             + "})();";
 
     // ==ACT-JS-BEGIN==
-    private static final String ACT_JS =
+    static String ACT_JS_1 =
             "(function(__NONCE__,CB,H){if(window.__JZ_ACT_CB__===CB)return;window.__JZ_ACT_CB__=CB;var dn=0,D=document;"
-            + "function rp(o){if(dn)return;dn=1;try{MuseWebActSink.report(__NONCE__,CB,JSON.stringify(o||{}));}catch(e){}}"
-            + "if(!H&&CB.indexOf('__H__')>0){try{var x=CB.split('__H__')[1],u='';for(var i=0;i<x.length;i+=2)u+='%'+x.substr(i,2);H=JSON.parse(decodeURIComponent(u));}catch(e){}}"
-            + "var DRY=!!(H&&H.dry),READ_BAL=!!(H&&H.readBalance);"
-            + "function vs(e){if(!e||e.nodeType!==1)return 0;var p=e,w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var isFix=0;while(p&&p.nodeType===1){if(p.hidden||p.getAttribute('aria-hidden')==='true')return 0;try{var s=w.getComputedStyle(p);if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0')return 0;if(s.position==='fixed')isFix=1;if(p===e&&s.pointerEvents==='none'&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&e.tagName!=='BUTTON'&&e.tagName!=='INPUT')return 0;}catch(ex){}if(p.tagName==='BODY')break;p=p.parentElement;}if(w.innerWidth>40){var r=e.getClientRects();if(!r||!r.length)return 0;var b=e.getBoundingClientRect();if(b.width<1||b.height<1)return 0;if(b.right<=0||b.left>=w.innerWidth)return 0;if(isFix&&(b.bottom<=0||b.top>=w.innerHeight))return 0;}return 1;}"
+            + "function rp(o){if(dn)return;dn=1;try{MuseWebActSink.report(__NONCE__,CB,JSON.stringify(o||{}));}catch(e){}}if(!H&&CB.indexOf('__H__')>0){try{var x=CB.split('__H__')[1],u='';for(var i=0;i<x.length;i+=2)u+='%'+x.substr(i,2);H=JSON.parse(decodeURIComponent(u));}catch(e){}}var DRY=!!(H&&H.dry),READ_BAL=!!(H&&H.readBalance);if(H&&H.spUnsupported&&H.spUnsupported.length){rp({clicked:false,notSubmitted:true,spUnsupported:H.spUnsupported,text:'stationpack unsupported primitive, not submitted'});return;}"
+            + "function vs(e,_d){if(!e||e.nodeType!==1)return 0;var p=e,w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var isFix=0;while(p&&p.nodeType===1){if(p.hidden||(p.getAttribute&&p.getAttribute('aria-hidden')==='true'))return 0;try{var s=w.getComputedStyle(p);if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0')return 0;if(s.position==='fixed')isFix=1;if(p===e&&s.pointerEvents==='none'&&!e.disabled&&!(e.getAttribute&&e.getAttribute('aria-disabled')==='true')&&e.tagName!=='BUTTON'&&e.tagName!=='INPUT')return 0;}catch(ex){}if(p.tagName==='BODY')break;p=p.parentElement;}if(w.innerWidth>40){var r=e.getClientRects?e.getClientRects():[1];if(!r||!r.length)return 0;var b=e.getBoundingClientRect();if(b.width<1||b.height<1)return 0;if(b.right<=0||b.left>=w.innerWidth)return 0;if(isFix&&(b.bottom<=0||b.top>=w.innerHeight))return 0;}if(e.ownerDocument&&e.ownerDocument!==D&&!(_d>6)){try{var it=docFrameItem(e.ownerDocument);if(it&&it.frame&&!vs(it.frame,(_d||0)+1))return 0;}catch(ex2){}}return 1;}"
             + "function isDis(e){if(!e)return 0;if(e.disabled||e.getAttribute('aria-disabled')==='true')return 1;var cl=String((typeof e.className==='string'?e.className:(e.getAttribute&&e.getAttribute('class')))||'');if(/(?:^|\\s)(?:is-disabled|disabled|ant-btn-disabled|n-button--disabled|semi-button-disabled|el-button--disabled|btn-disabled)(?:\\s|$)/i.test(cl))return 1;try{var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var csDis=w.getComputedStyle(e);if(csDis.pointerEvents==='none'&&(csDis.cursor==='not-allowed'||parseFloat(csDis.opacity)<0.6))return 1;}catch(ex){}return 0;}"
-            + "function safeClick(e){if(!e)return 0;try{e.scrollIntoView({behavior:'instant',block:'center',inline:'center'});}catch(ex1){try{e.scrollIntoView(true);}catch(ex2){}}var vw=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var cx=0,cy=0;try{var b=e.getBoundingClientRect();cx=b.left+b.width/2;cy=b.top+b.height/2;}catch(ex3){}var needPtr=e.hasAttribute&&(e.hasAttribute('data-state')||e.hasAttribute('aria-haspopup')||/radix|headlessui/i.test(String(e.id||'')+' '+String(typeof e.className==='string'?e.className:'')));try{if(needPtr&&typeof vw.PointerEvent==='function'){e.dispatchEvent(new vw.PointerEvent('pointerdown',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0,buttons:1,isPrimary:true,pointerType:'touch'}));e.dispatchEvent(new vw.PointerEvent('pointerup',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0,buttons:0,isPrimary:true,pointerType:'touch'}));}if(typeof e.click==='function'){e.click();}else{e.dispatchEvent(new vw.MouseEvent('click',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0}));}return 1;}catch(ex4){try{e.dispatchEvent(new vw.MouseEvent('click',{bubbles:true,cancelable:true,view:vw}));return 1;}catch(ex5){return 0;}}}"
+            + "function safeClick(e){if(!e)return 0;try{e.scrollIntoView({behavior:'instant',block:'center',inline:'center'});}catch(ex1){try{e.scrollIntoView(true);}catch(ex2){}}var vw=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var cx=0,cy=0;try{var b=e.getBoundingClientRect();cx=b.left+b.width/2;cy=b.top+b.height/2;}catch(ex3){}var needPtr=e.hasAttribute&&(e.hasAttribute('data-state')||e.hasAttribute('aria-haspopup')||/radix|headlessui/i.test(String(e.id||'')+' '+String(typeof e.className==='string'?e.className:'')));try{if(needPtr&&typeof vw.PointerEvent==='function'){e.dispatchEvent(new vw.PointerEvent('pointerdown',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0,buttons:1,isPrimary:true,pointerType:'touch'}));e.dispatchEvent(new vw.PointerEvent('pointerup',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0,buttons:0,isPrimary:true,pointerType:'touch'}));}if(typeof e.click==='function'){e.click();}else{e.dispatchEvent(new vw.MouseEvent('click',{bubbles:true,cancelable:true,composed:true,view:vw,clientX:cx,clientY:cy,button:0}));}return 1;"
+            + "}catch(ex4){try{e.dispatchEvent(new vw.MouseEvent('click',{bubbles:true,cancelable:true,view:vw}));return 1;}catch(ex5){return 0;}}}"
             + "function tx(e){return String(e&&(e.innerText||e.textContent||e.value||e.getAttribute('aria-label')||e.getAttribute('title'))||'').replace(/\\s+/g,' ').trim();}"
-            + "function allDocs(){var out=[D];try{var ifs=D.querySelectorAll('iframe');for(var i=0;i<ifs.length;i++){try{var cd=ifs[i].contentDocument;if(cd&&cd.body&&out.indexOf(cd)<0)out.push(cd);}catch(e){}}}catch(e){}return out;}"
+            + "function allDocsMeta(){var now=Date.now();try{if(typeof __metaCache!=='undefined'&&__metaCache&&now-__metaAt<200)return __metaCache;}catch(eC){}var docs=[],frames=[],cross=0,blind=0,notReady=0,depthHit=0,seen=[],q=[{doc:D,depth:0,ox:0,oy:0,frame:null}];while(q.length){var it=q.shift(),doc=it.doc;if(!doc||seen.indexOf(doc)>=0)continue;seen.push(doc);docs.push(doc);frames.push(it);try{if(!doc.body||(doc.readyState&&doc.readyState!=='complete'))notReady++;}catch(eR){notReady++;}var ifs=[];try{ifs=doc.querySelectorAll?doc.querySelectorAll('iframe'):[];}catch(eQ){ifs=[];}if(it.depth>=5){if(ifs.length)depthHit=1;continue;}for(var i=0;i<ifs.length;i++){var f=ifs[i],cd=null;try{cd=f.contentDocument;}catch(eX){cd=null;}if(!cd||!cd.body){var src='';try{src=String(f.src||(f.getAttribute&&f.getAttribute('src'))||'');}catch(eS){}if(src&&src!=='about:blank'){cross++;if(!/challenges\\.cloudflare|turnstile|hcaptcha|recaptcha|captcha/i.test(src))blind++;}continue;}if(seen.indexOf(cd)>=0)continue;var r={left:0,top:0};try{r=f.getBoundingClientRect();}catch(eB){}try{var _src2=String(f.src||(f.getAttribute&&f.getAttribute('src'))||'');if(_src2&&_src2!=='about:blank'&&r.width>=120&&r.height>=80&&cd.body&&!cd.body.children.length&&!String(cd.body.innerText||cd.body.textContent||'').trim())notReady++;}catch(eE){}q.push({doc:cd,depth:it.depth+1,ox:it.ox+(r.left||0)+(f.clientLeft||0),oy:it.oy+(r.top||0)+(f.clientTop||0),frame:f});"
+            + "}}var meta={docs:docs,frames:frames,cross:cross,blind:blind,notReady:notReady,depthHit:depthHit};try{__metaCache=meta;__metaAt=now;}catch(eW){}return meta;}\n"
+            + "function allDocs(){var ds=allDocsMeta().docs;try{if(H&&Array.isArray(H.framePath)&&H.framePath.length&&ds.length>1){var last=H.framePath[H.framePath.length-1]||{};var score=function(d){try{var fe=d&&d.defaultView&&d.defaultView.frameElement;if(!fe)return 0;var sc=0;if(last.sel){try{if(fe.matches&&fe.matches(last.sel))sc+=2;}catch(eM){}}if(last.src){var fs=String(fe.src||(fe.getAttribute&&fe.getAttribute('src'))||'');if(fs&&fs.indexOf(String(last.src).replace(/^https?:\\/\\/[^/]+/,''))>=0)sc+=1;}return sc;}catch(eS){return 0;}};ds=ds.slice().sort(function(a,b){return score(b)-score(a);});}}catch(eF){}return ds;}\n"
+            + "function docFrameItem(doc){var fr=allDocsMeta().frames;for(var i=0;i<fr.length;i++)if(fr[i].doc===doc)return fr[i];return null;}\n"
+            + "function topRect(e){if(!e)return{left:0,top:0,right:0,bottom:0,width:0,height:0};var r=e.getBoundingClientRect();var it=(e.ownerDocument&&e.ownerDocument!==D)?docFrameItem(e.ownerDocument):null;var ox=it?it.ox:0,oy=it?it.oy:0;return{left:r.left+ox,top:r.top+oy,right:r.right+ox,bottom:r.bottom+oy,width:r.width,height:r.height};}\n"
+            + "function normRegion(raw){if(!raw||typeof raw!=='object')return null;var x=Number(raw.x),y=Number(raw.y),w=Number(raw.w),h=Number(raw.h);if(!isFinite(x)||!isFinite(y)||!isFinite(w)||!isFinite(h))return null;if(w<0.02||h<0.015||x<-0.01||y<-0.01||x>1||y>1||x+w>1.01||y+h>1.01)return null;"
+            + "function r3(n){return Math.round(Math.max(0,Math.min(1,n))*1000)/1000;}return{x:r3(x),y:r3(y),w:r3(w),h:r3(h)};}\n"
+            + "function inCkRegion(e,reg){reg=normRegion(reg);if(!e||!reg)return 0;var vw=Math.max(1,window.innerWidth||390),vh=Math.max(1,window.innerHeight||800);var r=topRect(e),cx=(r.left+r.width/2)/vw,cy=(r.top+r.height/2)/vh;if(cx<reg.x||cx>reg.x+reg.w||cy<reg.y||cy>reg.y+reg.h)return 0;var full=(r.left/vw>=reg.x-0.01&&(r.left+r.width)/vw<=reg.x+reg.w+0.01&&r.top/vh>=reg.y-0.01&&(r.top+r.height)/vh<=reg.y+reg.h+0.01)?2:1;return full;}\n"
+            + "function isRealControl(e){if(!e)return 0;var r=String((e.getAttribute&&e.getAttribute('role'))||'').toLowerCase();if(e.tagName==='BUTTON'||r==='button')return 1;if(e.tagName==='INPUT'){var tp=String((e.getAttribute&&e.getAttribute('type'))||'').toLowerCase();return(tp==='button'||tp==='submit'||tp==='')?1:0;}if(e.tagName==='A'){var hr=String((e.getAttribute&&e.getAttribute('href'))||'');return(hr&&hr.indexOf('javascript:')!==0)?1:0;}return 0;}\n"
+            + "function isBadAncestor(e){if(!e)return 0;var n=e;while(n&&n.nodeType===1){var r=String((n.getAttribute&&n.getAttribute('role'))||'').toLowerCase();if(r==='tabpanel')return 0;if(r==='tab'||r==='tablist'||r==='menu'||r==='menubar'||r==='menuitem'||r==='menuitemcheckbox'||r==='menuitemradio'||r==='navigation'||r==='complementary')return 1;if(n.tagName==='NAV'||n.tagName==='ASIDE'||n.tagName==='HEADER')return 1;if(/^H[1-6]$/.test(n.tagName||'')&&!isRealControl(e)&&!structKind(e))return 1;var cl=String(typeof n.className==='string'?n.className:'');if(cl&&/(?:^|[-_\\s])(sidebar|sidenav|navbar|tab-item|menu-item|tabs-nav|tablist)(?:[-_\\s]|$)/i.test(cl)&&!/(?:^|[-_\\s])(btn|button)(?:[-_\\s]|$)/i.test(cl))return 1;if(n.tagName==='BODY')break;n=n.parentElement;}return 0;}\n"
+            + "function waitWord(){try{if(H&&H.text)return String(H.text);if(H&&H.anchor&&H.anchor.kw)return String(H.anchor.kw).split(/[\\/|]/)[0];}catch(e){}return'签到按钮';}\n"
+            + "function regionPrompt(){return'没找到『'+waitWord()+'』，请圈出点击区域';}\n"
+            + "function exactStable(){var meta=allDocsMeta();var elapsed=Date.now()-startAt;var sig=meta.docs.length+'/'+meta.cross+'/'+meta.notReady;try{sig+='/'+(((D.body&&D.body.innerText)||'').length>>6);}catch(eS){}var now=Date.now();try{if(__exactMissSig!==sig){__exactMissSig=sig;__exactMissAt=now;}}catch(eM){}if(meta.notReady)return 0;try{if(chDom()&&!cf())return 0;}catch(eC){}try{if(hasSkeleton())return 0;}catch(eK){}try{if(typeof __exactForce!=='undefined'&&__exactForce)return 1;}catch(eF){}if(elapsed>=6000)return 1;var missAt=0;try{missAt=__exactMissAt||0;}catch(eA){}return(elapsed>=1600&&missAt&&now-missAt>=800)?1:0;}\n"
+            + "function resolveExactTarget(c){if(!c)return null;if(isRealControl(c)||structKind(c))return c;var n=c;for(var d=0;d<4&&n;d++){n=n.parentElement;if(!n||n.nodeType!==1)break;if(isRealControl(n)||structKind(n))return n;if(n.tagName==='BODY')break;}if(c.getAttribute&&(c.getAttribute('onclick')||(c.getAttribute('tabindex')!==null&&c.getAttribute('tabindex')!=='-1')))return c;if((c.tagName==='DIV'||c.tagName==='LI'||c.tagName==='SUMMARY')&&isOperable(c))return c;return null;}\n"
+            + "function findCustomExact(){if(!H||!H.text)return null;var want=String(H.text).replace(/\\s+/g,'').toLowerCase();if(!want)return null;var list;try{list=qaAll(INTER_SEL+',div,span,summary,li');}catch(e){return null;}var en=[],dis=[],seenT=[];for(var i=0;i<list.length;i++){var c=list[i];if(!c||!vs(c))continue;var t=tx(c),s=t.replace(/\\s+/g,'').toLowerCase();if(!s||s!==want)continue;var target=resolveExactTarget(c);if(!target||seenT.indexOf(target)>=0)continue;if(isBadAncestor(target)||inTabTitle(target)||isTabLike(target))continue;if(isTried(target))continue;seenT.push(target);var tr=topRect(target);var vw=Math.max(1,window.innerWidth||390),vh=Math.max(1,window.innerHeight||800);var inView=(tr.bottom>0&&tr.top<vh&&tr.right>0&&tr.left<vw)?0:1;var cand={e:target,t:tx(target)||t,nav:0,by:'exact-text',kind:structKind(target)||btnKind(target),inIf:target.ownerDocument!==D,_iv:inView,_ord:i};if(isDis(target)){cand.dis=1;dis.push(cand);}else en.push(cand);}"
+            + "function normCustomTxt(s){return String(s||'').replace(/[\\s，。、；：！？·•\\-—_()（）\\[\\]【】「」『』'\"“”‘’.,:;!?|\\/\\\\+*#$¥￥€£%🎁]/g,'').toLowerCase();}function customVariantKind(s,want){if(!s||!want||s===want)return '';if(/明细|记录|历史|详情|说明|规则|列表|累计|总计|查看/.test(s))return '';var core=want.replace(/^(立即|马上|点击|今日|每日|去|一键)/,'');if(AL.test(s)&&(s.indexOf(core)>=0||s.indexOf(want)>=0))return 'already';if(BD.test(s))return '';var extra='';if(s.indexOf(want)>=0)extra=s.replace(want,'');else if(want.indexOf(s)>=0)extra=want.replace(s,'');else return '';if(!extra)return '';if(/^(额度|奖励|福利|积分|金币|礼包|红包|刀|元|立即|马上|点击|今日|每日|去|现在|一键|usd|cny|[0-9]+)+$/i.test(extra))return 'variant';return '';}function findCustomVariant(){if(!H||!H.text)return null;var want=normCustomTxt(H.text);if(!want)return null;var list;try{list=qaAll(INTER_SEL+',div,span,summary,li');}catch(e){return null;}var en=[],dis=[],al=[],seenT=[];for(var i=0;i<list.length;i++){var c=list[i];if(!c||!vs(c))continue;var texts=[tx(c)];try{var _al=c.getAttribute&&c.getAttribute('aria-label');if(_al)texts.push(_al);var _ti=c.getAttribute&&c.getAttribute('title');if(_ti)texts.push(_ti);}catch(eA){}var kind='',t='';for(var j=0;j<texts.length;j++){var s=normCustomTxt(texts[j]);if(!s||s.length>24)continue;var k=customVariantKind(s,want);if(k){kind=k;t=texts[j];break;}}if(!kind)continue;var target=resolveExactTarget(c);if(!target||seenT.indexOf(target)>=0)continue;if(isBadAncestor(target)||inTabTitle(target)||isTabLike(target))continue;if(isTried(target))continue;if(kind==='already'&&!isRealControl(target)&&!structKind(target)&&!isDis(target))continue;seenT.push(target);var cand={e:target,t:tx(target)||t,nav:0,by:'custom-variant',kind:structKind(target)||btnKind(target),inIf:target.ownerDocument!==D,_ord:i};if(kind==='already'){cand.al=1;al.push(cand);}else if(isDis(target)){cand.dis=1;dis.push(cand);}else en.push(cand);}function cmp(a,b){return a._ord-b._ord;}en.sort(cmp);dis.sort(cmp);al.sort(cmp);var pick=en[0]||al[0]||dis[0]||null;if(pick)delete pick._ord;return pick;}"
+            + "function cmp(a,b){return(a._iv-b._iv)||(a._ord-b._ord);}en.sort(cmp);dis.sort(cmp);var pick=en[0]||dis[0]||null;if(pick){delete pick._iv;delete pick._ord;}return pick;}\n"
+            + "function regionBtnIn(regRaw){var reg=normRegion(regRaw||(H&&H.region));if(!reg)return null;var list;try{list=qaAll(INTER_SEL+',div,span');}catch(e){return null;}var cands=[];for(var i=0;i<list.length;i++){var c=list[i];if(!c||!vs(c)||isTried(c))continue;var role=String((c.getAttribute&&c.getAttribute('role'))||'').toLowerCase();if(role==='tab'||role==='menuitem'||role==='tablist')continue;if(/^H[1-6]$/.test(c.tagName||'')||inTabTitle(c)||isBadAncestor(c))continue;var real=isRealControl(c)||structKind(c);if(!real&&!((c.tagName==='DIV'||c.tagName==='LI')&&isOperable(c)))continue;var t=tx(c),s=t.replace(/\\s+/g,'');if(!s||s.length>36)continue;if(DEL_BD.test(s)||AL.test(s))continue;var inside=inCkRegion(c,reg);if(!inside)continue;var r=topRect(c);cands.push({e:c,t:t,nav:0,by:'region-custom',kind:structKind(c)||btnKind(c),inIf:c.ownerDocument!==D,dis:isDis(c)?1:0,_in:inside,_real:real?1:0,_area:r.width*r.height,_ord:i});}var pool=cands.filter(function(a){return!cands.some(function(b){return a!==b&&b.e.contains&&a.e.contains&&a.e.contains(b.e)&&b._real;});});if(!pool.length)return null;pool.sort(function(a,b){if(b._real!==a._real)return b._real-a._real;if(a._area>=b._area*2)return-1;"
+            + "if(b._area>=a._area*2)return 1;return(b._in-a._in)||(b._area-a._area)||(a._ord-b._ord);});var pick=pool[0];delete pick._in;delete pick._real;delete pick._area;delete pick._ord;if(!pick.dis)delete pick.dis;return pick;}"
             + "function walkRoots(root,out){if(!root)return;out.push(root);try{var all=root.querySelectorAll('*');for(var i=0;i<all.length;i++)if(all[i].shadowRoot)walkRoots(all[i].shadowRoot,out);}catch(e){}}"
             + "function qaAll(sel){var out=[],ds=allDocs(),roots=[];for(var d=0;d<ds.length;d++)walkRoots(ds[d],roots);for(var i=0;i<roots.length;i++){try{var nl=roots[i].querySelectorAll(sel);for(var j=0;j<nl.length;j++)out.push(nl[j]);}catch(e){}}return out;}"
             + "function bodyAll(){var ds=allDocs(),s='';for(var i=0;i<ds.length;i++){try{s+=' '+((ds[i].body&&ds[i].body.innerText)||'');}catch(e){}}return s;}"
-            + "function hasSkeleton(){var sk=qaAll('.ant-spin-spinning,.el-loading-mask,.n-spin-body,[aria-busy=true],[class*=skeleton i]');for(var i=0;i<sk.length;i++)if(vs(sk[i])){var b=sk[i].getBoundingClientRect();if(b.width>=60&&b.height>=40)return 1;}return 0;}"
-            + "var scrollStage=0;"
-            + "function tryScrollScan(){if(scrollStage>=3)return 0;var docH=(D.documentElement&&D.documentElement.scrollHeight)||0,vh=window.innerHeight||800;if(docH<=vh+120)return 0;scrollStage++;var y=scrollStage===1?Math.round(docH*0.42):(scrollStage===2?Math.round(docH*0.82):0);try{window.scrollTo(0,y);}catch(e){}return 1;}"
-            + "var CH_SEL=\"iframe[src*='challenges.cloudflare.com'],iframe[src*='turnstile'],iframe[src*='hcaptcha'],iframe[src*='recaptcha'],.cf-turnstile,[data-sitekey],[id*='cf-chl-widget'],[id*='turnstile' i],[class*='turnstile' i]\";"
-            + "var CH_RE=/安全验证|请完成安全验证|安全校验|人机校验|Cloudflare\\s*人机|Turnstile\\s*token|请验证您是真人|请完成验证|人机验证|Verify you are human|Checking your browser/i;"
-            + "var CH_ERR=/turnstile|captcha|安全验证|人机验证|人机校验|请完成验证/i;"
-            + "var LOAD_RE=/^(加载中|载入中|loading|正在加载|请稍候)[\\.…]*$/i;"
-            + "var chScr=0,chT0=0,chDone=0,chMs=0;"
+            + "function hasSkeleton(){var sk=qaAll('.ant-spin-spinning,.el-loading-mask,.n-spin-body,[aria-busy=true],[class*=skeleton i]');for(var i=0;i<sk.length;i++)if(vs(sk[i])){var b=sk[i].getBoundingClientRect();if(b.width>=60&&b.height>=40)return 1;}return 0;}var scrollStage=0;"
+            + "function tryScrollScan(){if(scrollStage>=3)return 0;var docH=(D.documentElement&&D.documentElement.scrollHeight)||0,vh=window.innerHeight||800;if(docH<=vh+120)return 0;scrollStage++;var y=scrollStage===1?Math.round(docH*0.42):(scrollStage===2?Math.round(docH*0.82):0);try{window.scrollTo(0,y);}catch(e){}return 1;}var CH_SEL=\"iframe[src*='challenges.cloudflare.com'],iframe[src*='turnstile'],iframe[src*='hcaptcha'],iframe[src*='recaptcha'],.cf-turnstile,[data-sitekey],[id*='cf-chl-widget'],[id*='turnstile' i],[class*='turnstile' i]\";var CH_RE=/安全验证|请完成安全验证|安全校验|人机校验|Cloudflare\\s*人机|Turnstile\\s*token|请验证您是真人|请完成验证|人机验证|Verify you are human|Checking your browser/i;var CH_ERR=/turnstile|captcha|安全验证|人机验证|人机校验|请完成验证/i;var LOAD_RE=/^(加载中|载入中|loading|正在加载|请稍候)[\\.…]*$/i;var chScr=0,chT0=0,chDone=0,chMs=0;"
             + "function cf(){var a=qaAll('input[name*=turnstile],textarea[name*=turnstile],input[name*=captcha-response],textarea[name*=captcha-response]');for(var i=0;i<a.length;i++)if(String(a[i].value||'').trim().length>=10)return 1;return 0;}"
             + "function hasCfField(){var a=qaAll('input[name*=turnstile],textarea[name*=turnstile],input[name*=captcha-response],textarea[name*=captcha-response]');return a.length>0?1:0;}"
             + "function chDom(){if(hasCfField()&&!cf())return 1;var c=qaAll(CH_SEL);for(var i=0;i<c.length;i++)if(vs(c[i]))return 1;var dls=qaAll('[role=dialog],[class*=modal],[class*=dialog],[role=alert],[class*=toast],[class*=message]');for(var j=0;j<dls.length;j++){if(vs(dls[j])&&CH_RE.test(tx(dls[j])))return 1;}return 0;}"
-            + "function scrollCh(){if(chScr)return;var c=qaAll(CH_SEL);for(var i=0;i<c.length;i++){if(vs(c[i])){chScr=1;try{c[i].scrollIntoView({block:'center',inline:'center'});}catch(e){try{c[i].scrollIntoView();}catch(e2){}}return;}}var m=qaAll('[role=dialog],[class*=modal],[class*=dialog]');for(var j=0;j<m.length;j++){if(vs(m[j])&&CH_RE.test(tx(m[j]))){chScr=1;try{m[j].scrollIntoView({block:'center'});}catch(e){}return;}}}"
-            + "var chVisOn=0;function setChVis(on){var v=on?1:0;if(chVisOn===v)return;chVisOn=v;try{if(window.MuseWebActSink&&MuseWebActSink.needVisible)MuseWebActSink.needVisible(__NONCE__,CB,!!v);}catch(e){}}"
+            + "function scrollCh(){if(chScr)return;var c=qaAll(CH_SEL);for(var i=0;i<c.length;i++){if(vs(c[i])){chScr=1;try{c[i].scrollIntoView({block:'center',inline:'center'});}catch(e){try{c[i].scrollIntoView();}catch(e2){}}return;}}var m=qaAll('[role=dialog],[class*=modal],[class*=dialog]');for(var j=0;j<m.length;j++){if(vs(m[j])&&CH_RE.test(tx(m[j]))){chScr=1;try{m[j].scrollIntoView({block:'center'});}catch(e){}return;}}}var chVisOn=0;"
+            + "function setChVis(on){var v=on?1:0;if(chVisOn===v)return;chVisOn=v;try{if(window.MuseWebActSink&&MuseWebActSink.needVisible)MuseWebActSink.needVisible(__NONCE__,CB,!!v);}catch(e){}}"
             + "function ch(){var d=chDom(),tok=cf();if(d&&!chT0)chT0=Date.now();if(tok){setChVis(0);if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}return 0;}if(d){setChVis(1);scrollCh();return 1;}setChVis(0);if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}return 0;}"
             + "function isLg(){if(/\\/(login|sign-?in|auth\\/)/i.test((location.pathname||'')+' '+(location.hash||'')))return 1;var pw=D.querySelector('input[type=password]');return !!(pw&&vs(pw));}"
-            + "function hasLoadingBtn(){var bs=qaAll('button,[role=button]');for(var i=0;i<bs.length;i++){if(vs(bs[i])&&LOAD_RE.test(tx(bs[i])))return 1;}return 0;}"
-            + "var CL=/签到|领取|打卡|福利|补满|check[\\s-]?in|daily\\s?check|claim/i;"
-            + "var EXACT=/^(签到|领取|打卡|立即领取|立即签到|点击签到|每日签到|马上签到|领取额度|领取福利|补满额度|每日打卡|check[\\s-]?in|claim|claim\\s?now)$/i;"
-            + "var STRONG=/立即签到|点击签到|每日签到|马上签到|签到领|打卡签到|领取今日|领取奖励|立即领取|领取额度|每日打卡|check[\\s-]?in|claim\\s?now/i;"
-            + "var AL=/已签到|已领取|已打卡|签到完成|已连续签到|明日再来|明天再来|今日已签|今日已领|已完成签到|已补满|余额已满|额度已满|今日已满|用掉.{0,6}再来领|无可领|无需领取|暂不可领|已领完|already.*check|claimed/i;"
-            + "function pickPageStatus(bt,btnT){try{var out=[];var b=String(btnT||'').replace(/\\s+/g,' ').trim();if(b&&b!=='disabled-btn'&&b!=='page-text'&&b!=='quota-zero'&&b.length<=24)out.push(b);var s=String(bt||'');var m=s.match(/(余额已满|额度已满|已补满|今日已满|用掉[^\\n，。,.]{0,10}再来领|暂不可领|暂停签到|维护中|今日已签到|今日已领|明日再来|明天再来|未达标[^\\n，。,.]{0,12}|已领完|无需领取|当前不可签到|不可领取)/);if(m&&m[1]){var h=m[1].trim();if(out.indexOf(h)<0&&(!b||b.indexOf(h)<0))out.unshift(h);}if(!out.length){var t0=pt();if(t0&&t0.length<=36)out.push(t0);}return out.join(' · ').slice(0,36);}catch(e){return '';}}"
-            + "var OK=/签到成功|领取成功|打卡成功|成功签到|成功领取|已到账|补满成功|已补满|补足成功|额度已发放|奖励已发放|发放成功|恭喜获得|check[\\s-]?in.*success|claimed.*success/i;"
-            + "var BD=/退出|注销|删除|重置|logout|delete|说明|规则|记录|历史|日志|排行|新窗口|打开|加入|邀请|教程|文档|保存|修改|更新|编辑|取消|关闭|返回|设置|评论|推广|发帖|转发|抽奖|兑换/i;"
-            + "var DEL_BD=/退出|注销|删除|logout|delete/i;"
-            + "var SUB_P=/福利|活动|奖励|任务|积分|资产|钱包|余额|个人|账户|账号|中心|更多|菜单|功能|签到|其他|welfare|reward|bonus|activity|account|wallet|profile|more|menu/i;"
+            + "function hasLoadingBtn(){var bs=qaAll('button,[role=button]');for(var i=0;i<bs.length;i++){if(vs(bs[i])&&LOAD_RE.test(tx(bs[i])))return 1;}return 0;}var CL=/签到|领取|打卡|福利|补满|check[\\s-]?in|daily\\s?check|claim/i;var EXACT=/^(签到|领取|打卡|立即领取|立即签到|点击签到|每日签到|马上签到|领取额度|领取福利|补满额度|每日打卡|check[\\s-]?in|claim|claim\\s?now)$/i;var STRONG=/立即签到|点击签到|每日签到|马上签到|签到领|打卡签到|领取今日|领取奖励|立即领取|领取额度|每日打卡|check[\\s-]?in|claim\\s?now/i;var AL=/已签到|已领取|已打卡|签到完成|已连续签到|明日再来|明天再来|今日已签|今日已领|已完成签到|已补满|余额已满|额度已满|今日已满|用掉.{0,6}再来领|无可领|无需领取|暂不可领|已领完|already.*check|claimed/i;"
+            + "function pickPageStatus(bt,btnT){try{var out=[];var b=String(btnT||'').replace(/\\s+/g,' ').trim();if(b&&b!=='disabled-btn'&&b!=='page-text'&&b!=='quota-zero'&&b.length<=24)out.push(b);var s=String(bt||'');var m=s.match(/(余额已满|额度已满|已补满|今日已满|用掉[^\\n，。,.]{0,10}再来领|暂不可领|暂停签到|维护中|今日已签到|今日已领|明日再来|明天再来|未达标[^\\n，。,.]{0,12}|已领完|无需领取|当前不可签到|不可领取)/);if(m&&m[1]){var h=m[1].trim();if(out.indexOf(h)<0&&(!b||b.indexOf(h)<0))out.unshift(h);}if(!out.length){var t0=pt();if(t0&&t0.length<=36)out.push(t0);}return out.join(' · ').slice(0,36);}catch(e){return '';}}function strongAlTxt(t){var s=String(t||'').replace(/\\s+/g,' ').trim();if(!s||s.length>40)return false;if(s.length>24&&/[\u4e00-\u9fff]/.test(s))return false;if(/尚未|未签到|未领取|未打卡|还没有|没签到|昨日|昨天|明细|记录|历史|公告|说明|规则|详情|列表|累计/.test(s))return false;if(/not (already|checked|claimed|signed)|unclaimed|not yet|yesterday/i.test(s))return false;var m=s.match(/^(今日已签到|今日已领取|今日已领|已完成今日签到|今日签到完成)/);if(m){var r=s.slice(m[1].length);return r.length<=10&&(r===''||/^[\\s，。,.!！:：+＋]/.test(r));}var e=s.match(/^(already checked in today|already claimed today|checked in today|claimed today.s reward)/i);if(e){var r2=s.slice(e[1].length);return r2.length<=10&&(r2===''||/^[\\s,.!]/.test(r2));}return false;}function strongAl(t,dis){if(strongAlTxt(t))return true;var x=String(t||'').replace(/\\s+/g,'');return !!dis&&/^(已签到|已打卡|今日已签)$/.test(x);}function inBadCtx(e){try{var c=e,n=0;while(c&&c.nodeType===1&&n<6){var cl=String(typeof c.className==='string'?c.className:'')+' '+String(c.id||'');if(/announce|notice|history|record|news|article/i.test(cl))return 1;c=c.parentElement;n++;}}catch(x){}return 0;}function isStatusCtx(e){if(!e)return 0;if(isRealControl(e)||structKind(e)||isDis(e))return 1;var r=String((e.getAttribute&&e.getAttribute('role'))||'').toLowerCase();if(r==='status'||r==='alert')return 1;if(e.getAttribute&&e.getAttribute('aria-live'))return 1;var cl=String(typeof e.className==='string'?e.className:'')+' '+String(e.id||'');if(/status|state|result|checkin|sign|claim|reward|daily/i.test(cl))return 1;return 0;}function hasClickableCkBtn(){try{var ex=findCustomExact();if(ex&&!ex.dis)return 1;var vr=findCustomVariant();if(vr&&!vr.dis&&!vr.al)return 1;}catch(x){}var list;try{list=qaAll(INTER_SEL+',div,span');}catch(x){return 0;}for(var i=0;i<list.length;i++){var c=list[i];if(!c||!vs(c)||isDis(c)||inTabTitle(c)||isTabLike(c)||inNav(c)||isBadAncestor(c))continue;var t=tx(c),s=t.replace(/\\s+/g,'');if(!s||s.length>36||AL.test(s)||BD.test(s))continue;if(EXACT.test(s)||STRONG.test(s))return 1;if((isRealControl(c)||structKind(c))&&(CL.test(s)||userHit(s)))return 1;}return 0;}function strongAlreadyStruct(){if(hasClickableCkBtn())return false;var list;try{list=qaAll(INTER_SEL+',div,span,[role=status],[role=alert]');}catch(x){return false;}for(var i=0;i<list.length;i++){var c=list[i];if(!c||!vs(c)||inTabTitle(c)||inNav(c)||isBadAncestor(c)||inBadCtx(c))continue;var t=tx(c);if(!t||t.length>40)continue;if(!strongAl(t,isDis(c)))continue;if(!isStatusCtx(c))continue;return true;}return false;}function strongAlEl(e,t){return !!(e&&!inBadCtx(e)&&isStatusCtx(e)&&strongAl(t,isDis(e))&&!hasClickableCkBtn());}var OK=/签到成功|领取成功|打卡成功|成功签到|成功领取|已到账|补满成功|已补满|补足成功|额度已发放|奖励已发放|发放成功|恭喜获得|check[\\s-]?in.*success|claimed.*success/i;var BD=/退出|注销|删除|重置|logout|delete|说明|规则|记录|历史|日志|排行|新窗口|打开|加入|邀请|教程|文档|保存|修改|更新|编辑|取消|关闭|返回|设置|评论|推广|发帖|转发|抽奖|兑换|购买|充值|支付|订阅/i;var DEL_BD=/退出|注销|删除|logout|delete/i;var SUB_P=/福利|活动|奖励|任务|积分|资产|钱包|余额|个人|账户|账号|中心|更多|菜单|功能|签到|其他|welfare|reward|bonus|activity|account|wallet|profile|more|menu/i;"
             + "var INTER_SEL='button,a,[role=button],[role=menuitem],[role=tab],[role=menuitemcheckbox],[role=menuitemradio],input[type=button],input[type=submit],.ant-menu-item,.ant-menu-submenu-title,.el-menu-item,.el-sub-menu__title,.n-menu-item,.n-menu-item-content,.semi-navigation-item,.semi-navigation-sub-title,[class*=menu-item i],[class*=nav-item i],[class*=tab-item i]';"
             + "function inNav(e){if(!e)return 0;var r=String(e.getAttribute&&e.getAttribute('role')||'').toLowerCase();if(r==='menuitem'||r==='tab'||r==='menuitemcheckbox'||r==='menuitemradio')return 1;var cl=String(e.className||'');if(/menu-item|submenu-title|nav-item|navigation-item|navigation-sub-title|tab-item/i.test(cl))return 1;return !!(e.closest&&e.closest('nav,aside,header,[role=menu],[role=menubar],[role=tablist],.ant-menu,.el-menu,.n-menu,.semi-navigation,[class*=sidebar i],[class*=sidenav i],[class*=menu i],[class*=navbar i]'));}"
             + "function isActTab(e){if(!e)return 0;if(e.getAttribute&&((e.getAttribute('aria-selected')==='true')||(e.getAttribute('aria-current')==='page')||(e.getAttribute('data-state')==='active')))return 1;var t0=tx(e);if(t0&&(t0.charAt(0)==='✓'||t0.charAt(0)==='✔'))return 1;return 0;}"
@@ -3031,72 +3752,93 @@ public class MainActivity extends Activity {
             + "function splitKw(s){return String(s||'').split(/[\\/|｜,，、\\n]+/).map(function(x){return x.trim();}).filter(Boolean);}"
             + "function elCtxText(e){if(!e||e.nodeType!==1)return '';var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var vw=Math.max(1,w.innerWidth||390),vh=Math.max(1,w.innerHeight||800);var own=tx(e),cur=e.parentElement;for(var up=0;up<4&&cur&&cur.nodeType===1&&cur.tagName!=='BODY';up++){var cr=cur.getBoundingClientRect();if(cr.width*cr.height>vw*vh*0.5)break;var raw=tx(cur);if(own)raw=raw.split(own).join(' ').replace(/\\s+/g,' ').trim();if(raw&&raw.length>=2&&raw.length<=160)return raw.slice(0,90);cur=cur.parentElement;}return '';}"
             + "function ctxOverlap(a,b){var na=normFuz(a),nb=normFuz(b);if(!na||!nb)return 0;if(na.indexOf(nb)>=0||nb.indexOf(na)>=0)return 30;var hits=0,tot=0;for(var i=0;i+2<=nb.length&&tot<16;i+=2){tot++;if(na.indexOf(nb.substr(i,2))>=0)hits++;}return tot?(hits/tot>=0.45?22:(hits/tot>=0.25?12:0)):0;}"
-            + "function posScore(e,pos){if(!e||!pos||typeof pos.rx!=='number'||typeof pos.ry!=='number')return {sc:0,dist:9};var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var vw=Math.max(1,w.innerWidth||390),vh=Math.max(1,w.innerHeight||800);var docH=Math.max(vh,(e.ownerDocument&&e.ownerDocument.documentElement&&e.ownerDocument.documentElement.scrollHeight)||vh);var b=e.getBoundingClientRect();var ex=(b.left+b.width/2)/vw,ey=(b.top+b.height/2)/vh,epy=(b.top+b.height/2+(w.scrollY||0))/docH;var dy=pos.fix?Math.abs(ey-pos.ry):Math.min(Math.abs(ey-pos.ry),typeof pos.py==='number'?Math.abs(epy-pos.py):9);var dist=Math.sqrt(Math.pow(ex-pos.rx,2)+Math.pow(dy,2));var sc=dist<0.08?28:(dist<0.18?18:(dist<0.30?10:0));if(sc&&typeof pos.rw==='number'&&typeof pos.rh==='number'){if(Math.abs(b.width/vw-pos.rw)<0.12&&Math.abs(b.height/vh-pos.rh)<0.06)sc+=6;}return {sc:sc,dist:dist};}"
-            + "function findByAnchor(anc,fallbackTxt,isStep){if(!anc&&!fallbackTxt)return null;var kws=splitKw((anc&&anc.kw)||'');if(!kws.length&&fallbackTxt)kws=splitKw(fallbackTxt);var wantCtx=(anc&&anc.ctx)||'';var wantPos=(anc&&anc.pos)||null;if(!kws.length&&!wantCtx&&!wantPos)return null;var cands=qaAll(INTER_SEL+',summary,li,div,span');var best=null,bestSc=0,bestBy='anchor',bestAl=null;for(var i=0;i<cands.length;i++){var e=cands[i];if(!vs(e))continue;var tag=e.tagName;if(tag==='DIV'||tag==='SPAN'||tag==='LI'){if(e.children.length>4)continue;var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var cur='';try{cur=w.getComputedStyle(e).cursor||'';}catch(ex){}if(cur!=='pointer'&&!e.querySelector('svg,i,img'))continue;}var t=tx(e);if(t.length>48)continue;if(DEL_BD.test(t.replace(/\\s+/g,'')))continue;var sc=0,hitKw=0,hitCtx=0;if(kws.length&&t){var nt=normFuz(t),tl=t.toLowerCase();for(var ki=0;ki<kws.length;ki++){var k=kws[ki],kl=k.toLowerCase(),nk=normFuz(k);if(tl===kl){sc=Math.max(sc,55);hitKw=1;}else if(tl.indexOf(kl)>=0){sc=Math.max(sc,44);hitKw=1;}else if(nk.length>=2&&nt.indexOf(nk)>=0){sc=Math.max(sc,36);hitKw=1;}}}if(wantCtx){var cs=ctxOverlap(elCtxText(e),wantCtx);if(cs){sc+=cs;hitCtx=1;}}var ps=wantPos?posScore(e,wantPos):{sc:0,dist:9};sc+=ps.sc;var ok=(hitKw&&sc>=36)||(hitCtx&&ps.sc>=18&&sc>=34)||(!kws.length&&ps.dist<=0.10&&ps.sc>=28);if(!ok)continue;if(!isStep&&(isDis(e)||AL.test(t.replace(/\\s+/g,'')))){if(!bestAl&&sc>=40)bestAl={e:e,t:t||'已签到'};continue;}if(sc>bestSc){bestSc=sc;best=e;bestBy=hitKw?(hitCtx||ps.sc>=18?'anchor':'kw'):(hitCtx?'anchor':'pos');}}if(best)return {e:best,t:tx(best)||(kws[0]||'anchor'),by:bestBy};if(bestAl)return {a:bestAl};if(!isStep&&wantPos&&!kws.length){try{var vw=Math.max(1,window.innerWidth||390),vh=Math.max(1,window.innerHeight||800);var hit=D.elementFromPoint(wantPos.rx*vw,wantPos.ry*vh);if(hit&&hit.closest)hit=hit.closest('button,a,[role=button],[role=menuitem],[role=tab],input[type=button],input[type=submit]')||hit;if(hit&&vs(hit)&&!DEL_BD.test(tx(hit).replace(/\\s+/g,''))){var hcur='';try{hcur=window.getComputedStyle(hit).cursor||'';}catch(ex2){}if(hit.tagName==='BUTTON'||hit.tagName==='A'||hit.getAttribute('role')==='button'||hcur==='pointer'){if(isDis(hit)||AL.test(tx(hit).replace(/\\s+/g,'')))return {a:{e:hit,t:tx(hit)||'已签到'}};return {e:hit,t:tx(hit)||'pos-btn',by:'pos'};}}}catch(ex3){}}return null;}"
-            + "function findStepEl(st){if(!st)return null;var ds=allDocs();if(st.sel){for(var i=0;i<ds.length;i++){try{var q=ds[i].querySelector(st.sel);if(q&&vs(q)){var qt=tx(q);var uniq=ds[i].querySelectorAll(st.sel).length===1;if(uniq||!st.text||!qt||qt.indexOf(st.text)>=0||st.text.indexOf(qt)>=0)return q;}}catch(e){}}}var mAnc=findByAnchor(st,st.text||'',1);if(mAnc&&mAnc.e)return mAnc.e;if(st.text){var best=null,bestL=999;var c1=qaAll(INTER_SEL+',summary,li');for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(!ht||ht.length>42)continue;if(ht===st.text||ht.indexOf(st.text)>=0){if(ht.length<bestL){bestL=ht.length;best=he;}}}if(best)return best;var c2=qaAll('div,span');for(var k=0;k<c2.length;k++){var de=c2[k];if(!vs(de)||de.children.length>3)continue;var dt=tx(de);if(dt&&dt.length<=32&&(dt===st.text||dt.indexOf(st.text)>=0)&&dt.length<bestL){bestL=dt.length;best=de;}}if(best)return best;}if(st.sel){for(var m=0;m<ds.length;m++){try{var q2=ds[m].querySelector(st.sel);if(q2&&vs(q2))return q2;}catch(e){}}}return null;}"
-            + "var clickedNavs={},expandedSubs={},subExpCnt=0,clickedDrawers={},drawerOpened=0;"
-            + "function sc(){var ds=allDocs(),waitEn=0;if(H&&H.sel){for(var di=0;di<ds.length;di++){try{var nl=ds[di].querySelectorAll(H.sel);var q=nl.length?nl[0]:null;if(q&&vs(q)){var qt=tx(q)||'';if(LOAD_RE.test(qt))return{c:null,a:null,loading:1};var qd=isDis(q);var normQt=qt.replace(/\\d+/g,'#'),normHt=String(H.text||'').replace(/\\d+/g,'#');var txtOk=(nl.length===1)||!H.text||!qt||qt.indexOf(H.text)>=0||normQt.indexOf(normHt)>=0||AL.test(qt);if(txtOk){if(AL.test(qt))return{c:null,a:{e:q,t:qt||H.text||'已签到',alTxt:1}};if(qd){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000)))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:q,t:qt||H.text||'已签到'}};}if(!DEL_BD.test(qt.replace(/\\s+/g,'')))return{c:{e:q,t:qt||H.text||'custom',by:'sel',nav:0,inIf:di>0},a:null};}}}catch(e){}}}if(H&&H.anchor){var ma=findByAnchor(H.anchor,H.text||'',0);if(ma&&ma.e)return{c:{e:ma.e,t:ma.t,by:ma.by||'anchor',nav:0,inIf:ma.e.ownerDocument!==D},a:null};if(ma&&ma.a){if(AL.test(String(ma.a.t||'').replace(/\\s+/g,'')))return{c:null,a:Object.assign({alTxt:1},ma.a)};if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000)))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:ma.a};}}if(H&&H.text){var bestH=null,bestHL=999;var c1=qaAll(INTER_SEL);for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(!ht||ht.length>40)continue;if(ht.indexOf(H.text)>=0){var hd=isDis(he);if(AL.test(ht))return{c:null,a:{e:he,t:ht,alTxt:1}};if(hd){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000)))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:he,t:ht}};}if(ht.length<bestHL){bestHL=ht.length;bestH={e:he,t:ht,by:'text',nav:0,inIf:he.ownerDocument!==D};}}}if(bestH)return{c:bestH,a:null};var c2=qaAll('div,span');for(var j2=0;j2<c2.length;j2++){var he2=c2[j2];if(!vs(he2)||he2.children.length>2)continue;var ht2=tx(he2);if(ht2&&ht2.length<=30&&ht2.indexOf(H.text)>=0&&!AL.test(ht2)&&!isDis(he2)&&ht2.length<bestHL){bestHL=ht2.length;bestH={e:he2,t:ht2,by:'text',nav:0,inIf:he2.ownerDocument!==D};}}if(bestH)return{c:bestH,a:null};}var es=qaAll(INTER_SEL),best=null,bestP=-1,a=null;for(var i=0;i<es.length;i++){var e=es[i];if(!vs(e))continue;var t=tx(e),s=t.replace(/\\s+/g,'');if(!s||s.length>36||BD.test(s))continue;var d=isDis(e);if(AL.test(s)){if(!a||inNav(a.e))a={e:e,t:t,alTxt:1};continue;}if(d&&EXACT.test(s)){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000))){waitEn=1;continue;}if(!a)a={e:e,t:t+'(已不可点)'};continue;}if(!d&&CL.test(s)){var hr=String(e.getAttribute&&e.getAttribute('href')||'');var isLink=(e.tagName==='A'&&hr&&hr!=='#'&&hr.indexOf('javascript:')!==0);var nav=(inNav(e)||isLink||isActTab(e))?1:0;if(nav&&(clickedNavs[elKey(e)]||isActTab(e)))continue;var p=nav?20:(EXACT.test(s)?95:(STRONG.test(s)?80:60));if(e.ownerDocument!==D)p+=5;if(p>bestP){bestP=p;best={e:e,t:t,by:nav?'nav':'btn',nav:nav,inIf:e.ownerDocument!==D};}}}if(a&&a.alTxt&&!inNav(a.e)&&best&&best.nav){best=null;}if(!best&&!a&&waitEn)return{c:null,a:null,loading:1,waitEnable:1};if(!best&&!a){var dvs=qaAll('div,span');for(var k=0;k<dvs.length;k++){var de=dvs[k];if(!vs(de)||de.children.length>2||inNav(de))continue;var dt=tx(de),w=dt.replace(/\\s+/g,'');if(!w||w.length>16||BD.test(w))continue;var dw=(de.ownerDocument&&de.ownerDocument.defaultView)||window;var cur='';try{cur=dw.getComputedStyle(de).cursor||'';}catch(ex){}if(cur!=='pointer'&&!EXACT.test(w))continue;if(AL.test(w)||isDis(de)){if(AL.test(w)){a={e:de,t:dt,alTxt:1};break;}if(EXACT.test(w)&&!chDom()&&(Date.now()-startAt>=Math.max(preDelayMs,6000))){a={e:de,t:dt};break;}continue;}if(CL.test(w)){best={e:de,t:dt,by:'div',nav:0,inIf:de.ownerDocument!==D};break;}}}return{c:best,a:a};}"
-            + "function tryExpandMenu(){if(subExpCnt<2){var subs=qaAll('[aria-expanded=false],[data-state=closed],.ant-menu-submenu-title,.el-sub-menu__title,.semi-navigation-sub-title,.n-submenu>.n-menu-item-content');for(var i=0;i<subs.length;i++){var se=subs[i];if(!vs(se))continue;var st=tx(se),ss=st.replace(/\\s+/g,'');if(!ss||ss.length>24||BD.test(ss)||!SUB_P.test(ss))continue;var sk=elKey(se);if(expandedSubs[sk])continue;expandedSubs[sk]=1;subExpCnt++;safeClick(se);return 1;}}if(drawerOpened<2){var drs=qaAll('button[aria-label*=menu i],[role=button][aria-label*=menu i],button[aria-label*=菜单],[role=button][aria-label*=菜单],button[aria-label*=导航],[class*=hamburger i],[class*=menu-toggle i],[class*=menu-btn i],[class*=sidebar-toggle i],[class*=nav-toggle i],.semi-navigation-collapse-btn');for(var j=0;j<drs.length;j++){var de=drs[j];if(!vs(de)||isDis(de))continue;var dt=tx(de);if(dt&&BD.test(dt))continue;var dk='d:'+elKey(de)+':'+j;if(clickedDrawers[dk])continue;clickedDrawers[dk]=1;drawerOpened++;safeClick(de);return 1;}var hBtns=qaAll('header button,header [role=button],header a,nav button,nav [role=button],[class*=header i] button,[class*=header i] [role=button],[class*=topbar i] button,[class*=navbar i] button,[class*=navbar i] [role=button]');for(var k=0;k<hBtns.length;k++){var hb=hBtns[k];if(!vs(hb)||isDis(hb))continue;var ht=tx(hb);if(ht&&!/^[☰≡]+$/.test(ht))continue;if(!ht&&!hb.querySelector('svg,i,img'))continue;var hMeta=(String(hb.getAttribute&&hb.getAttribute('aria-label')||'')+' '+String(hb.getAttribute&&hb.getAttribute('title')||'')+' '+String(typeof hb.className==='string'?hb.className:'')).toLowerCase();if(/avatar|user|profile|account|notif|bell|lang|theme|dark|light|close|back|logout|退出/.test(hMeta))continue;var r=hb.getBoundingClientRect();var ww=((hb.ownerDocument&&hb.ownerDocument.defaultView)||window).innerWidth||390;if(r.width>=18&&r.width<=68&&r.height>=18&&r.height<=68&&r.top<100&&r.left<140&&navd===0){var hk='h:'+Math.round(r.left)+':'+Math.round(r.top);if(clickedDrawers[hk])continue;clickedDrawers[hk]=1;drawerOpened++;safeClick(hb);return 1;}}}return 0;}"
-            + "var PUB_SFX={'com.cn':1,'net.cn':1,'org.cn':1,'gov.cn':1,'edu.cn':1,'co.uk':1,'org.uk':1,'com.hk':1,'com.tw':1,'co.jp':1,'com.au':1,'pages.dev':1,'workers.dev':1,'vercel.app':1,'netlify.app':1,'github.io':1,'onrender.com':1,'zeabur.app':1,'hf.space':1,'fly.dev':1,'railway.app':1};"
+            + "function posScore(e,pos){if(!e||!pos||typeof pos.rx!=='number'||typeof pos.ry!=='number')return {sc:0,dist:9};var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var vw=Math.max(1,w.innerWidth||390),vh=Math.max(1,w.innerHeight||800);var docH=Math.max(vh,(e.ownerDocument&&e.ownerDocument.documentElement&&e.ownerDocument.documentElement.scrollHeight)||vh);var b=e.getBoundingClientRect();var ex=(b.left+b.width/2)/vw,ey=(b.top+b.height/2)/vh,epy=(b.top+b.height/2+(w.scrollY||0))/docH;var dy=pos.fix?Math.abs(ey-pos.ry):Math.min(Math.abs(ey-pos.ry),typeof pos.py==='number'?Math.abs(epy-pos.py):9);var dist=Math.sqrt(Math.pow(ex-pos.rx,2)+Math.pow(dy,2));var sc=dist<0.08?28:(dist<0.18?18:(dist<0.30?10:0));if(sc&&typeof pos.rw==='number'&&typeof pos.rh==='number'){if(Math.abs(b.width/vw-pos.rw)<0.12&&Math.abs(b.height/vh-pos.rh)<0.06)sc+=6;}return {sc:sc,dist:dist};}var WEAK_ACT=/^(立即签到|马上签到|点击签到|确认签到|开始签到|签到领取|领取奖励|立即领取|领取今日奖励|领取额度|领取福利|补满额度|claim\\s*now|check[-\\s]?in\\s*now)$/i;var WEAK_LBL=/^(每日签到|签到中心|签到页面|签到记录|签到日历|daily\\s*check[-\\s]?in)$/i;var triedEls=[];var __metaCache=null,__metaAt=0,__exactMissAt=0,__exactMissSig='',__exactForce=0,__regionCleared=0,__regionJustPicked=0;"
+            + "function markTried(e){if(e&&triedEls.indexOf(e)<0)triedEls.push(e);}"
+            + "function isTried(e){if(!e)return 0;for(var i=0;i<triedEls.length;i++){var t=triedEls[i];if(t===e)return 1;try{if(t.contains&&t.contains(e)&&structKind(t)){var eReal=(e.tagName==='BUTTON'||e.tagName==='A'||e.tagName==='INPUT'||(e.getAttribute&&e.getAttribute('role')==='button'));var tReal=(t.tagName==='BUTTON'||t.tagName==='A'||t.tagName==='INPUT'||(t.getAttribute&&t.getAttribute('role')==='button'));if(eReal&&!tReal)continue;return 1;}}catch(ex){}}return 0;}"
+            + "function structKind(e){if(!e)return '';var r=String((e.getAttribute&&e.getAttribute('role'))||'').toLowerCase();if(e.tagName==='BUTTON'||e.tagName==='INPUT'||r==='button')return 'button';var cl=String(typeof e.className==='string'?e.className:'');if(/(?:^|[-_\\s])(btn|button)(?:[-_\\s]|$)/i.test(cl))return 'button';if(e.tagName==='A')return 'link';return '';}"
+            + "function inTabTitle(e){if(!e)return 0;var structBtn=structKind(e)==='button';var n=e;while(n&&n.nodeType===1){var cl=String(typeof n.className==='string'?n.className:'');var r=String((n.getAttribute&&n.getAttribute('role'))||'').toLowerCase();if(r==='tabpanel'||/(?:tabpanel|tab[-_]?(?:panel|pane|content)|tabs[-_]+content|tabpane)/i.test(cl))return 0;if(r==='tab'||r==='menuitem'||r==='menuitemcheckbox'||r==='menuitemradio'||r==='tablist')return 1;if(n===e||!structBtn){if(n.getAttribute&&n.getAttribute('aria-selected')==='true')return 1;if(/^H[1-6]$/.test(n.tagName||''))return 1;if(cl&&!/(?:^|[-_\\s])(btn|button)(?:[-_\\s]|$)/i.test(cl)&&/(?:^|[-_\\s])(tab|tabs|tablist|segmented|title|heading)(?:[-_\\s]|$)/i.test(cl))return 1;}if(n.tagName==='BODY')break;n=n.parentElement;}return 0;}"
+            + "function isOperable(e){if(!e||inTabTitle(e))return 0;if(structKind(e))return 1;try{var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;return w.getComputedStyle(e).cursor==='pointer'?1:0;}catch(ex){return 0;}}"
+            + "function customTag(){var parts=[];try{if(H&&H.text)parts.push('自定义配置『'+H.text+'』('+(H.textSrc||'ckBtnText')+(H.textFrom?'·'+H.textFrom:'')+')');if(H&&H.sel)parts.push('自定义选择器配置『'+String(H.sel).slice(0,32)+'』('+(H.selSrc||'ckBtnSelector')+(H.selFrom?'·'+H.selFrom:'')+')');if(H&&H.anchor&&H.anchor.kw)parts.push('模糊词配置『'+H.anchor.kw+'』('+(H.kwSrc||'ckBtnAnchor.kw')+(H.kwFrom?'·'+H.kwFrom:'')+')');if(H&&H.steps&&H.steps.length)parts.push('含'+H.steps.length+'步菜单');}catch(ex){}return parts.length?parts.join('·'):'无自定义候选词';}"
+            + "function srcTag(by){return {'exact-text':'手填全等','exact-kw':'模糊词全等','contains':'自定义包含','region':'区域候选','generic':'通用候选','btn':'通用候选','div':'通用候选','anchor':'锚点定位','kw':'锚点定位','pos':'位置锚点','sel':'自定义选择器','text':'手填词','nav':'菜单导航'}[by]||'通用候选';}"
+            + "function elDesc(e){if(!e)return '';var cl=String(typeof e.className==='string'?e.className:'').trim().split(/\\s+/).filter(Boolean).slice(0,3).join('.');return String(e.tagName||'').toLowerCase()+(e.id?'#'+String(e.id).slice(0,24):'')+(cl?'.'+cl.slice(0,40):'');}var disSeen=[];"
+            + "function disWait(e){if(!e)return 0;var now=Date.now();for(var i=0;i<disSeen.length;i++){if(disSeen[i].e===e){if(!isDis(e)){disSeen.splice(i,1);return 0;}return now-disSeen[i].t<1500?1:0;}}if(!isDis(e))return 0;disSeen.push({e:e,t:now});return 1;}"
+            + "function exactCustomBtn(){if(H&&H.text)return findCustomExact();var handNorm='';var kwNorms=[];try{if(H&&H.text)handNorm=String(H.text).replace(/\\s+/g,'').toLowerCase();if(H&&H.anchor&&H.anchor.kw)kwNorms=splitKw(H.anchor.kw).map(function(w){return String(w||'').replace(/\\s+/g,'').toLowerCase();}).filter(Boolean);}catch(ex){}if(!handNorm&&!kwNorms.length)return null;var list;try{list=qaAll(INTER_SEL+',div,span');}catch(ex2){return null;}var layers=[null,null,null,null];for(var i=0;i<list.length;i++){var c=list[i];if(!c||!vs(c)||inTabTitle(c)||isTried(c))continue;if(c.tagName==='A'&&(inNav(c)||isTabLike(c)))continue;if(isTabLike(c)&&structKind(c)!=='button')continue;var t=tx(c),s=t.replace(/\\s+/g,'');if(!s||s.length>40)continue;var sl=s.toLowerCase(),layer=0,by='',containsHand=0;if(handNorm&&sl===handNorm){layer=1;by='exact-text';}else if(kwNorms.indexOf(sl)>=0){layer=2;by='exact-kw';}else if(structKind(c)){if(handNorm&&sl.indexOf(handNorm)>=0){layer=3;by='contains';containsHand=1;}else{for(var wi=0;wi<kwNorms.length;wi++)if(sl.indexOf(kwNorms[wi])>=0){layer=3;by='contains';break;}}}if(!layer)continue;if(layer!==1&&(BD.test(s)||AL.test(s)))continue;"
+            + "var p=(structKind(c)?200:0)+candScore(c,s)+(containsHand?50:0);var slot=layers[layer]||(layers[layer]={en:null,enP:-1e9,dis:null,disP:-1e9});if(isDis(c)){if(p>slot.disP){slot.disP=p;slot.dis={e:c,t:t,kind:structKind(c)||btnKind(c),nav:0,by:by,dis:1};}}else if(p>slot.enP){slot.enP=p;slot.en={e:c,t:t,kind:structKind(c)||btnKind(c),nav:0,by:by};}}for(var li=1;li<=3;li++){var sl2=layers[li];if(sl2&&sl2.en)return sl2.en;if(sl2&&sl2.dis)return sl2.dis;}return null;}"
+            + "function regionBtnOf(ref){if(!ref)return null;var levels=[],node=ref;for(var d=0;d<7&&node;d++){levels.push(node);if(node.tagName==='BODY')break;node=node.parentElement;}"
+            + "function collect(root,structOnly){var list;try{list=root&&root.querySelectorAll?root.querySelectorAll(INTER_SEL+',div,span'):[];}catch(ex){list=[];}var out=[];for(var i=0;i<list.length;i++){var c=list[i];if(!c||c===ref||!vs(c)||inTabTitle(c)||isBadAncestor(c)||isTried(c))continue;if(structOnly&&!structKind(c))continue;if(!structKind(c)&&!isOperable(c))continue;var t=tx(c),s=t.replace(/\\s+/g,'');if(!s||s.length>36)continue;out.push({e:c,t:t,s:s,dis:isDis(c),bad:(BD.test(s)||AL.test(s))?1:0});}return out.filter(function(a){return !out.some(function(b){if(a===b||!a.e.contains||!b.e.contains)return false;var aReal=(a.e.tagName==='BUTTON'||a.e.tagName==='A'||a.e.tagName==='INPUT'||(a.e.getAttribute&&a.e.getAttribute('role')==='button'));var bReal=(b.e.tagName==='BUTTON'||b.e.tagName==='A'||b.e.tagName==='INPUT'||(b.e.getAttribute&&b.e.getAttribute('role')==='button'));if(b.e.contains(a.e)&&bReal&&!aReal)return true;if(a.e.contains(b.e)&&structKind(b.e)&&!aReal)return true;return false;});});}var best=null,bestP=-1e9,bestD=1e18,firstOps=null;"
+            + "function scan(ops){for(var i=0;i<ops.length;i++){var a=ops[i];if(a.dis||a.bad)continue;if(a.e.tagName==='A'&&(inNav(a.e)||isTabLike(a.e)))continue;if(!structKind(a.e)&&hasBtnDesc(a.e))continue;var p=candScore(a.e,a.s);var rel=(p>=40||userHit(a.s)||WEAK_ACT.test(a.s)||WEAK_LBL.test(a.s)||STRONG.test(a.s)||EXACT.test(a.s)||CL.test(a.s));if(!rel)continue;var dist=elDist(ref,a.e);if(p>bestP||(p===bestP&&dist<bestD)){bestP=p;bestD=dist;best={e:a.e,t:a.t,kind:structKind(a.e)||btnKind(a.e),nav:0,by:'region'};}}}for(var li=0;li<levels.length;li++){var ops=collect(levels[li],0);if(firstOps===null&&ops.length)firstOps=ops;scan(ops);}if(best)return best;if(firstOps&&firstOps.length===1){var only=firstOps[0];if(!only.dis&&!only.bad&&!(only.e.tagName==='A'&&(inNav(only.e)||isTabLike(only.e)))&&!(!structKind(only.e)&&hasBtnDesc(only.e)))return {e:only.e,t:only.t,kind:structKind(only.e)||btnKind(only.e),nav:0,by:'region'};}return null;}"
+            + "function isTabLike(e){if(!e)return 0;var r=String((e.getAttribute&&e.getAttribute('role'))||'').toLowerCase();if(r==='tab'||r==='menuitem'||r==='menuitemcheckbox'||r==='menuitemradio')return 1;if(e.getAttribute&&(e.getAttribute('aria-selected')==='true'||e.getAttribute('aria-current')==='page'))return 1;var cl=String(typeof e.className==='string'?e.className:'');if(e.tagName==='BUTTON'||e.tagName==='INPUT')return /(?:^|[-_\\s])(tab|tabs|segmented)(?:[-_\\s]|$)/i.test(cl)&&!/button|btn/i.test(cl)?1:0;if(/^H[1-6]$/.test(e.tagName||''))return 1;if(/(?:^|[-_\\s])(tab|tabs|menu|nav|segmented)(?:[-_\\s]|$)/i.test(cl)&&!/button|btn/i.test(cl))return 1;try{if(inNav(e))return 1;}catch(ex){}return 0;}"
+            + "function btnKind(e){if(!e)return 'none';var r=String((e.getAttribute&&e.getAttribute('role'))||'').toLowerCase();if(r==='tab'||r==='menuitem')return 'tab';if(/^H[1-6]$/.test(e.tagName||''))return 'title';if(e.tagName==='BUTTON'||e.tagName==='INPUT'||r==='button')return 'button';if(e.tagName==='A')return 'link';return String(e.tagName||'div').toLowerCase();}"
+            + "function userKws(){var out=[];try{if(typeof H!=='undefined'&&H){if(H.text)out=out.concat(splitKw(H.text));if(H.anchor&&H.anchor.kw)out=out.concat(splitKw(H.anchor.kw));if(H.steps)for(var i=0;i<H.steps.length;i++){var st=H.steps[i];if(st&&st.text)out=out.concat(splitKw(st.text));if(st&&st.kw)out=out.concat(splitKw(st.kw));}}}catch(ex){}var seen={},res=[];for(var j=0;j<out.length;j++){var k=String(out[j]||'').replace(/\\s+/g,'').toLowerCase();if(k&&!seen[k]){seen[k]=1;res.push(k);}}return res;}"
+            + "function userHit(s){s=String(s||'').replace(/\\s+/g,'').toLowerCase();if(!s)return 0;var ks=userKws(),best=0;for(var i=0;i<ks.length;i++){var k=ks[i];if(s===k)return 2;if(s.indexOf(k)>=0||(s.length>=2&&k.indexOf(s)>=0))best=1;}return best;}"
+            + "function candScore(e,s){s=String(s||'').replace(/\\s+/g,'');if(!e||!s)return -999;if(isTried(e))return -999;if(inTabTitle(e))return -999;var uh=userHit(s);var weak=WEAK_ACT.test(s)?8:(/^(签到|领取|打卡|每日打卡)$/.test(s)?6:(WEAK_LBL.test(s)?4:(STRONG.test(s)?5:(EXACT.test(s)?5:(CL.test(s)?3:0)))));if(!uh&&!weak)return -999;var k=btnKind(e);var p=(uh===2?200:(uh===1?160:0))+weak;if(k==='button')p+=50;else if(k==='link')p+=36;else if(k==='tab'||k==='title')p-=60;else p+=10;if(isTabLike(e)&&k!=='tab'&&k!=='title')p-=20;return p;}"
+            + "function isStructInter(c){if(structKind(c))return 1;if(c.tagName==='BUTTON'||c.tagName==='A'||c.tagName==='INPUT'||(c.getAttribute&&c.getAttribute('role')==='button'))return 1;var cur='';try{var w=(c.ownerDocument&&c.ownerDocument.defaultView)||window;cur=w.getComputedStyle(c).cursor||'';}catch(ex){}return cur==='pointer'?1:0;}"
+            + "function hasBtnDesc(c){try{var nl=c.querySelectorAll?c.querySelectorAll('button,input,[role=button]'):[];for(var i=0;i<nl.length;i++){var d=nl[i];if(d!==c&&!isTabLike(d)&&(d.tagName==='BUTTON'||d.tagName==='INPUT'||(d.getAttribute&&d.getAttribute('role')==='button')))return 1;}}catch(ex){}return 0;}"
+            + "function findStructBtn(root,exclude){var list;try{list=root&&root.querySelectorAll?root.querySelectorAll(INTER_SEL+',div,span'):qaAll(INTER_SEL+',div,span');}catch(ex){return null;}var best=null,bestP=39;for(var i=0;i<list.length;i++){var c=list[i];if(!c||c===exclude||!vs(c)||isDis(c)||isTabLike(c)||inTabTitle(c))continue;var t=tx(c),s=t.replace(/\\s+/g,'');if(!s||s.length>36||BD.test(s)||AL.test(s))continue;if(!isStructInter(c))continue;if(c.tagName!=='BUTTON'&&c.tagName!=='INPUT'&&c.tagName!=='A'&&hasBtnDesc(c))continue;var p=candScore(c,s);if(p>bestP){bestP=p;best=c;}}return best?{e:best,t:tx(best),nav:0,kind:btnKind(best),by:'generic'}:null;}"
+            + "function elDist(a,b){try{var ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();var dx=(ra.left+ra.width/2)-(rb.left+rb.width/2),dy=(ra.top+ra.height/2)-(rb.top+rb.height/2);return Math.sqrt(dx*dx+dy*dy);}catch(ex){return 1e9;}}"
+            + "function findStructBtns(){var list;try{list=qaAll(INTER_SEL+',div,span');}catch(ex){return [];}var out=[];for(var i=0;i<list.length;i++){var c=list[i];if(!c||!vs(c)||isDis(c)||isTried(c)||isTabLike(c)||inTabTitle(c))continue;var t=tx(c),ss=t.replace(/\\s+/g,'');if(!ss||ss.length>36||BD.test(ss)||AL.test(ss))continue;if(!isStructInter(c))continue;if(!structKind(c)&&hasBtnDesc(c))continue;var p=candScore(c,ss);if(p>=40)out.push({e:c,t:t,nav:0,kind:btnKind(c),p:p,by:'generic'});}return out;}"
+            + "function findNextCand(ref){var _ex=exactCustomBtn();if(_ex)return _ex.dis?null:_ex;if(H&&H.text)return null;var list;try{list=qaAll(INTER_SEL+',div,span');}catch(ex){return null;}var best=null,bestP=0,bestD=1e18;for(var i=0;i<list.length;i++){var c=list[i];if(!c||!vs(c)||isDis(c)||isTried(c)||isTabLike(c)||inTabTitle(c))continue;var t=tx(c),ss=t.replace(/\\s+/g,'');if(!ss||ss.length>36||BD.test(ss)||AL.test(ss))continue;if(!isStructInter(c))continue;if(!structKind(c)&&hasBtnDesc(c))continue;var p=candScore(c,ss);if(p<40)continue;var d=ref?elDist(ref,c):0;if(p>bestP||(p===bestP&&d<bestD)){bestP=p;bestD=d;best={e:c,t:t,nav:0,kind:structKind(c)||btnKind(c),by:'generic'};}}if(!best&&ref){var reg=regionBtnOf(ref);if(reg)return reg;}return best;}"
+            + "function preferStructBtn(cand){if(!cand||!cand.e)return cand;var s=String(cand.t||tx(cand.e)||'').replace(/\\s+/g,'');var k=btnKind(cand.e);if(!isTabLike(cand.e)&&(k==='button'||k==='link')){cand.kind=k;return cand;}var _exactTxt=!!(H&&H.text&&s.toLowerCase()===String(H.text).replace(/\\s+/g,'').toLowerCase());if(!inTabTitle(cand.e)&&!isTabLike(cand.e)&&k!=='tab'&&k!=='title'&&!hasBtnDesc(cand.e)&&(_exactTxt||(userHit(s)===2&&!WEAK_LBL.test(s)&&!WEAK_ACT.test(s))||(userHit(s)&&isOperable(cand.e)))){cand.kind=structKind(cand.e)||k;return cand;}var _reg=regionBtnOf(cand.e);if(_reg&&_reg.e!==cand.e)return _reg;var node=cand.e;for(var d=0;d<5&&node;d++){node=node.parentElement;if(!node)break;var inner=findStructBtn(node,cand.e);if(inner&&inner.e!==cand.e){var inNode=findStructBtns().filter(function(a){try{return node.contains&&node.contains(a.e);}catch(ex){return false;}});if(inNode.length<=1)return inner;break;}}var acts=findStructBtns();if(acts.length===1)return acts[0];if(acts.length>1){acts.sort(function(a,b){return elDist(cand.e,a.e)-elDist(cand.e,b.e);});var d0=elDist(cand.e,acts[0].e),d1=elDist(cand.e,acts[1].e);if(d0<700&&d1>d0+40)return acts[0];}cand.kind=btnKind(cand.e);"
+            + "return cand;}"
+            + "function ckRetryDecision(o){o=o||{};if(!o.clicked)return 'wait';if((o.rawHits||0)>0||(o.netHits||0)>(o.preHits||0))return 'hold-ambiguous';if(o.stateChanged)return 'hold-ambiguous';if((o.attempts||0)>=3)return 'hold-ambiguous';if((o.elapsedMs||0)>=6000)return 'retry-next';return 'wait';}"
+            + "function innerBtnOf(e){if(!e||!e.querySelectorAll)return null;var best=null,bestP=-1,bestL=999;var nl=e.querySelectorAll(INTER_SEL+',div,span,summary,li');for(var i=0;i<nl.length;i++){var c=nl[i];if(c===e||!vs(c)||isDis(c)||inTabTitle(c))continue;var t=tx(c),s=t.replace(/\\s+/g,'');if(!s||s.length>36||BD.test(s)||AL.test(s))continue;var inter=!!structKind(c);if(!inter){var cur='';try{var w=(c.ownerDocument&&c.ownerDocument.defaultView)||window;cur=w.getComputedStyle(c).cursor||'';}catch(ex){}if(cur!=='pointer')continue;}var p=candScore(c,s);if(p<50&&!(btnKind(c)==='link'&&p>=40))continue;if(p>bestP||(p===bestP&&s.length<bestL)){bestP=p;bestL=s.length;best=c;}}return best;}"
+            + "function innerDisOf(e){if(!e||!e.querySelectorAll)return null;var best=null,bestP=-1,bestL=999;var nl=e.querySelectorAll(INTER_SEL+',div,span,summary,li');for(var i=0;i<nl.length;i++){var c=nl[i];if(c===e||!vs(c)||!isDis(c)||inTabTitle(c))continue;var t=tx(c),s=t.replace(/\\s+/g,'');if(!s||s.length>36||BD.test(s)||AL.test(s))continue;var inter=!!structKind(c);if(!inter){var cur='';try{var w=(c.ownerDocument&&c.ownerDocument.defaultView)||window;cur=w.getComputedStyle(c).cursor||'';}catch(ex){}if(cur!=='pointer')continue;}var p=candScore(c,s);if(p<50&&!(btnKind(c)==='link'&&p>=40))continue;if(p>bestP||(p===bestP&&s.length<bestL)){bestP=p;bestL=s.length;best=c;}}return best;}"
+            + "function isCardLike(e){var s=tx(e).replace(/\\s+/g,'');if(EXACT.test(s))return 0;return (s.length>16||(e.children&&e.children.length>0&&STRONG.test(s)))?1:0;}"
+            + "function ckClickGate(o){o=o||{};if(o.btnDisabled)return 'wait';if(o.challenge&&!o.token)return 'wait';if(o.delayMs>0&&o.elapsedMs<o.delayMs)return 'wait';if(o.needVisible&&!o.token&&!o.chDone&&!o.challenge&&o.elapsedMs<5000)return 'wait';return 'click';}"
+            + "function findByAnchor(anc,fallbackTxt,isStep){if(!anc&&!fallbackTxt)return null;var kws=splitKw((anc&&anc.kw)||'');if(!kws.length&&fallbackTxt)kws=splitKw(fallbackTxt);var wantCtx=(anc&&anc.ctx)||'';var wantPos=(anc&&anc.pos)||null;if(!kws.length&&!wantCtx&&!wantPos)return null;var cands=qaAll(INTER_SEL+',summary,li,div,span');var best=null,bestSc=0,bestBy='anchor',bestAl=null;for(var i=0;i<cands.length;i++){var e=cands[i];if(!vs(e))continue;if(!isStep&&(inTabTitle(e)||isBadAncestor(e)))continue;var tag=e.tagName;if(tag==='DIV'||tag==='SPAN'||tag==='LI'){if(e.children.length>4)continue;var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;var cur='';try{cur=w.getComputedStyle(e).cursor||'';}catch(ex){}if(cur!=='pointer'&&!e.querySelector('svg,i,img'))continue;}var t=tx(e);if(t.length>48)continue;if(DEL_BD.test(t.replace(/\\s+/g,'')))continue;var sc=0,hitKw=0,hitCtx=0;if(kws.length&&t){var nt=normFuz(t),tl=t.toLowerCase();for(var ki=0;ki<kws.length;ki++){var k=kws[ki],kl=k.toLowerCase(),nk=normFuz(k);if(tl===kl){sc=Math.max(sc,55);hitKw=1;}else if(tl.indexOf(kl)>=0){sc=Math.max(sc,44);hitKw=1;}else if(nk.length>=2&&nt.indexOf(nk)>=0){sc=Math.max(sc,36);hitKw=1;"
+            + "}}}if(wantCtx){var cs=ctxOverlap(elCtxText(e),wantCtx);if(cs){sc+=cs;hitCtx=1;}}var ps=wantPos?posScore(e,wantPos):{sc:0,dist:9};sc+=ps.sc;if(!isStep&&hitKw){var _bk=btnKind(e);if(_bk==='button')sc+=30;else if(_bk==='tab'||_bk==='title')sc-=40;if(isTabLike(e)&&_bk!=='tab'&&_bk!=='title')sc-=20;}var ok=(hitKw&&sc>=36)||(hitCtx&&ps.sc>=18&&sc>=34)||(!kws.length&&ps.dist<=0.10&&ps.sc>=28);if(!ok)continue;if(!isStep&&(isDis(e)||AL.test(t.replace(/\\s+/g,'')))){if(!bestAl&&sc>=40)bestAl={e:e,t:t||'已签到'};continue;}if(sc>bestSc){bestSc=sc;best=e;bestBy=hitKw?(hitCtx||ps.sc>=18?'anchor':'kw'):(hitCtx?'anchor':'pos');}}if(best){var _inner=innerBtnOf(best);if(_inner)return {e:_inner,t:tx(_inner),by:bestBy};var _innerDis=innerDisOf(best);if(_innerDis&&!isStep)return {a:{e:_innerDis,t:tx(_innerDis)||'已签到'}};if(!isStep){var _regB=regionBtnOf(best);if(_regB)return {e:_regB.e,t:_regB.t,by:'region'};}if(!isStep&&isCardLike(best))return {cardOnly:{e:best,t:tx(best)}};return {e:best,t:tx(best)||(kws[0]||'anchor'),by:bestBy};}if(bestAl)return {a:bestAl};if(!isStep&&wantPos&&!kws.length){try{var vw=Math.max(1,window.innerWidth||390),vh=Math.max(1,window.innerHeight||800);"
+            + "var hit=D.elementFromPoint(wantPos.rx*vw,wantPos.ry*vh);if(hit&&hit.closest)hit=hit.closest('button,a,[role=button],[role=menuitem],[role=tab],input[type=button],input[type=submit]')||hit;if(hit&&vs(hit)&&!DEL_BD.test(tx(hit).replace(/\\s+/g,''))){var hcur='';try{hcur=window.getComputedStyle(hit).cursor||'';}catch(ex2){}if(hit.tagName==='BUTTON'||hit.tagName==='A'||hit.getAttribute('role')==='button'||hcur==='pointer'){if(isDis(hit)||AL.test(tx(hit).replace(/\\s+/g,'')))return {a:{e:hit,t:tx(hit)||'已签到'}};return {e:hit,t:tx(hit)||'pos-btn',by:'pos'};}}}catch(ex3){}}return null;}";
+    static String ACT_JS_2 =
+            "function findStepEl(st){if(!st)return null;var ds=allDocs();if(st.sel){for(var i=0;i<ds.length;i++){try{var q=ds[i].querySelector(st.sel);if(q&&vs(q)){var qt=tx(q);var uniq=ds[i].querySelectorAll(st.sel).length===1;if(uniq||!st.text||!qt||qt.indexOf(st.text)>=0||st.text.indexOf(qt)>=0)return q;}}catch(e){}}}var mAnc=findByAnchor(st,st.text||'',1);if(mAnc&&mAnc.e)return mAnc.e;if(st.text){var best=null,bestL=999;var c1=qaAll(INTER_SEL+',summary,li');for(var j=0;j<c1.length;j++){var he=c1[j];if(!vs(he))continue;var ht=tx(he);if(!ht||ht.length>42)continue;if(ht===st.text||ht.indexOf(st.text)>=0){if(ht.length<bestL){bestL=ht.length;best=he;}}}if(best)return best;var c2=qaAll('div,span');for(var k=0;k<c2.length;k++){var de=c2[k];if(!vs(de)||de.children.length>3)continue;var dt=tx(de);if(dt&&dt.length<=32&&(dt===st.text||dt.indexOf(st.text)>=0)&&dt.length<bestL){bestL=dt.length;best=de;}}if(best)return best;}if(st.sel){for(var m=0;m<ds.length;m++){try{var q2=ds[m].querySelector(st.sel);if(q2&&vs(q2))return q2;}catch(e){}}}return null;}var clickedNavs={},expandedSubs={},subExpCnt=0,clickedDrawers={},drawerOpened=0;"
+            + "function scRaw(){var ds=allDocs(),waitEn=0,cardOnly0=null;if(H&&H.text){var _exF=findCustomExact();if(_exF&&_exF.dis){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000))||disWait(_exF.e))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:_exF.e,t:_exF.t}};}if(_exF)return{c:_exF,a:null};if(!exactStable())return{c:null,a:null,loading:1,waitExact:1};if(H.sel){for(var _di=0;_di<ds.length;_di++){try{var _nl=ds[_di].querySelectorAll(H.sel);for(var _qi=0;_qi<_nl.length;_qi++){var _q=_nl[_qi];if(!_q||!vs(_q)||isBadAncestor(_q)||inTabTitle(_q)||isTried(_q))continue;var _qt=tx(_q),_qn=_qt.replace(/\\s+/g,'').toLowerCase(),_hn=String(H.text).replace(/\\s+/g,'').toLowerCase();if(_qn&&_qn.indexOf(_hn)<0&&_hn.indexOf(_qn)<0)continue;if(AL.test(_qt))return{c:null,a:{e:_q,t:_qt,alTxt:1}};if(isDis(_q)){if(chDom()||disWait(_q))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:_q,t:_qt||H.text}};}return{c:{e:_q,t:_qt||H.text,nav:0,by:'sel',kind:structKind(_q)||btnKind(_q),inIf:_di>0},a:null};}}catch(eSel){}}}var _rgF=regionBtnIn(H.region);if(_rgF&&_rgF.dis){if(chDom()||disWait(_rgF.e))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:_rgF.e,t:_rgF.t}};"
+            + "}if(_rgF)return{c:_rgF,a:null};var _vrF=findCustomVariant();if(_vrF&&_vrF.al)return{c:null,a:{e:_vrF.e,t:_vrF.t,alTxt:1}};if(_vrF&&_vrF.dis){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000))||disWait(_vrF.e))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:_vrF.e,t:_vrF.t}};}if(_vrF)return{c:_vrF,a:null};return{c:null,a:null,needRegion:1,blind:allDocsMeta().blind};}if(H&&H.sel){for(var di=0;di<ds.length;di++){try{var nl=ds[di].querySelectorAll(H.sel);var q=nl.length?nl[0]:null;if(q&&vs(q)&&!inTabTitle(q)&&!(H.text&&tx(q)&&tx(q).replace(/\\s+/g,'').indexOf(String(H.text).replace(/\\s+/g,''))<0&&!structKind(q)&&!isOperable(q))){var qt=tx(q)||'';if(LOAD_RE.test(qt))return{c:null,a:null,loading:1};var qd=isDis(q);var normQt=qt.replace(/\\d+/g,'#'),normHt=String(H.text||'').replace(/\\d+/g,'#');var txtOk=(nl.length===1)||!H.text||!qt||qt.indexOf(H.text)>=0||normQt.indexOf(normHt)>=0||AL.test(qt);if(txtOk&&H.text&&qt){var _qN=qt.replace(/\\s+/g,'').toLowerCase(),_hN=String(H.text).replace(/\\s+/g,'').toLowerCase();if(_qN&&_hN&&_qN.indexOf(_hN)<0&&_hN.indexOf(_qN)<0){var _exS=exactCustomBtn();if(_exS&&_exS.by==='exact-text'&&_exS.e!==q&&!(q.contains&&q.contains(_exS.e))&&!(_exS.e.contains&&_exS.e.contains(q)))txtOk=0;}}if(txtOk){if(AL.test(qt))return{c:null,a:{e:q,t:qt||H.text||'已签到',alTxt:1}};if(qd){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000))||disWait(q))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:q,t:qt||H.text||'已签到'}};"
+            + "}if(!DEL_BD.test(qt.replace(/\\s+/g,''))){var _iq=innerBtnOf(q);var _iqd=_iq?null:innerDisOf(q);if(_iqd&&isCardLike(q)){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000))||disWait(_iqd))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:_iqd,t:tx(_iqd)||qt||H.text||'已签到'}};}return{c:{e:_iq||q,t:(_iq?tx(_iq):qt)||H.text||'custom',by:'sel',nav:0,inIf:di>0},a:null};}}}}catch(e){}}}var _exB=exactCustomBtn();if(_exB&&_exB.dis){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000))||disWait(_exB.e))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:_exB.e,t:_exB.t}};}if(_exB)return{c:_exB,a:null};if(H&&H.anchor){var ma=findByAnchor(H.anchor,H.text||'',0);if(ma&&ma.cardOnly)cardOnly0=ma.cardOnly;if(ma&&ma.e)return{c:{e:ma.e,t:ma.t,by:ma.by||'anchor',nav:0,inIf:ma.e.ownerDocument!==D},a:null};if(ma&&ma.a){if(AL.test(String(ma.a.t||'').replace(/\\s+/g,'')))return{c:null,a:Object.assign({alTxt:1},ma.a)};if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000))||disWait(ma.a.e))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:ma.a};}}if(H&&H.text){var bestH=null,bestHL=999,bestHP=-9999;var c1=qaAll(INTER_SEL);for(var j=0;j<c1.length;"
+            + "j++){var he=c1[j];if(!vs(he)||isTabLike(he)||inTabTitle(he)||btnKind(he)==='title')continue;var ht=tx(he);if(!ht||ht.length>40)continue;if(ht.indexOf(H.text)>=0){var hd=isDis(he);if(AL.test(ht))return{c:null,a:{e:he,t:ht,alTxt:1}};if(hd){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000))||disWait(he))return{c:null,a:null,loading:1,waitEnable:1};return{c:null,a:{e:he,t:ht}};}var _hp=candScore(he,ht);if(_hp>bestHP||(_hp===bestHP&&ht.length<bestHL)){bestHP=_hp;bestHL=ht.length;bestH={e:he,t:ht,by:'text',nav:0,inIf:he.ownerDocument!==D};}}}if(bestH)return{c:bestH,a:null};var c2=qaAll('div,span');for(var j2=0;j2<c2.length;j2++){var he2=c2[j2];if(!vs(he2)||he2.children.length>2||inTabTitle(he2)||isTried(he2))continue;var ht2=tx(he2);if(ht2&&ht2.length<=30&&ht2.indexOf(H.text)>=0&&!AL.test(ht2)&&!isDis(he2)&&!innerDisOf(he2)&&ht2.length<bestHL){bestHL=ht2.length;bestH={e:he2,t:ht2,by:'text',nav:0,inIf:he2.ownerDocument!==D};}}if(bestH)return{c:bestH,a:null};}var es=qaAll(INTER_SEL),best=null,bestP=-1,a=null;for(var i=0;i<es.length;i++){var e=es[i];if(!vs(e))continue;var t=tx(e),s=t.replace(/\\s+/g,'');if(!s||s.length>36||BD.test(s))continue;var d=isDis(e);"
+            + "if(AL.test(s)){if(!a||inNav(a.e))a={e:e,t:t,alTxt:1};continue;}if(d&&(EXACT.test(s)||userHit(s))){if(chDom()||(Date.now()-startAt<Math.max(preDelayMs,6000))){waitEn=1;continue;}if(!a)a={e:e,t:t+'(已不可点)'};continue;}if(!d&&(CL.test(s)||userHit(s))){var hr=String(e.getAttribute&&e.getAttribute('href')||'');var isLink=(e.tagName==='A'&&hr&&hr!=='#'&&hr.indexOf('javascript:')!==0);var nav=(inNav(e)||isLink||isActTab(e)||btnKind(e)==='tab')?1:0;if(nav&&(clickedNavs[elKey(e)]||isActTab(e)))continue;var p=nav?20:candScore(e,s);if(e.ownerDocument!==D)p+=5;if(p>bestP){bestP=p;best={e:e,t:t,by:nav?'nav':'btn',nav:nav,inIf:e.ownerDocument!==D};}}}if(a&&a.alTxt&&!inNav(a.e)&&best&&best.nav){best=null;}if(!best&&!a&&waitEn)return{c:null,a:null,loading:1,waitEnable:1};if(!best&&!a){var dvs=qaAll('div,span');for(var k=0;k<dvs.length;k++){var de=dvs[k];if(!vs(de)||de.children.length>2||inNav(de)||inTabTitle(de)||isBadAncestor(de)||isTried(de))continue;var dt=tx(de),w=dt.replace(/\\s+/g,'');if(!w||w.length>16||BD.test(w))continue;var dw=(de.ownerDocument&&de.ownerDocument.defaultView)||window;var cur='';try{cur=dw.getComputedStyle(de).cursor||'';"
+            + "}catch(ex){}if(cur!=='pointer'&&!EXACT.test(w))continue;if(AL.test(w)||isDis(de)){if(AL.test(w)){a={e:de,t:dt,alTxt:1};break;}if(EXACT.test(w)&&!chDom()&&(Date.now()-startAt>=Math.max(preDelayMs,6000))){a={e:de,t:dt};break;}continue;}var _dDis=innerDisOf(de);if(_dDis){a={e:_dDis,t:tx(_dDis)||dt};break;}if(CL.test(w)||userHit(w)){best={e:de,t:dt,by:'div',nav:0,inIf:de.ownerDocument!==D};break;}}}if(!best&&!a&&cardOnly0)return{c:null,a:null,cardOnly:cardOnly0};return{c:best,a:a};}"
+            + "function sc(){var r=scRaw();if(r&&r.cardOnly&&!r.c){var _exC=exactCustomBtn();var altC=(_exC&&!_exC.dis)?_exC:(regionBtnOf(r.cardOnly.e)||findNextCand(r.cardOnly.e));if(altC)return{c:altC,a:r.a};}if(r&&r.c&&!r.c.nav){if(isTried(r.c.e)){var alt=findNextCand(r.c.e);if(alt)return{c:alt,a:r.a};return{c:null,a:r.a,triedOnly:1};}if(r.c.by!=='exact-text'&&r.c.by!=='region-custom')r.c=preferStructBtn(r.c);if(r.c&&isTried(r.c.e)){var alt2=findNextCand(r.c.e);if(alt2)r.c=alt2;else return{c:null,a:r.a,triedOnly:1};}}return r;}"
+            + "function tryExpandMenu(){if(subExpCnt<2){var subs=qaAll('[aria-expanded=false],[data-state=closed],.ant-menu-submenu-title,.el-sub-menu__title,.semi-navigation-sub-title,.n-submenu>.n-menu-item-content');for(var i=0;i<subs.length;i++){var se=subs[i];if(!vs(se))continue;var st=tx(se),ss=st.replace(/\\s+/g,'');if(!ss||ss.length>24||BD.test(ss)||!SUB_P.test(ss))continue;var sk=elKey(se);if(expandedSubs[sk])continue;expandedSubs[sk]=1;subExpCnt++;safeClick(se);return 1;}}if(drawerOpened<2){var drs=qaAll('button[aria-label*=menu i],[role=button][aria-label*=menu i],button[aria-label*=菜单],[role=button][aria-label*=菜单],button[aria-label*=导航],[class*=hamburger i],[class*=menu-toggle i],[class*=menu-btn i],[class*=sidebar-toggle i],[class*=nav-toggle i],.semi-navigation-collapse-btn');for(var j=0;j<drs.length;j++){var de=drs[j];if(!vs(de)||isDis(de))continue;var dt=tx(de);if(dt&&BD.test(dt))continue;var dk='d:'+elKey(de)+':'+j;if(clickedDrawers[dk])continue;clickedDrawers[dk]=1;drawerOpened++;safeClick(de);return 1;"
+            + "}var hBtns=qaAll('header button,header [role=button],header a,nav button,nav [role=button],[class*=header i] button,[class*=header i] [role=button],[class*=topbar i] button,[class*=navbar i] button,[class*=navbar i] [role=button]');for(var k=0;k<hBtns.length;k++){var hb=hBtns[k];if(!vs(hb)||isDis(hb))continue;var ht=tx(hb);if(ht&&!/^[☰≡]+$/.test(ht))continue;if(!ht&&!hb.querySelector('svg,i,img'))continue;var hMeta=(String(hb.getAttribute&&hb.getAttribute('aria-label')||'')+' '+String(hb.getAttribute&&hb.getAttribute('title')||'')+' '+String(typeof hb.className==='string'?hb.className:'')).toLowerCase();if(/avatar|user|profile|account|notif|bell|lang|theme|dark|light|close|back|logout|退出/.test(hMeta))continue;var r=hb.getBoundingClientRect();var ww=((hb.ownerDocument&&hb.ownerDocument.defaultView)||window).innerWidth||390;if(r.width>=18&&r.width<=68&&r.height>=18&&r.height<=68&&r.top<100&&r.left<140&&navd===0){var hk='h:'+Math.round(r.left)+':'+Math.round(r.top);if(clickedDrawers[hk])continue;clickedDrawers[hk]=1;drawerOpened++;safeClick(hb);return 1;}}}return 0;"
+            + "}var PUB_SFX={'com.cn':1,'net.cn':1,'org.cn':1,'gov.cn':1,'edu.cn':1,'co.uk':1,'org.uk':1,'com.hk':1,'com.tw':1,'co.jp':1,'com.au':1,'pages.dev':1,'workers.dev':1,'vercel.app':1,'netlify.app':1,'github.io':1,'onrender.com':1,'zeabur.app':1,'hf.space':1,'fly.dev':1,'railway.app':1};"
             + "function regDom(h){h=String(h||'').toLowerCase().replace(/^\\[|\\]$/g,'');if(!h)return '';if(/^(\\d+\\.){3}\\d+$/.test(h)||h.indexOf(':')>=0)return h;var ps=h.split('.');if(ps.length<=2)return h;var t2=ps.slice(-2).join('.');return PUB_SFX[t2]?ps.slice(-3).join('.'):t2;}"
             + "function sameSiteHost(u){try{var pu=new URL(u,location.href);var h1=(location.hostname||'').toLowerCase(),h2=(pu.hostname||'').toLowerCase();if(!h1||!h2)return 0;if(h1===h2)return 1;return regDom(h1)===regDom(h2)?1:0;}catch(e){return 0;}}"
             + "function findFrameUrl(){var bad=/challenges\\.cloudflare|turnstile|hcaptcha|recaptcha|captcha|google\\.com|youtube|about:|javascript:/i;var ifs=D.querySelectorAll('iframe[src]');for(var i=0;i<ifs.length;i++){var src=String(ifs[i].src||ifs[i].getAttribute('src')||'').trim();if(/^https?:\\/\\//i.test(src)&&!bad.test(src)&&src!==location.href&&sameSiteHost(src)){var accessible=0;try{var cd=ifs[i].contentDocument;if(cd&&cd.body&&tx(cd.body).length>20)accessible=1;}catch(e){}if(!accessible)return src;}}var ls=D.querySelectorAll('a[href]');for(var j=0;j<ls.length;j++){var a=ls[j],at=tx(a),hr=String(a.href||'').trim();if(/^https?:\\/\\//i.test(hr)&&!bad.test(hr)&&hr!==location.href&&sameSiteHost(hr)&&/新窗口打开|在新窗口打开|open\\s+in\\s+new/i.test(at))return hr;}return '';}"
             + "function pt(){var n=qaAll('[class*=toast],[class*=message],[class*=alert],[role=alert],[class*=notify],[class*=snack]'),o=[];for(var i=0;i<n.length;i++)if(vs(n[i])){var t=tx(n[i]);if(t)o.push(t);}return o.join(' · ');}"
-            + "function mok(){var m=qaAll('[role=dialog] button,[class*=modal] button,[class*=dialog] button,[class*=popup] button');for(var i=0;i<m.length;i++){var b=m[i];if(!vs(b)||isDis(b))continue;if(/^(确认|确定|提交|继续|签到|立即签到|领取|验证|确认签到|confirm|submit|ok|verify)$/i.test(tx(b).replace(/\\s+/g,''))){safeClick(b);return 1;}}return 0;}"
-            + "var armedClick=0;"
-            + "var net={ok:0,al:0,exp:0,err:'',chErr:0,amt:null,quota:null,msg:'',hits:0,req:null};"
-            + "var IGN=/cdn-cgi\\/|sentry|analytics|collect|telemetry|heartbeat|ping|gtag|clarity/i;"
-            + "var CAP=/turnstile|captcha|cf_token|g-recaptcha|h-captcha/i;"
-            + "var BADREQ=/\\/(logout|login|sign-?in|refresh|auth\\/|oauth|pay|order|delete|password|token|key|log|event|track|stat|profile|setting|upload|chat|completions|responses)/i;"
-            + "var CKURL=/check[_-]?in|welfare|claim|reward|bonus|daily|clock|grant|qiandao|\\/sign(?:$|\\/|\\?|_in_reward)/i;"
+            + "function mok(){var m=qaAll('[role=dialog] button,[class*=modal] button,[class*=dialog] button,[class*=popup] button');for(var i=0;i<m.length;i++){var b=m[i];if(!vs(b)||isDis(b))continue;if(/^(确认|确定|提交|继续|签到|立即签到|领取|验证|确认签到|confirm|submit|ok|verify)$/i.test(tx(b).replace(/\\s+/g,''))){safeClick(b);return 1;}}return 0;}var armedClick=0;var net={ok:0,al:0,exp:0,err:'',chErr:0,amt:null,quota:null,amtExplicit:0,msg:'',hits:0,raw:0,req:null};var clickAttempts=0,lastClickTxt='',lastClickKind='',lastClickBy='',lastClickDesc='';var IGN=/cdn-cgi\\/|sentry|analytics|collect|telemetry|heartbeat|ping|gtag|clarity/i;var CAP=/turnstile|captcha|cf_token|g-recaptcha|h-captcha/i;var BADREQ=/\\/(logout|login|sign-?in|refresh|auth\\/|oauth|pay|order|delete|password|token|key|log|event|track|stat|profile|setting|upload|chat|completions|responses)/i;var CKURL=/check[_-]?in|sign[_-]?in|attendance|welfare|claim|reward|bonus|daily|clock|grant|qiandao|\\/sign(?:$|\\/|\\?|_in_reward)/i;"
             + "function absU(w,u){try{return new URL(String(u||''),(w&&w.location&&w.location.href)||location.href).href;}catch(e){return String(u||'');}}"
             + "function pathQ(w,u){try{var pu=new URL(String(u||''),(w&&w.location&&w.location.href)||location.href);return (pu.pathname+pu.search).toLowerCase();}catch(e){return String(u||'').toLowerCase();}}"
             + "function saveReq(w,u,m,rb,ct,isSem){if(net.req||chT0||cf()||net.chErr)return;if(m==='GET'&&!isSem)return;var au=absU(w,u),pq=pathQ(w,u);if(!/^https?:\\/\\//i.test(au))return;if(BADREQ.test(pq)&&!CKURL.test(pq))return;var bs=typeof rb==='string'?rb.slice(0,500):'';if(CAP.test(pq)||CAP.test(bs))return;if(!CKURL.test(pq)&&!isSem)return;if(m==='GET'&&!CKURL.test(pq))return;net.req={url:au,method:m,body:bs,ct:ct||''};}"
-            + "function eatNet(w,u,m,st,body,rb,ct){if(!armedClick)return;var pq=pathQ(w,u),ml=String(m||'GET').toUpperCase();if(IGN.test(pq)||(BADREQ.test(pq)&&!CKURL.test(pq)))return;if(ml==='GET'&&!CKURL.test(pq))return;net.hits++;var j=null;try{j=JSON.parse(body||'');}catch(e){}var msg=(j&&(j.message||j.msg||(j.error&&j.error.message)))||'';var bStr=String(msg||body||'').slice(0,300);if(st===401||st===403){if(j||/unauth|login|登录|失效/i.test(bStr))net.exp=1;return;}if(st===409||/already|claimed|已签|已领|已补满|已满|重复签到|明天再来|明日再来/i.test(bStr)){net.al=1;net.msg=msg;if(ml!=='GET')saveReq(w,u,ml,rb,ct,1);return;}if(CH_ERR.test(bStr)){net.chErr=1;return;}if(st>=200&&st<300){if(j&&(j.success===false||(typeof j.code==='number'&&j.code!==0))){net.err=msg||('错误码 '+j.code);return;}var d=(j&&j.data&&typeof j.data==='object')?j.data:(j||{});var gotAmt=0;var qk=['quota_awarded','quota'];for(var qi=0;qi<qk.length;qi++)if(d[qk[qi]]!=null&&isFinite(Number(d[qk[qi]]))){net.quota=Number(d[qk[qi]]);gotAmt=1;break;}if(net.quota==null){var ak=['amount','reward','bonus','granted','added','claimed_amount','credit'];for(var ai=0;ai<ak.length;ai++)if(d[ak[ai]]!=null&&isFinite(Number(d[ak[ai]]))){net.amt=Number(d[ak[ai]]);gotAmt=1;break;}}if(ml==='GET'&&!gotAmt&&!OK.test(bStr))return;if(!CKURL.test(pq)&&!gotAmt&&!OK.test(bStr))return;net.ok=1;net.msg=msg;saveReq(w,u,ml,rb,ct,gotAmt||OK.test(bStr)||/success|claimed|ok/i.test(msg));return;}if(st>=400)net.err=msg||('HTTP '+st);}"
-            + "function armWin(w){if(!w||w.__ACT_NET__)return;w.__ACT_NET__=1;try{var of=w.fetch;if(of)w.fetch=function(i,o){var u=(typeof i==='string')?i:(i&&i.url)||'',m=(o&&o.method)||(i&&i.method)||'GET',rb=(o&&typeof o.body==='string')?o.body:'',ct='';try{if(o&&o.headers){if(typeof o.headers.get==='function')ct=o.headers.get('content-type')||'';else ct=o.headers['Content-Type']||o.headers['content-type']||'';}}catch(e){}return of.apply(this,arguments).then(function(r){try{r.clone().text().then(function(t){eatNet(w,u,m,r.status,t,rb,ct);});}catch(e){}return r;});};}catch(e){}try{var xo=w.XMLHttpRequest.prototype.open,xs=w.XMLHttpRequest.prototype.send,xh=w.XMLHttpRequest.prototype.setRequestHeader;w.XMLHttpRequest.prototype.open=function(m,u){this.__am=m;this.__au=u;this.__act='';return xo.apply(this,arguments);};w.XMLHttpRequest.prototype.setRequestHeader=function(k,v){if(String(k||'').toLowerCase()==='content-type')this.__act=String(v||'');return xh.apply(this,arguments);};w.XMLHttpRequest.prototype.send=function(b){var rb=typeof b==='string'?b:'';this.addEventListener('load',function(){try{eatNet(w,this.__au,this.__am,this.status,this.responseText||'',rb,this.__act);}catch(e){}});return xs.apply(this,arguments);};}catch(e){}}"
-            + "function armAll(){var ds=allDocs();for(var i=0;i<ds.length;i++){try{armWin(ds[i].defaultView);}catch(e){}}}"
-            + "armAll();"
-            + "var steps=(H&&Array.isArray(H.steps))?H.steps.slice(0,4):[];"
-            + "var stKey='__act_st_'+CB,stepIdx=0,stepWait=0,stepsDone=0,stepTicks=0;"
+            + "function noteRaw(w,u,m){if(!armedClick)return;var pq=pathQ(w,u),ml=String(m||'GET').toUpperCase();if(IGN.test(pq)||/turnstile|captcha|challenges\\.cloudflare/i.test(pq))return;if(BADREQ.test(pq)&&!CKURL.test(pq))return;if(ml!=='GET'||CKURL.test(pq))net.raw=(net.raw||0)+1;}"
+            + "var wakeTk=null;function eatNet(w,u,m,st,body,rb,ct){if(!armedClick)return;var pq=pathQ(w,u),ml=String(m||'GET').toUpperCase();if(IGN.test(pq)||(BADREQ.test(pq)&&!CKURL.test(pq)))return;if(ml==='GET'&&!CKURL.test(pq))return;net.hits++;var j=null;try{j=JSON.parse(body||'');}catch(e){}var msg=(j&&(j.message||j.msg||(j.error&&j.error.message)))||'';var bStr=String(msg||body||'').slice(0,300);if(st===401||st===403){if(j||/unauth|login|登录|失效/i.test(bStr)){net.exp=1;if(wakeTk)wakeTk();}return;}if(st===409||/already|claimed|已签|已领|已补满|已满|重复签到|明天再来|明日再来/i.test(bStr)){net.al=1;net.msg=msg;if(ml!=='GET')saveReq(w,u,ml,rb,ct,1);if(wakeTk)wakeTk();return;}if(CH_ERR.test(bStr)){net.chErr=1;return;}if(st>=200&&st<300){if(j&&(j.success===false||(typeof j.code==='number'&&j.code!==0))){net.err=msg||('错误码 '+j.code);if(wakeTk)wakeTk();return;}var d=(j&&j.data&&typeof j.data==='object')?j.data:(j||{});var gotAmt=0;var qk=['quota_awarded','quota'];for(var qi=0;qi<qk.length;qi++)if(d[qk[qi]]!=null&&isFinite(Number(d[qk[qi]]))){net.quota=Number(d[qk[qi]]);if(qk[qi]==='quota_awarded')net.amtExplicit=1;gotAmt=1;break;}if(net.quota==null){var ak=['amount','reward','bonus','granted','added','claimed_amount','credit'];for(var ai=0;ai<ak.length;ai++)if(d[ak[ai]]!=null&&isFinite(Number(d[ak[ai]]))){net.amt=Number(d[ak[ai]]);"
+            + "if(ak[ai]!=='credit')net.amtExplicit=1;gotAmt=1;break;}}if(ml==='GET'&&!gotAmt&&!OK.test(bStr))return;if(!CKURL.test(pq)&&!gotAmt&&!OK.test(bStr))return;net.ok=1;net.msg=msg;saveReq(w,u,ml,rb,ct,gotAmt||OK.test(bStr)||/success|claimed|ok/i.test(msg));if(wakeTk)wakeTk();return;}if(st>=400){net.err=msg||('HTTP '+st);if(wakeTk)wakeTk();}}"
+            + "function armWin(w){if(!w||w.__ACT_NET__)return;w.__ACT_NET__=1;try{if(w.document&&!w.document.__JZ_FORM__){w.document.__JZ_FORM__=1;w.document.addEventListener('submit',function(ev){try{var f=ev.target;noteRaw(w,(f&&f.action)||location.href,'POST');}catch(e){}},true);}}catch(e){}try{if(w.navigator&&w.navigator.sendBeacon&&!w.navigator.__JZ_BEACON__){var ob=w.navigator.sendBeacon.bind(w.navigator);w.navigator.__JZ_BEACON__=1;w.navigator.sendBeacon=function(u,d){noteRaw(w,u,'POST');return ob(u,d);};}}catch(e){}try{var of=w.fetch;if(of)w.fetch=function(i,o){var u=(typeof i==='string')?i:(i&&i.url)||'',m=(o&&o.method)||(i&&i.method)||'GET',rb=(o&&typeof o.body==='string')?o.body:'',ct='';try{if(o&&o.headers){if(typeof o.headers.get==='function')ct=o.headers.get('content-type')||'';else ct=o.headers['Content-Type']||o.headers['content-type']||'';}}catch(e){}noteRaw(w,u,m);return of.apply(this,arguments).then(function(r){try{r.clone().text().then(function(t){eatNet(w,u,m,r.status,t,rb,ct);});}catch(e){}return r;});};}catch(e){}try{var xo=w.XMLHttpRequest.prototype.open,xs=w.XMLHttpRequest.prototype.send,xh=w.XMLHttpRequest.prototype.setRequestHeader;"
+            + "w.XMLHttpRequest.prototype.open=function(m,u){this.__am=m;this.__au=u;this.__act='';return xo.apply(this,arguments);};w.XMLHttpRequest.prototype.setRequestHeader=function(k,v){if(String(k||'').toLowerCase()==='content-type')this.__act=String(v||'');return xh.apply(this,arguments);};w.XMLHttpRequest.prototype.send=function(b){noteRaw(w,this.__au,this.__am);var rb=typeof b==='string'?b:'';this.addEventListener('load',function(){try{eatNet(w,this.__au,this.__am,this.status,this.responseText||'',rb,this.__act);}catch(e){}});return xs.apply(this,arguments);};}catch(e){}}"
+            + "function armAll(){var ds=allDocs();for(var i=0;i<ds.length;i++){try{armWin(ds[i].defaultView);}catch(e){}}}armAll();var steps=(H&&Array.isArray(H.steps))?H.steps.slice(0,4):[];var stKey='__act_st_'+CB,stepIdx=0,stepWait=0,stepsDone=0,stepTicks=0;"
             + "function readStepIdx(){var v=0;try{v=parseInt(sessionStorage.getItem(stKey)||'0',10)||0;}catch(e){}if(!v){try{var wn=String(window.name||'');if(wn.indexOf('__JZST_:'+CB+':')===0)v=parseInt(wn.split(':')[2]||'0',10)||0;}catch(e){}}return v;}"
-            + "function saveStepIdx(v){try{sessionStorage.setItem(stKey,String(v));}catch(e){}try{window.name='__JZST_:'+CB+':'+v;}catch(e){}}"
-            + "stepIdx=readStepIdx();stepsDone=stepIdx;"
-            + "var startAt=Date.now(),lastHref=location.href,preDelayMs=(H&&Number(H.delayMs)>0)?Math.min(30000,Number(H.delayMs)):((/(^|\\.)tokenrouter\\.cv$/i.test(location.hostname||''))?5000:0);"
-            + "var tr=0,cw=0,navd=0,sawDisBtn=0;"
+            + "function saveStepIdx(v){try{sessionStorage.setItem(stKey,String(v));}catch(e){}try{window.name='__JZST_:'+CB+':'+v;}catch(e){}}stepIdx=readStepIdx();stepsDone=stepIdx;var startAt=Date.now(),lastHref=location.href,preDelayMs=(H&&Number(H.delayMs)>0)?Math.min(30000,Number(H.delayMs)):0,needVis=!!(H&&(H.needVisible||H.resume)),chWaitN=(H&&Number(H.chWaitSec)>0)?Math.max(5,Math.min(30,Math.round(Number(H.chWaitSec)))):14;var tr=0,cw=0,navd=0,sawDisBtn=0;"
             + "function snapAlKeys(){var m={},es=qaAll(INTER_SEL+',div,span');for(var i=0;i<es.length;i++){var e=es[i];if(!vs(e))continue;var t=tx(e);if(t&&t.length<=36&&AL.test(t.replace(/\\s+/g,'')))m[elKey(e)]=1;}return m;}"
-            + "function wt(ct,el0,preNum,inIf,preAlKeys){var pw=0,sc0=0,pc=0,cfW=0,preHits=net.hits,postCkW=0;function tk(){pw++;armAll();var t=pt(),b=bodyAll(),h=OK.test(t),s2=sc();var postNum=claimableNum(b);var dropped=(preNum!=null&&preNum>0&&postNum!=null&&postNum<=0.0001);var dis=!!(el0&&(!el0.isConnected||isDis(el0)));var newAl=!!(s2.a&&(!preAlKeys||!preAlKeys[elKey(s2.a.e)]||dis));var chPend=ch()||(CH_ERR.test(t)&&!cf());var hasTok=cf();var passed=!!(chDone||cw>0);if(net.exp){rp({found:true,clicked:true,needLogin:true,chPassed:passed,chMs:chMs,text:net.msg||t||ct});return;}if(net.al||(newAl&&!chPend&&!h&&!net.ok)){rp({found:true,clicked:true,already:true,netAlready:!!net.al,successHint:h||dropped,netAmt:net.amt||(dropped?preNum:null),netQuota:net.quota,netReq:(passed||net.chErr)?null:net.req,chPassed:passed,chMs:chMs,viaIframe:!!inIf,stepsUsed:stepsDone,navUsed:navd,text:net.msg||t||ct});return;}if(net.ok||h||dropped){rp({found:true,clicked:true,already:!!newAl,successHint:true,netOk:!!net.ok,netAmt:net.amt||(dropped?preNum:null),netQuota:net.quota,netMsg:net.msg,netReq:(passed||net.chErr)?null:net.req,btnDis:dis,chPassed:passed,chMs:chMs,viaIframe:!!inIf,stepsUsed:stepsDone,navUsed:navd,text:net.msg||t||ct});return;}if(net.err&&!chPend&&!net.chErr){rp({found:true,clicked:true,netErr:net.err,chPassed:passed,chMs:chMs,text:net.err||t||ct});return;}if(chPend){if(!sc0){sc0=1;preHits=net.hits;}if(pw<16){setTimeout(tk,1000);return;}rp({challenge:true,found:true,clicked:true,href:location.href,text:ct});return;}if(sc0||hasTok||net.chErr){cfW++;if(cfW<3&&net.hits<=preHits&&pw<36){setTimeout(tk,1100);return;}if(!pc&&net.hits<=preHits&&mok()){pc=1;postCkW=0;setTimeout(tk,1200);return;}if(postCkW<5&&pw<38){postCkW++;setTimeout(tk,900);return;}}if(pw>=2&&!pc&&net.hits<=preHits&&mok()){pc=1;setTimeout(tk,1000);return;}if(pw<(net.hits>preHits?8:12)){setTimeout(tk,680);return;}rp({found:true,clicked:true,already:false,successHint:false,netHits:net.hits,btnDis:dis,chPassed:passed,chMs:chMs,viaIframe:!!inIf,stepsUsed:stepsDone,navUsed:navd,text:t||ct});}setTimeout(tk,850);}"
+            + "function wt(ct,el0,preNum,inIf,preAlKeys){var pw=0,sc0=0,pc=0,cfW=0,preHits=net.hits,postCkW=0,wtAt=Date.now(),wtHref=location.href,wtTok=cf(),tkT=null;function schedTk(ms){if(tkT){clearTimeout(tkT);tkT=null;}if(!dn)tkT=setTimeout(tk,ms);}wakeTk=function(){if(!dn&&armedClick)schedTk(80);};"
+            + "function tk(){pw++;armAll();var t=pt(),b=bodyAll(),h=OK.test(t),s2=sc();var postNum=claimableNum(b);var dropped=(preNum!=null&&preNum>0&&postNum!=null&&postNum<=0.0001);var dis=!!(el0&&(!el0.isConnected||isDis(el0)));var newAl=!!(s2.a&&(!preAlKeys||!preAlKeys[elKey(s2.a.e)]||dis));var chPend=ch()||(CH_ERR.test(t)&&!cf());var hasTok=cf();var passed=!!(chDone||cw>0);if(net.exp){rp({found:true,clicked:true,needLogin:true,chPassed:passed,chMs:chMs,text:net.msg||t||ct});return;}if(net.al||(newAl&&!chPend&&!h&&!net.ok)){rp({found:true,clicked:true,already:true,netAlready:!!net.al,successHint:h||dropped,netAmt:net.amt||(dropped?preNum:null),netQuota:net.quota,netReq:(passed||net.chErr)?null:net.req,chPassed:passed,chMs:chMs,viaIframe:!!inIf,stepsUsed:stepsDone,navUsed:navd,text:net.msg||t||ct});return;}if(net.ok||h||dropped){rp({found:true,clicked:true,already:!!newAl,successHint:true,netOk:!!net.ok,netAmt:net.amt||(dropped?preNum:null),netQuota:net.quota,netAmtExplicit:!!net.amtExplicit,netMsg:net.msg,netReq:(passed||net.chErr)?null:net.req,btnDis:dis,chPassed:passed,chMs:chMs,viaIframe:!!inIf,stepsUsed:stepsDone,navUsed:navd,text:net.msg||t||ct});return;"
+            + "}if(net.err&&!chPend&&!net.chErr){rp({found:true,clicked:true,netErr:net.err,chPassed:passed,chMs:chMs,text:net.err||t||ct});return;}if(!chPend&&!net.err&&!net.chErr&&ckRetryDecision({clicked:true,rawHits:net.raw||0,netHits:net.hits,preHits:preHits,elapsedMs:Date.now()-wtAt,stateChanged:!!(h||newAl||dis||dropped||net.ok||net.al||location.href!==wtHref||(hasTok&&!wtTok)),attempts:clickAttempts})==='retry-next'){if(!pc&&mok()){pc=1;schedTk(1000);return;}markTried(el0);armedClick=0;tr=0;setTimeout(go,300);return;}if(chPend){if(!sc0){sc0=1;preHits=net.hits;}if(pw<16){schedTk(1000);return;}rp({challenge:true,found:true,clicked:true,href:location.href,text:ct});return;}if(sc0||hasTok||net.chErr){cfW++;if(cfW<3&&net.hits<=preHits&&pw<36){schedTk(1100);return;}if(!pc&&net.hits<=preHits&&mok()){pc=1;postCkW=0;schedTk(1200);return;}if(postCkW<5&&pw<38){postCkW++;schedTk(900);return;}}if(pw>=2&&!pc&&net.hits<=preHits&&mok()){pc=1;schedTk(1000);return;}if(pw<((net.raw>0||net.hits>preHits)?14:12)){schedTk(450);return;"
+            + "}rp({found:true,clicked:true,already:false,successHint:false,netHits:net.hits,rawHits:net.raw||0,attempts:clickAttempts,clickedText:lastClickTxt,clickedKind:lastClickKind,clickedBy:lastClickBy,clickedDesc:lastClickDesc,noReq:!!(!(net.raw||0)&&net.hits<=preHits),btnDis:dis,chPassed:passed,chMs:chMs,viaIframe:!!inIf,stepsUsed:stepsDone,navUsed:navd,text:t||ct});}schedTk(360);}"
             + "function parseBalNum(s){if(s==null||s==='')return null;var m=String(s).replace(/,/g,'').match(/-?\\d+(?:\\.\\d+)?/);if(!m)return null;var v=parseFloat(m[0]);return (isFinite(v)&&v>=0&&v<1e8)?v:null;}"
             + "function inferBalUnit(lbl,raw){var t=(String(lbl||'')+' '+String(raw||''));if(/\\$|USD|美元|美金/i.test(t))return 'USD';if(/[¥￥]|CNY|RMB|人民币|元\\b/i.test(t))return 'CNY';if(/tokens?/i.test(t))return 'TOKENS';if(/积分|点数|算力|能量|星币|金币|credit|point|coin|score/i.test(t))return 'POINTS';return /[¥￥]/.test(String(raw||''))?'CNY':(/\\$/.test(String(raw||''))?'USD':'POINTS');}"
             + "function isReadBalLogin(){var u=(location.pathname||'')+' '+(location.hash||'');if(/\\/(login|sign-?in|oauth\\/login)(?:[/?#]|$)/i.test(u))return 1;var bt=bodyAll();if(/退出登录|注销|个人中心|可用余额|当前余额|剩余积分|剩余额度|算力|余额|CREDIT|my\\s+account|sign\\s*out|logout/i.test(bt))return 0;var pw=D.querySelector('input[type=password]');if(pw&&vs(pw)){var btns=qaAll('button,input[type=submit]');for(var i=0;i<btns.length;i++){if(vs(btns[i])&&/^(登录|立即登录|账号登录|sign\\s*in|log\\s*in)$/i.test(tx(btns[i])))return 1;}}return 0;}"
-            + "function scanStorageBal(){var best=null,ks=['available_balance','remain_balance','remaining_credits','remaining_credit','credit_balance','available_credit','total_credit','balance_points','remain_quota','left_quota','compute_points','balance','credits','credit','points','score','coins','coin'];function walk(o,d){if(!o||typeof o!=='object'||d>3)return;for(var i=0;i<ks.length;i++){var k=ks[i];if(o[k]!=null&&o[k]!==''){var v=parseBalNum(o[k]);if(v!=null){var sc=95-i*2+(v>0?35:-50);if(!best||sc>best.sc||(best.v===0&&v>0))best={v:v,unit:inferBalUnit(k,''),label:'ls:'+k,sc:sc};}}}var subs=['data','user','wallet','account','quota','profile','info'];for(var j=0;j<subs.length;j++){if(o[subs[j]]&&typeof o[subs[j]]==='object')walk(o[subs[j]],d+1);}}var sts=[window.localStorage,window.sessionStorage];for(var si=0;si<sts.length;si++){try{var st=sts[si];if(!st)continue;for(var i=0;i<st.length&&i<60;i++){var key=st.key(i),val=st.getItem(key);if(!val||val.length>120000||val.charAt(0)!=='{')continue;try{walk(JSON.parse(val),0);}catch(eJ){}}}catch(eS){}}return best;}"
-            + "function scanDomBal(){var raw=bodyAll();if(!raw||raw.length<4)return null;var NEG_LBL=/累计|已用|已消耗|历史消费|总消耗|总充值|历史充值|累计充值|单价|花费|消费额|位用户|签到人数|排名|排行|used|spent|consumed|total\\s*cost|price/i;var POS=/(CREDIT\\s*余额|可用余额|当前余额|账户余额|剩余余额|钱包余额|剩余额度|可用额度|当前额度|剩余积分|可用积分|当前积分|我的积分|积分余额|剩余点数|可用点数|点数余额|剩余算力|可用算力|当前算力|算力余额|我的余额|我的算力|available\\s*balance|current\\s*balance|account\\s*balance|remaining\\s*credits?|credit\\s*balance|available\\s*credits?|余额|积分|点数|算力|星币|金币|额度|credits?|balance|points?|quota)/i;var NUM_RE=/([¥￥$]?\\s*\\d[\\d,]*(?:\\.\\d{1,6})?\\s*(?:USD|CNY|RMB|美元|元|积分|点数|算力|tokens?)?)/i;var best=null;function consider(lbl,prefixCtx,numStr,bonus){if(!lbl||!numStr||NEG_LBL.test(lbl)||NEG_LBL.test(prefixCtx||''))return;var v=parseBalNum(numStr);if(v==null)return;var hasSym=/[¥￥$]|USD|CNY|积分|点数|算力|token/i.test(numStr);var hasDec=/\\.\\d{1,6}/.test(numStr);if(!hasSym&&!hasDec&&v>=2020&&v<=2035&&Math.floor(v)===v&&bonus<58)return;var u=inferBalUnit(lbl,numStr);var sc=bonus+(hasSym?28:0)+(hasDec?18:0)+(v>0?32:-45)+(lbl.length>=4?18:0);if(!best||sc>best.sc||(best.v===0&&v>0))best={v:v,unit:u,label:lbl.slice(0,24),sc:sc};}var lines=raw.split(/[\\r\\n]+/).map(function(x){return x.replace(/\\s+/g,' ').trim();}).filter(Boolean);for(var i=0;i<lines.length&&i<400;i++){var ln=lines[i];if(ln.length>140)continue;var pm=ln.match(POS);if(pm){var pre=ln.slice(Math.max(0,pm.index-10),pm.index);var after=ln.slice(pm.index+pm[0].length).replace(/^[:：\\s]+/,'').slice(0,48);var nm=after.match(NUM_RE);if(nm){consider(pm[0],pre,nm[1],68);continue;}if(i+1<lines.length&&lines[i+1].length<=40){var nm2=lines[i+1].match(NUM_RE);if(nm2)consider(pm[0],pre,nm2[1],62);}if(i+2<lines.length&&lines[i+2].length<=32&&/^[¥￥$]?\\s*\\d[\\d,]*(?:\\.\\d{1,6})?/.test(lines[i+2])){var nm2b=lines[i+2].match(NUM_RE);if(nm2b)consider(pm[0],pre,nm2b[1],56);}if(i>0&&lines[i-1].length<=32){var nm3=lines[i-1].match(NUM_RE);if(nm3&&/^[¥￥$]?\\s*\\d[\\d,]*(?:\\.\\d{1,6})?/.test(lines[i-1]))consider(pm[0],pre,nm3[1],48);}}}return best;}"
-            + "function readBalGo(){var pth=location.pathname||'/';if(ch()){if(cw<12){cw++;setTimeout(readBalGo,1000);return;}rp({readBalance:true,ok:false,challenge:true,url:pth,href:location.href});return;}if(hasSkeleton()&&tr<12){tr++;setTimeout(readBalGo,550);return;}tr++;if(isReadBalLogin()&&tr>=3){rp({readBalance:true,ok:false,needLogin:true,url:pth});return;}var bt=bodyAll();var netB=window.__JZ_BAL_NET__||null;var domB=scanDomBal();var stB=scanStorageBal();var cands=[netB,domB,stB].filter(Boolean);var best=null;for(var ci=0;ci<cands.length;ci++){var c=cands[ci];if(!best){best=c;continue;}if(best.v===0&&c.v>0){best=c;continue;}if(best.v>0&&c.v===0)continue;if(c.sc>best.sc)best=c;}var ckDone=!!(bt&&AL.test(bt));if(best&&(best.v>0||tr>=9)){rp({readBalance:true,ok:true,value:best.v,unit:best.unit,label:best.label,checkedIn:ckDone,url:pth});return;}if(tr<15){setTimeout(readBalGo,550);return;}rp({readBalance:true,ok:false,checkedIn:ckDone,url:pth});}"
-            + "if(READ_BAL){setTimeout(readBalGo,450);return;}"
-            + "function go(){armAll();if(location.href!==lastHref){lastHref=location.href;startAt=Date.now();chScr=0;}var pth=location.pathname||'/';"
-            + "var sPre=sc();if(sPre.waitEnable)sawDisBtn=1;"
-            + "if(sPre.a&&sPre.a.alTxt&&!sPre.c&&tr>=2){rp({dry:DRY,triggerable:true,found:true,already:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:sPre.a.t,pageStatus:pickPageStatus(bodyAll(),sPre.a.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
-            + "var _chNow=ch();if(_chNow&&!hasCfField()&&sPre.c&&!sPre.c.nav&&(sawDisBtn||(Date.now()-startAt>=Math.max(preDelayMs,5500)))){_chNow=0;setChVis(0);if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}}"
-            + "if(_chNow){if(cw<14){cw++;setTimeout(go,1000);return;}rp({dry:DRY,triggerable:false,challenge:true,found:false,clicked:false,url:pth,href:location.href});return;}"
-            + "if(hasSkeleton()&&tr<8){tr++;setTimeout(go,600);return;}"
-            + "if(stepIdx<steps.length&&stepTicks<28){stepTicks++;var curSt=steps[stepIdx],stEl=findStepEl(curSt);if(stEl){stepWait=0;stepIdx++;stepsDone++;saveStepIdx(stepIdx);safeClick(stEl);setTimeout(go,850);return;}stepWait++;var sChk=sc();if(stepWait>=4&&((stepIdx+1<steps.length&&findStepEl(steps[stepIdx+1]))||(sChk.c&&!sChk.c.nav)||sChk.a)){stepIdx++;stepWait=0;saveStepIdx(stepIdx);setTimeout(go,220);return;}if(stepWait<8){setTimeout(go,550);return;}stepIdx++;stepWait=0;saveStepIdx(stepIdx);}"
-            + "tr++;"
-            + "var s=sc();"
-            + "if(DRY&&s.waitEnable&&tr>=2){rp({dry:true,triggerable:true,found:true,clicked:false,matchedBy:'btn',stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:'立即签到（待人机验证后启用）',chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
-            + "if(s.loading||s.waitEnable||(hasLoadingBtn()&&!s.c&&!s.a)){if(tr<24){setTimeout(go,650);return;}}"
-            + "if(s.c){if(s.c.nav&&navd<3){navd++;clickedNavs[elKey(s.c.e)]=1;startAt=Date.now();safeClick(s.c.e);setTimeout(go,1200);return;}if(DRY){rp({dry:true,triggerable:true,found:true,clicked:false,matchedBy:s.c.by,viaIframe:!!s.c.inIf,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:s.c.t,pageStatus:pickPageStatus(bodyAll(),s.c.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}if(preDelayMs>0&&!chDone&&!cf()){var remMs=preDelayMs-(Date.now()-startAt);if(remMs>0){setChVis(1);setTimeout(go,Math.min(700,Math.max(250,remMs)));return;}}var preN=claimableNum(bodyAll()),preAl=snapAlKeys();var targetE=s.c.e,targetT=s.c.t,targetIf=s.c.inIf;try{targetE.scrollIntoView({behavior:'instant',block:'center',inline:'center'});}catch(e){try{targetE.scrollIntoView(true);}catch(e2){}}setTimeout(function(){if(dn)return;net={ok:0,al:0,exp:0,err:'',chErr:0,amt:null,quota:null,msg:'',hits:0,req:null};armedClick=1;if(!safeClick(targetE)){rp({found:true,clicked:false,text:targetT});return;}wt(targetT,targetE,preN,targetIf,preAl);},350);return;}"
-            + "if(s.a&&s.a.alTxt&&tr>=5){rp({dry:DRY,triggerable:true,found:true,already:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:s.a.t,pageStatus:pickPageStatus(bodyAll(),s.a.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
-            + "if(s.a&&!s.a.alTxt&&tr>=8){rp({dry:DRY,triggerable:false,found:true,alreadyHint:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:(s.a&&s.a.t?s.a.t:'disabled-btn'),pageStatus:pickPageStatus(bodyAll(),s.a&&s.a.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
-            + "var _btAct=bodyAll();"
-            + "if(!s.c&&!s.a&&tr>=3&&/今日已签到|今日已领|奖励已发放|已完成今日签到/i.test(_btAct)&&!/立即签到|点击签到/.test(_btAct)){rp({dry:DRY,triggerable:true,found:true,alreadyHint:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:'page-text',pageStatus:pickPageStatus(_btAct,''),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}"
-            + "var _onCkAct=/每日签到|DAILY\\s+CHECK-?IN|签到前需完成|正在读取当前登录用户|今日已签到|立即签到/i.test(_btAct);"
-            + "if(!_onCkAct&&tr>=2&&tryExpandMenu()){setTimeout(go,850);return;}"
-            + "if(tr>=4&&tryScrollScan()){setTimeout(go,700);return;}"
-            + "if(tr>=2){var fu=findFrameUrl();var jk='__act_j_'+CB;var jumped=0;try{jumped=sessionStorage.getItem(jk)==='1'?1:0;}catch(e){}if(fu&&!jumped){try{sessionStorage.setItem(jk,'1');}catch(e){}location.href=fu;return;}}"
-            + "if(isLg()&&tr>=3){rp({dry:DRY,triggerable:false,needLogin:true,found:false,clicked:false,url:pth});return;}"
-            + "if(tr>=7){var bt=bodyAll();var cn0=claimableNum(bt);if(cn0!=null&&cn0<=0.0001){rp({dry:DRY,triggerable:true,found:true,already:true,clicked:false,text:'quota-zero',pageStatus:pickPageStatus(bt,''),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}}"
-            + "if(tr<26){setTimeout(go,550);return;}"
-            + "rp({dry:DRY,triggerable:false,found:false,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,pageStatus:pickPageStatus(bodyAll(),''),url:pth});}"
-            + "setTimeout(go,220);})";
+            + "function scanStorageBal(){var best=null,ks=['available_balance','remain_balance','remaining_credits','remaining_credit','credit_balance','available_credit','total_credit','balance_points','remain_quota','left_quota','compute_points','balance','credits','credit','points','score','coins','coin'];"
+            + "function walk(o,d){if(!o||typeof o!=='object'||d>3)return;for(var i=0;i<ks.length;i++){var k=ks[i];if(o[k]!=null&&o[k]!==''){var v=parseBalNum(o[k]);if(v!=null){var sc=95-i*2+(v>0?35:-50);if(!best||sc>best.sc||(best.v===0&&v>0))best={v:v,unit:inferBalUnit(k,''),label:'ls:'+k,sc:sc};}}}var subs=['data','user','wallet','account','quota','profile','info'];for(var j=0;j<subs.length;j++){if(o[subs[j]]&&typeof o[subs[j]]==='object')walk(o[subs[j]],d+1);}}var sts=[window.localStorage,window.sessionStorage];for(var si=0;si<sts.length;si++){try{var st=sts[si];if(!st)continue;for(var i=0;i<st.length&&i<60;i++){var key=st.key(i),val=st.getItem(key);if(!val||val.length>120000||val.charAt(0)!=='{')continue;try{walk(JSON.parse(val),0);}catch(eJ){}}}catch(eS){}}return best;}"
+            + "function scanDomBal(){try{if(H&&H.domBalanceSelector){var selEl=document.querySelector(String(H.domBalanceSelector).slice(0,200));if(selEl){var selTxt=(selEl.innerText||selEl.textContent||'').trim();var selNum=selTxt.match(/-?\\d[\\d,]*(?:\\.\\d+)?/);if(selNum){var selV=parseBalNum(selNum[0]);if(selV!=null){var selScale=Number(H.domBalanceScale)>0?Number(H.domBalanceScale):1;return{v:selV*selScale,unit:String(H.domBalanceCurrency||''),label:'sp:selector',sc:999};}}}}}catch(eSel){}var raw=bodyAll();if(!raw||raw.length<4)return null;var NEG_LBL=/累计|已用|已消耗|历史消费|总消耗|总充值|历史充值|累计充值|单价|花费|消费额|位用户|签到人数|排名|排行|used|spent|consumed|total\\s*cost|price/i;var POS=/(CREDIT\\s*余额|可用余额|当前余额|账户余额|剩余余额|钱包余额|剩余额度|可用额度|当前额度|剩余积分|可用积分|当前积分|我的积分|积分余额|剩余点数|可用点数|点数余额|剩余算力|可用算力|当前算力|算力余额|我的余额|我的算力|available\\s*balance|current\\s*balance|account\\s*balance|remaining\\s*credits?|credit\\s*balance|available\\s*credits?|余额|积分|点数|算力|星币|金币|额度|credits?|balance|points?|quota)/i;var NUM_RE=/([¥￥$]?\\s*\\d[\\d,]*(?:\\.\\d{1,6})?\\s*(?:USD|CNY|RMB|美元|元|积分|点数|算力|tokens?)?)/i;var best=null;"
+            + "function consider(lbl,prefixCtx,numStr,bonus){if(!lbl||!numStr||NEG_LBL.test(lbl)||NEG_LBL.test(prefixCtx||''))return;var v=parseBalNum(numStr);if(v==null)return;var hasSym=/[¥￥$]|USD|CNY|积分|点数|算力|token/i.test(numStr);var hasDec=/\\.\\d{1,6}/.test(numStr);if(!hasSym&&!hasDec&&v>=2020&&v<=2035&&Math.floor(v)===v&&bonus<58)return;var u=inferBalUnit(lbl,numStr);var sc=bonus+(hasSym?28:0)+(hasDec?18:0)+(v>0?32:-45)+(lbl.length>=4?18:0);if(!best||sc>best.sc||(best.v===0&&v>0))best={v:v,unit:u,label:lbl.slice(0,24),sc:sc};}var lines=raw.split(/[\\r\\n]+/).map(function(x){return x.replace(/\\s+/g,' ').trim();}).filter(Boolean);for(var i=0;i<lines.length&&i<400;i++){var ln=lines[i];if(ln.length>140)continue;var pm=ln.match(POS);if(pm){var pre=ln.slice(Math.max(0,pm.index-10),pm.index);var after=ln.slice(pm.index+pm[0].length).replace(/^[:：\\s]+/,'').slice(0,48);var nm=after.match(NUM_RE);if(nm){consider(pm[0],pre,nm[1],68);continue;}if(i+1<lines.length&&lines[i+1].length<=40){var nm2=lines[i+1].match(NUM_RE);if(nm2)consider(pm[0],pre,nm2[1],62);}if(i+2<lines.length&&lines[i+2].length<=32&&/^[¥￥$]?\\s*\\d[\\d,]*(?:\\.\\d{1,6})?/.test(lines[i+2])){var nm2b=lines[i+2].match(NUM_RE);"
+            + "if(nm2b)consider(pm[0],pre,nm2b[1],56);}if(i>0&&lines[i-1].length<=32){var nm3=lines[i-1].match(NUM_RE);if(nm3&&/^[¥￥$]?\\s*\\d[\\d,]*(?:\\.\\d{1,6})?/.test(lines[i-1]))consider(pm[0],pre,nm3[1],48);}}}return best;}"
+            + "function readBalGo(){var pth=location.pathname||'/';if(ch()){if(cw<12){cw++;setTimeout(readBalGo,1000);return;}rp({readBalance:true,ok:false,challenge:true,url:pth,href:location.href});return;}if(hasSkeleton()&&tr<12){tr++;setTimeout(readBalGo,550);return;}tr++;if(isReadBalLogin()&&tr>=3){rp({readBalance:true,ok:false,needLogin:true,url:pth});return;}var bt=bodyAll();var netB=window.__JZ_BAL_NET__||null;var domB=scanDomBal();var stB=scanStorageBal();var cands=[netB,domB,stB].filter(Boolean);var best=null;for(var ci=0;ci<cands.length;ci++){var c=cands[ci];if(!best){best=c;continue;}if(best.v===0&&c.v>0){best=c;continue;}if(best.v>0&&c.v===0)continue;if(c.sc>best.sc)best=c;}var ckDone=!!(bt&&AL.test(bt));if(best&&(best.v>0||tr>=9)){rp({readBalance:true,ok:true,value:best.v,unit:best.unit,label:best.label,checkedIn:ckDone,url:pth});return;}if(tr<15){setTimeout(readBalGo,550);return;}rp({readBalance:true,ok:false,checkedIn:ckDone,url:pth});}if(READ_BAL){setTimeout(readBalGo,450);return;}"
+            + "function go(){armAll();if(location.href!==lastHref){lastHref=location.href;startAt=Date.now();chScr=0;__exactForce=0;__regionJustPicked=0;__exactMissAt=0;__exactMissSig='';}var pth=location.pathname||'/';var sPre=sc();if(sPre.waitEnable)sawDisBtn=1;if(sPre.a&&sPre.a.alTxt&&!sPre.c&&tr>=2){rp({dry:DRY,triggerable:true,found:true,already:true,strongAlready:strongAlEl(sPre.a.e,sPre.a.t),strongStruct:strongAlEl(sPre.a.e,sPre.a.t),btnEnabled:false,btnDisabled:!!isDis(sPre.a.e),clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:sPre.a.t,pageStatus:pickPageStatus(bodyAll(),sPre.a.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}var _chNow=ch();if(_chNow&&!hasCfField()&&sPre.c&&!sPre.c.nav&&(sawDisBtn||(Date.now()-startAt>=Math.max(preDelayMs,5500)))){_chNow=0;setChVis(0);if(chT0&&!chDone){chDone=1;chMs=Date.now()-chT0;}}if(_chNow){if(cw<chWaitN){cw++;setTimeout(go,1000);return;}rp({dry:DRY,triggerable:false,challenge:true,found:false,clicked:false,url:pth,href:location.href});return;}if(hasSkeleton()&&tr<8){tr++;setTimeout(go,600);return;}if(stepIdx<steps.length&&stepTicks<28){stepTicks++;var curSt=steps[stepIdx],stEl=findStepEl(curSt);if(stEl){stepWait=0;stepIdx++;stepsDone++;saveStepIdx(stepIdx);safeClick(stEl);setTimeout(go,850);return;}stepWait++;"
+            + "var sChk=sc();if(stepWait>=4&&((stepIdx+1<steps.length&&findStepEl(steps[stepIdx+1]))||(sChk.c&&!sChk.c.nav)||sChk.a)){stepIdx++;stepWait=0;saveStepIdx(stepIdx);setTimeout(go,220);return;}if(stepWait<8){setTimeout(go,550);return;}stepIdx++;stepWait=0;saveStepIdx(stepIdx);}tr++;var s=sc();if(s.needRegion&&!s.c){if(DRY&&tr<14){tryExpandMenu();tryScrollScan();setTimeout(go,650);return;}rp({dry:DRY,triggerable:false,found:false,needRegion:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,text:regionPrompt(),customTag:customTag(),pageStatus:pickPageStatus(bodyAll(),''),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}if(s.triedOnly){rp({found:true,clicked:true,noReq:true,netHits:0,rawHits:0,attempts:clickAttempts,clickedText:lastClickTxt,clickedKind:lastClickKind,clickedBy:lastClickBy,clickedDesc:lastClickDesc,chPassed:!!(chDone||cw>0),chMs:chMs,url:pth,text:'已点击「'+lastClickTxt+'」('+lastClickKind+'·'+srcTag(lastClickBy)+'·'+lastClickDesc+')后未观测到签到请求·已试'+clickAttempts+'个候选仍无响应，请手动点击签到按钮· '+customTag()+'（候选词以你的自定义为准，内置词仅弱参考）',customTag:customTag()});return;}if(s.cardOnly&&!s.c&&!s.a){if(tr<(DRY?10:20)){setTimeout(go,650);return;"
+            + "}rp({dry:DRY,triggerable:false,found:true,cardOnly:true,btnEnabled:false,btnDisabled:false,clicked:false,matchedBy:'anchor',stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:s.cardOnly.t+'· '+customTag(),customTag:customTag(),pageStatus:pickPageStatus(bodyAll(),s.cardOnly.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}if(DRY&&s.waitEnable&&tr>=8){rp({dry:true,triggerable:false,found:true,waitEnable:true,btnEnabled:false,btnDisabled:true,clicked:false,matchedBy:'btn',stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:'签到按钮（待人机验证后启用）· '+customTag(),customTag:customTag(),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}if(s.loading||s.waitEnable||(hasLoadingBtn()&&!s.c&&!s.a)){if(tr<24){setTimeout(go,650);return;}}if(s.c){if(s.c.nav&&navd<3){navd++;clickedNavs[elKey(s.c.e)]=1;startAt=Date.now();safeClick(s.c.e);setTimeout(go,1200);return;"
+            + "}if(DRY){rp({dry:true,triggerable:!isDis(s.c.e),found:true,btnEnabled:!isDis(s.c.e),btnDisabled:isDis(s.c.e),clicked:false,matchedBy:s.c.by,viaIframe:!!s.c.inIf,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:s.c.t,pageStatus:pickPageStatus(bodyAll(),s.c.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}if(ckClickGate({needVisible:needVis,challenge:ch(),token:cf(),chDone:chDone,btnDisabled:isDis(s.c.e),delayMs:preDelayMs,elapsedMs:Date.now()-startAt})!=='click'){setChVis(1);if(tr<40+Math.ceil(preDelayMs/700)){setTimeout(go,700);return;}rp({challenge:true,found:true,clicked:false,href:location.href,text:'安全验证等待超时· '+customTag(),customTag:customTag()});return;}var preN=claimableNum(bodyAll()),preAl=snapAlKeys();var targetE=s.c.e,targetT=s.c.t,targetIf=s.c.inIf,targetBy=s.c.by||'';try{targetE.scrollIntoView({behavior:'instant',block:'center',inline:'center'});}catch(e){try{targetE.scrollIntoView(true);}catch(e2){}}setTimeout(function(){if(dn)return;net={ok:0,al:0,exp:0,err:'',chErr:0,amt:null,quota:null,amtExplicit:0,msg:'',hits:0,raw:0,req:null};armedClick=1;clickAttempts++;lastClickTxt=targetT;lastClickKind=btnKind(targetE);lastClickBy=targetBy;lastClickDesc=elDesc(targetE);"
+            + "if(!safeClick(targetE)){rp({found:true,clicked:false,text:targetT});return;}wt(targetT,targetE,preN,targetIf,preAl);},180);return;}if(s.a&&s.a.alTxt&&tr>=5){rp({dry:DRY,triggerable:true,found:true,already:true,strongAlready:strongAlEl(s.a.e,s.a.t),strongStruct:strongAlEl(s.a.e,s.a.t),btnEnabled:false,btnDisabled:!!isDis(s.a.e),clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:s.a.t,pageStatus:pickPageStatus(bodyAll(),s.a.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}if(s.a&&!s.a.alTxt&&tr>=8){rp({dry:DRY,triggerable:false,found:true,alreadyHint:true,strongAlready:strongAlEl(s.a&&s.a.e,s.a&&s.a.t),strongStruct:strongAlEl(s.a&&s.a.e,s.a&&s.a.t),btnEnabled:false,btnDisabled:true,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:(s.a&&s.a.t?s.a.t:'disabled-btn'),pageStatus:pickPageStatus(bodyAll(),s.a&&s.a.t),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}var _btAct=bodyAll();if(!s.c&&!s.a&&tr>=3&&strongAlreadyStruct()){rp({dry:DRY,triggerable:true,found:true,alreadyHint:true,strongAlready:true,strongStruct:true,btnEnabled:false,btnDisabled:false,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,text:'page-text',pageStatus:pickPageStatus(_btAct,''),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;"
+            + "}var _onCkAct=/每日签到|DAILY\\s+CHECK-?IN|签到前需完成|正在读取当前登录用户|今日已签到|立即签到/i.test(_btAct);if(!_onCkAct&&tr>=2&&tryExpandMenu()){setTimeout(go,850);return;}if(tr>=4&&tryScrollScan()){setTimeout(go,700);return;}if(tr>=2){var fu=findFrameUrl();var jk='__act_j_'+CB;var jumped=0;try{jumped=sessionStorage.getItem(jk)==='1'?1:0;}catch(e){}if(fu&&!jumped){try{sessionStorage.setItem(jk,'1');}catch(e){}location.href=fu;return;}}if(isLg()&&tr>=3){rp({dry:DRY,triggerable:false,needLogin:true,found:false,clicked:false,url:pth});return;}if(tr>=7){var bt=bodyAll();var cn0=claimableNum(bt);if(cn0!=null&&cn0<=0.0001){rp({dry:DRY,triggerable:true,found:true,already:true,btnEnabled:false,btnDisabled:false,clicked:false,text:'quota-zero',pageStatus:pickPageStatus(bt,''),chPassed:!!(chDone||cw>0),chMs:chMs,url:pth});return;}}if(tr<26){setTimeout(go,550);return;}rp({dry:DRY,triggerable:false,found:false,btnEnabled:false,btnDisabled:false,clicked:false,stepsUsed:stepsDone,navUsed:navd,expanded:subExpCnt+drawerOpened,pageStatus:pickPageStatus(bodyAll(),''),url:pth});}setTimeout(go,110);})";
+    static String actJs() { return ACT_JS_1 + ACT_JS_2; }
+    static String loginJs() { return LOGIN_JS; }
+    static String loginPwJs() { return LOGIN_PW_JS; }
     // ==ACT-JS-END==
 
     /* v2.5.4 webLs state: a fifth off-screen WebView (same shared
@@ -3397,15 +4139,19 @@ public class MainActivity extends Activity {
     }
 
     // ==LS-CAPTURE-JS-BEGIN==
-    private static final String LS_CAPTURE_JS =
+    static final String LS_CAPTURE_JS =
             "(function(__NONCE__,CB){"
             + "function ls(k){try{return localStorage.getItem(k)||'';}catch(e){return '';}}"
             + "var S={token:ls('auth_token'),refresh:ls('refresh_token'),userRaw:'',userId:'',bearer:''};var keys=['auth_user','user'];try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&keys.indexOf(k)<0)keys.push(k);}}catch(e){}for(var j=0;j<keys.length;j++){var v=ls(keys[j]);if(!v)continue;var o=null;try{o=JSON.parse(v);}catch(e){}if(o&&typeof o==='object'){if(!S.userId&&o.id!==undefined&&o.id!==null&&o.id!==''&&String(o.id)!=='-1'&&(keys[j]==='auth_user'||keys[j]==='user'||o.username!==undefined||o.email!==undefined||o.quota!==undefined||o.balance!==undefined)){S.userId=String(o.id);S.userRaw=v;}var tk=o.token||o.access_token||'';if(tk&&!S.bearer)S.bearer=String(tk);}}if(!S.userRaw)S.userRaw=ls('auth_user')||ls('user');S.bearer=S.token||ls('access_token')||ls('token')||S.bearer||'';"
             + "try{MuseWebLsSink.report(__NONCE__,CB,JSON.stringify(S));}catch(e){}})";
     // ==LS-CAPTURE-JS-END==
     // ==LS-WRITE-JS-BEGIN==
-    private static final String LS_WRITE_JS =
-            "(function(__NONCE__,CB,__PAIRS__){var P={};try{P=JSON.parse(__PAIRS__||'{}');}catch(e){}var rb={},ok=true,ca=false,psWait=[];try{if(P.__clearAll){ca=true;try{localStorage.clear();}catch(e1){ok=false;}try{sessionStorage.clear();}catch(e2){}try{var cs=(document.cookie||'').split(';');var hn=location.hostname||'';var segs=hn.split('.');var doms=['',hn,'.'+hn];for(var si=1;si<=segs.length-2;si++){doms.push('.'+segs.slice(si).join('.'));}var ps=['/','/api','/api/user','/api/v1','/api/admin','/admin','/admin/user-info','/console','/auth','/login','/dashboard'];for(var ci=0;ci<cs.length;ci++){var cn=cs[ci].split('=')[0].trim();if(!cn)continue;for(var pi=0;pi<ps.length;pi++){for(var di=0;di<doms.length;di++){var dm=doms[di]?('; domain='+doms[di]):'';document.cookie=cn+'=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path='+ps[pi]+dm;document.cookie=cn+'=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path='+ps[pi]+dm+'; secure';}}}}catch(e3){}try{if(window.caches&&caches.keys)psWait.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k).catch(function(){});}));}).catch(function(){}));}catch(e4){}try{if(window.indexedDB&&indexedDB.databases)psWait.push(indexedDB.databases().then(function(dbs){dbs.forEach(function(db){if(db&&db.name)try{indexedDB.deleteDatabase(db.name);}catch(e){}});}).catch(function(){}));}catch(e5){}rb.__cleared=localStorage.length;}if(P.__clearLsOnly){try{localStorage.clear();}catch(eL1){}try{sessionStorage.clear();}catch(eL2){}}for(var k in P){if(k==='__clearAll'||k==='__clearLsOnly')continue;if(k==='__clearSess'){try{sessionStorage.clear();}catch(se){}continue;}var v=P[k];if(v===null||v===''){localStorage.removeItem(k);rb[k]=localStorage.getItem(k);if(rb[k]!==null)ok=false;}else{localStorage.setItem(k,String(v));rb[k]=localStorage.getItem(k)||'';if(rb[k]!==String(v))ok=false;}}}catch(e){ok=false;}function done(){try{MuseWebLsSink.report(__NONCE__,CB,JSON.stringify({ok:ok,readback:rb}));}catch(e){}}if(psWait.length){var settled=0;function fin(){if(settled)return;settled=1;done();}Promise.all(psWait).then(fin,fin);setTimeout(fin,250);}else{done();}})";
+    // J-42/W11 + P1-9: preserve exact list, unlisted token-ish keys
+    // (refresh/token/bearer/jwt/session/auth segments, api_key excluded),
+    // and any entry whose JSON value nests a refresh/access token
+    // (whole entry kept+refilled). Ordinary/lookalike keys still cleared.
+    static final String LS_WRITE_JS =
+            "(function(__NONCE__,CB,__PAIRS__){var P={};try{P=JSON.parse(__PAIRS__||'{}');}catch(e){}var rb={},ok=true,ca=false,psWait=[];var _KEEP={'refresh_token':1,'access_token':1,'auth_token':1,'token':1,'bearer':1,'bearer_token':1,'jwt':1,'auth_user':1,'user':1,'session_id':1,'sid':1,'session':1,'user_session':1,'refreshToken':1,'accessToken':1,'authToken':1,'id_token':1};function _tokKey(k){var lk=String(k||'').toLowerCase();if(/api[_-]?key|apikey|secret|password|passwd|csrf|xsrf/.test(lk))return 0;return /(^|[._-])(refresh|access|auth|id)?[_-]?(token|bearer|jwt)([._-]|$)|(^|[._-])(session|sid|credential)([._-]|$)/.test(lk)||/refresh|bearer/.test(lk)?1:0;}function _nestedTok(v,d){if(!v||typeof v!=='object'||d>3)return 0;for(var kk in v){var vv=v[kk];if(typeof vv==='string'&&vv.length>=10&&/^(refresh_?token|access_?token|auth_?token|token|bearer|jwt|refreshToken|accessToken|authToken|id_token)$/i.test(kk))return 1;if(vv&&typeof vv==='object'&&_nestedTok(vv,d+1))return 1;}return 0;}function _keepEntry(k,v){if(_KEEP[k])return 1;if(v==null)return 0;var sv=String(v);if(sv.length>65536)return 0;if(_tokKey(k)&&sv.length>=10)return 1;if(sv.charAt(0)==='{'||sv.charAt(0)==='['){try{return _nestedTok(JSON.parse(sv),0);}catch(eP){return 0;}}return 0;}function _clearStore(st,keep){var kept={},keptN=0;if(keep){try{for(var i=0;i<st.length&&keptN<32;i++){var kn=st.key(i);if(kn&&_keepEntry(kn,st.getItem(kn))){kept[kn]=st.getItem(kn);keptN++;}}}catch(eK){}}st.clear();if(keep){try{for(var rk in kept){if(kept[rk]!=null)st.setItem(rk,kept[rk]);}}catch(eK2){}}}var _keepLs=!!P.__preserveRefresh,_keepSs=!!(P.__preserveSessionTokens||P.__preserveSessionStorageTokens||P.__preserveRefresh);try{if(P.__clearAll){ca=true;try{_clearStore(localStorage,_keepLs);}catch(e1){ok=false;}try{_clearStore(sessionStorage,_keepSs);}catch(e2){ok=false;}try{var cs=(document.cookie||'').split(';');var hn=location.hostname||'';var segs=hn.split('.');var doms=['',hn,'.'+hn];for(var si=1;si<=segs.length-2;si++){doms.push('.'+segs.slice(si).join('.'));doms.push(segs.slice(si).join('.'));}var ps=['/','/api','/api/user','/api/v1','/api/admin','/admin','/admin/user-info','/console','/auth','/login','/dashboard'];for(var ci=0;ci<cs.length;ci++){var cn=cs[ci].split('=')[0].trim();if(!cn)continue;for(var pi=0;pi<ps.length;pi++){for(var di=0;di<doms.length;di++){var dm=doms[di]?('; domain='+doms[di]):'';document.cookie=cn+'=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path='+ps[pi]+dm;document.cookie=cn+'=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path='+ps[pi]+dm+'; secure';}}}}catch(e3){}try{if(window.caches&&caches.keys)psWait.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k).catch(function(){});}));}).catch(function(){}));}catch(e4){}try{if(window.indexedDB&&indexedDB.databases)psWait.push(indexedDB.databases().then(function(dbs){dbs.forEach(function(db){if(db&&db.name)try{indexedDB.deleteDatabase(db.name);}catch(e){}});}).catch(function(){}));}catch(e5){}rb.__cleared=localStorage.length;}if(P.__clearLsOnly){try{_clearStore(localStorage,_keepLs);}catch(eL1){}try{_clearStore(sessionStorage,_keepSs);}catch(eL2){}}for(var k in P){if(k==='__clearAll'||k==='__clearLsOnly'||k==='__preserveRefresh'||k==='__preserveSessionTokens'||k==='__preserveSessionStorageTokens')continue;if(k==='__clearSess'||k==='__clearSessionStorage'){try{_clearStore(sessionStorage,_keepSs);}catch(se){}continue;}var v=P[k];if(v===null||v===''){localStorage.removeItem(k);rb[k]=localStorage.getItem(k);if(rb[k]!==null)ok=false;}else{localStorage.setItem(k,String(v));rb[k]=localStorage.getItem(k)||'';if(rb[k]!==String(v))ok=false;}}}catch(e){ok=false;}function done(){try{MuseWebLsSink.report(__NONCE__,CB,JSON.stringify({ok:ok,readback:rb}));}catch(e){}}if(psWait.length){var settled=0;function fin(){if(settled)return;settled=1;done();}Promise.all(psWait).then(fin,fin);setTimeout(fin,250);}else{done();}})";
     // ==LS-WRITE-JS-END==
 
     /* v2.5.1 webCopyKey state: a fourth off-screen WebView (same shared
@@ -3753,12 +4499,25 @@ public class MainActivity extends Activity {
     private String webLoginOriginHost = "";
     private String webLoginCurrentOrigin = "";
     private String webLoginOAuthPref = "auto";
-    private String webLoginAcctKey = "__global__";
+    private String webLoginAcctKey = "";
 
+    /** J-24: empty/explicit-global acctKey normalizes to "" (no identity);
+     *  OAuth save/restore then no-op instead of using a shared slot. */
     private static String normalizeWebLoginAcctKey(String raw) {
-        if (raw == null) return "__global__";
+        if (raw == null) return "";
         String t = raw.trim();
-        return (t.length() > 0 && t.length() <= 128) ? t : "__global__";
+        if (t.length() == 0 || "__global__".equals(t) || "__oauth_global__".equals(t)) return "";
+        // 无碰撞编码：% 先编码，分隔/控制字符百分号编码，a|b 与 a_b 不撞槽
+        t = t.replace("%", "%25").replace("|", "%7C").replace("\r", "%0D").replace("\n", "%0A").replace("\u0000", "%00");
+        if (t.length() > 128) {
+            try {
+                byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(t.getBytes("UTF-8"));
+                StringBuilder sb = new StringBuilder("h:");
+                for (byte b : h) sb.append(String.format("%02x", b & 0xff));
+                t = sb.toString();
+            } catch (Exception eH) { t = t.substring(0, 128); }
+        }
+        return MirrorNativeKit.isValidAcctKey(t) ? t : "";
     }
     private long webLoginCurrentGen = -1L;
     private int webLoginActed = 0;
@@ -3767,6 +4526,7 @@ public class MainActivity extends Activity {
     private String webLoginLastWaitUrl = null;
     private Runnable webLoginEvalTask = null;
     private Runnable webLoginTimeoutTask = null;
+    private long webLoginStartedAt = 0L;
     private volatile boolean webLoginPromoted = false;
     private LinearLayout webLoginOverlay = null;
     private TextView webLoginOverlayTitle = null;
@@ -3780,6 +4540,12 @@ public class MainActivity extends Activity {
             webLoginTimeoutTask = null;
         }
         if (cbId == null || cbId.length() == 0) return;
+        /* 总上限 240s 硬顶与 JS armTimer 同口径：进度/验证页续期
+           也不得越过，实际生效帽 = min(不活动预算, 总上限剩余) */
+        if (webLoginStartedAt > 0L) {
+            long remainCap = 240000L - (System.currentTimeMillis() - webLoginStartedAt);
+            if (remainCap < delayMs) delayMs = Math.max(0L, remainCap);
+        }
         webLoginTimeoutTask = new Runnable() {
             @Override public void run() {
                 if (cbId.equals(webLoginCurrent)) {
@@ -3828,7 +4594,7 @@ public class MainActivity extends Activity {
             if (webLoginOverlay == null) {
                 webLoginOverlayNight = night;
                 float den = getResources().getDisplayMetrics().density;
-                int bgCol = night ? 0xFF000000 : 0xFFF5F5F7;
+                int bgCol = night ? 0xFF080A0F : 0xFFF5F5F7;
                 int inkCol = night ? 0xFFF5F5F7 : 0xFF1D1D1F;
                 int accCol = night ? 0xFF0A84FF : 0xFF0071E3;
                 int hairCol = night ? 0x24FFFFFF : 0x18000000;
@@ -3919,7 +4685,7 @@ public class MainActivity extends Activity {
             webLoginView.onResume();
             webLoginView.requestFocus();
             if (!wasPromoted && webLoginCurrent != null) {
-                rescheduleWebLoginTimeout(webLoginCurrent, 120000L);
+                rescheduleWebLoginTimeout(webLoginCurrent, 135000L);
                 deliverWebLoginStage(webLoginCurrent, "已弹出验证页 · " + (hintTitle != null ? hintTitle : "请完成验证"));
             }
         } catch (Exception ignored) {}
@@ -3998,8 +4764,8 @@ public class MainActivity extends Activity {
     private String vaultRead(String key) {
         return MirrorNativeKit.vaultRead(this, key);
     }
-    private void vaultRemove(String key) {
-        MirrorNativeKit.vaultRemove(this, key);
+    private boolean vaultRemove(String key) {
+        return MirrorNativeKit.vaultRemove(this, key);
     }
 
     /** Receives stage reports from the off-screen WebView used by webLogin. */
@@ -4029,17 +4795,27 @@ public class MainActivity extends Activity {
                         if (webLoginEvalTask != null) { uiHandler.removeCallbacks(webLoginEvalTask); webLoginEvalTask = null; }
                         if (webLoginTimeoutTask != null) { uiHandler.removeCallbacks(webLoginTimeoutTask); webLoginTimeoutTask = null; }
                         demoteWebLoginOverlay();
-                        try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
-                        if ("done".equals(stage)) {
+                        final boolean wasPwLogin = webLoginPwCreds.containsKey(callbackId);
+                        final String snapAkDone = normalizeWebLoginAcctKey(webLoginAcctKey);
+                        final boolean isDoneStage = "done".equals(stage);
+                        if (isDoneStage) {
                             /* 批二: 登录成功=新会话身份, 递增 epoch 使排队中的
                                旧 logout 清理/旧令牌写回开跑前被拦下 */
                             bumpSessionEpoch(webLoginCurrentOrigin);
-                            try { saveOAuthCookieSnapshot(MainActivity.this, normalizeWebLoginAcctKey(webLoginAcctKey)); }
-                            catch (Exception eSnap) {
-                                MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "weblogin-oauth", "save-done", 0,
-                                        MirrorNativeKit.formatThrowableBrief(eSnap), false);
-                            }
                         }
+                        // 后台线程刷 CookieManager 与（仅 OAuth 模式）保存 OAuth 快照，绝不阻塞 Android UI 线程
+                        MirrorNativeKit.enqueuePersist(new Runnable() {
+                            @Override public void run() {
+                                try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                                if (isDoneStage && !wasPwLogin && MirrorNativeKit.isValidAcctKey(snapAkDone)) {
+                                    try { saveOAuthCookieSnapshot(MainActivity.this, snapAkDone); }
+                                    catch (Exception eSnap) {
+                                        MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "weblogin-oauth", "save-done", 0,
+                                                MirrorNativeKit.formatThrowableBrief(eSnap), false);
+                                    }
+                                }
+                            }
+                        });
                         if (webLoginView != null) {
                             try { webLoginView.stopLoading(); webLoginView.loadUrl("about:blank"); } catch (Exception ignored) {}
                         }
@@ -4083,7 +4859,7 @@ public class MainActivity extends Activity {
                             else if ("pwform".equals(what) || "form".equals(what)) deliverWebLoginStage(callbackId, "已提交账号密码");
                             else if ("goto-login".equals(what)) deliverWebLoginStage(callbackId, "打开登录页");
                         } catch (Exception ignored) {}
-                        if (!webLoginPromoted && webLoginActed >= 16) {
+                        if (!webLoginPromoted && webLoginActed >= 24) {
                             if (webLoginTimeoutTask != null) { uiHandler.removeCallbacks(webLoginTimeoutTask); webLoginTimeoutTask = null; }
                             demoteWebLoginOverlay();
                             webLoginCurrent = null;
@@ -4092,7 +4868,7 @@ public class MainActivity extends Activity {
                             pumpWebLogin();
                             return;
                         }
-                        if (!webLoginPromoted) rescheduleWebLoginTimeout(callbackId, 35000L);
+                        if (!webLoginPromoted) rescheduleWebLoginTimeout(callbackId, 75000L);
                         scheduleWebLoginEval(320);
                         return;
                     }
@@ -4110,7 +4886,7 @@ public class MainActivity extends Activity {
                     if (!webLoginPromoted) {
                         if (now != null && now.equals(webLoginLastWaitUrl)) {
                             webLoginWaitCount++;
-                            if (webLoginWaitCount >= 48) {
+                            if (webLoginWaitCount >= 150) {
                                 if (webLoginTimeoutTask != null) { uiHandler.removeCallbacks(webLoginTimeoutTask); webLoginTimeoutTask = null; }
                                 demoteWebLoginOverlay();
                                 webLoginCurrent = null;
@@ -4386,7 +5162,7 @@ public class MainActivity extends Activity {
         uiHandler.postDelayed(webLoginEvalTask, delayMs);
     }
 
-    private static boolean isSameSiteHostForPw(String a, String b) {
+    static boolean isSameSiteHostForPw(String a, String b) {
         if (a == null || b == null) return false;
         String ha = a.trim().toLowerCase(Locale.US);
         String hb = b.trim().toLowerCase(Locale.US);
@@ -4428,11 +5204,6 @@ public class MainActivity extends Activity {
             return;
         }
         webLoginAcctKey = normalizeWebLoginAcctKey((req.length > 6) ? req[6] : null);
-        try { restoreOAuthCookieSnapshot(MainActivity.this, webLoginAcctKey); }
-        catch (Exception eOAuthR) {
-            MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "weblogin-oauth", "restore", 0,
-                    MirrorNativeKit.formatThrowableBrief(eOAuthR), false);
-        }
         ensureWebLoginView();
         webLoginCurrent = req[1];
         webLoginNonce = genNonce();
@@ -4440,6 +5211,7 @@ public class MainActivity extends Activity {
         webLoginCurrentGen = queueItemLong(req, 4, -1L);
         webLoginOAuthPref = (req.length > 5 && req[5] != null && req[5].length() > 0) ? req[5] : "auto";
         webLoginActed = 0;
+        webLoginStartedAt = System.currentTimeMillis();
         webLoginWaitCount = 0;
         webLoginChallengeCount = 0;
         webLoginLastWaitUrl = null;
@@ -4515,31 +5287,89 @@ public class MainActivity extends Activity {
             webLoginPwCreds.put(cbId, new String[]{u, p});
         }
         attachWebLoginView();
-        try {
-            webLoginView.loadUrl(req[0]);
-        } catch (Exception e) {
-            webLoginCurrent = null;
-            webLoginNonce = null;
-            deliverWebLoginResult(cbId, "{\"stage\":\"human\",\"reason\":\"unknown\"}");
-            pumpWebLogin();
+        rescheduleWebLoginTimeout(cbId, 90000L);
+        final boolean isPwMode = (req.length > 2 && req[2] != null);
+        final String loadTargetUrl = req[0];
+        final String loadCbId = cbId;
+        final String loadNonce = webLoginNonce;
+        if (isPwMode) {
+            // 密码自动登录不依赖 OAuth Cookie，直接加载目标登录页（避免无 acctKey 时 restoreOAuthCookieSnapshot 必返 false 导致 100% 误报 timeout）
+            try {
+                webLoginView.loadUrl(loadTargetUrl);
+            } catch (Exception e) {
+                webLoginCurrent = null;
+                webLoginNonce = null;
+                deliverWebLoginResult(loadCbId, "{\"stage\":\"human\",\"reason\":\"unknown\"}");
+                pumpWebLogin();
+            }
             return;
         }
-        rescheduleWebLoginTimeout(cbId, 45000L);
+        // P1-1: 后台线程 restore + CountDownLatch/flush 屏障确认 GitHub/OAuth Cookie 生效后再 loadUrl，避免主线程跳过屏障或忙等
+        final String restoreAk = webLoginAcctKey;
+        final long restoreGen = nextOAuthRestoreGen();
+        getWebLoginRestoreExec().execute(new Runnable() {
+            @Override public void run() {
+                boolean restoreOk = false;
+                try {
+                    restoreOk = restoreOAuthCookieSnapshot(MainActivity.this, restoreAk, restoreGen);
+                } catch (Throwable eOAuthR) {
+                    MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "weblogin-oauth", "restore", 0,
+                            MirrorNativeKit.formatThrowableBrief(eOAuthR), false);
+                }
+                final boolean fRestoreOk = restoreOk;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (webLoginCurrent == null || !loadCbId.equals(webLoginCurrent)
+                                || webLoginNonce == null || !loadNonce.equals(webLoginNonce)
+                                || webLoginView == null) {
+                            return;
+                        }
+                        if (restoreGen != OAUTH_RESTORE_GEN.get()) {
+                            webLoginCurrent = null;
+                            webLoginNonce = null;
+                            deliverWebLoginResult(loadCbId, "{\"stage\":\"human\",\"reason\":\"session_switched\"}");
+                            pumpWebLogin();
+                            return;
+                        }
+                        if (!fRestoreOk) {
+                            // P1-1: 屏障超时未确认 Cookie 生效时走明确失败路径，不赌首跳落密码页
+                            MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "weblogin-oauth", "barrier-timeout", 0,
+                                    "OAuth Cookie restore 屏障未确认生效，中止本次自动重登加载", false);
+                            webLoginCurrent = null;
+                            webLoginNonce = null;
+                            deliverWebLoginResult(loadCbId, "{\"stage\":\"human\",\"reason\":\"timeout\"}");
+                            pumpWebLogin();
+                            return;
+                        }
+                        try {
+                            webLoginView.loadUrl(loadTargetUrl);
+                        } catch (Exception e) {
+                            webLoginCurrent = null;
+                            webLoginNonce = null;
+                            deliverWebLoginResult(loadCbId, "{\"stage\":\"human\",\"reason\":\"unknown\"}");
+                            pumpWebLogin();
+                        }
+                    }
+                });
+            }
+        });
     }
 
     // ==LOGIN-JS-BEGIN==
     private static final String LOGIN_JS =
-            "(function(__NONCE__,CB,OH,PREF,PROMOTED,GH_USER){if(window.__JZ_WL_RUN__===CB)return;window.__JZ_WL_RUN__=CB;PREF=String(PREF||'auto').toLowerCase();PROMOTED=!!PROMOTED;GH_USER=String(GH_USER||'').trim();var MAX=96;var done=false;"
-            + "function report(o){if(done)return;done=true;window.__JZ_WL_RUN__='';try{MuseWebLoginSink.report(__NONCE__,CB,JSON.stringify(o||{}));}catch(e){}}"
+            "(function(__NONCE__,CB,OH,PREF,PROMOTED,GH_USER){if(window.__JZ_WL_RUN__===CB)return;window.__JZ_WL_RUN__=CB;window.__WL_OAUTH_CB__=null;window.__WL_OAUTH_CB_FOR__=CB;PREF=String(PREF||'auto').toLowerCase();PROMOTED=!!PROMOTED;GH_USER=String(GH_USER||'').trim();var MAX=240;var done=false;"
+            + "function report(o){if(done)return;done=true;window.__JZ_WL_RUN__='';try{if(o&&window.__WL_OAUTH_CB__&&window.__WL_OAUTH_CB_FOR__===CB&&!o.oauthCb)o.oauthCb=window.__WL_OAUTH_CB__;window.__WL_OAUTH_CB__=null;window.__WL_OAUTH_CB_FOR__='';MuseWebLoginSink.report(__NONCE__,CB,JSON.stringify(o||{}));}catch(e){}}"
+            + "if(!window.__WL_OAUTH_HOOK__){window.__WL_OAUTH_HOOK__=1;try{var _of=window.fetch;window.fetch=function(u,o){var p=_of.apply(this,arguments);try{var us=String((u&&u.url)||u||'');if(us.indexOf('/api/oauth/')>=0&&us.indexOf('/api/oauth/state')<0){p.then(function(r){try{r.clone().text().then(function(t){try{var j=JSON.parse(t);var d=(j&&j.data&&typeof j.data==='object')?j.data:j;if(d&&(d.checked_in!==undefined||d.quota!==undefined))window.__WL_OAUTH_CB__={checked_in:d.checked_in===true,quota:(typeof d.quota==='number'?d.quota:null)};}catch(e){}});}catch(e){}}).catch(function(){});}}catch(e){}return p;};}catch(e){}}"
             + "if(!window.__WL_OPEN__){window.__WL_OPEN__=1;try{var _wo=window.open;window.open=function(u){if(u&&typeof u==='string'&&!/^javascript:/i.test(u)){location.href=u;return window;}return _wo?_wo.apply(this,arguments):null;};}catch(e){}}"
             + "function vis(el){if(!el||el.nodeType!==1)return false;var p=el;while(p&&p.nodeType===1){if(p.hidden||p.getAttribute('aria-hidden')==='true')return false;try{var s=getComputedStyle(p);if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0')return false;}catch(e){}if(p.tagName==='BODY')break;p=p.parentElement;}if(window.innerWidth>40){var r=el.getClientRects();if(!r||!r.length)return false;}return true;}"
             + "function txt(el){var t=el&&(el.innerText||el.textContent||el.value)||'';return String(t).replace(/\\s+/g,' ').trim();}"
-            + "function sameSiteOh(h){if(!h||!OH)return false;var a=h.toLowerCase(),b=OH.toLowerCase();if(a===b)return true;var pa=a.split('.'),pb=b.split('.');return false;}"
+            + "function sameSiteOh(h){if(!h||!OH)return false;var a=String(h).toLowerCase().replace(/^www\\./,''),b=String(OH).toLowerCase().replace(/^www\\./,'');return !!a&&a===b;}"
             + "function cfDone(){var rs=document.querySelectorAll('input[name*=turnstile],textarea[name*=turnstile],input[name*=captcha-response],textarea[name*=captcha-response]');for(var i=0;i<rs.length;i++){if(String(rs[i].value||'').trim().length>=10)return true;}return false;}"
             + "function fullShield(){var b=(document.body&&document.body.innerText)||'';return /请验证您是真人|请完成验证|人机验证|Verify you are human|Checking your browser|Just a moment/i.test(b);}"
             + "function challenge(){var bt=fullShield();if(cfDone()&&!bt)return false;var cf=document.querySelector(\"iframe[src*='challenges.cloudflare.com'],iframe[src*='turnstile'],.cf-turnstile,[data-sitekey]\");if(cf&&vis(cf))return true;var ifs=document.querySelectorAll('iframe');for(var ci=0;ci<ifs.length;ci++){var cs=(ifs[ci].getAttribute('src')||'').toLowerCase();if(vis(ifs[ci])&&(cs.indexOf('captcha')>=0||cs.indexOf('recaptcha')>=0||cs.indexOf('hcaptcha')>=0||cs.indexOf('turnstile')>=0||cs.indexOf('challenges.cloudflare')>=0))return true;}return bt;}"
             + "function findBtn(re,notRe){var els=document.querySelectorAll('button,a,[role=button],input[type=button],input[type=submit]');for(var i=0;i<els.length;i++){var el=els[i];if(!vis(el)||el.disabled)continue;var t=txt(el);if(!t||t.length>60)continue;if(re.test(t)&&!(notRe&&notRe.test(t)))return el;}return null;}"
-            + "function tickAgree(){var cbs=document.querySelectorAll('input[type=checkbox]');for(var i=0;i<cbs.length;i++){var c=cbs[i];if(c.checked||c.disabled)continue;var lb=txt(c.parentElement)||'';if(/同意|协议|条款|agree|terms|privacy/i.test(lb)){try{c.click();}catch(e){}}}}"
+            + "function agreeCtx(el){var n=el,d=0;while(n&&d<4){var t=txt(n);if(t&&t.length<=180&&/同意|协议|条款|守则|agree|terms|privacy/i.test(t))return true;n=n.parentElement;d++;}return false;}function tickAgree(){var cbs=document.querySelectorAll('input[type=checkbox]');for(var i=0;i<cbs.length;i++){var c=cbs[i];if(c.checked||c.disabled)continue;var lb='';try{if(c.id){var lf=document.querySelector('label[for=\"' + c.id + '\"]');if(lf)lb=txt(lf);}}catch(e){}if(/同意|协议|条款|守则|agree|terms|privacy/i.test(lb)||agreeCtx(c)){try{c.click();}catch(e2){}}}var rcs=document.querySelectorAll('[role=checkbox]');for(var j=0;j<rcs.length;j++){var r=rcs[j];if(r.getAttribute('aria-checked')==='true'||r.getAttribute('aria-disabled')==='true'||r.getAttribute('data-jz-agree-tried')==='1')continue;if(agreeCtx(r)){try{r.setAttribute('data-jz-agree-tried','1');r.click();}catch(e3){}}}}function agreeOk(){var cbs=document.querySelectorAll('input[type=checkbox]');for(var i=0;i<cbs.length;i++){var c=cbs[i];if(!c.disabled&&!c.checked&&agreeCtx(c))return false;}var rcs=document.querySelectorAll('[role=checkbox]');for(var j=0;j<rcs.length;j++){var r=rcs[j];if(r.getAttribute('aria-checked')!=='true'&&agreeCtx(r))return false;}return true;}"
             + "var GH_PATH=/12 0C5\\.37|8 0C3\\.58|12 \\.297|12 2C6\\.477|12 0c-6\\.626|12 1\\.27|12 2\\.247|511\\.6 76\\.3|165\\.9 397\\.4|M15 22v-4a4\\.8|M9 19c-5 1\\.5|12 0\\.297|M12 0\\.297|M8 0C3\\.58|M12 2A10 10|M12 1\\.27|M12 2C6\\.48/;"
             + "function findGh(){var b=findBtn(/github/i,null);if(b)return b;var els=document.querySelectorAll('button,a,[role=button],[data-provider*=github i],[data-oauth*=github i],[data-social*=github i],[data-testid*=github i],[formaction*=github i],[href*=github i],[class*=github i],[class*=oauth i],[aria-label*=github i],[title*=github i]');for(var i=0;i<els.length;i++){var el=els[i];if(!vis(el)||el.disabled)continue;var fAct=(el.form&&el.form.getAttribute('action'))||'';var meta=(el.getAttribute('href')||'')+' '+(el.getAttribute('formaction')||'')+' '+fAct+' '+(el.getAttribute('data-provider')||'')+' '+(el.getAttribute('data-oauth')||'')+' '+(el.getAttribute('data-testid')||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')+' '+(typeof el.className==='string'?el.className:'')+' '+(el.id||'');if(/github/i.test(meta))return el;var ih=(el.innerHTML||'');if(ih.length<8000&&(/github/i.test(ih)||GH_PATH.test(ih)))return el;}var ic=document.querySelector('[class*=github i],[aria-label*=github i],[data-icon*=github i],[data-testid*=github i],img[alt*=github i],img[src*=github i],svg use[href*=github i]');if(ic&&vis(ic)){return (ic.closest&&ic.closest('button,a,[role=button]'))||ic;}return null;}"
             + "function findLd(){var b=findBtn(/linux\\s?\\.?\\s?do/i,null);if(b)return b;var els=document.querySelectorAll('button,a,[role=button],[data-provider*=linux i],[href*=linuxdo i],[href*=linux\\.do i],[class*=linuxdo i],[aria-label*=linux i],[title*=linux i]');for(var i=0;i<els.length;i++){var el=els[i];if(!vis(el)||el.disabled)continue;var meta=(el.getAttribute('href')||'')+' '+(el.getAttribute('data-provider')||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')+' '+(typeof el.className==='string'?el.className:'')+' '+(el.id||'');if(/linux\\s?\\.?\\s?do/i.test(meta))return el;var ih=(el.innerHTML||'');if(ih.length<4000&&/linux\\s?\\.?\\s?do/i.test(ih))return el;}var ic=document.querySelector('img[alt*=linux i],img[src*=linuxdo i],img[src*=linux\\.do i]');if(ic&&vis(ic)){return (ic.closest&&ic.closest('button,a,[role=button]'))||ic;}return null;}"
@@ -4565,12 +5395,12 @@ public class MainActivity extends Activity {
             + "function checkBanDom(){if(window.__WL_BAN_MSG__)return window.__WL_BAN_MSG__;var els=document.querySelectorAll('[role=dialog],[role=alert],[class*=modal],[class*=dialog],[class*=toast],[class*=alert],[class*=message]');for(var i=0;i<els.length;i++){if(!vis(els[i]))continue;var b=extractBan(txt(els[i]));if(b)return b;}var bt=((document.body&&document.body.innerText)||'').slice(0,1800);if(/账号已被封禁|用户已被封禁|封禁理由/.test(bt))return extractBan(bt);return '';}"
             + "if(!window.__WL_BAN_HOOK__){window.__WL_BAN_HOOK__=1;try{var _ofb=window.fetch;if(_ofb)window.fetch=function(){var u0='';try{u0=String(arguments[0]&&(arguments[0].url||arguments[0])||'');}catch(e){}return _ofb.apply(this,arguments).then(function(r){try{r.clone().text().then(function(t){if(t&&t.length<4000){var bm=extractBan(t);if(bm)window.__WL_BAN_MSG__=bm;}if(r.status>=200&&r.status<300&&/\\/api\\//i.test(u0)&&t&&t.length>12&&t.charAt(0)==='{'&&/(?:credits|points|balance|quota|user_info|userInfo|username|email)/i.test(t)&&!/success[^a-z0-9]{1,4}false/i.test(t)){window.__WL_OK_API__=1;}});}catch(e){}return r;});};}catch(e){}}"
             + "var steps=0,chWait=0,landedUrl='',landedSteps=0,homeGoLogin=0,vRetries=0;"
-            + "function step(){if(done)return;steps++;var banHit=checkBanDom();if(banHit){report({stage:'human',reason:'banned',detail:banHit});return;}var host=(location.hostname||'').toLowerCase();var pth=location.pathname||'';var _canBypassFormCf=false;if(sameSiteOh(host)&&isLoginLoc()&&!fullShield()){var _bGh=findGh(),_bLd=findLd();var _ghT=window.__WL_GH_TRIES__||0,_ldT=window.__WL_LD_TRIES__||0;if((PREF==='linuxdo'&&_bLd&&_ldT<2)||(PREF!=='linuxdo'&&((_bGh&&_ghT<2)||(PREF!=='github'&&_bLd&&_ldT<2))))_canBypassFormCf=true;}if(!_canBypassFormCf&&challenge()){if(PROMOTED||chWait<18){chWait++;report({stage:'challenge'});return;}report({stage:'human',reason:'challenge'});return;}if(host==='github.com'||/\\.github\\.com$/.test(host)){var ghBt=((document.body&&document.body.innerText)||'').slice(0,2000);if(document.querySelector('input[autocomplete=one-time-code],input[name*=otp],input[id*=otp],input[name*=totp]')||/two-factor/i.test(pth)){report({stage:'interact',reason:'github-2fa'});return;}if(/verified-device|device-verification|sessions\\/webauthn|sessions\\/sudo|account_verifications/i.test(pth)){report({stage:'interact',reason:'github-device'});return;}if(/error=access_denied/i.test(location.search||'')||/authorization has expired|this authorization request has expired|access denied/i.test(ghBt)){report({stage:'human',reason:'oauth-fail',detail:'GitHub 授权已过期或被拒绝'});return;}if(document.querySelector('input[type=password]')){report({stage:'interact',reason:'github-password'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<8000){if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}var az=document.querySelector('button#js-oauth-authorize-btn,button[name=authorize][value=\"1\"],input[name=authorize][value=\"1\"]');if(!az||!vis(az))az=findBtn(/^(authorize|授权|允许|确认授权)/i,/cancel|deny|拒绝|取消/i);if(az&&String(az.value||'')!=='0'&&!/cancel|deny|拒绝|取消/i.test(txt(az))){if(az.disabled){if(steps<MAX){setTimeout(step,350);return;}}window.__WL_AUTH_AT__=Date.now();try{az.click();}catch(e){}report({stage:'acted',what:'authorize'});return;}if(steps>=8&&/confirm access|sign in with a passkey|verify your account|device verification/i.test(ghBt)){report({stage:'interact',reason:'github-device'});return;}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(host==='connect.linux.do'||host==='linux.do'||/\\.linux\\.do$/.test(host)){if(document.querySelector('input[type=password]')){report({stage:'interact',reason:'linuxdo-password'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<8000){if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}var laz=findBtn(/^(允许|授权|同意|确认授权|继续|allow|authorize|approve|continue)$/i,null)||document.querySelector('button[type=submit],a.btn-primary,button.btn-primary');if(laz&&vis(laz)&&!laz.disabled&&!/拒绝|取消|deny|cancel/i.test(txt(laz))){window.__WL_AUTH_AT__=Date.now();try{laz.click();}catch(e){}report({stage:'acted',what:'linuxdo-authorize'});return;}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&/\\/(oauth|auth\\/)/i.test(pth+' '+(location.hash||''))){try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&!isLoginLoc()){if(landedUrl!==location.href){landedUrl=location.href;landedSteps=0;vState=0;vUser=null;vHits=[];vRetries=0;vRefreshed=null;vBearer='';}landedSteps++;var S=scanCapture();if(vState===1){var oa=0,op='';try{oa=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;op=sessionStorage.getItem('__wl_op_'+CB)||'';}catch(e){}if(oa&&landedSteps<2&&/\\/dashboard|\\/overview/i.test(pth)&&steps<MAX){setTimeout(step,350);return;}var uid=S.userId||(vUser&&vUser.id!=null?String(vUser.id):'');var ur=S.userRaw||(vUser?JSON.stringify(vUser):'');report({stage:'done',verified:true,oauth:!!oa,oauthProvider:op,via:vVia,token:S.token,refresh:S.refresh,user:ur,userId:uid,bearer:S.bearer||vBearer,refreshed:vRefreshed,hits:vHits,lsSnap:S.lsSnap});return;}if(vState===0&&landedSteps>=1){verifyOnHome(S);}if(vState===-1){var oaSeen=0;try{oaSeen=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;}catch(e){}var maxVr=oaSeen?10:4;if(vRetries<maxVr){vRetries++;vState=0;if(steps<MAX){setTimeout(step,oaSeen?420:260);return;}}if(tryGenericDom(S)){if(steps<MAX){setTimeout(step,100);return;}}if(!homeGoLogin){homeGoLogin=1;var glk='__wl_gl_'+CB,glc=0,oaDone=oaSeen;try{glc=parseInt(sessionStorage.getItem(glk)||'0',10)||0;sessionStorage.setItem(glk,String(glc+1));}catch(e){}if(glc>=2){report({stage:'human',reason:'oauth-fail'});return;}if(glc===1&&vStd401&&!oaDone){try{localStorage.clear();}catch(e){}}var targetLp='/login';try{var slp=sessionStorage.getItem('__wl_lp_'+CB);if(slp&&slp.charAt(0)==='/')targetLp=slp;else if(/freegg\\.app$|wududu\\.edu\\.kg$/i.test(host))targetLp='/sign-in';}catch(e){}location.href=targetLp;report({stage:'acted',what:'goto-login'});return;}if(steps>=28){report({stage:'human',reason:'oauth-fail'});return;}}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(window.__WL_ACT_AT__&&Date.now()-window.__WL_ACT_AT__<3600){if(steps<MAX){setTimeout(step,180);return;}report({stage:'wait'});return;}tickAgree();var ghTries=window.__WL_GH_TRIES__||0,ldTries=window.__WL_LD_TRIES__||0;var gh=findGh(),ld=findLd();if(PREF==='linuxdo'){if(ld&&ldTries<2){window.__WL_LD_TRIES__=ldTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(sameSiteOh(host)&&!apiOauthTried&&(ldTries>=2||steps>=6)){tryApiOAuth();if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}}else{if(gh&&ghTries<2){window.__WL_GH_TRIES__=ghTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'github');}catch(e){}try{gh.click();}catch(e){}report({stage:'acted',what:'github'});return;}if(sameSiteOh(host)&&ghTries>=2&&!apiOauthTried){tryApiOAuth();if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(PREF!=='github'&&ld&&ldTries<2){window.__WL_LD_TRIES__=ldTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(sameSiteOh(host)&&steps>=6&&!apiOauthTried){tryApiOAuth();}}var pw=document.querySelector('input[type=password]');var un=document.querySelector('input[autocomplete=username],input[type=email],input[name*=user],input[name*=email]');var lb=findBtn(/登录|登入|sign\\s?in|log\\s?in/i,/github|linux/i);if(lb&&(!pw||pw.value)&&(!un||!vis(un)||un.value)){window.__WL_ACT_AT__=Date.now();try{lb.click();}catch(e){}report({stage:'acted',what:'form'});return;}if(pw&&!pw.value&&!window.__WL_OAUTH_GO__&&steps>=12){var oth=findBtn(/其他登录|第三方登录|oauth|sso/i,null);if(oth&&!window.__WL_OTH_TRIED__){window.__WL_OTH_TRIED__=1;try{oth.click();}catch(e){}report({stage:'acted',what:'oauth-tab'});return;}if(!findGh()&&!findLd()){report({stage:'human',reason:'password'});return;}}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});}setTimeout(step,40);})";
+            + "function step(){if(done)return;steps++;var banHit=checkBanDom();if(banHit){report({stage:'human',reason:'banned',detail:banHit});return;}var host=(location.hostname||'').toLowerCase();var pth=location.pathname||'';var _canBypassFormCf=false;if(sameSiteOh(host)&&isLoginLoc()&&!fullShield()){var _bGh=findGh(),_bLd=findLd();var _ghT=window.__WL_GH_TRIES__||0,_ldT=window.__WL_LD_TRIES__||0;if((PREF==='linuxdo'&&_bLd&&_ldT<2)||(PREF!=='linuxdo'&&((_bGh&&_ghT<2)||(PREF!=='github'&&_bLd&&_ldT<2))))_canBypassFormCf=true;}if(!_canBypassFormCf&&challenge()){if(PROMOTED||chWait<18){chWait++;report({stage:'challenge'});return;}report({stage:'human',reason:'challenge'});return;}if(host==='github.com'||/\\.github\\.com$/.test(host)){var ghBt=((document.body&&document.body.innerText)||'').slice(0,2000);if(document.querySelector('input[autocomplete=one-time-code],input[name*=otp],input[id*=otp],input[name*=totp]')||/two-factor/i.test(pth)){report({stage:'interact',reason:'github-2fa'});return;}if(/verified-device|device-verification|sessions\\/webauthn|sessions\\/sudo|account_verifications/i.test(pth)){report({stage:'interact',reason:'github-device'});return;}if(/error=access_denied/i.test(location.search||'')||/authorization has expired|this authorization request has expired|access denied/i.test(ghBt)){report({stage:'human',reason:'oauth-fail',detail:'GitHub 授权已过期或被拒绝'});return;}if(document.querySelector('input[type=password]')){report({stage:'interact',reason:'github-password'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<8000){if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}var az=document.querySelector('button#js-oauth-authorize-btn,button[name=authorize][value=\"1\"],input[name=authorize][value=\"1\"]');if(!az||!vis(az))az=findBtn(/^(authorize|授权|允许|确认授权)/i,/cancel|deny|拒绝|取消/i);if(az&&String(az.value||'')!=='0'&&!/cancel|deny|拒绝|取消/i.test(txt(az))){if(az.disabled){if(steps<MAX){setTimeout(step,350);return;}}window.__WL_AUTH_AT__=Date.now();try{az.click();}catch(e){}report({stage:'acted',what:'authorize'});return;}if(steps>=8&&/confirm access|sign in with a passkey|verify your account|device verification/i.test(ghBt)){report({stage:'interact',reason:'github-device'});return;}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(host==='connect.linux.do'||host==='linux.do'||/\\.linux\\.do$/.test(host)){if(document.querySelector('input[type=password]')){report({stage:'interact',reason:'linuxdo-password'});return;}if(window.__WL_AUTH_AT__&&Date.now()-window.__WL_AUTH_AT__<8000){if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}var laz=findBtn(/^(允许|授权|同意|确认授权|继续|allow|authorize|approve|continue)$/i,null)||document.querySelector('button[type=submit],a.btn-primary,button.btn-primary');if(laz&&vis(laz)&&!laz.disabled&&!/拒绝|取消|deny|cancel/i.test(txt(laz))){window.__WL_AUTH_AT__=Date.now();try{laz.click();}catch(e){}report({stage:'acted',what:'linuxdo-authorize'});return;}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&/\\/(oauth|auth\\/)/i.test(pth+' '+(location.hash||''))){try{sessionStorage.setItem('__wl_oauth_'+CB,'1');}catch(e){}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(sameSiteOh(host)&&!isLoginLoc()){if(landedUrl!==location.href){landedUrl=location.href;landedSteps=0;vState=0;vUser=null;vHits=[];vRetries=0;vRefreshed=null;vBearer='';}landedSteps++;var S=scanCapture();if(vState===1){var oa=0,op='';try{oa=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;op=sessionStorage.getItem('__wl_op_'+CB)||'';}catch(e){}if(oa&&landedSteps<2&&/\\/dashboard|\\/overview/i.test(pth)&&steps<MAX){setTimeout(step,350);return;}var uid=(vUser&&vUser.id!=null?String(vUser.id):'')||S.userId;var ur=S.userRaw||(vUser?JSON.stringify(vUser):'');report({stage:'done',verified:true,oauth:!!oa,oauthProvider:op,via:vVia,token:S.token,refresh:S.refresh,user:ur,userId:uid,bearer:S.bearer||vBearer,refreshed:vRefreshed,hits:vHits,lsSnap:S.lsSnap});return;}if(vState===0&&landedSteps>=1){verifyOnHome(S);}if(vState===-1){var oaSeen=0;try{oaSeen=sessionStorage.getItem('__wl_oauth_'+CB)==='1'?1:0;}catch(e){}var maxVr=oaSeen?10:4;if(vRetries<maxVr){vRetries++;vState=0;if(steps<MAX){setTimeout(step,oaSeen?420:260);return;}}if(tryGenericDom(S)){if(steps<MAX){setTimeout(step,100);return;}}if(!homeGoLogin){homeGoLogin=1;var glk='__wl_gl_'+CB,glc=0,oaDone=oaSeen;try{glc=parseInt(sessionStorage.getItem(glk)||'0',10)||0;sessionStorage.setItem(glk,String(glc+1));}catch(e){}if(glc>=2){report({stage:'human',reason:'oauth-fail'});return;}if(glc===1&&vStd401&&!oaDone){try{var _KEEP={'refresh_token':1,'access_token':1,'auth_token':1,'token':1,'bearer':1,'bearer_token':1,'jwt':1,'auth_user':1,'user':1,'session_id':1,'sid':1,'session':1,'user_session':1,'refreshToken':1,'accessToken':1,'authToken':1,'id_token':1};var _tokKey=function(k){var lk=String(k||'').toLowerCase();if(/api[_-]?key|apikey|secret|password|passwd|csrf|xsrf/.test(lk))return 0;return /(^|[._-])(refresh|access|auth|id)?[_-]?(token|bearer|jwt)([._-]|$)|(^|[._-])(session|sid|credential)([._-]|$)/.test(lk)||/refresh|bearer/.test(lk)?1:0;};var _nestedTok=function(v,d){if(!v||typeof v!=='object'||d>3)return 0;for(var kk in v){var vv=v[kk];if(typeof vv==='string'&&vv.length>=10&&/^(refresh_?token|access_?token|auth_?token|token|bearer|jwt|refreshToken|accessToken|authToken|id_token)$/i.test(kk))return 1;if(vv&&typeof vv==='object'&&_nestedTok(vv,d+1))return 1;}return 0;};var _keepEntry=function(k,v){if(_KEEP[k])return 1;if(v==null)return 0;var sv=String(v);if(sv.length>65536)return 0;if(_tokKey(k)&&sv.length>=10)return 1;if(sv.charAt(0)==='{'||sv.charAt(0)==='['){try{return _nestedTok(JSON.parse(sv),0);}catch(eP){return 0;}}return 0;};var _clr=function(st){var _kr={},_kn=0;for(var _i=0;_i<st.length&&_kn<32;_i++){var _k=st.key(_i);if(_k&&_keepEntry(_k,st.getItem(_k))){_kr[_k]=st.getItem(_k);_kn++;}}st.clear();for(var _rk in _kr){if(_kr[_rk]!=null)st.setItem(_rk,_kr[_rk]);}};_clr(localStorage);_clr(sessionStorage);}catch(e){}}var targetLp='/login';try{var slp=sessionStorage.getItem('__wl_lp_'+CB);if(slp&&slp.charAt(0)==='/')targetLp=slp;else if(/freegg\\.app$|wududu\\.edu\\.kg$/i.test(host))targetLp='/sign-in';}catch(e){}location.href=targetLp;report({stage:'acted',what:'goto-login'});return;}if(steps>=28){report({stage:'human',reason:'oauth-fail'});return;}}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});return;}if(window.__WL_ACT_AT__&&Date.now()-window.__WL_ACT_AT__<3600){if(steps<MAX){setTimeout(step,180);return;}report({stage:'wait'});return;}tickAgree();var ghTries=window.__WL_GH_TRIES__||0,ldTries=window.__WL_LD_TRIES__||0;var gh=findGh(),ld=findLd();if(PREF==='linuxdo'){if(ld&&ldTries<2){window.__WL_LD_TRIES__=ldTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(sameSiteOh(host)&&!apiOauthTried&&(ldTries>=2||steps>=6)){tryApiOAuth();if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}}else{if(gh&&ghTries<2){window.__WL_GH_TRIES__=ghTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'github');}catch(e){}try{gh.click();}catch(e){}report({stage:'acted',what:'github'});return;}if(sameSiteOh(host)&&ghTries>=2&&!apiOauthTried){tryApiOAuth();if(steps<MAX){setTimeout(step,500);return;}report({stage:'wait'});return;}if(PREF!=='github'&&ld&&ldTries<2){window.__WL_LD_TRIES__=ldTries+1;window.__WL_ACT_AT__=Date.now();try{sessionStorage.setItem('__wl_oauth_'+CB,'1');sessionStorage.setItem('__wl_op_'+CB,'linuxdo');}catch(e){}try{ld.click();}catch(e){}report({stage:'acted',what:'linuxdo'});return;}if(sameSiteOh(host)&&steps>=6&&!apiOauthTried){tryApiOAuth();}}var pw=document.querySelector('input[type=password]');var un=document.querySelector('input[autocomplete=username],input[type=email],input[name*=user],input[name*=email]');var lb=findBtn(/登录|登入|sign\\s?in|log\\s?in/i,/github|linux/i);if(lb&&(!pw||pw.value)&&(!un||!vis(un)||un.value)){window.__WL_ACT_AT__=Date.now();try{lb.click();}catch(e){}report({stage:'acted',what:'form'});return;}if(pw&&!pw.value&&!window.__WL_OAUTH_GO__&&steps>=12){var oth=findBtn(/其他登录|第三方登录|oauth|sso/i,null);if(oth&&!window.__WL_OTH_TRIED__){window.__WL_OTH_TRIED__=1;try{oth.click();}catch(e){}report({stage:'acted',what:'oauth-tab'});return;}if(!findGh()&&!findLd()){report({stage:'human',reason:'password'});return;}}if(steps<MAX){setTimeout(step,140);return;}report({stage:'wait'});}setTimeout(step,40);})";
     // ==LOGIN-JS-END==
 
     // ==LOGIN-PW-JS-BEGIN==
     private static final String LOGIN_PW_JS =
-            "(function(__NONCE__,CB,OH,U,P){if(window.__JZ_PW_RUN__===CB)return;window.__JZ_PW_RUN__=CB;var MAX=64;var done=false;"
+            "(function(__NONCE__,CB,OH,U,P){if(window.__JZ_PW_RUN__===CB)return;window.__JZ_PW_RUN__=CB;var MAX=160;var done=false;"
             + "function report(o){if(done)return;done=true;window.__JZ_PW_RUN__='';try{MuseWebLoginSink.report(__NONCE__,CB,JSON.stringify(o||{}));}catch(e){}}"
             + "function vis(el){if(!el||el.nodeType!==1)return false;var p=el;while(p&&p.nodeType===1){if(p.hidden||p.getAttribute('aria-hidden')==='true')return false;try{var s=getComputedStyle(p);if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0')return false;}catch(e){}if(p.tagName==='BODY')break;p=p.parentElement;}if(window.innerWidth>40){var r=el.getClientRects();if(!r||!r.length)return false;}return true;}"
             + "function txt(el){var t=el&&(el.innerText||el.textContent||el.value)||'';return String(t).replace(/\\s+/g,' ').trim();}"
@@ -4580,12 +5410,13 @@ public class MainActivity extends Activity {
             + "function findSubmitBtn(pwEl){var root=(pwEl&&pwEl.form)||document;var sub=root.querySelectorAll('button[type=submit],input[type=submit]');for(var s=0;s<sub.length;s++){if(vis(sub[s])&&!sub[s].disabled&&!BAD_LOGIN_BTN.test(txt(sub[s])))return sub[s];}var els=root.querySelectorAll('button,a,[role=button],input[type=button],input[type=submit]');for(var i=0;i<els.length;i++){var el=els[i];if(!vis(el)||el.disabled)continue;var t=txt(el);if(!t||t.length>40)continue;if(/登录|登入|sign\\s?in|log\\s?in|submit/i.test(t)&&!BAD_LOGIN_BTN.test(t))return el;}if(root!==document){var all=document.querySelectorAll('button,input[type=submit],[role=button]');for(var j=0;j<all.length;j++){var e2=all[j];if(!vis(e2)||e2.disabled)continue;var t2=txt(e2);if(!t2||t2.length>40)continue;if(/^(登录|登入|立即登录|sign\\s?in|log\\s?in|submit)$/i.test(t2)&&!BAD_LOGIN_BTN.test(t2))return e2;}}return null;}"
             + "function findVisPw(){var pws=document.querySelectorAll('input[type=password]');for(var i=0;i<pws.length;i++){if(vis(pws[i])&&!pws[i].disabled&&!pws[i].readOnly)return pws[i];}return null;}"
             + "function findVisUser(pwEl){var sels='input[autocomplete=username],input[autocomplete=email],input[type=email],input[name*=user i],input[name*=email i],input[name*=account i],input[id*=user i],input[id*=email i],input[id*=account i]';var root=(pwEl&&pwEl.form)||document;var cands=root.querySelectorAll(sels);for(var i=0;i<cands.length;i++){if(vis(cands[i])&&!cands[i].disabled&&!cands[i].readOnly)return cands[i];}var texts=root.querySelectorAll('input[type=text],input:not([type])');for(var j=0;j<texts.length;j++){var el=texts[j];if(!vis(el)||el.disabled||el.readOnly)continue;var ph=String(el.getAttribute('placeholder')||'')+' '+String(el.getAttribute('aria-label')||'');if(/邮箱|用户|账号|帐号|手机|email|user|account/i.test(ph))return el;}if(pwEl&&pwEl.form){var ins=pwEl.form.querySelectorAll('input');for(var k=0;k<ins.length;k++){if(ins[k]===pwEl)break;var tp=(ins[k].type||'text').toLowerCase();if((tp==='text'||tp==='email'||tp==='tel')&&vis(ins[k])&&!ins[k].disabled)return ins[k];}}if(root!==document){var g=document.querySelectorAll(sels);for(var m=0;m<g.length;m++){if(vis(g[m])&&!g[m].disabled&&!g[m].readOnly)return g[m];}}return null;}"
-            + "function tickAgree(){var cbs=document.querySelectorAll('input[type=checkbox]');for(var i=0;i<cbs.length;i++){var c=cbs[i];if(c.checked||c.disabled)continue;var lb=txt(c.parentElement)||'';if(/同意|协议|条款|agree|terms|privacy/i.test(lb)){try{c.click();}catch(e){}}}}"
+            + "function agreeCtx(el){var n=el,d=0;while(n&&d<4){var t=txt(n);if(t&&t.length<=180&&/同意|协议|条款|守则|agree|terms|privacy/i.test(t))return true;n=n.parentElement;d++;}return false;}function tickAgree(){var cbs=document.querySelectorAll('input[type=checkbox]');for(var i=0;i<cbs.length;i++){var c=cbs[i];if(c.checked||c.disabled)continue;var lb='';try{if(c.id){var lf=document.querySelector('label[for=\"' + c.id + '\"]');if(lf)lb=txt(lf);}}catch(e){}if(/同意|协议|条款|守则|agree|terms|privacy/i.test(lb)||agreeCtx(c)){try{c.click();}catch(e2){}}}var rcs=document.querySelectorAll('[role=checkbox]');for(var j=0;j<rcs.length;j++){var r=rcs[j];if(r.getAttribute('aria-checked')==='true'||r.getAttribute('aria-disabled')==='true'||r.getAttribute('data-jz-agree-tried')==='1')continue;if(agreeCtx(r)){try{r.setAttribute('data-jz-agree-tried','1');r.click();}catch(e3){}}}}function agreeOk(){var cbs=document.querySelectorAll('input[type=checkbox]');for(var i=0;i<cbs.length;i++){var c=cbs[i];if(!c.disabled&&!c.checked&&agreeCtx(c))return false;}var rcs=document.querySelectorAll('[role=checkbox]');for(var j=0;j<rcs.length;j++){var r=rcs[j];if(r.getAttribute('aria-checked')!=='true'&&agreeCtx(r))return false;}return true;}"
             + "function ls(k){try{return localStorage.getItem(k)||'';}catch(e){return '';}}"
             + "function walkJson(o,d,k,S){if(!o||typeof o!=='object'||d>3)return;var uid=(o.id!==undefined&&o.id!==null&&o.id!==''&&String(o.id)!=='-1')?o.id:(o.uid!==undefined&&o.uid!==null&&o.uid!==''?o.uid:(o.user_id!==undefined&&o.user_id!==null&&o.user_id!==''?o.user_id:''));if(!S.userId&&uid!==''&&(k==='auth_user'||k==='user'||o.username!==undefined||o.email!==undefined||o.quota!==undefined||o.balance!==undefined||o.points!==undefined||o.credits!==undefined||o.display_name!==undefined)){S.userId=String(uid);try{S.userRaw=JSON.stringify(o);}catch(e){}}var tk=o.token||o.access_token||o.accessToken||o.auth_token||o.authToken||o.jwt||o.bearer||'';if(typeof tk==='string'&&tk.length>=10&&!S.bearer)S.bearer=tk;var rf=o.refresh_token||o.refreshToken||'';if(typeof rf==='string'&&rf.length>=10&&!S.refresh)S.refresh=rf;if(d<3){var ks=Object.keys(o);for(var i=0;i<ks.length&&i<30;i++){var ck=ks[i],cv=o[ck];if(typeof cv==='string'&&cv.length>=20&&!S.bearer&&/^eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}$/.test(cv))S.bearer=cv;else if(cv&&typeof cv==='object')walkJson(cv,d+1,ck,S);}}}"
             + "function scanStore(st,S,collect){var keys=['auth_user','user'];try{for(var i=0;i<st.length;i++){var k=st.key(i);if(k&&keys.indexOf(k)<0)keys.push(k);}}catch(e){}var sz=0;for(var j=0;j<keys.length;j++){var k2=keys[j],v='';try{v=st.getItem(k2)||'';}catch(e){}if(!v)continue;if(collect&&k2.length<=128&&v.length<=16384&&k2.indexOf('__wl_')!==0&&k2.indexOf('__jz')!==0&&k2.indexOf('__pw')!==0&&sz+k2.length+v.length<=65536){S.lsSnap[k2]=v;sz+=k2.length+v.length;}if(!S.bearer&&(k2==='chatgpt2api.web-user.bearer.v1'||/(?:^|[._-])(access_?token|auth_?token|token|bearer|jwt)$/i.test(k2)||/^eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}$/.test(v))&&v.length>=10&&v.charAt(0)!=='{'&&v.charAt(0)!=='['){S.bearer=v;}var o=null;try{o=JSON.parse(v);}catch(e){}if(o&&typeof o==='object')walkJson(o,0,k2,S);}}"
             + "function scanCapture(){var S={token:ls('auth_token'),refresh:ls('refresh_token'),userRaw:'',userId:'',bearer:'',lsSnap:{}};scanStore(localStorage,S,true);scanStore(sessionStorage,S,false);if(!S.userRaw)S.userRaw=ls('auth_user')||ls('user');S.bearer=S.token||ls('access_token')||ls('token')||S.bearer||'';return S;}"
-            + "function setVal(el,v){try{el.focus();}catch(e){}try{var proto=el.constructor&&el.constructor.prototype;var d=proto&&Object.getOwnPropertyDescriptor(proto,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){try{el.value=v;}catch(e2){}}}"
+            + "function hasDisabledSubmitBtn(pwEl){var root=(pwEl&&pwEl.form)||document;var sub=root.querySelectorAll('button[type=submit],input[type=submit],button');for(var s=0;s<sub.length;s++){var el=sub[s];if(!vis(el))continue;var isDis=!!(el.disabled||el.getAttribute('aria-disabled')==='true');if(!isDis)continue;var t=txt(el);if(el.type==='submit'||(/登录|登入|sign\\s?in|log\\s?in|submit/i.test(t)&&!BAD_LOGIN_BTN.test(t)))return true;}return false;}"
+            + "function setVal(el,v){try{el.focus();}catch(e){}try{var proto=el.constructor&&el.constructor.prototype;var d=proto&&Object.getOwnPropertyDescriptor(proto,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;try{el.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,inputType:'insertText',data:v}));}catch(eB){}try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}));}catch(eI){el.dispatchEvent(new Event('input',{bubbles:true}));}el.dispatchEvent(new Event('change',{bubbles:true}));try{el.dispatchEvent(new Event('blur',{bubbles:true}));}catch(eBl){}}catch(e){try{el.value=v;}catch(e2){}}}"
             + "function subCount(){try{return parseInt(sessionStorage.getItem('__pwSubCnt_'+CB)||'0',10)||0;}catch(e){return 0;}}"
             + "function markSub(){try{sessionStorage.setItem('__pwSubCnt_'+CB,String(subCount()+1));sessionStorage.setItem('__pwSubAt_'+CB,String(Date.now()));}catch(e){}}"
             + "function lastSubAt(){try{return parseInt(sessionStorage.getItem('__pwSubAt_'+CB)||'0',10)||0;}catch(e){return 0;}}"
@@ -4593,7 +5424,8 @@ public class MainActivity extends Activity {
             + "function fg(p,hd){return fetch(p,{credentials:'include',headers:hd}).then(function(r){return r.text().then(function(t){return{path:p.split('?')[0],status:r.status,body:(r.status>=200&&r.status<300)?t.slice(0,20000):''};});}).catch(function(){return{path:p.split('?')[0],status:0,body:''};});}"
             + "function okNewApi(x,u,hd,via){vUser=u;vVia=via;vHits=[x];var hd2=Object.assign({},hd);if(u.id!=null&&!hd2['New-Api-User']){hd2['New-Api-User']=String(u.id);hd2['Veloera-User']=String(u.id);}var t0=new Date();t0.setHours(0,0,0,0);var ds=Math.floor(t0.getTime()/1000),ns=Math.floor(Date.now()/1000);var auxP=Promise.all([fg('/api/status',hd2),fg('/api/log/self/stat?type=2&start_timestamp='+ds+'&end_timestamp='+ns,hd2)]).then(function(ex){for(var i=0;i<ex.length;i++)if(ex[i]&&ex[i].status>=200&&ex[i].status<300&&ex[i].body)vHits.push(ex[i]);});return Promise.race([auxP,new Promise(function(rs){setTimeout(rs,1100);})]).then(function(){vState=1;vBusy=0;});}"
             + "function parseNewApiU(body){var j=null;try{j=JSON.parse(body||'');}catch(e){}return (j&&j.success!==false&&j.data&&typeof j.data==='object'&&(j.data.id!=null||j.data.username||j.data.email))?j.data:null;}"
-            + "function verifyOnHome(S){if(vBusy)return;vBusy=1;var hdC={};if(S.userId){hdC['New-Api-User']=S.userId;hdC['Veloera-User']=S.userId;}function tryCookieRefresh(){return fetch('/api/user/auth/refresh',{method:'POST',credentials:'include',headers:hdC}).then(function(rr){return rr.text().then(function(rt){var rj=null;try{rj=JSON.parse(rt||'');}catch(e){}var bd=(rj&&rj.data&&typeof rj.data==='object')?rj.data:rj;if(rr.status>=200&&rr.status<300&&bd&&typeof bd.access_token==='string'&&bd.access_token){vBearer=bd.access_token;vRefreshed={access_token:bd.access_token,access_expires_at:bd.access_expires_at||0,sid:(bd.session&&bd.session.sid)?String(bd.session.sid):'',user:(bd.user&&typeof bd.user==='object')?bd.user:null};var hd3=Object.assign({},hdC,{'Authorization':'Bearer '+bd.access_token});return fg('/api/user/self',hd3).then(function(xs){var us=(xs.status>=200&&xs.status<300?parseNewApiU(xs.body):null)||(bd.user&&typeof bd.user==='object'?bd.user:null);if(us&&(us.id!=null||us.username||us.email)){vUser=us;vVia='cookie';if(xs.status>=200&&xs.status<300&&xs.body)vHits=[xs];vState=1;vBusy=0;return;}vState=-1;vBusy=0;});}vState=-1;vBusy=0;});}).catch(function(){vState=-1;vBusy=0;});}fg('/api/user/self',hdC).then(function(x){var u=x.status>=200&&x.status<300?parseNewApiU(x.body):null;if(u)return okNewApi(x,u,hdC,'cookie');if(S.bearer){var sh={'Authorization':'Bearer '+S.bearer};var hdB=Object.assign({},hdC,sh);return fg('/api/user/self',hdB).then(function(xb){var ub=xb.status>=200&&xb.status<300?parseNewApiU(xb.body):null;if(ub)return okNewApi(xb,ub,hdB,'bearer');return fg('/api/v1/auth/me',sh).then(function(x2){var j2=null;try{j2=JSON.parse(x2.body||'');}catch(e){}var u2=(j2&&j2.data&&typeof j2.data==='object')?j2.data:j2;if(x2.status>=200&&x2.status<300&&u2&&(u2.id!=null||u2.email||u2.balance!=null)){vUser=u2;vVia='bearer';return fg('/api/v1/usage/dashboard/stats',sh).then(function(x3){vHits=[x2];if(x3&&x3.status>=200&&x3.status<300&&x3.body)vHits.push(x3);vState=1;vBusy=0;});}return fg('/api/user/info',sh).then(function(xv){var jv=null;try{jv=JSON.parse(xv.body||'');}catch(e){}var uv=(jv&&jv.code===0&&jv.data&&typeof jv.data==='object')?jv.data:null;if(xv.status>=200&&xv.status<300&&uv&&(uv.id!=null||uv.email||uv.username||uv.basicBalance!=null)){vUser=uv;vVia='bearer';vHits=[xv];vState=1;vBusy=0;return;}if(S.token&&S.token.length>=10&&(S.userId||S.refresh)){vVia='bearer';vState=1;vBusy=0;return;}return tryCookieRefresh();});});});}return tryCookieRefresh();}).catch(function(){vState=-1;vBusy=0;});}"
+            + "function tryGenericDomPw(S){return false;try{if(isLoginLoc())return false;if(document.querySelector('input[type=password]'))return false;var bt=((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim();var pth=location.pathname||'';var hasStore=!!((document.cookie&&document.cookie.trim().length>0)||localStorage.length>0||S.bearer||S.userId||window.__PW_OK_API__);if(!hasStore)return false;var askLogin=/请先登录|请登录|立即登录|账号登录|sign\\s*in\\s*to\\s*continue|log\\s*in\\s*to\\s*continue/i.test(bt)&&!/退出登录|登出|sign\\s*out|log\\s*out/i.test(bt);if(askLogin)return false;var hasLogout=/退出登录|登出|sign\\s*out|log\\s*out/i.test(bt);var hasDashCue=/(?:剩余|当前|可用)?积分|算力|余额|credits|balance|quota|个人中心|用户信息|我的账号|user\\s*info|api\\s*key/i.test(bt);var isAppRoute=/\\/(admin|user-info|dashboard|console|panel|profile|account|workspace|studio|wallet|billing|credit|keys|tokens)(?:[/?#]|$)/i.test(pth);if(window.__PW_OK_API__||hasLogout||(hasDashCue&&(isAppRoute||bt.length>=30))){vVia=S.bearer?'bearer':'cookie';vState=1;vBusy=0;return true;}}catch(e){}return false;}"
+            + "function verifyOnHome(S){if(vBusy)return;vBusy=1;var hdC={};if(S.userId){hdC['New-Api-User']=S.userId;hdC['Veloera-User']=S.userId;}function tryGenericAuth(){var hG=S.bearer?{'Authorization':'Bearer '+S.bearer}:{};return fg('/auth/status',hG).then(function(xa){var ja=null;try{ja=JSON.parse(xa.body||'');}catch(e){}if(xa.status>=200&&xa.status<300&&ja&&ja.authenticated===true){vUser=(ja.subject&&typeof ja.subject==='object')?ja.subject:{id:'1'};vVia=S.bearer?'bearer':'cookie';vHits=[xa];return fg('/api/user/profile',hG).then(function(xp){if(xp.status>=200&&xp.status<300&&xp.body)vHits.push(xp);vState=1;vBusy=0;});}return Promise.all([fg('/api/auth/session',hG),fg('/api/user/profile',hG),fg('/api/admin/user-info',hG)]).then(function(gs){for(var i=0;i<gs.length;i++){var gx=gs[i];if(!(gx&&gx.status>=200&&gx.status<300&&gx.body))continue;var gj=null;try{gj=JSON.parse(gx.body);}catch(e){}if(!gj||typeof gj!=='object'||gj.success===false)continue;if(typeof gj.code==='number'&&gj.code!==0&&gj.code!==200)continue;var gu=(gx.path==='/api/auth/session')?(gj.user||null):((gj.data&&typeof gj.data==='object')?gj.data:((gj.user&&typeof gj.user==='object')?gj.user:gj));if(gu&&typeof gu==='object'&&(gu.id!=null||gu.uid!=null||gu.username||gu.email||gu.name||gu.balance!=null||gu.credits!=null||gu.points!=null)){vUser=gu;vVia=S.bearer?'bearer':'cookie';vHits=[gx];vState=1;vBusy=0;return;}}if(tryGenericDomPw(S))return;vState=-1;vBusy=0;});}).catch(function(){if(tryGenericDomPw(S))return;vState=-1;vBusy=0;});}function tryCookieRefresh(){return fetch('/api/user/auth/refresh',{method:'POST',credentials:'include',headers:hdC}).then(function(rr){return rr.text().then(function(rt){var rj=null;try{rj=JSON.parse(rt||'');}catch(e){}var bd=(rj&&rj.data&&typeof rj.data==='object')?rj.data:rj;if(rr.status>=200&&rr.status<300&&bd&&typeof bd.access_token==='string'&&bd.access_token){vBearer=bd.access_token;vRefreshed={access_token:bd.access_token,access_expires_at:bd.access_expires_at||0,sid:(bd.session&&bd.session.sid)?String(bd.session.sid):'',user:(bd.user&&typeof bd.user==='object')?bd.user:null};var hd3=Object.assign({},hdC,{'Authorization':'Bearer '+bd.access_token});return fg('/api/user/self',hd3).then(function(xs){var us=(xs.status>=200&&xs.status<300?parseNewApiU(xs.body):null)||(bd.user&&typeof bd.user==='object'?bd.user:null);if(us&&(us.id!=null||us.username||us.email)){vUser=us;vVia='cookie';if(xs.status>=200&&xs.status<300&&xs.body)vHits=[xs];vState=1;vBusy=0;return;}return tryGenericAuth();});}return tryGenericAuth();});}).catch(function(){return tryGenericAuth();});}fg('/api/user/self',hdC).then(function(x){var u=x.status>=200&&x.status<300?parseNewApiU(x.body):null;if(u)return okNewApi(x,u,hdC,'cookie');if(S.bearer){var sh={'Authorization':'Bearer '+S.bearer};var hdB=Object.assign({},hdC,sh);return fg('/api/user/self',hdB).then(function(xb){var ub=xb.status>=200&&xb.status<300?parseNewApiU(xb.body):null;if(ub)return okNewApi(xb,ub,hdB,'bearer');return fg('/api/v1/auth/me',sh).then(function(x2){var j2=null;try{j2=JSON.parse(x2.body||'');}catch(e){}var u2=(j2&&j2.data&&typeof j2.data==='object')?j2.data:j2;if(x2.status>=200&&x2.status<300&&u2&&(u2.id!=null||u2.email||u2.balance!=null)){vUser=u2;vVia='bearer';return fg('/api/v1/usage/dashboard/stats',sh).then(function(x3){vHits=[x2];if(x3&&x3.status>=200&&x3.status<300&&x3.body)vHits.push(x3);vState=1;vBusy=0;});}return fg('/api/user/info',sh).then(function(xv){var jv=null;try{jv=JSON.parse(xv.body||'');}catch(e){}var uv=(jv&&jv.code===0&&jv.data&&typeof jv.data==='object')?jv.data:null;if(xv.status>=200&&xv.status<300&&uv&&(uv.id!=null||uv.email||uv.username||uv.basicBalance!=null)){vUser=uv;vVia='bearer';vHits=[xv];vState=1;vBusy=0;return;}if(S.token&&S.token.length>=10&&(S.userId||S.refresh)){vVia='bearer';vState=1;vBusy=0;return;}return tryCookieRefresh();});});});}return tryCookieRefresh();}).catch(function(){if(tryGenericDomPw(S))return;vState=-1;vBusy=0;});}"
             + "var LOGINPATH=/\\/(login|sign-?in|register|oauth|auth\\/)/i;"
             + "function isLoginLoc(){return LOGINPATH.test((location.pathname||'')+' '+(location.hash||''));}"
             + "function sameSite(a,b){a=String(a||'').toLowerCase().replace(/^www\\./,'');b=String(b||'').toLowerCase().replace(/^www\\./,'');if(!a||!b)return false;if(a===b||a.slice(-(b.length+1))==='.'+b||b.slice(-(a.length+1))==='.'+a)return true;var pa=a.split('.'),pb=b.split('.');return pa.length>=2&&pb.length>=2&&pa[pa.length-2].length>=3&&(pa[pa.length-2]+'.'+pa[pa.length-1])===(pb[pb.length-2]+'.'+pb[pb.length-1]);}"
@@ -4602,10 +5434,10 @@ public class MainActivity extends Activity {
             + "var BAD_PW_RE=/用户名或密码|账号或密码|密码错误|密码不正确|username or password|password is incorrect|invalid (?:username|email|password|credentials)|wrong password/i;"
             + "var AMBIG_AUTH_RE=/username or password|password is incorrect|invalid credentials|wrong password|用户名或密码|账号或密码|密码错误|密码不正确/i;"
             + "function extractBan(t){var s=String(t||'').replace(/\\s+/g,' ').trim();if(!s||AMBIG_AUTH_RE.test(s)||!BAN_RE.test(s))return '';var m=s.match(/(?:封禁理由|封禁原因|禁用原因|原因|reason)\\s*[:：]\\s*([^\\n。!！；;]{2,80})/i);if(m&&m[1])return m[1].trim();var m2=s.match(/((?:账号|用户|账户)(?:已|被)?(?:封禁|禁用|冻结|拉黑|停用)[^\\n]{0,60})/i);return (m2&&m2[1])?m2[1].trim():s.slice(0,90);}"
-            + "function checkBanOrErrDom(){if(window.__PW_BAN_MSG__)return {reason:'banned',detail:window.__PW_BAN_MSG__};var els=document.querySelectorAll('[role=dialog],[role=alert],[class*=modal],[class*=dialog],[class*=toast],[class*=alert],[class*=message]');var badPw='';for(var i=0;i<els.length;i++){if(!vis(els[i]))continue;var tx=txt(els[i]);if(!tx||tx.length>600)continue;var b=extractBan(tx);if(b)return {reason:'banned',detail:b};if(BAD_PW_RE.test(tx))badPw=tx.slice(0,90);}var bt=((document.body&&document.body.innerText)||'').slice(0,1800);if(/账号已被封禁|用户已被封禁|封禁理由/.test(bt)){var bb=extractBan(bt);if(bb)return {reason:'banned',detail:bb};}if(badPw&&subCount()>=1)return {reason:'bad_credentials',detail:badPw};return null;}"
-            + "if(!window.__PW_NET_HOOK__){window.__PW_NET_HOOK__=1;try{var _ofp=window.fetch;if(_ofp)window.fetch=function(){return _ofp.apply(this,arguments).then(function(r){try{r.clone().text().then(function(t){if(t&&t.length<4000){var bm=extractBan(t);if(bm)window.__PW_BAN_MSG__=bm;}});}catch(e){}return r;});};}catch(e){}try{var _xop=XMLHttpRequest.prototype.open,_xsp=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){return _xop.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){this.addEventListener('load',function(){try{var t=this.responseText||'';if(t&&t.length<4000){var bm=extractBan(t);if(bm)window.__PW_BAN_MSG__=bm;}}catch(e){}});return _xsp.apply(this,arguments);};}catch(e){}}"
+            + "function checkBanOrErrDom(){if(window.__PW_BAN_MSG__)return {reason:'banned',detail:window.__PW_BAN_MSG__};if(window.__PW_BAD_MSG__&&subCount()>=1)return {reason:'bad_credentials',detail:window.__PW_BAD_MSG__};var els=document.querySelectorAll('[role=dialog],[role=alert],[class*=modal],[class*=dialog],[class*=toast],[class*=alert],[class*=message]');var badPw='';for(var i=0;i<els.length;i++){if(!vis(els[i]))continue;var tx=txt(els[i]);if(!tx||tx.length>600)continue;var b=extractBan(tx);if(b)return {reason:'banned',detail:b};if(BAD_PW_RE.test(tx))badPw=tx.slice(0,90);}var bt=((document.body&&document.body.innerText)||'').slice(0,1800);if(/账号已被封禁|用户已被封禁|封禁理由/.test(bt)){var bb=extractBan(bt);if(bb)return {reason:'banned',detail:bb};}if(badPw&&subCount()>=1)return {reason:'bad_credentials',detail:badPw};return null;}"
+            + "if(!window.__PW_NET_HOOK__){window.__PW_NET_HOOK__=1;try{var _ofp=window.fetch;if(_ofp)window.fetch=function(){var u0='';try{u0=String(arguments[0]&&(arguments[0].url||arguments[0])||'');}catch(e){}return _ofp.apply(this,arguments).then(function(r){try{r.clone().text().then(function(t){if(t&&t.length<4000){var bm=extractBan(t);if(bm)window.__PW_BAN_MSG__=bm;else if(BAD_PW_RE.test(t)&&(r.status===400||r.status===401||r.status===403||r.status===422||/success[^a-z0-9]{1,4}false/i.test(t)))window.__PW_BAD_MSG__=t.slice(0,90);if(r.status>=200&&r.status<300&&/\\/api\\//i.test(u0)&&t.length>12&&t.charAt(0)==='{'&&/(?:credits|points|balance|quota|user_info|userInfo|username|email)/i.test(t)&&!/success[^a-z0-9]{1,4}false/i.test(t))window.__PW_OK_API__=1;}});}catch(e){}return r;});};}catch(e){}try{var _xop=XMLHttpRequest.prototype.open,_xsp=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){return _xop.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){this.addEventListener('load',function(){try{var t=this.responseText||'';if(t&&t.length<4000){var bm=extractBan(t);if(bm)window.__PW_BAN_MSG__=bm;else if(BAD_PW_RE.test(t)&&(this.status===400||this.status===401||this.status===403||this.status===422||/success[^a-z0-9]{1,4}false/i.test(t)))window.__PW_BAD_MSG__=t.slice(0,90);}}catch(e){}});return _xsp.apply(this,arguments);};}catch(e){}}"
             + "var steps=0,chWait=0,landedUrl='',landedSteps=0,homeGoLogin=0,vRetries=0,submitting=0,pwTabTried=0;"
-            + "function step(){if(done)return;steps++;var host=(location.hostname||'').toLowerCase();if(!OH||!sameSite(host,OH)){report({stage:'human',reason:'redirect'});return;}var errHit=checkBanOrErrDom();if(errHit){report({stage:'human',reason:errHit.reason,detail:errHit.detail});return;}if(challenge()){if(chWait<18){chWait++;report({stage:'challenge'});return;}report({stage:'human',reason:'challenge'});return;}if(!isLoginLoc()){if(landedUrl!==location.href){landedUrl=location.href;landedSteps=0;vState=0;vUser=null;vHits=[];vRetries=0;}landedSteps++;var S=scanCapture();if(vState===1){var uid=S.userId||(vUser&&vUser.id!=null?String(vUser.id):'');var ur=S.userRaw||(vUser?JSON.stringify(vUser):'');report({stage:'done',verified:true,via:vVia,token:S.token,refresh:S.refresh,user:ur,userId:uid,bearer:S.bearer||vBearer,refreshed:vRefreshed,hits:vHits,lsSnap:S.lsSnap});return;}if(vState===0&&landedSteps>=1){verifyOnHome(S);}if(vState===-1){if(vRetries<2){vRetries++;vState=0;if(steps<MAX){setTimeout(step,220);return;}}if(!homeGoLogin){homeGoLogin=1;var glk='__pw_gl_'+CB,glc=0;try{glc=parseInt(sessionStorage.getItem(glk)||'0',10)||0;sessionStorage.setItem(glk,String(glc+1));}catch(e){}if(glc>=2){report({stage:'human',reason:'password'});return;}if(glc===1){try{localStorage.clear();}catch(e){}}location.href=/freegg\\.app$|wududu\\.edu\\.kg$/i.test(host)?'/sign-in':'/login';report({stage:'acted',what:'goto-login'});return;}if(steps>=24){report({stage:'human',reason:'password'});return;}}if(steps<MAX){setTimeout(step,160);return;}report({stage:'wait'});return;}tickAgree();var pw=findVisPw();if(!pw&&!pwTabTried&&steps>=3){pwTabTried=1;if(trySwitchPwTab()){setTimeout(step,220);return;}}var un=findVisUser(pw);if(pw&&!submitting){var sc=subCount(),lat=lastSubAt(),sinceSub=lat?(Date.now()-lat):0;if(sc>=2&&sinceSub>4500){report({stage:'human',reason:'password'});return;}if(sc===0||(sinceSub>=6000&&sc<2)){if(P){submitting=1;if(un&&U&&un.value!==U)setVal(un,U);if(pw.value!==P)setVal(pw,P);markSub();setTimeout(function(){submitting=0;if(done)return;var lb=findSubmitBtn(pw);if(lb){try{lb.click();}catch(e){}}else if(pw.form){try{if(pw.form.requestSubmit)pw.form.requestSubmit();else pw.form.submit();}catch(e){}}report({stage:'acted',what:'pwform'});},110);return;}}}if(steps<MAX){setTimeout(step,180);return;}report({stage:'wait'});}setTimeout(step,50);})";
+            + "function step(){if(done)return;steps++;var host=(location.hostname||'').toLowerCase();if(!OH||!sameSite(host,OH)){report({stage:'human',reason:'redirect'});return;}var errHit=checkBanOrErrDom();if(errHit){report({stage:'human',reason:errHit.reason,detail:errHit.detail});return;}if(challenge()){var _gateReady=false;try{tickAgree();var _anyPw=document.querySelector('input[type=password]');var _chAt=0;try{_chAt=parseInt(sessionStorage.getItem('__pwChAt_'+CB)||'0',10)||0;if(!_chAt){_chAt=Date.now();sessionStorage.setItem('__pwChAt_'+CB,String(_chAt));}if(_anyPw&&_anyPw.disabled)sessionStorage.setItem('__pwGateDis_'+CB,'1');}catch(eG){}var _cpw=findVisPw();if(_cpw&&P&&subCount()===0){var _cun=findVisUser(_cpw);if(_cun&&U&&_cun.value!==U)setVal(_cun,U);if(_cpw.value!==P)setVal(_cpw,P);}var _lb2=_cpw?findSubmitBtn(_cpw):null;var _wasDis=false;try{_wasDis=sessionStorage.getItem('__pwGateDis_'+CB)==='1';}catch(eG2){}if(_wasDis&&_cpw&&_lb2&&!_lb2.disabled&&agreeOk()&&Date.now()-_chAt>=6000)_gateReady=true;}catch(eCf){}if(!_gateReady){report({stage:'challenge'});return;}}if(!isLoginLoc()){if(landedUrl!==location.href){landedUrl=location.href;landedSteps=0;vState=0;vUser=null;vHits=[];vRetries=0;}landedSteps++;var S=scanCapture();if(vState===1){var uid=(vUser&&vUser.id!=null?String(vUser.id):'')||S.userId;var ur=S.userRaw||(vUser?JSON.stringify(vUser):'');report({stage:'done',verified:true,via:vVia,token:S.token,refresh:S.refresh,user:ur,userId:uid,bearer:S.bearer||vBearer,refreshed:vRefreshed,hits:vHits,lsSnap:S.lsSnap});return;}if(vState===0&&landedSteps>=1){verifyOnHome(S);}if(vState===-1){if(vRetries<2){vRetries++;vState=0;if(steps<MAX){setTimeout(step,220);return;}}if(!homeGoLogin){homeGoLogin=1;var glk='__pw_gl_'+CB,glc=0;try{glc=parseInt(sessionStorage.getItem(glk)||'0',10)||0;sessionStorage.setItem(glk,String(glc+1));}catch(e){}if(glc>=2){report({stage:'human',reason:'password'});return;}if(glc===1){try{var _KEEP={'refresh_token':1,'access_token':1,'auth_token':1,'token':1,'bearer':1,'bearer_token':1,'jwt':1,'auth_user':1,'user':1,'session_id':1,'sid':1,'session':1,'user_session':1,'refreshToken':1,'accessToken':1,'authToken':1,'id_token':1};var _tokKey=function(k){var lk=String(k||'').toLowerCase();if(/api[_-]?key|apikey|secret|password|passwd|csrf|xsrf/.test(lk))return 0;return /(^|[._-])(refresh|access|auth|id)?[_-]?(token|bearer|jwt)([._-]|$)|(^|[._-])(session|sid|credential)([._-]|$)/.test(lk)||/refresh|bearer/.test(lk)?1:0;};var _nestedTok=function(v,d){if(!v||typeof v!=='object'||d>3)return 0;for(var kk in v){var vv=v[kk];if(typeof vv==='string'&&vv.length>=10&&/^(refresh_?token|access_?token|auth_?token|token|bearer|jwt|refreshToken|accessToken|authToken|id_token)$/i.test(kk))return 1;if(vv&&typeof vv==='object'&&_nestedTok(vv,d+1))return 1;}return 0;};var _keepEntry=function(k,v){if(_KEEP[k])return 1;if(v==null)return 0;var sv=String(v);if(sv.length>65536)return 0;if(_tokKey(k)&&sv.length>=10)return 1;if(sv.charAt(0)==='{'||sv.charAt(0)==='['){try{return _nestedTok(JSON.parse(sv),0);}catch(eP){return 0;}}return 0;};var _clr=function(st){var _kr={},_kn=0;for(var _i=0;_i<st.length&&_kn<32;_i++){var _k=st.key(_i);if(_k&&_keepEntry(_k,st.getItem(_k))){_kr[_k]=st.getItem(_k);_kn++;}}st.clear();for(var _rk in _kr){if(_kr[_rk]!=null)st.setItem(_rk,_kr[_rk]);}};_clr(localStorage);_clr(sessionStorage);}catch(e){}}location.href=/freegg\\.app$|wududu\\.edu\\.kg$/i.test(host)?'/sign-in':'/login';report({stage:'acted',what:'goto-login'});return;}if(steps>=24){report({stage:'human',reason:'password'});return;}}if(steps<MAX){setTimeout(step,160);return;}report({stage:'wait'});return;}tickAgree();var pw=findVisPw();if(!pw&&!pwTabTried&&steps>=3){pwTabTried=1;if(trySwitchPwTab()){setTimeout(step,220);return;}}var un=findVisUser(pw);if(pw&&!submitting){var sc=subCount(),lat=lastSubAt(),sinceSub=lat?(Date.now()-lat):0;if(sc>=2&&sinceSub>4500){report({stage:'human',reason:'password'});return;}if(sc===0||(sinceSub>=6000&&sc<2)){if(P){submitting=1;if(un&&U&&un.value!==U)setVal(un,U);if(pw.value!==P)setVal(pw,P);setTimeout(function(){submitting=0;if(done)return;if(pw.value!==P)setVal(pw,P);if(un&&U&&un.value!==U)setVal(un,U);var lb=findSubmitBtn(pw);if(lb&&!lb.disabled){markSub();try{lb.click();}catch(e){}report({stage:'acted',what:'pwform'});}else if(pw.form&&!lb&&!hasDisabledSubmitBtn(pw)){markSub();try{if(pw.form.requestSubmit)pw.form.requestSubmit();else pw.form.submit();}catch(e){}report({stage:'acted',what:'pwform'});}else{report({stage:'wait'});}},260);return;}}}if(steps<MAX){setTimeout(step,180);return;}report({stage:'wait'});}setTimeout(step,50);})";
     // ==LOGIN-PW-JS-END==
 
     /** JS bridge: page buttons call AndroidBridge.showTip(...) -> native Toast. */
@@ -4621,6 +5453,68 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Window metrics stay off the UI thread. Only a summary crosses the bridge at the end.
+    private FrameCapture frameCapture;
+    private final android.os.Handler frameTimer = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final class FrameCapture implements android.view.Window.OnFrameMetricsAvailableListener, Runnable {
+        final String token;
+        final android.os.HandlerThread thread = new android.os.HandlerThread("MirrorFrames");
+        final int[] bins = new int[1001];
+        int count, peak, missed, repeated, lastMs;
+        long lastVsync;
+        android.os.Handler worker;
+        FrameCapture(String token) { this.token = token; }
+        void start() {
+            thread.start();
+            worker = new android.os.Handler(thread.getLooper());
+            getWindow().addOnFrameMetricsAvailableListener(this, worker);
+            frameTimer.postDelayed(this, 31000);
+        }
+        @Override public void onFrameMetricsAvailable(android.view.Window w, android.view.FrameMetrics m, int lost) {
+            long ns = m.getMetric(android.view.FrameMetrics.TOTAL_DURATION);
+            missed += Math.max(0, lost);
+            if (ns < 0) return;
+            int ms = (int) Math.min(60000L, Math.round(ns / 1000000.0));
+            // Some renderers emit several metrics for one intended vsync.
+            // Keep its maximum instead of weighting these callbacks as separate frames.
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                long stamp = m.getMetric(android.view.FrameMetrics.INTENDED_VSYNC_TIMESTAMP);
+                if (stamp > 0 && stamp == lastVsync) {
+                    repeated++;
+                    if (ms <= lastMs) return;
+                    bins[Math.min(lastMs, 1000)]--;
+                    count--;
+                }
+                lastVsync = stamp;
+                lastMs = ms;
+            }
+            peak = Math.max(peak, ms);
+            bins[Math.min(ms, 1000)]++;
+            count++;
+        }
+        @Override public void run() {
+            if (frameCapture == this) stopFrameCapture(true);
+        }
+        void finish(final boolean report) {
+            frameTimer.removeCallbacks(this);
+            try { getWindow().removeOnFrameMetricsAvailableListener(this); } catch (RuntimeException ignored) {}
+            if (worker != null && report) worker.post(new Runnable() {
+                @Override public void run() {
+                    int p95 = 0, target = (int) Math.ceil(count * .95);
+                    while (p95 < 1000 && (target -= bins[p95]) > 0) p95++;
+                    deliverHttpResult(token, "{\"n\":" + count + ",\"p95\":" + p95 +
+                        ",\"peak\":" + peak + ",\"lost\":" + missed + ",\"repeated\":" + repeated + "}");
+                }
+            });
+            thread.quitSafely();
+        }
+    }
+    private void stopFrameCapture(boolean report) {
+        FrameCapture current = frameCapture;
+        frameCapture = null;
+        if (current != null) current.finish(report);
+    }
+
     /**
      * v2.1 data bridge (exposed to the page as "MuseBridge"):
      *  - httpFetch: async HTTP via RustCoreBridge (reqwest + rustls) on a worker pool, so the
@@ -4631,6 +5525,38 @@ public class MainActivity extends Activity {
      *    page's localStorage or the station list JSON.
      */
     public class MuseBridge {
+        @JavascriptInterface
+        public void startFrameCapture(final String token) {
+            if (token == null || !token.matches("frames[a-z0-9]{1,64}")) return;
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.startFrameCapture")) {
+                deliverHttpResult(token, "{}");
+                return;
+            }
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (!mainResumed || isFinishing() || isDestroyed() || frameCapture != null) {
+                        deliverHttpResult(token, "{}");
+                        return;
+                    }
+                    frameCapture = new FrameCapture(token);
+                    try { frameCapture.start(); }
+                    catch (RuntimeException ex) {
+                        stopFrameCapture(false);
+                        deliverHttpResult(token, "{}");
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void endFrameCapture(final String token) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (frameCapture != null && frameCapture.token.equals(token)) stopFrameCapture(true);
+                }
+            });
+        }
+
         private final ExecutorService pool = createBoundedPool();
         // N-15/R-29: bounded queues everywhere. Rejection still delivers a
         // terminal callback (fallback thread) instead of dropping work.
@@ -4644,12 +5570,9 @@ public class MainActivity extends Activity {
                         t.start();
                     }
                 });
-        private final ExecutorService wsArchivePool = new ThreadPoolExecutor(
-                1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(64),
-                new ThreadPoolExecutor.CallerRunsPolicy());
         private final ExecutorService dbExecPool = new ThreadPoolExecutor(
                 1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(128),
-                new ThreadPoolExecutor.CallerRunsPolicy());
+                new ThreadPoolExecutor.DiscardOldestPolicy() /* 全局流畅:永不 CallerRuns 堵桥线程,旧写被新写取代 */);
         private final SharedPreferences prefs =
                 getSharedPreferences("relay_store", MODE_PRIVATE);
 
@@ -4744,49 +5667,339 @@ public class MainActivity extends Activity {
             fetchInternal(url, method, headersJson, body, callbackId, true, ak, timeoutMs);
         }
 
+        /**
+         * Phase2 站型包代注桥：JS 只发 ${auth.*} 占位符 + spec 声明；
+         * Java 按 acctKey 固定映射取值（值不回 JS、不进日志），Rust 代注
+         * + 逐跳白名单 + 脱敏。缺值 fail-closed 不发请求。
+         */
         @JavascriptInterface
-        public void acctSessionSave(final String origin, final String acctKey) {
-            saveOriginCookieSnapshot(MainActivity.this, origin, acctKey);
+        public void spSessionFetch(final String url, final String method,
+                                   final String headersJson, final String body,
+                                   final String acctKey, final String spSpecJson,
+                                   final int timeoutMs, final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverHttpResult(callbackId,
+                        "{\"status\":0,\"error\":\"app_locked\",\"locked\":true}");
+                return;
+            }
+            final JSONObject spec;
+            final JSONObject authValues;
+            try {
+                // spec 信任起点：allow/stationOrigins/downgraded/auth 按已同步包
+                // 原生复核派生，不信 JS 自报；detect 强制 anonymous 真匿名。
+                JSONObject jsSpec = new JSONObject(spSpecJson == null ? "{}" : spSpecJson);
+                spec = StationPackNative.verifySpecAgainstSynced(
+                        MainActivity.this, jsSpec, url, method);
+                authValues = spec.optBoolean("anonymous", false)
+                        ? new JSONObject()
+                        : StationPackNative.resolveAuthValues(
+                                MainActivity.this, spec, acctKey);
+            } catch (StationPackNative.SpException e) {
+                JSONObject err = new JSONObject();
+                try {
+                    err.put("status", 0);
+                    err.put("error", e.getMessage());
+                    err.put("code", e.code);
+                } catch (Exception ignored) {}
+                deliverHttpResult(callbackId, err.toString());
+                return;
+            } catch (Exception e) {
+                deliverHttpResult(callbackId,
+                        "{\"status\":0,\"error\":\"SP_SPEC: spec 无效\",\"code\":\"SP_SPEC\"}");
+                return;
+            }
+            fetchInternal(url, method, headersJson, body, callbackId, true,
+                    acctKey, timeoutMs, spec, authValues);
+        }
+
+        /** Phase2 官方信封验签：Rust ring Ed25519，JS 自报不算数。 */
+        @JavascriptInterface
+        public String spVerifyPackSync(final String envelopeJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                return "{\"ok\":false,\"error\":\"app_locked\"}";
+            }
+            return RustCoreBridge.invoke("stationpack_verify",
+                    envelopeJson == null ? "{}" : envelopeJson);
+        }
+
+        /** Phase2 TierB manifest 原生同步：原生重判信任，未签名降级 bg 关。 */
+        @JavascriptInterface
+        public String spSyncPacks(final String packsJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                return "{\"ok\":false,\"error\":\"app_locked\"}";
+            }
+            return StationPackNative.syncPacks(MainActivity.this, packsJson);
+        }
+
+        // A metadata refresh needs one consistent read of the native trust
+        // decisions. Never send the registry itself to the page.
+        @JavascriptInterface
+        public void spBgStatesAsync(final String callbackId) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.spBgStatesAsync")) {
+                deliverHttpResult(callbackId, "{}");
+                return;
+            }
+            pool.execute(new CancellableHttpTask("metadata", "", httpCancelEpoch.get()) {
+                @Override void onCancelled() { deliverHttpResult(callbackId, "{}"); }
+                @Override void runHttp() {
+                    String payload = "{}";
+                    try {
+                        if (!MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                            org.json.JSONArray entries = StationPackNative.loadSyncedPacks(MainActivity.this);
+                            org.json.JSONArray states = new org.json.JSONArray();
+                            for (int i = 0; i < entries.length(); i++) {
+                                JSONObject entry = entries.optJSONObject(i);
+                                JSONObject pack = entry == null ? null : entry.optJSONObject("pack");
+                                if (pack == null) continue;
+                                JSONObject checkin = pack.optJSONObject("checkin");
+                                states.put(new JSONObject().put("id", pack.optString("id", ""))
+                                        .put("mode", checkin == null ? "" : checkin.optString("mode", ""))
+                                        .put("downgraded", entry.optBoolean("downgraded", true))
+                                        .put("bgAllowed", entry.optBoolean("bgAllowed", false)));
+                            }
+                            if (!MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                                payload = new JSONObject().put("states", states).toString();
+                        }
+                    } catch (Exception ignored) { /* Missing state always disables background use. */ }
+                    deliverHttpResult(callbackId, payload);
+                }
+            });
+        }
+
+        /** TierA/B bgAllowed 判断源：原生同步表口径，JS 自报不算数。 */
+        @JavascriptInterface
+        public String spBgStateSync(final String packId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                return "{\"found\":false,\"bgAllowed\":false,\"downgraded\":true}";
+            }
+            return StationPackNative.nativeBgState(MainActivity.this, packId).toString();
+        }
+
+        /** Phase2 社区包哈希：原生算 canonical sha256，JS 只比对 listedHash。 */
+        @JavascriptInterface
+        public String spHashPackSync(final String packJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "";
+            try {
+                return StationPackNative.packHashHex(
+                        new JSONObject(packJson == null ? "{}" : packJson));
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        /**
+         * Phase2 userInput 原生 sheet：输入只进 vault（spui: 键），
+         * 回调只报 ok，值永不回 JS、不进 pluginVars/备份/日志。
+         */
+        @JavascriptInterface
+        public void spUserInputPrompt(final String acctKey, final String packId,
+                                      final String varKey, final String label,
+                                      final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverHttpResult(callbackId,
+                        "{\"status\":0,\"ok\":false,\"error\":\"app_locked\"}");
+                return;
+            }
+            if (!MirrorNativeKit.isValidAcctKey(acctKey) || packId == null
+                    || varKey == null || !varKey.matches("^[A-Za-z0-9_][A-Za-z0-9_.\\-]{0,63}$")) {
+                deliverHttpResult(callbackId,
+                        "{\"status\":0,\"ok\":false,\"error\":\"SP_NATIVE_KEY\"}");
+                return;
+            }
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        final android.widget.EditText input =
+                                new android.widget.EditText(MainActivity.this);
+                        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                        input.setHint(label == null || label.length() == 0
+                                ? "请输入" : label.substring(0, Math.min(40, label.length())));
+                        android.content.DialogInterface.OnClickListener cancelClick =
+                                new android.content.DialogInterface.OnClickListener() {
+                                    @Override public void onClick(
+                                            android.content.DialogInterface d, int w) {
+                                        deliverHttpResult(callbackId,
+                                                "{\"status\":0,\"ok\":false,\"error\":\"SP_USER_INPUT_CANCELLED\"}");
+                                    }
+                                };
+                        new android.app.AlertDialog.Builder(MainActivity.this)
+                                .setTitle("站型包需要输入")
+                                .setView(input)
+                                .setPositiveButton("保存",
+                                        new android.content.DialogInterface.OnClickListener() {
+                                            @Override public void onClick(
+                                                    android.content.DialogInterface d, int w) {
+                                                String v = String.valueOf(input.getText());
+                                                boolean ok = v.length() > 0
+                                                        && v.indexOf('\r') < 0
+                                                        && v.indexOf('\n') < 0
+                                                        && MirrorNativeKit.vaultWrite(
+                                                                MainActivity.this,
+                                                                StationPackNative.userInputVaultKey(
+                                                                        acctKey, packId, varKey), v);
+                                                deliverHttpResult(callbackId, ok
+                                                        ? "{\"status\":200,\"ok\":true}"
+                                                        : "{\"status\":0,\"ok\":false,\"error\":\"SP_USER_INPUT_SAVE\"}");
+                                            }
+                                        })
+                                .setNegativeButton("取消", cancelClick)
+                                .setOnCancelListener(
+                                        new android.content.DialogInterface.OnCancelListener() {
+                                            @Override public void onCancel(
+                                                    android.content.DialogInterface d) {
+                                                deliverHttpResult(callbackId,
+                                                        "{\"status\":0,\"ok\":false,\"error\":\"SP_USER_INPUT_CANCELLED\"}");
+                                            }
+                                        })
+                                .show();
+                    } catch (Exception e) {
+                        deliverHttpResult(callbackId,
+                                "{\"status\":0,\"ok\":false,\"error\":\"SP_USER_INPUT_UI\"}");
+                    }
+                }
+            });
+        }
+
+        /** @return 快照是否真已落盘（旧 JS 忽略返回值仍兼容）。 */
+        @JavascriptInterface
+        public boolean acctSessionSave(final String origin, final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return saveOriginCookieSnapshot(MainActivity.this, origin, acctKey);
         }
 
         @JavascriptInterface
-        public void acctSessionSwitch(final String origin, final String acctKey) {
-            switchOriginCookieSnapshot(origin, acctKey);
+        public boolean acctSessionSwitch(final String origin, final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return switchOriginCookieSnapshot(origin, acctKey);
+        }
+
+        // Do not hold the WebView bridge thread while waiting for the cookie
+        // vault, Android Keystore or CookieManager. Discard queued switches
+        // after cancellation, logout or a newer account selection.
+        @JavascriptInterface
+        public void acctSessionSwitchAsync(final String origin, final String acctKey, final String callbackId) {
+            final String failure = "{\"ok\":false}";
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverHttpResult(callbackId, failure);
+                return;
+            }
+            queueSessionWork(origin, acctKey, callbackId, false);
         }
 
         @JavascriptInterface
-        public void acctSessionPrepareBlank(final String origin, final String acctKey) {
-            prepareBlankOriginForAcct(origin, acctKey);
+        public void acctSessionSaveAsync(final String origin, final String acctKey, final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverHttpResult(callbackId, "{\"ok\":false}");
+                return;
+            }
+            queueSessionWork(origin, acctKey, callbackId, true);
+        }
+
+        private void queueSessionWork(final String origin, final String acctKey,
+                                      final String callbackId, final boolean save) {
+            final String failure = "{\"ok\":false}";
+            final long generation = originSessionGeneration(origin);
+            final long expires = android.os.SystemClock.elapsedRealtime() + 4500L;
+            pool.execute(new CancellableHttpTask("http", "", httpCancelEpoch.get()) {
+                @Override void onCancelled() { deliverHttpResult(callbackId, failure); }
+                @Override void runHttp() {
+                    boolean ok = false;
+                    try {
+                        synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
+                            if (!isCancelledByEpoch() && generation >= 0
+                                    && android.os.SystemClock.elapsedRealtime() < expires
+                                    && originSessionGeneration(origin) == generation
+                                    && !MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                                ok = save
+                                        ? saveOriginCookieSnapshotChecked(MainActivity.this, origin, acctKey, generation)
+                                        : switchOriginCookieSnapshot(origin, acctKey);
+                            }
+                        }
+                    } finally {
+                        deliverHttpResult(callbackId, ok ? "{\"ok\":true}" : failure);
+                    }
+                }
+            });
         }
 
         @JavascriptInterface
-        public void acctSessionClear(final String origin, final String acctKey) {
-            clearAcctCookieSnapshot(origin, acctKey);
+        public boolean acctSessionPrepareBlank(final String origin, final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return prepareBlankOriginForAcct(MainActivity.this, origin, acctKey);
         }
 
         @JavascriptInterface
-        public void oauthCookieSave(final String acctKey) {
-            saveOAuthCookieSnapshotAsync(MainActivity.this, acctKey);
+        public boolean acctSessionClear(final String origin, final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return clearAcctCookieSnapshot(origin, acctKey);
+        }
+
+        /** I3: 前台清守卫同步删原生 pref ck_guard|acct|day，避免后台
+         *  ambiguous_guard_pending 残留盲拦。键格式严格校验。 */
+        @JavascriptInterface
+        public boolean ckClearNativeGuard(final String acctKey, final String day) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            if (acctKey == null || day == null) return false;
+            String ak = acctKey.trim();
+            String d = day.trim();
+            if (ak.length() == 0 || ak.length() > 200 || ak.indexOf('|') >= 0) return false;
+            if (!d.matches("\\d{4}-\\d{2}-\\d{2}")) return false;
+            return MirrorNativeKit.nativePrefs(MainActivity.this).edit()
+                    .remove("ck_guard|" + ak + "|" + d).commit();
+        }
+
+        /** 同步保存并回真值: 异步入队成功不等于快照已落盘，故桥面改同步
+            （桥线程执行，代际在调用时捕获；内部异步路径供原生调用方保留）。 */
+        @JavascriptInterface
+        public boolean oauthCookieSave(final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return saveOAuthCookieSnapshot(MainActivity.this, acctKey);
         }
 
         @JavascriptInterface
-        public void oauthCookieRestore(final String acctKey) {
-            restoreOAuthCookieSnapshot(MainActivity.this, acctKey);
+        public boolean oauthCookieRestore(final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            final String safeAk = normalizeWebLoginAcctKey(acctKey);
+            final long rGen = nextOAuthRestoreGen();
+            // Synchronous: JS navigates right after this call; async restore races it.
+            try { return restoreOAuthCookieSnapshot(MainActivity.this, safeAk, rGen); }
+            catch (Throwable ignored) { return false; }
         }
 
         @JavascriptInterface
-        public void oauthCookieClear(final String acctKey) {
-            clearOAuthCookieSnapshots(MainActivity.this, acctKey);
+        public boolean oauthCookieClear(final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return clearOAuthCookieSnapshots(MainActivity.this, acctKey);
         }
 
         @JavascriptInterface
         public String oauthCookieStatus(final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "{}";
             return getOAuthCookieStatusJson(MainActivity.this, acctKey);
         }
 
         @JavascriptInterface
         public boolean refreshLockAcquire(final String key) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
             return MirrorNativeKit.acquireRefreshLock(key, 30000L);
+        }
+
+        @JavascriptInterface
+        public String refreshLockAcquireToken(final String key) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "";
+            return MirrorNativeKit.acquireRefreshLockToken(key, 30000L);
+        }
+
+        @JavascriptInterface
+        public boolean refreshLockRenewToken(final String key, final String token, final long ttlMs) {
+            long effTtl = ttlMs > 0L ? Math.min(ttlMs, 60000L) : 30000L;
+            return MirrorNativeKit.renewRefreshLockToken(key, token, effTtl);
+        }
+
+        @JavascriptInterface
+        public boolean refreshLockReleaseToken(final String key, final String token) {
+            return MirrorNativeKit.releaseRefreshLockToken(key, token);
         }
 
         @JavascriptInterface
@@ -4796,7 +6009,38 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean refreshLockHeld(final String key) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.refreshLockHeld")) return false;
             return MirrorNativeKit.isRefreshLocked(key);
+        }
+
+        @JavascriptInterface
+        public String acquireCheckinLockToken(final String key, final long ttlMs) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "";
+            long effTtl = ttlMs > 0L ? Math.min(ttlMs, 180000L) : 120000L;
+            return MirrorNativeKit.acquireCheckinLockToken(key, effTtl);
+        }
+
+        @JavascriptInterface
+        public boolean renewCheckinLockToken(final String key, final String token, final long ttlMs) {
+            long effTtl = ttlMs > 0L ? Math.min(ttlMs, 180000L) : 120000L;
+            return MirrorNativeKit.renewCheckinLockToken(key, token, effTtl);
+        }
+
+        @JavascriptInterface
+        public boolean releaseCheckinLockToken(final String key, final String token) {
+            return MirrorNativeKit.releaseCheckinLockToken(key, token);
+        }
+
+        @JavascriptInterface
+        public boolean acquireCheckinLock(final String key, final long ttlMs) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            long effTtl = ttlMs > 0L ? Math.min(ttlMs, 60000L) : 30000L;
+            return MirrorNativeKit.acquireCheckinLock(key, effTtl);
+        }
+
+        @JavascriptInterface
+        public void releaseCheckinLock(final String key) {
+            MirrorNativeKit.releaseCheckinLock(key);
         }
 
         /** v4.0.87: coarse network-environment signature (transport + VPN)
@@ -4814,38 +6058,81 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getEngineInfo() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.getEngineInfo")) return "{\"ok\":false,\"error\":\"app_locked\"}";
             return RustCoreBridge.engineInfoJson();
         }
 
         @JavascriptInterface
         public String rustBuildClientHeaders(final String ua, final String shape, final String sessionId, final boolean stripBeta) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.rustBuildClientHeaders")) return "{\"ok\":false,\"error\":\"app_locked\"}";
             return RustCoreBridge.buildClientHeaders(ua, shape, sessionId, stripBeta);
         }
 
         @JavascriptInterface
         public String rustBuildClientHeadersEx(final String ua, final String shape, final String sessionId,
                                                final boolean stripBeta, final String uid, final boolean veloera) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.rustBuildClientHeadersEx")) return "{\"ok\":false,\"error\":\"app_locked\"}";
             return RustCoreBridge.buildClientHeadersEx(ua, shape, sessionId, stripBeta, uid, veloera);
         }
 
         @JavascriptInterface
+        public void parseRefreshAsync(final String kind, final String body, final String callbackId) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.parseRefreshAsync")
+                    || !("models".equals(kind) || "sub2".equals(kind))) {
+                deliverHttpResult(callbackId, "{}");
+                return;
+            }
+            pool.execute(new CancellableHttpTask("http", "", httpCancelEpoch.get()) {
+                @Override void onCancelled() { deliverHttpResult(callbackId, "{}"); }
+                @Override void runHttp() {
+                    String result = "{}";
+                    if (!isCancelledByEpoch() && !MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                        result = "models".equals(kind) ? RustCoreBridge.parseModelsCatalog(body)
+                                : RustCoreBridge.parseStationSnapshot("sub2", body, 500000);
+                    }
+                    if (isCancelledByEpoch() || MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) result = "{}";
+                    deliverHttpResult(callbackId, result);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public String rustParseModelsCatalog(final String rawBody) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.rustParseModelsCatalog")) return "{\"ok\":false,\"error\":\"app_locked\"}";
             return RustCoreBridge.parseModelsCatalog(rawBody);
+        }
+
+        private boolean isRustCmdAllowedWhileLocked(String cmd) {
+            return "engine_info".equals(cmd)
+                    || "parse_checkin_response".equals(cmd)
+                    || "parse_models_catalog".equals(cmd)
+                    || "parse_station_snapshot".equals(cmd)
+                    || "build_client_headers".equals(cmd)
+                    || "build_client_headers_ex".equals(cmd);
         }
 
         @JavascriptInterface
         public String invokeRust(final String cmd, final String payloadJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)
+                    && !isRustCmdAllowedWhileLocked(cmd)) {
+                return "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true}";
+            }
             return RustCoreBridge.invoke(cmd, payloadJson);
         }
 
         @JavascriptInterface
         public String dbGetKv(final String key) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "";
             String val = MirrorDbHelper.getInstance(MainActivity.this).getKvRaw(key);
             return val != null ? val : "";
         }
 
         @JavascriptInterface
         public String dbInvokeSync(final String cmd, final String payloadJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)
+                    && !"db.status".equals(cmd)) {
+                return "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true}";
+            }
             if ("db.status".equals(cmd) || "db.bootstrap".equals(cmd) || "db.getKv".equals(cmd)
                     || "db.migrateFromLocalStorage".equals(cmd)
                     /* 批一: 启动回放应急日志须同步落库后才能读库 */
@@ -4861,29 +6148,55 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void dbInvokeAsync(final String cmd, final String payloadJson, final String callbackId) {
             final String cb = callbackId == null ? "" : callbackId;
-            dbExecPool.execute(new Runnable() {
-                @Override
-                public void run() {
-                    String res = MirrorDbHelper.getInstance(MainActivity.this).dispatch(cmd, payloadJson);
-                    if (cb.length() > 0) {
-                        deliverBackupResult("__museDbResult", cb, res);
-                    }
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)
+                    && !"db.status".equals(cmd)) {
+                if (cb.length() > 0) {
+                    deliverBackupResult("__museDbResult", cb, "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true}");
                 }
-            });
+                return;
+            }
+            // CallerRunsPolicy 在 shutdown 后会静默丢弃任务，故先判停、
+            // 再兜 RejectedExecutionException，一律回 ok:false 不静默丢。
+            if (dbExecPool.isShutdown()) {
+                if (cb.length() > 0) {
+                    deliverBackupResult("__museDbResult", cb,
+                            "{\"ok\":false,\"error\":\"db_executor_shutdown\"}");
+                }
+                return;
+            }
+            try {
+                dbExecPool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        String res = MirrorDbHelper.getInstance(MainActivity.this).dispatch(cmd, payloadJson);
+                        if (cb.length() > 0) {
+                            deliverBackupResult("__museDbResult", cb, res);
+                        }
+                    }
+                });
+            } catch (RejectedExecutionException rejected) {
+                if (cb.length() > 0) {
+                    deliverBackupResult("__museDbResult", cb,
+                            "{\"ok\":false,\"error\":\"db_executor_shutdown\"}");
+                }
+            }
         }
 
         @JavascriptInterface
         public String rustParseStationSnapshot(final String family, final String rawBody, final double quotaPerUnit) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.rustParseStationSnapshot")) return "{\"ok\":false,\"error\":\"app_locked\"}";
             return RustCoreBridge.parseStationSnapshot(family, rawBody, quotaPerUnit);
         }
 
         @JavascriptInterface
         public String rustParseCheckinResponse(final String family, final int httpStatus, final String rawBody) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.rustParseCheckinResponse")) return "{\"kind\":\"fail\",\"error\":\"app_locked\"}";
             return RustCoreBridge.parseCheckinResponse(family, httpStatus, rawBody);
         }
 
         @JavascriptInterface
         public String netEnvSig() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.netEnvSig")) return "";
             try {
                 android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
                         getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -4943,6 +6256,10 @@ public class MainActivity extends Activity {
         public void webFetch(final String url, final String method,
                              final String headersJson, final String body,
                              final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverHttpResult(callbackId, "{\"status\":0,\"error\":\"app_locked\",\"locked\":true}");
+                return;
+            }
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) {
                 deliverHttpResult(callbackId, "{\"status\":0,\"error\":\"invalid url scheme\"}");
                 return;
@@ -4996,8 +6313,16 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void webActEx(final String url, final String hintJson, final String callbackId) {
+            if (BgPageActExecutor.isOriginExecuting(originOfUrl(url))) {
+                deliverWebActResult(callbackId, "{\"error\":\"bg page exec busy\",\"preClick\":true}");
+                return;
+            }
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverWebActResult(callbackId, "{\"error\":\"app_locked\",\"preClick\":true}");
+                return;
+            }
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url) || WorkspaceKit.isDisallowedHostLiteral(MirrorNativeKit.hostOfUrl(url))) {
-                deliverWebActResult(callbackId, "{\"error\":\"invalid or private url\"}");
+                deliverWebActResult(callbackId, "{\"error\":\"invalid or private url\",\"preClick\":true}");
                 return;
             }
             final long deadlineAt = System.currentTimeMillis() + WEB_ACT_QUEUE_TTL_MS;
@@ -5005,11 +6330,11 @@ public class MainActivity extends Activity {
             wsIoPool.execute(new Runnable() {
                 @Override public void run() {
                     try { WorkspaceKit.validatePublicUrl(MainActivity.this, url); }
-                    catch (Exception ex) { deliverWebActResult(callbackId, "{\"error\":\"blocked private url\"}"); return; }
+                    catch (Exception ex) { deliverWebActResult(callbackId, "{\"error\":\"blocked private url\",\"preClick\":true}"); return; }
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
                             if (webActQueue.size() >= WEB_ACT_QUEUE_CAP) {
-                                deliverWebActResult(callbackId, "{\"error\":\"queue full\"}");
+                                deliverWebActResult(callbackId, "{\"error\":\"queue full\",\"preClick\":true}");
                                 return;
                             }
                             webActQueue.add(new String[]{url, callbackId, hintJson,
@@ -5050,6 +6375,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void webLoginEx2(final String url, final String oauthPref, final String acctKey, final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverWebLoginResult(callbackId, "{\"stage\":\"human\",\"reason\":\"locked\"}");
+                return;
+            }
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url) || WorkspaceKit.isDisallowedHostLiteral(MirrorNativeKit.hostOfUrl(url))) {
                 deliverWebLoginResult(callbackId, "{\"stage\":\"human\",\"reason\":\"blocked\"}");
                 return;
@@ -5091,6 +6420,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void webLoginPw(final String url, final String vaultKey,
                                final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverWebLoginResult(callbackId, "{\"stage\":\"human\",\"reason\":\"locked\"}");
+                return;
+            }
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url) || WorkspaceKit.isDisallowedHostLiteral(MirrorNativeKit.hostOfUrl(url))) {
                 deliverWebLoginResult(callbackId, "{\"stage\":\"human\",\"reason\":\"blocked\"}");
                 return;
@@ -5168,6 +6501,7 @@ public class MainActivity extends Activity {
                 @Override public void run() {
                     removeQueuedOffscreen(webFetchQueue, 4, callbackId, 0);
                     removeQueuedOffscreen(webActQueue, 1, callbackId, 1);
+                    cancelActiveReadOnlyWebAct(callbackId);
                     removeQueuedOffscreen(webLsQueue, 3, callbackId, 2);
                     removeQueuedOffscreen(webCopyQueue, 1, callbackId, 3);
                     removeQueuedOffscreen(webLoginQueue, 1, callbackId, 4);
@@ -5186,6 +6520,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void webLs(final String url, final String op,
                           final String pairsJson, final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverWebLsResult(callbackId, "{\"error\":\"app_locked\"}");
+                return;
+            }
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url) || WorkspaceKit.isDisallowedHostLiteral(MirrorNativeKit.hostOfUrl(url))) {
                 deliverWebLsResult(callbackId, "{\"error\":\"invalid or private url\"}");
                 return;
@@ -5243,6 +6581,10 @@ public class MainActivity extends Activity {
          */
         @JavascriptInterface
         public void webCopyKey(final String url, final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverWebCopyResult(callbackId, "{\"ok\":false,\"rows\":false,\"reason\":\"locked\"}");
+                return;
+            }
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url) || WorkspaceKit.isDisallowedHostLiteral(MirrorNativeKit.hostOfUrl(url))) {
                 deliverWebCopyResult(callbackId, "{\"ok\":false,\"rows\":false,\"reason\":\"invalid-url\"}");
                 return;
@@ -5271,6 +6613,18 @@ public class MainActivity extends Activity {
 
         private void fetchInternal(final String url, final String method, final String headersJson, final String body,
                                    final String callbackId, final boolean withSession, final String acctKey, final int reqTimeoutMs) {
+            fetchInternal(url, method, headersJson, body, callbackId, withSession,
+                    acctKey, reqTimeoutMs, null, null);
+        }
+
+        private void fetchInternal(final String url, final String method, final String headersJson, final String body,
+                                   final String callbackId, final boolean withSession, final String acctKey,
+                                   final int reqTimeoutMs, final JSONObject spSpec,
+                                   final JSONObject spAuthValues) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverHttpResult(callbackId, "{\"status\":0,\"error\":\"app_locked\",\"locked\":true}");
+                return;
+            }
             final long submitEpoch = httpCancelEpoch.get();
             // R-28: batch id travels in a synthetic header the frontend can
             // set; it is stripped before the request leaves the device.
@@ -5312,6 +6666,7 @@ public class MainActivity extends Activity {
                             if (curNetSig != null && !curNetSig.equals(lastKnownNetSig)) {
                                 lastKnownNetSig = curNetSig;
                                 dnsFailHosts.clear();
+                                resetRustHttpPoolAsync();
                             }
                         } catch (Throwable ignoredNetSig) {}
                         if (reqHost.length() > 0) {
@@ -5335,6 +6690,10 @@ public class MainActivity extends Activity {
                         String curBody = body;
                         int status = 0;
                         boolean callerSetCookie = false;
+                        // detect 真匿名：不注入 cookie、不透传调用方 Cookie、
+                        // 不回存 Set-Cookie 到账号快照。
+                        final boolean spAnonymous = spSpec != null
+                                && spSpec.optBoolean("anonymous", false);
                         JSONObject parsedHeaders = null;
                         if (headersJson != null && headersJson.length() > 0) {
                             parsedHeaders = new JSONObject(headersJson);
@@ -5349,10 +6708,11 @@ public class MainActivity extends Activity {
                                 Iterator<String> rKeys = parsedHeaders.keys();
                                 while (rKeys.hasNext()) {
                                     String rk = rKeys.next();
+                                    if (spAnonymous && "cookie".equalsIgnoreCase(rk)) continue;
                                     rustHeaders.put(rk, parsedHeaders.getString(rk));
                                 }
                             }
-                            if (withSession && !callerSetCookie) {
+                            if (withSession && !callerSetCookie && !spAnonymous) {
                                 String cookie;
                                 if (acctKey != null && acctKey.length() > 0) {
                                     cookie = getAcctCookieHeader(curUrl, acctKey);
@@ -5392,10 +6752,17 @@ public class MainActivity extends Activity {
                             }
                             final int effTimeoutR = reqTimeoutMs <= 0 ? 15000 : Math.max(2000, Math.min(300000, reqTimeoutMs)) /* 批一: 与 Rust clamp 同口径, 超 60s 的长请求不再被砍回 15s */;
                             boolean allowLanR = WorkspaceKit.isUserConfiguredStationUrl(MainActivity.this, curUrl)
+                                    || WorkspaceKit.isVpnConfiguredStationAllowed(MainActivity.this, curUrl)
                                     || isCommunityApiHost(reqHost);
-                            JSONObject rResp = RustCoreBridge.httpFetch(
-                                    MainActivity.this, callbackId, curUrl, curMethod, rustHeaders, curBody,
-                                    effTimeoutR, withSession, allowLanR, batchId, webUa);
+                            JSONObject rResp = spSpec != null
+                                    ? RustCoreBridge.httpFetchSp(
+                                            MainActivity.this, callbackId, curUrl, curMethod,
+                                            rustHeaders, curBody, effTimeoutR, withSession,
+                                            allowLanR, batchId, webUa, spSpec, spAuthValues)
+                                    : RustCoreBridge.httpFetch(
+                                            MainActivity.this, callbackId, curUrl, curMethod,
+                                            rustHeaders, curBody, effTimeoutR, withSession,
+                                            allowLanR, batchId, webUa);
                             String rErr = rResp.optString("error", "");
                             if (rErr.length() > 0) {
                                 boolean rDns = rResp.optBoolean("dnsFail", false);
@@ -5412,7 +6779,7 @@ public class MainActivity extends Activity {
                             int rStatus = rResp.optInt("status", 0);
                             String rBody = rResp.optString("text", "");
                             String rFinalUrl = rResp.optString("url", curUrl);
-                            if (withSession && rResp.has("setCookies")) {
+                            if (withSession && !spAnonymous && rResp.has("setCookies")) {
                                 org.json.JSONArray scArr = rResp.optJSONArray("setCookies");
                                 if (scArr != null && scArr.length() > 0) {
                                     java.util.ArrayList<String> scList = new java.util.ArrayList<String>(scArr.length());
@@ -5522,7 +6889,8 @@ public class MainActivity extends Activity {
         void shutdownPool() {
             try { pool.shutdownNow(); } catch (Exception ignored) {}
             try { wsIoPool.shutdownNow(); } catch (Exception ignored) {}
-            try { wsArchivePool.shutdownNow(); } catch (Exception ignored) {}
+            // 归档队列优雅排空（至多 3 秒），不再 shutdownNow 丢排队代次
+            try { WorkspaceKit.flushWorkspaceArchives(3000L); } catch (Exception ignored) {}
             try {
                 if (!dbExecPool.isShutdown()) {
                     dbExecPool.execute(new Runnable() {
@@ -5542,6 +6910,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void setChromeDark(final boolean dark) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.setChromeDark")) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() { applyChrome(dark); }
             });
@@ -5564,6 +6933,7 @@ public class MainActivity extends Activity {
         public void openWebAcct(final String url, final String mode,
                                 final String title, final String hintJson,
                                 final String acctKey, final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) {
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
@@ -5605,12 +6975,24 @@ public class MainActivity extends Activity {
                         i.putExtra(LoginActivity.EXTRA_ACCT_KEY, acctKey);
                     }
                     final String launchAk = normalizeWebLoginAcctKey(acctKey);
-                    pool.execute(new Runnable() {
+                    final long launchGen = nextOAuthRestoreGen();
+                    getWebLoginRestoreExec().execute(new Runnable() {
                         @Override public void run() {
-                            try { restoreOAuthCookieSnapshot(MainActivity.this, launchAk); } catch (Throwable ignoredOAuthPre) {}
+                            try { restoreOAuthCookieSnapshot(MainActivity.this, launchAk, launchGen); } catch (Throwable ignoredOAuthPre) {}
                             runOnUiThread(new Runnable() {
                                 @Override public void run() {
                                     if (isFinishing() || isDestroyed()) return;
+                                    if (launchGen != OAUTH_RESTORE_GEN.get()) {
+                                        if (callbackId != null && callbackId.equals(pendingWebCb)) {
+                                            pendingWebCb = null;
+                                        }
+                                        if (webView != null) {
+                                            webView.evaluateJavascript(
+                                                    "window.__museWebDone && window.__museWebDone("
+                                                            + JSONObject.quote(callbackId) + ",{\"ok\":false,\"replaced\":true})", null);
+                                        }
+                                        return;
+                                    }
                                     startActivityForResult(i, REQ_WEB);
                                     try { overridePendingTransition(R.anim.ios_push_enter, R.anim.ios_push_exit); } catch (Throwable ignore) {}
                                 }
@@ -5633,6 +7015,7 @@ public class MainActivity extends Activity {
         /* 批二: JS 启动/解锁后认领杀进程恢复的选择器结果, 认领即清 */
         @JavascriptInterface
         public String claimPendingPicker() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.claimPendingPicker")) return "";
             try {
                 String raw = MirrorNativeKit.storeGet(MainActivity.this, PENDING_PICKER_RES_KEY);
                 if (raw == null || raw.length() == 0) return "";
@@ -5664,6 +7047,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void ackPendingWebLogin(final String callbackId) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.ackPendingWebLogin")) return;
             try {
                 String raw = MirrorNativeKit.storeGet(MainActivity.this, PENDING_WEB_RES_KEY);
                 if (raw != null && raw.length() > 0) {
@@ -5677,6 +7061,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void clearSessionFor(final String url) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) return;
             synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
                 bumpOriginSessionGeneration(originOfUrl(url));
@@ -5686,7 +7071,14 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean storePut(String key, String value) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
             return MirrorNativeKit.storePut(MainActivity.this, key, value);
+        }
+
+        @JavascriptInterface
+        public boolean storePutSync(String key, String value) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return MirrorNativeKit.storePutSync(MainActivity.this, key, value);
         }
 
         @JavascriptInterface
@@ -5705,13 +7097,14 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean storePutBatch(String mapJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
             return MirrorNativeKit.storePutBatch(MainActivity.this, mapJson);
         }
 
         @JavascriptInterface
-        public void storeDel(String key) {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
-            MirrorNativeKit.storeDel(MainActivity.this, key);
+        public boolean storeDel(String key) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return MirrorNativeKit.storeDel(MainActivity.this, key);
         }
 
         @JavascriptInterface
@@ -5724,11 +7117,12 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void vaultDel(String key) {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
+        public boolean vaultDel(String key) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
             if (key != null && VAULT_PW_KEY_RE.matcher(key).matches()) {
-                vaultRemove(key);
+                return vaultRemove(key);
             }
+            return false;
         }
 
         @JavascriptInterface
@@ -5765,15 +7159,22 @@ public class MainActivity extends Activity {
         // ================= v4.0.63 Native Capabilities Bridge =================
         @JavascriptInterface
         public int getNativeApiLevel() {
-            return 4110;
+            return 4200;
+        }
+
+        @JavascriptInterface
+        public boolean isVaultSoftwareFallback() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.isVaultSoftwareFallback")) return false;
+            return MirrorNativeKit.isVaultSoftwareFallback(MainActivity.this);
         }
 
         @JavascriptInterface
         public boolean hasOriginCookies(final String origin, final String acctKey) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.hasOriginCookies")) return false;
             try {
                 String norm = originOfUrl(origin);
                 if (norm.length() == 0) return false;
-                if (acctKey != null && acctKey.length() > 0) {
+                if (MirrorNativeKit.isValidAcctKey(acctKey)) {
                     String h = getAcctCookieHeader(norm + "/", acctKey);
                     if (h != null && h.length() > 0) return true;
                 }
@@ -5791,6 +7192,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getDeviceDiagInfo() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.getDeviceDiagInfo")) return "{\"ok\":false,\"error\":\"app_locked\"}";
             return MirrorNativeKit.getDeviceDiagInfoJson(MainActivity.this);
         }
 
@@ -5812,17 +7214,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setThemeMode(final String mode) {
-            MirrorNativeKit.setThemeMode(MainActivity.this, mode);
+        public boolean setThemeMode(final String mode) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.setThemeMode")) return false;
+            boolean okTheme = MirrorNativeKit.setThemeMode(MainActivity.this, mode);
+            if (!okTheme) return false;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     applyChrome(resolveEffectiveDark());
                 }
             });
+            return true;
         }
 
         @JavascriptInterface
         public void clearDnsCache() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.clearDnsCache")) return;
             dnsFailHosts.clear();
             resetRustHttpPoolAsync();
         }
@@ -5838,14 +7244,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setHapticsEnabled(final boolean on) {
-            MirrorNativeKit.setHapticsEnabled(MainActivity.this, on);
+        public boolean setHapticsEnabled(final boolean on) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.setHapticsEnabled")) return false;
+            return MirrorNativeKit.setHapticsEnabled(MainActivity.this, on);
         }
 
         @JavascriptInterface
-        public void setProxyMap(final String json) {
-            dnsFailHosts.clear();
-            MirrorNativeKit.setProxyMapJson(MainActivity.this, json);
+        /** J-35 receipt: confirmed=commit landed; failed=not applied. */
+        public String setProxyMap(final String json) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
+            boolean ok = MirrorNativeKit.setProxyMapJson(MainActivity.this, json);
+            if (ok) dnsFailHosts.clear();
+            return ok ? "{\"ok\":true,\"state\":\"confirmed\"}"
+                    : "{\"ok\":false,\"state\":\"failed\",\"error\":\"proxy_map_commit_failed\"}";
         }
 
         @JavascriptInterface
@@ -5856,9 +7268,17 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void acctLsSave(final String origin, final String acctKey, final String pairsJson) {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
-            MirrorNativeKit.saveAcctLs(MainActivity.this, origin, acctKey, pairsJson);
+        /** Q P0 disk readback: bypasses proxyMapCache/SP memory. */
+        public String getProxyMapDisk() {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                return "{\"ok\":false,\"error\":\"app_locked\"}";
+            return MirrorNativeKit.getProxyMapJsonFromDisk(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean acctLsSave(final String origin, final String acctKey, final String pairsJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return MirrorNativeKit.saveAcctLs(MainActivity.this, origin, acctKey, pairsJson);
         }
 
         @JavascriptInterface
@@ -5868,9 +7288,9 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void acctLsClear(final String origin, final String acctKey) {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
-            MirrorNativeKit.clearAcctLs(MainActivity.this, origin, acctKey);
+        public boolean acctLsClear(final String origin, final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return MirrorNativeKit.clearAcctLs(MainActivity.this, origin, acctKey);
         }
 
         @JavascriptInterface
@@ -5893,6 +7313,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void clearDiagLogs() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.clearDiagLogs")) return;
             MirrorNativeKit.clearDiagLogs(MainActivity.this);
         }
 
@@ -5901,19 +7322,97 @@ public class MainActivity extends Activity {
             return MirrorNativeKit.getLockMode(MainActivity.this);
         }
 
+        /** J-07/W01: native clipboard bridge with receipt. JS tries this
+         *  first (WebView navigator.clipboard is unreliable on file://). */
         @JavascriptInterface
-        public void setLockMode(final String mode) {
+        public String copyToClipboard(final String text) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.copyToClipboard"))
+                return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
+            if (text == null) return "{\"ok\":false,\"state\":\"failed\",\"error\":\"empty_text\"}";
+            final java.util.concurrent.atomic.AtomicReference<String> result =
+                    new java.util.concurrent.atomic.AtomicReference<String>(
+                            "{\"ok\":false,\"state\":\"unconfirmed\",\"error\":\"clipboard_timeout\"}");
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm == null) {
+                            result.set("{\"ok\":false,\"state\":\"failed\",\"error\":\"clipboard_unavailable\"}");
+                        } else {
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("mirror", text));
+                            result.set("{\"ok\":true,\"state\":\"confirmed\"}");
+                        }
+                    } catch (Exception e) {
+                        result.set("{\"ok\":false,\"state\":\"failed\",\"error\":\"clipboard_write_failed\"}");
+                    } finally { latch.countDown(); }
+                }
+            });
+            try { latch.await(3L, TimeUnit.SECONDS); } catch (Exception ignored) {}
+            return result.get();
+        }
+
+        /** J-35: setWebUa true receipt (commit result). */
+        @JavascriptInterface
+        public String setWebUa(final String ua) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.setWebUa"))
+                return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
+            boolean ok = MirrorNativeKit.setWebUa(MainActivity.this, ua);
+            if (ok) webUa = ua.trim();
+            return ok ? "{\"ok\":true,\"state\":\"confirmed\"}"
+                    : "{\"ok\":false,\"state\":\"failed\",\"error\":\"web_ua_commit_failed\"}";
+        }
+
+        // Keep KeyStore IPC and software-vault migration off the WebView bridge thread.
+        @JavascriptInterface
+        public void getVaultSecurityStateAsync(final String callbackId) {
+            final String failure = "{\"ok\":false}";
+            try {
+                wsIoPool.execute(new Runnable() {
+                    @Override public void run() {
+                        String result = failure;
+                        try {
+                            if (MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.getVaultSecurityStateAsync"))
+                                result = MirrorNativeKit.getVaultSecurityStateJson(MainActivity.this);
+                        } finally {
+                            deliverHttpResult(callbackId, result);
+                        }
+                    }
+                });
+            } catch (RejectedExecutionException e) { deliverHttpResult(callbackId, failure); }
+        }
+
+        /** Compatibility for previously bundled pages. */
+        @JavascriptInterface
+        public String getVaultSecurityState() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.getVaultSecurityState"))
+                return "{\"ok\":false,\"error\":\"app_locked\"}";
+            return MirrorNativeKit.getVaultSecurityStateJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean setLockMode(final String mode) {
             String prev = MirrorNativeKit.getLockMode(MainActivity.this);
             String target = ("sensitive".equals(mode) || "launch".equals(mode)) ? mode : "off";
-            if (!"off".equals(prev) && "off".equals(target) && isBiometricReady()) {
-                if (System.currentTimeMillis() - lastNativeBioAuthAt > 60000L) {
-                    return;
-                }
+            // J-04: ANY downgrade (launch->sensitive, launch->off,
+            // sensitive->off) requires native auth within 60s. Previously
+            // launch->sensitive was ungated and an insecure device bypassed
+            // the gate entirely.
+            int prevLvl = "launch".equals(prev) ? 2 : ("sensitive".equals(prev) ? 1 : 0);
+            int tgtLvl = "launch".equals(target) ? 2 : ("sensitive".equals(target) ? 1 : 0);
+            if (tgtLvl < prevLvl
+                    && System.currentTimeMillis() - lastNativeBioAuthAt > 60000L) {
+                MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "lock", "setLockMode", 0,
+                        "锁降级被拒：60 秒内无原生认证 (" + prev + "->" + target + ")", false);
+                return false;
             }
-            MirrorNativeKit.setLockMode(MainActivity.this, target);
+            boolean okLock = MirrorNativeKit.setLockMode(MainActivity.this, target);
+            if (!okLock) return false;
             runOnUiThread(new Runnable() {
                 @Override public void run() { applyFlagSecure(); }
             });
+            return true;
         }
 
         @JavascriptInterface
@@ -5943,6 +7442,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void requestNotificationPermission() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.requestNotificationPermission")) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -5957,23 +7457,88 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void syncNativeMeta(final String bgMetaJson, final String widgetSnapJson) {
-            MirrorNativeKit.syncNativeMeta(MainActivity.this, bgMetaJson, widgetSnapJson);
+        /** Misreport fix: JSON three-state receipt (confirmed / failed
+         *  app_locked|meta_write_failed / unconfirmed timeout with
+         *  versionBefore for JS readback), no longer boolean false. */
+        public void syncNativeMetaAsync(final String bgMetaJson, final String widgetSnapJson, final String callbackId) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.syncNativeMetaAsync")) {
+                deliverHttpResult(callbackId, "{\"state\":\"failed\",\"error\":\"app_locked\"}");
+                return;
+            }
+            MirrorNativeKit.enqueueNativeMeta(MainActivity.this, bgMetaJson, widgetSnapJson,
+                    new MirrorNativeKit.MetaCallback() {
+                        @Override public void done(String receipt) { deliverHttpResult(callbackId, receipt); }
+                    });
         }
 
         @JavascriptInterface
-        public void setBgSchedule(final String cfgJson) {
-            MirrorNativeKit.saveBgScheduleConfig(MainActivity.this, cfgJson);
+        public String syncNativeMeta(final String bgMetaJson, final String widgetSnapJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
+            return MirrorNativeKit.syncNativeMetaReceipt(MainActivity.this, bgMetaJson, widgetSnapJson);
+        }
+
+        @JavascriptInterface
+        /** Readback for the unconfirmed case: current committed bg-meta
+         *  version; JS compares against versionBefore to prove landing. */
+        public String getNativeMetaSyncState() {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
+            return MirrorNativeKit.getNativeMetaSyncStateJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean clearBgExpiredCooldown(final String acctKey) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return MirrorNativeKit.clearBgExpiredCooldown(MainActivity.this, acctKey);
+        }
+
+        @JavascriptInterface
+        public boolean getExactAlarmStatus() {
+            return MirrorNativeKit.canScheduleExactAlarmsCompat(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean requestExactAlarmPermission() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.requestExactAlarmPermission")) return false;
+            if (Build.VERSION.SDK_INT < 31) return true;
+            if (MirrorNativeKit.canScheduleExactAlarmsCompat(MainActivity.this)) return true;
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        android.content.Intent it = new android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                android.net.Uri.parse("package:" + getPackageName()));
+                        startActivity(it);
+                    } catch (Exception ignored) {
+                        try {
+                            startActivity(new android.content.Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.parse("package:" + getPackageName())));
+                        } catch (Exception ignored2) {}
+                    }
+                }
+            });
+            return false;
+        }
+
+        @JavascriptInterface
+        public boolean setBgSchedule(final String cfgJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return MirrorNativeKit.saveBgScheduleConfig(MainActivity.this, cfgJson);
         }
 
         @JavascriptInterface
         public String getBgSchedule() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.getBgSchedule")) return "{}";
             return MirrorNativeKit.getBgScheduleConfigJson(MainActivity.this);
         }
 
         @JavascriptInterface
-        public void runBgCheckinNow() {
-            MirrorNativeKit.enqueueImmediateBgJob(MainActivity.this, true, true, true, true);
+        public boolean runBgCheckinNow() {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return false;
+            return MirrorNativeKit.enqueueImmediateBgJobStatus(
+                    MainActivity.this, true, true, true, true) > 0;
         }
 
         @JavascriptInterface
@@ -5992,11 +7557,13 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void ackBgUpdates(final long maxAt) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.ackBgUpdates")) return;
             MirrorNativeKit.ackBgUpdates(MainActivity.this, maxAt);
         }
 
         @JavascriptInterface
         public void ackBgUpdatesSelective(final String ackKeysJson) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.ackBgUpdatesSelective")) return;
             MirrorNativeKit.ackBgUpdatesSelective(MainActivity.this, ackKeysJson);
         }
 
@@ -6008,13 +7575,23 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String consumePendingShortcut() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.consumePendingShortcut")) return "";
             String act = pendingShortcutAction.getAndSet(null);
             return act == null ? "" : act;
         }
 
         @JavascriptInterface
+        public String consumePendingShareUrl() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.consumePendingShareUrl")) return "";
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "";
+            String u = pendingExternalShareUrl.getAndSet(null);
+            return u == null ? "" : u;
+        }
+
+        @JavascriptInterface
         public void saveWebDavConfig(final String url, final String user, final String pass,
                                      final String remoteFile, final boolean autoDaily, final String encPass) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             MirrorNativeKit.saveWebDavConfig(MainActivity.this, url, user, pass, remoteFile, autoDaily, encPass, false);
         }
 
@@ -6022,6 +7599,7 @@ public class MainActivity extends Activity {
         public void saveWebDavConfigEx(final String url, final String user, final String pass,
                                        final String remoteFile, final boolean autoDaily,
                                        final String encPass, final boolean clearEncPass) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             MirrorNativeKit.saveWebDavConfig(MainActivity.this, url, user, pass, remoteFile, autoDaily, encPass, clearEncPass);
         }
 
@@ -6034,6 +7612,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void webdavTest(final String url, final String user, final String pass, final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverBackupResult("__museWebDavResult", callbackId, "{\"ok\":false,\"message\":\"应用已锁定\"}");
+                return;
+            }
             final long enqAt = System.currentTimeMillis();
             executeCancellableNet(pool, "__museWebDavResult", callbackId, new Runnable() {
                 @Override
@@ -6149,8 +7731,14 @@ public class MainActivity extends Activity {
             if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return 0;
             if (stageId == null || stageId.length() == 0) return 0;
             JSONObject vaultObj = stagedVaultImports.remove(stageId);
-            stagedVaultTimes.remove(stageId);
+            Long stagedAt = stagedVaultTimes.remove(stageId);
             if (vaultObj == null) return 0;
+            // J-46: staged imports expire after 120s (same bound as cleanup).
+            if (stagedAt == null || System.currentTimeMillis() - stagedAt.longValue() > 120000L) {
+                MirrorNativeKit.appendDiagLogEx(MainActivity.this, "WARN", "backup", "staged-vault", 0,
+                        "备份暂存已过期（>120s），已拒绝应用", false);
+                return 0;
+            }
             int restored = 0;
             try {
                 JSONObject remap = (remapJson != null && remapJson.length() > 2) ? new JSONObject(remapJson) : new JSONObject();
@@ -6181,6 +7769,10 @@ public class MainActivity extends Activity {
                                      final String vaultKeysJson,
                                      final boolean includeCookies,
                                      final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverBackupResult("__museBackupResult", callbackId, "{\"ok\":false,\"message\":\"应用已锁定\"}");
+                return;
+            }
             exportBackupFileEx(filename, baseJson, includeVault, vaultKeysJson, includeCookies, "", callbackId);
         }
 
@@ -6332,6 +7924,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void pickBackupFile(final String callbackId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) {
+                deliverBackupResult("__museBackupPicked", callbackId, "{\"ok\":false,\"cancelled\":true,\"error\":\"app_locked\"}");
+                return;
+            }
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -6390,10 +7986,25 @@ public class MainActivity extends Activity {
                                 int bar = rest.indexOf('|');
                                 if (bar <= 0) continue;
                                 String ckOrg = originOfUrl(rest.substring(0, bar));
-                                if (ckOrg.length() == 0 || !allowedOrgs.contains(ckOrg)) continue;
+                                String impAcctKey = rest.substring(bar + 1);
+                                if (ckOrg.length() == 0 || !allowedOrgs.contains(ckOrg)
+                                        || !MirrorNativeKit.isValidAcctKey(impAcctKey)) continue;
                                 try {
                                     JSONObject valid = new JSONObject(v);
-                                    ed.putString("ck|" + ckOrg + "|" + rest.substring(bar + 1), MirrorNativeKit.encryptPrefValue(MainActivity.this, valid.toString()));
+                                    ed.putString("ck|" + ckOrg + "|" + impAcctKey, MirrorNativeKit.encryptPrefValue(MainActivity.this, valid.toString()));
+                                    JSONObject acctAttrs = wrap.optJSONObject("acctAttrs");
+                                    JSONObject aValid = new JSONObject();
+                                    if (acctAttrs != null) {
+                                        String aJson = acctAttrs.optString(k, "");
+                                        if (aJson.length() > 2) aValid = new JSONObject(aJson);
+                                    }
+                                    // 导入 cookie session 型：缺属性标 session，
+                                    // 不再按未知属性恢复成 30 天持久型。
+                                    ResidualFixLogic.fillImportCookieAttrs(valid, aValid);
+                                    if (aValid.length() > 0) {
+                                        ed.putString("cka|" + ckOrg + "|" + impAcctKey,
+                                                MirrorNativeKit.encryptPrefValue(MainActivity.this, aValid.toString()));
+                                    }
                                 } catch (Exception ignored) {}
                             }
                         }
@@ -6410,6 +8021,12 @@ public class MainActivity extends Activity {
                             String normOrg = originOfUrl(org);
                             if (normOrg.length() == 0 || !allowedOrgs.contains(normOrg)) continue;
                             boolean isHttps = normOrg.startsWith("https://");
+                            JSONObject liveAttrsWrap = wrap.optJSONObject("liveAttrs");
+                            JSONObject liveAttrs = liveAttrsWrap == null ? null
+                                    : liveAttrsWrap.optJSONObject(org);
+                            if (liveAttrs == null && liveAttrsWrap != null) {
+                                liveAttrs = liveAttrsWrap.optJSONObject(normOrg);
+                            }
                             String[] parts = ckStr.split(";");
                             for (String p : parts) {
                                 int eq = p.indexOf('=');
@@ -6417,7 +8034,19 @@ public class MainActivity extends Activity {
                                 String name = p.substring(0, eq).trim();
                                 String val = p.substring(eq + 1).trim();
                                 if (name.length() > 0 && !name.contains("\r") && !name.contains("\n") && !val.contains("\r") && !val.contains("\n")) {
-                                    cm.setCookie(normOrg, name + "=" + val + "; Path=/; Max-Age=2592000" + (isHttps ? "; Secure" : ""));
+                                    // 导入 live cookie 缺属性按 session 型
+                                    // 恢复（有界 Max-Age），不给未知 30 天。
+                                    JSONObject at = liveAttrs == null ? null : liveAttrs.optJSONObject(name);
+                                    if (at == null) {
+                                        JSONObject oneCk = new JSONObject();
+                                        oneCk.put(name, val);
+                                        JSONObject oneAt = new JSONObject();
+                                        ResidualFixLogic.fillImportCookieAttrs(oneCk, oneAt);
+                                        at = oneAt.optJSONObject(name);
+                                    }
+                                    String ra = cookieRestoreAttrs(at, "/", isHttps);
+                                    if (ra == null) continue;
+                                    cm.setCookie(normOrg, name + "=" + val + ra);
                                 }
                             }
                             bumpOriginSessionGeneration(normOrg);
@@ -6434,6 +8063,7 @@ public class MainActivity extends Activity {
         // ================= v4.0.14 In-App APK Downloader & Installer =================
         @JavascriptInterface
         public boolean canInstallPackages() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.canInstallPackages")) return false;
             if (Build.VERSION.SDK_INT >= 26) {
                 try {
                     return getPackageManager().canRequestPackageInstalls();
@@ -6446,6 +8076,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getDownloadedApkInfo() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.getDownloadedApkInfo")) return "{\"exists\":false,\"valid\":false,\"error\":\"app_locked\"}";
             JSONObject info = inspectDownloadedApkJson();
             return info.toString();
         }
@@ -6503,11 +8134,13 @@ public class MainActivity extends Activity {
         // ================= v4.0.32 Codex Workstation, External Browser, Web Search, Image Search & Built-in Runtime =================
         @JavascriptInterface
         public void openExternalBrowser(final String url) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) return;
             runOnUiThread(new Runnable() { @Override public void run() { openUrlInSystemBrowser(url.trim()); } });
         }
         @JavascriptInterface
         public void setScreenOrientation(final String mode) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.setScreenOrientation")) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     try {
@@ -6519,15 +8152,21 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface
-        public void saveSearchApiKey(final String key) { WorkspaceKit.saveSearchApiKey(MainActivity.this, key); }
+        public String saveSearchApiKey(final String key) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
+            boolean ok = WorkspaceKit.saveSearchApiKey(MainActivity.this, key);
+            return ok ? "{\"ok\":true,\"state\":\"confirmed\"}" : "{\"ok\":false,\"state\":\"failed\",\"error\":\"vault_write_failed\"}";
+        }
         @JavascriptInterface
-        public boolean hasSearchApiKey() { return WorkspaceKit.hasSearchApiKey(MainActivity.this); }
+        public boolean hasSearchApiKey() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.hasSearchApiKey")) return false; return WorkspaceKit.hasSearchApiKey(MainActivity.this); }
         @JavascriptInterface
         public void netWebSearch(final String query, final int maxResults, final String callbackId) {
             netWebSearchEx(query, maxResults, "auto", "any", callbackId);
         }
         @JavascriptInterface
         public void netWebSearchEx(final String query, final int maxResults, final String langHint, final String freshness, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             /* 批二: 入口即定总 deadline(110s < JS guard 125s); 排队过期
                不执行, 引擎链 70s + WebView 兜底吃剩余, 部分结果如实降级 */
             final long searchDeadlineAt = System.currentTimeMillis() + 110000L;
@@ -6540,7 +8179,7 @@ public class MainActivity extends Activity {
                     }
                     long engineDeadline = Math.min(searchDeadlineAt - 25000L,
                             System.currentTimeMillis() + WorkspaceKit.SEARCH_BUDGET_MS);
-                    JSONObject res = WorkspaceKit.webSearch(MainActivity.this, query, maxResults, webUa, langHint, freshness, engineDeadline);
+                    JSONObject res = WorkspaceKit.webSearch(MainActivity.this, query, maxResults, webUa, langHint, freshness, engineDeadline, callbackId);
                     // P1 首引擎弱结果截断：原生链只出弱结果（少/低分）时也要
                     // 走 WebView 补充并合并去重，不再 1 条弱结果就收工；
                     // 空画像类确定性拒绝（searchFailed=false 且无结果）不浪费 WebView。
@@ -6550,6 +8189,7 @@ public class MainActivity extends Activity {
                     boolean deterministicEmpty = res != null && !resOk
                             && res.optString("error", "").contains("缺少可核对的实体词");
                     if (((!resOk && !deterministicEmpty) || resWeak)
+                            && !WorkspaceKit.isSearchCancelled(callbackId)
                             && System.currentTimeMillis() < searchDeadlineAt - 8000L) {
                         JSONObject wvRes = runWebViewSearchFallbackSync(query, maxResults, langHint, freshness, searchDeadlineAt);
                         if (wvRes != null && wvRes.optBoolean("ok", false)) {
@@ -6561,7 +8201,12 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface
+        public void wsCancel(final String callbackId) {
+            WorkspaceKit.cancelSearch(callbackId);
+        }
+        @JavascriptInterface
         public void netFetchPage(final String url, final int maxChars, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             executeCancellableNet(wsIoPool, "__museWsResult", callbackId, new Runnable() {
                 @Override public void run() {
                     JSONObject res = WorkspaceKit.fetchWebPage(MainActivity.this, url, maxChars, webUa);
@@ -6580,6 +8225,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void netImageSearch(final String query, final int count, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             executeCancellableNet(pool, "__museWsResult", callbackId, new Runnable() {
                 @Override public void run() {
                     deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.searchImages(MainActivity.this, query, count, webUa).toString());
@@ -6605,7 +8251,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void httpStreamCancel(final String streamId) { WorkspaceKit.cancelHttpStream(streamId); }
         @JavascriptInterface
-        public void setShellPolicy(final boolean enable, final boolean allowRoot) {
+        /** J-35 three-state: confirmed / failed / unconfirmed (escalation
+         *  pending biometric; JS must re-read state, not assume enabled). */
+        public String setShellPolicy(final boolean enable, final boolean allowRoot) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
             boolean currentlyEnabled = MirrorNativeKit.isShellEnabled(MainActivity.this);
             boolean currentlyRoot = MirrorNativeKit.isShellRootEnabled(MainActivity.this);
             boolean escalation = enable && (!currentlyEnabled || (allowRoot && !currentlyRoot));
@@ -6615,8 +8265,9 @@ public class MainActivity extends Activity {
                     pendingSensitivePolicyAction = null;
                     pendingSensitivePolicyKind = null;
                 }
-                MirrorNativeKit.setShellPolicy(MainActivity.this, enable, allowRoot);
-                return;
+                boolean okShell = MirrorNativeKit.setShellPolicy(MainActivity.this, enable, allowRoot);
+                return okShell ? "{\"ok\":true,\"state\":\"confirmed\"}"
+                        : "{\"ok\":false,\"state\":\"failed\",\"error\":\"shell_policy_commit_failed\"}";
             }
             requestSensitivePolicyEnable("shell", allowRoot ? "Shell（Root）" : "Shell",
                     new Runnable() {
@@ -6624,6 +8275,7 @@ public class MainActivity extends Activity {
                             MirrorNativeKit.setShellPolicy(MainActivity.this, true, allowRoot);
                         }
                     });
+            return "{\"ok\":false,\"state\":\"unconfirmed\",\"error\":\"biometric_pending\"}";
         }
         @JavascriptInterface
         public void shellRun(final String command, final String wsId, final boolean useRoot, final int timeoutMs, final String streamId) {
@@ -6643,6 +8295,7 @@ public class MainActivity extends Activity {
         public void shellCancel(final String streamId) { WorkspaceKit.cancelShell(streamId); }
         @JavascriptInterface
         public void openNativePreview(final String title, final String htmlStr) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.openNativePreview")) return;
             runOnUiThread(new Runnable() { @Override public void run() { openIsolatedNativePreview(title, htmlStr); } });
         }
         @JavascriptInterface
@@ -6651,10 +8304,12 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void sandboxRunJs(final String runId, final String code, final String entryPath, final String filesJson, final String argsJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             runOnUiThread(new Runnable() { @Override public void run() { startIsolatedJsSandbox(runId, code, entryPath, filesJson, argsJson); } });
         }
         @JavascriptInterface
         public void sandboxRunPy(final String runId, final String code, final String entryPath, final String filesJson, final String argsJson) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             runOnUiThread(new Runnable() { @Override public void run() { startIsolatedPySandbox(runId, code, entryPath, filesJson, argsJson); } });
         }
         @JavascriptInterface
@@ -6662,9 +8317,15 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() { @Override public void run() { cancelIsolatedSandboxRun(runId); } });
         }
         @JavascriptInterface
-        public String wsList() { return WorkspaceKit.listWorkspacesJson(MainActivity.this); }
+        public String wsList() {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "[]";
+            return WorkspaceKit.listWorkspacesJson(MainActivity.this);
+        }
         @JavascriptInterface
-        public String wsEnsureDefault() { return WorkspaceKit.ensureDefaultWorkstation(MainActivity.this).toString(); }
+        public String wsEnsureDefault() {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true}";
+            return WorkspaceKit.ensureDefaultWorkstation(MainActivity.this).toString();
+        }
         @JavascriptInterface
         public String wsCreate(final String name) {
             if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true}";
@@ -6674,7 +8335,7 @@ public class MainActivity extends Activity {
         public String wsDelete(final String wsId) {
             if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true}";
             WorkspaceKit.markWorkspaceDeletedTombstone(wsId);
-            try { wsArchivePool.submit(new Runnable() { @Override public void run() {} }).get(3L, TimeUnit.SECONDS); } catch (Exception ignored) {}
+            WorkspaceKit.cancelPendingWorkspaceArchive(wsId);
             return WorkspaceKit.deleteWorkspace(MainActivity.this, wsId).toString();
         }
         @JavascriptInterface
@@ -6683,11 +8344,62 @@ public class MainActivity extends Activity {
             return WorkspaceKit.renameWorkspace(MainActivity.this, wsId, newName).toString();
         }
         @JavascriptInterface
-        public void wsSaveArchive(final String wsId, final String jsonStr) {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
-            final long genToken = WorkspaceKit.captureWorkspaceArchiveToken(MainActivity.this, wsId);
-            if (genToken < 0L) return;
-            wsArchivePool.execute(new Runnable() { @Override public void run() { WorkspaceKit.saveWorkspaceArchiveData(MainActivity.this, wsId, jsonStr, genToken); } });
+        /** 入队即回（同工作区 pending 最新覆盖，单写线程串行落盘）；
+         *  JS 轮询 wsArchiveStatus 确认 landed，不再同步等 5 秒把
+         *  队列等待误判成保存失败。exportedAt 以字符串传防 JS 数值
+         *  精度/桥类型问题。 */
+        public String wsSaveArchiveAsync(final String wsId, final String jsonStr, final String exportedAtStr) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
+            long exportedAt = 0L;
+            try { exportedAt = Long.parseLong(exportedAtStr == null ? "0" : exportedAtStr.trim()); }
+            catch (Exception ignored) {}
+            return WorkspaceKit.enqueueWorkspaceArchive(MainActivity.this, wsId, jsonStr, exportedAt).toString();
+        }
+        @JavascriptInterface
+        /** 轻量落盘状态：landed/pending/writing/lastError，不解密整份归档。 */
+        public String wsArchiveStatus(final String wsId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                return "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true}";
+            return WorkspaceKit.workspaceArchiveStatusJson(MainActivity.this, wsId).toString();
+        }
+        @JavascriptInterface
+        /** J-35 three-state 兼容旧调用：入合并队列后等落盘至多 5 秒；
+         *  超时回 unconfirmed（写入继续，JS 回读/状态核对），真失败
+         *  回原生错误码，不再一律 archive_write_failed。 */
+        public String wsSaveArchive(final String wsId, final String jsonStr) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
+            long exportedAt = 0L;
+            try {
+                org.json.JSONObject probe = new org.json.JSONObject(jsonStr == null ? "{}" : jsonStr);
+                exportedAt = probe.optLong("exportedAt", 0L);
+            } catch (Exception ignored) {}
+            org.json.JSONObject receipt = WorkspaceKit.enqueueWorkspaceArchive(
+                    MainActivity.this, wsId, jsonStr, exportedAt);
+            if ("confirmed".equals(receipt.optString("state", "")))
+                return "{\"ok\":true,\"state\":\"confirmed\"}";
+            if ("failed".equals(receipt.optString("state", ""))) return receipt.toString();
+            long deadline = System.currentTimeMillis() + 5000L;
+            for (;;) {
+                org.json.JSONObject st = WorkspaceKit.workspaceArchiveStatusJson(MainActivity.this, wsId);
+                if (exportedAt > 0 && st.optLong("landedExportedAt", 0L) >= exportedAt)
+                    return "{\"ok\":true,\"state\":\"confirmed\"}";
+                String lastError = st.optString("lastError", "");
+                if (lastError.length() > 0 && st.optLong("pendingExportedAt", 0L) < exportedAt) {
+                    org.json.JSONObject fail = new org.json.JSONObject();
+                    try {
+                        fail.put("ok", false); fail.put("state", "failed"); fail.put("error", lastError);
+                    } catch (Exception ignored) {}
+                    return fail.toString();
+                }
+                if (System.currentTimeMillis() >= deadline)
+                    return "{\"ok\":false,\"state\":\"unconfirmed\",\"error\":\"archive_write_timeout\"}";
+                try { Thread.sleep(50L); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return "{\"ok\":false,\"state\":\"unconfirmed\",\"error\":\"archive_write_timeout\"}";
+                }
+            }
         }
         @JavascriptInterface
         public String wsLoadArchive(final String wsId) {
@@ -6697,6 +8409,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void wsExportArchive(final String filename, final String archiveJson, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runWithDownloadStoragePerm(new Runnable() {
                 @Override public void run() {
                     wsIoPool.execute(new Runnable() {
@@ -6710,6 +8423,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void wsPickArchive(final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (pendingPickWsArchiveCb != null && !pendingPickWsArchiveCb.equals(callbackId)) {
@@ -6731,6 +8445,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void wsPickSafDir(final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (pendingPickWsDirCb != null && !pendingPickWsDirCb.equals(callbackId)) deliverBackupResult("__museWsResult", pendingPickWsDirCb, "{\"ok\":false,\"cancelled\":true}");
@@ -6745,6 +8460,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void wsImportZip(final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (pendingPickWsZipCb != null && !pendingPickWsZipCb.equals(callbackId)) deliverBackupResult("__museWsResult", pendingPickWsZipCb, "{\"ok\":false,\"cancelled\":true}");
@@ -6765,6 +8481,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void wsPickAttachFilesEx(final String wsId, final String callbackId) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.wsPickAttachFilesEx")) { deliverBackupResult("__museWsResult", callbackId, "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true}"); return; }
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (pendingPickChatFilesCb != null && !pendingPickChatFilesCb.equals(callbackId)) deliverBackupResult("__museWsResult", pendingPickChatFilesCb, "{\"ok\":false,\"cancelled\":true}");
@@ -6782,6 +8499,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void wsExportZip(final String wsId, final String filename, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             pool.execute(new Runnable() {
                 @Override public void run() {
                     String safeName = (filename == null || filename.trim().length() == 0) ? ("jingzhan-workspace-" + System.currentTimeMillis() + ".zip") : filename.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
@@ -6896,17 +8614,18 @@ public class MainActivity extends Activity {
             pool.execute(new Runnable() { @Override public void run() { deliverBackupResult("__museWsResult", callbackId, WorkspaceKit.rollbackSnapshot(MainActivity.this, wsId, snapshotId).toString()); } });
         }
         @JavascriptInterface
-        public void connSaveToken(final String provider, final String token) {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
-            WorkspaceKit.saveConnectorToken(MainActivity.this, provider, token);
+        public String connSaveToken(final String provider, final String token) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "{\"ok\":false,\"error\":\"app_locked\"}";
+            return WorkspaceKit.saveConnectorToken(MainActivity.this, provider, token);
         }
         @JavascriptInterface
-        public void connSaveTokenEx(final String provider, final String token, final String baseUrl) {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
-            WorkspaceKit.saveConnectorToken(MainActivity.this, provider, token, baseUrl);
+        public String connSaveTokenEx(final String provider, final String token, final String baseUrl, final String bindOrigin) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "{\"ok\":false,\"error\":\"app_locked\"}";
+            return WorkspaceKit.saveConnectorToken(MainActivity.this, provider, token, baseUrl, bindOrigin);
         }
         @JavascriptInterface
-        public boolean connHasToken(final String provider) { return WorkspaceKit.hasConnectorToken(MainActivity.this, provider); }
+        public boolean connHasToken(final String provider) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.connHasToken")) return false; return WorkspaceKit.hasConnectorToken(MainActivity.this, provider); }
         @JavascriptInterface
         public void connApiFetch(final String provider, final String baseUrl, final String pathOrUrl, final String method, final String body, final String callbackId) {
             connApiFetchEx(provider, baseUrl, pathOrUrl, method, body, 28000, callbackId);
@@ -6928,12 +8647,13 @@ public class MainActivity extends Activity {
             } });
         }
         @JavascriptInterface
-        public void saveGhToken(final String token) {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
-            WorkspaceKit.saveConnectorToken(MainActivity.this, "github", token);
+        public String saveGhToken(final String token) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "{\"ok\":false,\"error\":\"app_locked\"}";
+            return WorkspaceKit.saveConnectorToken(MainActivity.this, "github", token);
         }
         @JavascriptInterface
-        public boolean hasGhToken() { return WorkspaceKit.hasConnectorToken(MainActivity.this, "github"); }
+        public boolean hasGhToken() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.hasGhToken")) return false; return WorkspaceKit.hasConnectorToken(MainActivity.this, "github"); }
         @JavascriptInterface
         public void ghApiFetch(final String url, final String method, final String body, final String callbackId) {
             if (rejectIfLockedWs("__museGhResult", callbackId)) return;
@@ -6957,6 +8677,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void chatDraftSave(final String sessId, final String jsonStr) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             wsIoPool.execute(new Runnable() {
                 @Override public void run() { WorkspaceKit.saveChatDraft(MainActivity.this, sessId, jsonStr); }
             });
@@ -6968,6 +8689,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void chatDraftClear(final String sessId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             pool.execute(new Runnable() {
                 @Override public void run() { WorkspaceKit.clearChatDraft(MainActivity.this, sessId); }
             });
@@ -6979,6 +8701,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void chatPickImages(final String callbackId) {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.chatPickImages")) { deliverBackupResult("__museWsResult", callbackId, "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true}"); return; }
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (pendingPickChatImagesCb != null && !pendingPickChatImagesCb.equals(callbackId)) {
@@ -7025,24 +8748,33 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface
-        public void setPhoneControlEnabled(final boolean enabled) {
+        /** J-35 three-state receipt, same semantics as setShellPolicy. */
+        public String setPhoneControlEnabled(final boolean enabled) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this))
+                return "{\"ok\":false,\"state\":\"failed\",\"error\":\"app_locked\"}";
             if (!enabled || WorkspaceKit.isPhoneControlEnabled()) {
                 if (!enabled && "phone".equals(pendingSensitivePolicyKind)) {
                     pendingSensitivePolicyAction = null;
                     pendingSensitivePolicyKind = null;
                 }
-                WorkspaceKit.setPhoneControlEnabled(MainActivity.this, enabled);
-                return;
+                boolean okPhone = WorkspaceKit.setPhoneControlEnabled(MainActivity.this, enabled);
+                return okPhone ? "{\"ok\":true,\"state\":\"confirmed\"}"
+                        : "{\"ok\":false,\"state\":\"failed\",\"error\":\"phone_policy_commit_failed\"}";
             }
             requestSensitivePolicyEnable("phone", "手机控制", new Runnable() {
                 @Override public void run() {
                     WorkspaceKit.setPhoneControlEnabled(MainActivity.this, true);
                 }
             });
+            return "{\"ok\":false,\"state\":\"unconfirmed\",\"error\":\"biometric_pending\"}";
         }
         @JavascriptInterface
         public void phoneCancelAll() {
             WorkspaceKit.cancelAllPhoneControl();
+        }
+        @JavascriptInterface
+        public void phoneSetPaused(final boolean paused) {
+            WorkspaceKit.setPhonePaused(paused);
         }
         @JavascriptInterface
         public void phoneCheckRoot(final String callbackId) {
@@ -7111,17 +8843,20 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void chatDeleteAttach(final String attachId) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             pool.execute(new Runnable() {
                 @Override public void run() { WorkspaceKit.deleteAttachImage(MainActivity.this, attachId); }
             });
         }
         @JavascriptInterface
         public String chatSaveDataUriAttach(final String dataUri, final String dispName) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return "{\"ok\":false,\"error\":\"app_locked\"}";
             return WorkspaceKit.saveDataUriAsAttachment(MainActivity.this, dataUri, dispName).toString();
         }
         /* 批二: 外链生成图异步落盘, 结果经 __museWsResult 回 JS */
         @JavascriptInterface
         public void chatSaveUrlAttach(final String url, final String dispName, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             executeCancellableNet(pool, "__museWsResult", callbackId, new Runnable() {
                 @Override public void run() {
                     deliverBackupResult("__museWsResult", callbackId,
@@ -7131,6 +8866,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void startVoiceInput(final String lang, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (pendingSpeechCb != null && !pendingSpeechCb.equals(callbackId)) {
@@ -7156,6 +8892,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void ttsSpeak(final String text) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             final String clean = text == null ? "" : text.trim();
             if (clean.length() == 0) return;
             runOnUiThread(new Runnable() {
@@ -7188,6 +8925,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void chatExportMarkdown(final String filename, final String markdownContent, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runWithDownloadStoragePerm(new Runnable() {
                 @Override public void run() {
                     pool.execute(new Runnable() {
@@ -7201,6 +8939,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void saveTextToDownloads(final String filename, final String mimeType, final String textContent, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runWithDownloadStoragePerm(new Runnable() {
                 @Override public void run() {
                     pool.execute(new Runnable() {
@@ -7221,6 +8960,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void saveBase64ToDownloads(final String filename, final String mimeType, final String base64Data, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runWithDownloadStoragePerm(new Runnable() {
                 @Override public void run() {
                     pool.execute(new Runnable() {
@@ -7245,6 +8985,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void wsSaveFileToDownloads(final String wsId, final String relPath, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runWithDownloadStoragePerm(new Runnable() {
                 @Override public void run() {
                     pool.execute(new Runnable() {
@@ -7262,6 +9003,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void downloadUrlToDownloadsEx(final String url, final String filename, final String referer, final String callbackId) {
+            if (rejectIfLockedWs("__museWsResult", callbackId)) return;
             runWithDownloadStoragePerm(new Runnable() {
                 @Override public void run() {
                     executeCancellableNet(pool, "__museWsResult", callbackId, new Runnable() {
@@ -7275,10 +9017,12 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void continuousServiceStart(final String title, final String detail, final int step) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             ContinuousTaskService.setChatTaskActive(MainActivity.this, true, title, detail, step, false);
         }
         @JavascriptInterface
         public void continuousServiceUpdate(final String title, final String detail, final int step, final boolean paused) {
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(MainActivity.this)) return;
             ContinuousTaskService.setChatTaskActive(MainActivity.this, true, title, detail, step, paused);
         }
         @JavascriptInterface
@@ -7292,7 +9036,9 @@ public class MainActivity extends Activity {
             final String c = cmd.trim();
             if (!"gateway_start".equals(c) && !"gateway_stop".equals(c)
                     && !"gateway_sync_routes".equals(c) && !"gateway_status".equals(c)
-                    && !"gateway_clear_logs".equals(c) && !"gateway_self_test".equals(c)) {
+                    && !"gateway_clear_logs".equals(c) && !"gateway_self_test".equals(c)
+                    && !"gateway_self_test_cancel".equals(c)
+                    && !"gateway_self_test_progress".equals(c)) {
                 return "{\"ok\":false,\"error\":\"unsupported_gateway_cmd\"}";
             }
             if (!RustCoreBridge.isAvailable()) {
@@ -7305,18 +9051,50 @@ public class MainActivity extends Activity {
                 return "{\"ok\":false,\"error\":\"app_locked\",\"locked\":true,\"message\":\"应用处于锁定状态，网关未启动\"}";
             }
             String finalPayload = (payloadJson != null && payloadJson.length() > 0) ? payloadJson : "{}";
+            final org.json.JSONArray proxyInvalidRoutes = new org.json.JSONArray();
             if ("gateway_start".equals(c) || "gateway_sync_routes".equals(c)) {
                 try {
                     JSONObject obj = new JSONObject(finalPayload);
                     org.json.JSONArray routes = obj.optJSONArray("routes");
                     if (routes != null) {
-                        for (int i = 0; i < routes.length(); i++) {
+                        // Reverse walk: proxy-invalid routes are REMOVED
+                        // below, never handed to Rust. Rust treats an
+                        // empty proxySpec as direct/no_proxy, so keeping
+                        // an http/socks route with an empty/invalid spec
+                        // would silently bypass the configured proxy.
+                        for (int i = routes.length() - 1; i >= 0; i--) {
                             JSONObject r = routes.optJSONObject(i);
                             if (r == null) continue;
                             String apiBase = r.optString("apiBase", "");
                             if (apiBase.length() > 0) {
-                                r.put("proxySpec", RustCoreBridge.resolveProxySpec(MainActivity.this, apiBase));
-                                r.put("allowPrivate", WorkspaceKit.isUserConfiguredStationUrl(MainActivity.this, apiBase));
+                                String proxyMode = r.optString("proxyMode", "");
+                                if ("direct".equals(proxyMode)) {
+                                    r.put("proxySpec", "direct");
+                                } else if ("http".equals(proxyMode) || "socks".equals(proxyMode)) {
+                                    String spec = r.optString("proxySpec", "").trim();
+                                    if (!isValidGatewayProxySpec(proxyMode, spec)) {
+                                        JSONObject bad = new JSONObject();
+                                        bad.put("stId", r.optString("stId", ""));
+                                        bad.put("stName", r.optString("stName", ""));
+                                        bad.put("proxyMode", proxyMode);
+                                        bad.put("proxyInvalid", true);
+                                        bad.put("error", "proxy_invalid");
+                                        proxyInvalidRoutes.put(bad);
+                                        routes.remove(i);
+                                        continue;
+                                    }
+                                    r.put("proxySpec", spec);
+                                } else {
+                                    r.put("proxySpec", RustCoreBridge.resolveProxySpec(MainActivity.this, apiBase));
+                                }
+                                // allowPrivate native recheck (J-18):
+                                // JS explicit opt-in OR user-configured
+                                // station (privateHostGate) OR VPN/proxy
+                                // + configured station origin. No blanket
+                                // VPN allow for arbitrary hostnames.
+                                r.put("allowPrivate", r.optBoolean("allowPrivate", false)
+                                        || WorkspaceKit.isUserConfiguredStationUrl(MainActivity.this, apiBase)
+                                        || WorkspaceKit.isVpnConfiguredStationAllowed(MainActivity.this, apiBase));
                             }
                         }
                     }
@@ -7325,7 +9103,13 @@ public class MainActivity extends Activity {
                         obj.put("stateFile", stFile.getAbsolutePath());
                     }
                     finalPayload = obj.toString();
-                } catch (Exception ignored) {}
+                } catch (Exception e) {
+                    // Never fall through with the raw JS payload: an
+                    // unvalidated http/socks route could reach Rust
+                    // with an empty proxySpec and silently go direct.
+                    return "{\"ok\":false,\"error\":\"gateway_payload_invalid\","
+                            + "\"message\":\"网关 routes 校验失败，未启动/未同步（防代理失效静默直连）\"}";
+                }
             }
             String res = RustCoreBridge.invoke(c, finalPayload);
             try {
@@ -7339,16 +9123,72 @@ public class MainActivity extends Activity {
                         String detail = "127.0.0.1:" + p + (lan ? " · 局域网已开" : " · 仅本机") + (am > 0 ? (" · " + am + " 聚合模型") : "");
                         gatewayKeepAliveDetail = detail;
                         ContinuousTaskService.setGatewayKeepAlive(MainActivity.this, true, detail);
-                    } else if (gatewayKeepAliveActive || ContinuousTaskService.isGatewayKeepAliveActive()) {
+                    } else {
+                        // gatewayStillRunning: only drop keep-alive when
+                        // confirmed not running; unknown keeps it.
+                        boolean gatewayStillRunning = ro.optBoolean("running", false);
+                        if (!gatewayStillRunning) {
+                            try {
+                                JSONObject st = new JSONObject(RustCoreBridge.invoke("gateway_status", "{}"));
+                                gatewayStillRunning = st.optBoolean("ok", false) && st.optBoolean("running", false);
+                                if (st.optBoolean("ok", false) && !gatewayStillRunning
+                                        && (gatewayKeepAliveActive || ContinuousTaskService.isGatewayKeepAliveActive())) {
+                                    gatewayKeepAliveActive = false;
+                                    ContinuousTaskService.setGatewayKeepAlive(MainActivity.this, false, null);
+                                }
+                            } catch (Exception ignoredSt) {}
+                        }
+                    }
+                } else if ("gateway_stop".equals(c)) {
+                    JSONObject ro2 = new JSONObject(res);
+                    boolean gatewayStillRunning = !ro2.optBoolean("ok", false);
+                    if (gatewayStillRunning) {
+                        try {
+                            JSONObject st = new JSONObject(RustCoreBridge.invoke("gateway_status", "{}"));
+                            gatewayStillRunning = !(st.optBoolean("ok", false) && !st.optBoolean("running", false));
+                        } catch (Exception ignoredSt2) {}
+                    }
+                    if (!gatewayStillRunning) {
                         gatewayKeepAliveActive = false;
                         ContinuousTaskService.setGatewayKeepAlive(MainActivity.this, false, null);
                     }
-                } else if ("gateway_stop".equals(c)) {
-                    gatewayKeepAliveActive = false;
-                    ContinuousTaskService.setGatewayKeepAlive(MainActivity.this, false, null);
                 }
             } catch (Exception ignored) {}
+            if (proxyInvalidRoutes.length() > 0) {
+                try {
+                    JSONObject ro3 = new JSONObject(res);
+                    ro3.put("proxyInvalid", true);
+                    ro3.put("proxyInvalidRoutes", proxyInvalidRoutes);
+                    res = ro3.toString();
+                } catch (Exception ignored) {
+                    // Rust reply unparseable: still surface the dropped
+                    // routes explicitly instead of pretending success.
+                    res = "{\"ok\":false,\"error\":\"proxy_invalid\",\"proxyInvalid\":true,"
+                            + "\"proxyInvalidRoutes\":" + proxyInvalidRoutes.toString() + "}";
+                }
+            }
             return res;
+        }
+
+        /* http/socks 代理规格校验：scheme 须与 proxyMode 对应
+           （http->http://、socks->socks5h://|socks5://），host 非空、
+           port 1-65535、无 userinfo。JS 拼规格失败时 proxySpec 为空，
+           此处判 invalid 由调用方移除 route，绝不直连。 */
+        private boolean isValidGatewayProxySpec(String proxyMode, String spec) {
+            if (spec == null || spec.length() == 0) return false;
+            try {
+                java.net.URI u = new java.net.URI(spec);
+                String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.US);
+                boolean schemeOk = "http".equals(proxyMode)
+                        ? "http".equals(scheme)
+                        : ("socks5h".equals(scheme) || "socks5".equals(scheme));
+                return schemeOk
+                        && u.getHost() != null && u.getHost().trim().length() > 0
+                        && u.getPort() > 0 && u.getPort() <= 65535
+                        && u.getUserInfo() == null;
+            } catch (Exception e) {
+                return false;
+            }
         }
 
         /* 批二·网关同步冻屏：sync_routes 原在 JS 线程同步解析全量
@@ -7369,6 +9209,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String gatewayGetLanIps() {
+            if (!MirrorNativeKit.bridgeAllowed(MainActivity.this, "MainActivity.gatewayGetLanIps")) return "[]";
             org.json.JSONArray preferred = new org.json.JSONArray();
             org.json.JSONArray fallback = new org.json.JSONArray();
             try {
@@ -8410,9 +10251,13 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
+    /** J-17: full signer set (all APK contents signers, or the whole
+     *  rotation certificate history), SHA-256 hex set. Update verification
+     *  requires set equality, not just the first certificate. */
     @SuppressWarnings("deprecation")
-    private String extractCertSha256(PackageInfo pi) {
-        if (pi == null) return "";
+    private java.util.TreeSet<String> extractCertSha256Set(PackageInfo pi) {
+        java.util.TreeSet<String> out = new java.util.TreeSet<String>();
+        if (pi == null) return out;
         try {
             Signature[] sigs = null;
             if (Build.VERSION.SDK_INT >= 28 && pi.signingInfo != null) {
@@ -8423,12 +10268,30 @@ public class MainActivity extends Activity {
             if ((sigs == null || sigs.length == 0) && pi.signatures != null) {
                 sigs = pi.signatures;
             }
-            if (sigs != null && sigs.length > 0 && sigs[0] != null) {
+            if (sigs != null) {
                 MessageDigest md = MessageDigest.getInstance("SHA-256");
-                return bytesToHex(md.digest(sigs[0].toByteArray()));
+                for (Signature sg : sigs) {
+                    if (sg != null) out.add(bytesToHex(md.digest(sg.toByteArray())));
+                }
             }
         } catch (Exception ignored) {}
-        return "";
+        return out;
+    }
+
+    private String extractCertSha256(PackageInfo pi) {
+        java.util.TreeSet<String> set = extractCertSha256Set(pi);
+        return set.isEmpty() ? "" : set.first();
+    }
+
+    private java.util.TreeSet<String> getInstalledSigningSha256Set() {
+        try {
+            int flags = Build.VERSION.SDK_INT >= 28
+                    ? (PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES)
+                    : PackageManager.GET_SIGNATURES;
+            PackageInfo cur = getPackageManager().getPackageInfo(getPackageName(), flags);
+            return extractCertSha256Set(cur);
+        } catch (Exception ignored) {}
+        return new java.util.TreeSet<String>();
     }
 
     @SuppressWarnings("deprecation")
@@ -8484,9 +10347,9 @@ public class MainActivity extends Activity {
                 res.put("error", "安装包包名不匹配（" + String.valueOf(pi.packageName) + "），已拦截");
                 return res;
             }
-            String installedSig = getInstalledSigningSha256();
-            String archiveSig = extractCertSha256(pi);
-            if (installedSig.length() == 0 || archiveSig.length() == 0 || !installedSig.equalsIgnoreCase(archiveSig)) {
+            java.util.TreeSet<String> installedSigs = getInstalledSigningSha256Set();
+            java.util.TreeSet<String> archiveSigs = extractCertSha256Set(pi);
+            if (installedSigs.isEmpty() || archiveSigs.isEmpty() || !installedSigs.equals(archiveSigs)) {
                 res.put("error", "安装包签名证书校验失败或与当前应用不一致，已拦截安装");
                 return res;
             }
@@ -8862,6 +10725,7 @@ public class MainActivity extends Activity {
         if (includeCookies) {
             JSONObject cookiesWrap = new JSONObject();
             JSONObject acctCkObj = new JSONObject();
+            JSONObject acctAttrsObj = new JSONObject();
             JSONObject liveCkObj = new JSONObject();
             synchronized (MirrorNativeKit.COOKIE_VAULT_LOCK) {
                 try {
@@ -8880,6 +10744,12 @@ public class MainActivity extends Activity {
                                 if (dec != null && dec.length() > 2) {
                                     acctCkObj.put(k, dec);
                                     cookieCount++;
+                                    // J-30/J-45: export attribute table too.
+                                    String aKey = "cka|" + k.substring(3);
+                                    String aRaw = sp.getString(aKey, null);
+                                    String aDec = MirrorNativeKit.decryptAndMigratePref(
+                                            MainActivity.this, sp, aKey, aRaw);
+                                    if (aDec != null && aDec.length() > 2) acctAttrsObj.put(k, aDec);
                                 }
                             }
                         }
@@ -8913,6 +10783,7 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
             cookiesWrap.put("acct", acctCkObj);
+            cookiesWrap.put("acctAttrs", acctAttrsObj);
             cookiesWrap.put("live", liveCkObj);
             if (cookieCount > 0) root.put("cookies", cookiesWrap);
         }
@@ -9113,6 +10984,61 @@ public class MainActivity extends Activity {
             deliverBackupResult("__museBiometricResult", callbackId, "{\"ok\":true,\"unsupported\":true}");
         } else {
             deliverBackupResult("__museBiometricResult", callbackId, "{\"ok\":false,\"error\":\"身份验证组件不可用\"}");
+        }
+    }
+
+    private String extractExternalShareOriginUrl(Intent intent) {
+        if (intent == null) return null;
+        String action = intent.getAction();
+        String candidate = null;
+        if (Intent.ACTION_SEND.equals(action)) {
+            String txt = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (txt == null || txt.trim().length() == 0) txt = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+            if (txt != null) {
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+")
+                        .matcher(txt);
+                if (m.find()) candidate = m.group();
+            }
+        } else if (Intent.ACTION_VIEW.equals(action)) {
+            Uri data = intent.getData();
+            if (data != null && "jingzhan".equals(data.getScheme()) && "checkin-done".equals(data.getHost())) {
+                String qUrl = data.getQueryParameter("url");
+                String qHost = data.getQueryParameter("host");
+                if (qUrl != null && qUrl.trim().length() > 0) candidate = qUrl.trim();
+                else if (qHost != null && qHost.trim().length() > 0) candidate = "https://" + qHost.trim();
+            }
+        }
+        if (candidate == null || candidate.length() == 0) return null;
+        if (candidate.length() > 512) candidate = candidate.substring(0, 512);
+        String origin = originOfUrl(candidate);
+        if (origin == null || origin.length() == 0 || !MirrorNativeKit.isHttpOrHttpsUrl(origin)) return null;
+        if (WorkspaceKit.isDisallowedHostLiteral(MirrorNativeKit.hostOfUrl(origin))) return null;
+        return origin;
+    }
+
+    private void handleExternalShareIntent(Intent intent, boolean dispatchImmediately) {
+        final String origin = extractExternalShareOriginUrl(intent);
+        if (origin == null) return;
+        try { intent.setAction(null); intent.setData(null); } catch (Exception ignoredClr) {}
+        if (MirrorNativeKit.isAppLockedRuntime(this)) {
+            pendingExternalShareUrl.set(origin);
+            return;
+        }
+        if (dispatchImmediately && mainPageLoaded && webView != null && webView.getProgress() >= 100) {
+            pendingExternalShareUrl.set(null);
+            uiHandler.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "window.__mirrorExternalShareUrl && window.__mirrorExternalShareUrl("
+                                        + JSONObject.quote(origin) + ")",
+                                null);
+                    }
+                }
+            }, 220);
+        } else {
+            pendingExternalShareUrl.set(origin);
         }
     }
 
@@ -9323,9 +11249,6 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         activeMainRef = new WeakReference<MainActivity>(this);
         MirrorNativeKit.installCrashHandler(this);
-        // R-03: force-stop clears alarms/jobs; rebuild background scheduling
-        // and catch up a missed daily check-in on every launch (idempotent).
-        BgAlarmReceiver.ensureBgScheduleAndCatchUp(this);
         WorkspaceKit.syncPhoneControlFromPrefs(this);
         cleanupStaleDownloadedApk();
         applyFlagSecure();
@@ -9340,8 +11263,10 @@ public class MainActivity extends Activity {
         /* Same default UA the login window's WebView will present (neither
          * activity overrides it) — captured once for the bridge requests. */
         String rawUa = settings.getUserAgentString();
-        webUa = rawUa == null ? "" : rawUa.replace("; wv", "").replaceAll("\\bVersion/\\d+\\.\\d+\\s*", "").replaceAll("\\s{2,}", " ").trim();
-        MirrorNativeKit.setWebUa(this, webUa);
+        // J-26: whichever side runs first (foreground or background)
+        // generates+persist the UA once; both then read the same value.
+        webUa = MirrorNativeKit.ensureWebUa(this, rawUa);
+        if (webUa.length() > 0) settings.setUserAgentString(webUa);
         settings.setJavaScriptEnabled(true);
         // DOM storage ON: the page persists custom station names in localStorage.
         settings.setDomStorageEnabled(true);
@@ -9349,7 +11274,7 @@ public class MainActivity extends Activity {
            安装可能继续拿旧页(此前画图报错版本之争无法定案)。主
            WebView 禁缓存 + 资产 URL 带 versionCode 查询串双保险;
            离屏/登录 WebView 不动(站点缓存照常)。 */
-        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT); /* 同版覆盖靠下方 lastUpdateTime 破缓存,同次安装内允许缓存 */
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setAllowFileAccessFromFileURLs(false);
@@ -9369,7 +11294,7 @@ public class MainActivity extends Activity {
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setVerticalScrollBarEnabled(false);
         webView.setHorizontalScrollBarEnabled(false);
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        /* 不强制 LAYER_TYPE_HARDWARE:窗口已硬件加速,避免全屏离屏 FBO 二次合成 */
 
         // External http(s) links (each station's "官方网站" entry) must open in
         // the system browser, not inside this WebView.
@@ -9556,7 +11481,6 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(rootContainer);
-        MirrorNativeKit.ensureNotificationChannels(this);
         ContinuousTaskService.setActionListener(new ContinuousTaskService.ActionListener() {
             @Override public void onContinuousAction(final String action) {
                 runOnUiThread(new Runnable() {
@@ -9570,35 +11494,72 @@ public class MainActivity extends Activity {
             }
         });
         handleShortcutIntent(getIntent(), false);
-        applyChrome(initDark);
+        handleExternalShareIntent(getIntent(), false);
         registerWebViewNetworkSync();
         syncWebViewNetworkState();
         /* 批二·启动遮罩：撤罩以 JS pageReady(首帧已绘)为准, 4s 兜底
            防 JS 异常永久遮罩; 旧 700ms 定时慢机露白屏。 */
-        int vc = 0;
-        try { vc = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; } catch (Exception ignored) {}
-        webView.loadUrl("file:///android_asset/design-final.html?v=" + vc);
+        int vc = 0; long lut = 0L;
+        try { android.content.pm.PackageInfo pi0 = getPackageManager().getPackageInfo(getPackageName(), 0); vc = pi0.versionCode; lut = pi0.lastUpdateTime; } catch (Exception ignored) {}
+        webView.loadUrl("file:///android_asset/design-final.html?v=" + vc + "&t=" + lut);
         uiHandler.postDelayed(new Runnable() {
             @Override public void run() { dismissLaunchCover(); }
         }, 4000L);
-        /* 批二·气泡120Hz：请求窗口最高刷新率(120Hz 面板), API30+
-           preferredRefreshRate, 低版本忽略。真机帧率以实测为准。 */
+        /* 60-120fps 高刷锁频：API 23+ 同分辨率选最高刷新率 Display.Mode 写 preferredDisplayModeId，
+           API 30+ 同步写 preferredRefreshRate，覆盖主流 MIUI/ColorOS/OriginOS/OneUI 90/120Hz 面板。 */
+        applyHighRefreshRate(this);
+        /* R-03：后台闹钟排程、漏签补跑与通知通道初始化移至 webView.loadUrl 启动后的后台线程，
+           不阻塞首帧 HTML 解析与 120Hz 渲染管线。 */
+        final android.content.Context bgInitCtx = getApplicationContext();
+        MirrorNativeKit.enqueuePersist(new Runnable() {
+            @Override public void run() {
+                try { MirrorNativeKit.ensureNotificationChannels(bgInitCtx); } catch (Throwable ignored) {}
+                try { BgAlarmReceiver.ensureBgScheduleAndCatchUp(bgInitCtx); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    static void applyHighRefreshRate(Activity act) {
+        if (act == null || Build.VERSION.SDK_INT < 23) return;
         try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.view.Display disp = getDisplay();
-                if (disp != null) {
-                    float best = 0f;
-                    for (android.view.Display.Mode m : disp.getSupportedModes()) {
-                        if (m.getRefreshRate() > best) best = m.getRefreshRate();
+            android.view.Display disp = Build.VERSION.SDK_INT >= 30
+                    ? act.getDisplay()
+                    : act.getWindowManager().getDefaultDisplay();
+            if (disp == null) return;
+            android.view.Display.Mode cur = disp.getMode();
+            int curW = cur != null ? cur.getPhysicalWidth() : 0;
+            int curH = cur != null ? cur.getPhysicalHeight() : 0;
+            android.view.Display.Mode bestMode = cur;
+            float bestRate = cur != null ? cur.getRefreshRate() : 60f;
+            android.view.Display.Mode[] modes = disp.getSupportedModes();
+            if (modes != null) {
+                for (android.view.Display.Mode m : modes) {
+                    if (m == null) continue;
+                    if (curW > 0 && curH > 0
+                            && (m.getPhysicalWidth() != curW || m.getPhysicalHeight() != curH)) {
+                        continue;
                     }
-                    if (best > 60f) {
-                        android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
-                        lp.preferredRefreshRate = best;
-                        getWindow().setAttributes(lp);
+                    if (m.getRefreshRate() > bestRate + 0.5f) {
+                        bestRate = m.getRefreshRate();
+                        bestMode = m;
                     }
                 }
             }
-        } catch (Exception ignored) {}
+            if (bestRate > 60.5f && bestMode != null) {
+                android.view.WindowManager.LayoutParams lp = act.getWindow().getAttributes();
+                boolean changed = false;
+                if (lp.preferredDisplayModeId != bestMode.getModeId()) {
+                    lp.preferredDisplayModeId = bestMode.getModeId();
+                    changed = true;
+                }
+                if (Build.VERSION.SDK_INT >= 30 && Math.abs(lp.preferredRefreshRate - bestRate) > 0.5f) {
+                    lp.preferredRefreshRate = bestRate;
+                    changed = true;
+                }
+                if (changed) act.getWindow().setAttributes(lp);
+            }
+        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -9606,6 +11567,7 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleShortcutIntent(intent, true);
+        handleExternalShareIntent(intent, true);
         if (webView != null && mainPageLoaded && webView.getProgress() >= 100) {
             dismissLaunchCover();
         }
@@ -9622,6 +11584,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        mainResumed = true;
         if (webView != null) {
             try { webView.evaluateJavascript("window.__jzSetNativeHidden&&window.__jzSetNativeHidden(false)", null); } catch (Exception ignored) {}
         }
@@ -9645,6 +11608,13 @@ public class MainActivity extends Activity {
                 try { webFetchViews[i].onResume(); } catch (Exception ignored) {}
             }
         }
+        for (int i = 0; i < WEB_ACT_POOL_SIZE; i++) {
+            if (webActViews[i] != null) {
+                try { webActViews[i].onResume(); } catch (Exception ignored) {}
+            }
+        }
+        if (webLsView != null) { try { webLsView.onResume(); } catch (Exception ignored) {} }
+        if (webCopyView != null) { try { webCopyView.onResume(); } catch (Exception ignored) {} }
         syncNight();
         if (webView != null && mainPageLoaded) {
             webView.evaluateJavascript("window.__mirrorOnNativeResume && window.__mirrorOnNativeResume()", null);
@@ -9653,6 +11623,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        stopFrameCapture(true);
+        mainResumed = false;
         /* 批二: 通知 JS 进入隐藏, guard 计时暂停(冻结竞态) */
         if (webView != null) {
             try { webView.evaluateJavascript("window.__jzSetNativeHidden&&window.__jzSetNativeHidden(true)", null); } catch (Exception ignored) {}
@@ -9668,7 +11640,24 @@ public class MainActivity extends Activity {
                 try { webFetchViews[i].onPause(); } catch (Exception ignored) {}
             }
         }
-        try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+        for (int i = 0; i < WEB_ACT_POOL_SIZE; i++) {
+            if (webActViews[i] != null && webActCurrents[i] == null && !webActPromoted[i]) {
+                try { webActViews[i].onPause(); } catch (Exception ignored) {}
+            }
+        }
+        if (webLsView != null && webLsCurrent == null) {
+            try { webLsView.onPause(); } catch (Exception ignored) {}
+        }
+        if (webCopyView != null && webCopyCurrent == null) {
+            try { webCopyView.onPause(); } catch (Exception ignored) {}
+        }
+        /* 全局流畅：退后台把异步合并待写凭据与 CookieManager 刷盘全部移至后台线程，不阻塞 Android UI 线程 */
+        MirrorNativeKit.enqueuePersist(new Runnable() {
+            @Override public void run() {
+                MirrorNativeKit.flushStorePending();
+                try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+            }
+        });
         // P1: onPause 无账号上下文，不再把 live OAuth 会话存进全局槽（防串号）
         super.onPause();
     }
@@ -10105,11 +12094,24 @@ public class MainActivity extends Activity {
                     try { res.put("ckSteps", new JSONArray(ckSteps)); }
                     catch (Exception ignored) {}
                 }
+                if (data.getBooleanExtra(LoginActivity.RESULT_CK_PICKED, false)) res.put("ckPicked", true);
                 String ckAnc = data.getStringExtra(LoginActivity.RESULT_CK_ANCHOR);
                 if (ckAnc != null && ckAnc.length() > 0) {
                     try { res.put("ckAnchor", new JSONObject(ckAnc)); }
                     catch (Exception ignored) {}
                 }
+                String ckRegion = data.getStringExtra(LoginActivity.RESULT_CK_REGION);
+                if (ckRegion != null && ckRegion.length() > 0) {
+                    try { res.put("ckBtnRegion", new JSONObject(ckRegion)); }
+                    catch (Exception ignored) {}
+                }
+                if (data.getBooleanExtra(LoginActivity.RESULT_CK_REGION_CLEARED, false)) res.put("ckRegionCleared", true);
+                String ckFrame = data.getStringExtra(LoginActivity.RESULT_CK_FRAME_PATH);
+                if (ckFrame != null && ckFrame.length() > 0) {
+                    try { res.put("ckFramePath", new JSONArray(ckFrame)); }
+                    catch (Exception ignored) {}
+                }
+                if (data.getBooleanExtra(LoginActivity.RESULT_CK_ALREADY_STRONG, false)) res.put("ckAlreadyStrong", true);
                 String ckApi = data.getStringExtra(LoginActivity.RESULT_CK_API);
                 if (ckApi != null && ckApi.length() > 0) {
                     try { res.put("ckApi", new JSONObject(ckApi)); }
@@ -10119,8 +12121,16 @@ public class MainActivity extends Activity {
                  * transport worked + response bodies already read). */
                 String pr = data.getStringExtra(LoginActivity.RESULT_PROBE);
                 if (pr != null && pr.length() > 0) {
-                    try { res.put("probe", new JSONObject(pr)); }
-                    catch (Exception ignored) {}
+                    try {
+                        JSONObject probeObj = new JSONObject(pr);
+                        res.put("probe", probeObj);
+                        // P1-6: probe bearer/hit 证据上提顶层 verified，
+                        // JS 早期 sessionOk 判定吃得到后补 bearer；
+                        // 只有 hasCookie 不上提（口径不放宽）。
+                        if (ResidualFixLogic.probeVerified(probeObj)) {
+                            res.put("verified", true);
+                        }
+                    } catch (Exception ignored) {}
                 }
                 String ckr = data.getStringExtra(LoginActivity.RESULT_CK_RESULT);
                 if (ckr != null && ckr.length() > 0) {
@@ -10165,10 +12175,26 @@ public class MainActivity extends Activity {
             MirrorNativeKit.storeDelSync(this, PENDING_WEB_CTX_KEY);
         } catch (Exception ignoredStash) {}
         if (webView != null) {
-            webView.evaluateJavascript(
-                    "window.__museWebDone && window.__museWebDone("
-                            + JSONObject.quote(cb) + ", " + safeJsonObjectPayload(res.toString()) + ")",
-                    null);
+            // 登录回跳先恢复画面再投递结果：同步落盘/快照链移到首帧后，
+            // 不拉长黑屏；暂存已落盘，350ms 兜底防回调不来。
+            final String deliverJs = "window.__museWebDone && window.__museWebDone("
+                    + JSONObject.quote(cb) + ", " + safeJsonObjectPayload(res.toString()) + ")";
+            final boolean[] delivered = new boolean[]{false};
+            final Runnable deliver = new Runnable() {
+                @Override public void run() {
+                    if (delivered[0]) return;
+                    delivered[0] = true;
+                    if (webView != null) webView.evaluateJavascript(deliverJs, null);
+                }
+            };
+            try {
+                webView.postVisualStateCallback(0L, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long requestId) { deliver.run(); }
+                });
+                uiHandler.postDelayed(deliver, 350L);
+            } catch (Throwable tDeliver) {
+                deliver.run();
+            }
         }
     }
 
@@ -10224,6 +12250,10 @@ public class MainActivity extends Activity {
         if (wv == null) return;
         final boolean online = MirrorNativeKit.isDeviceNetworkAvailable(MainActivity.this);
         try { wv.setNetworkAvailable(online); } catch (Throwable ignored) {}
+        try {
+            wv.evaluateJavascript(
+                "window.__jzOnNetworkChanged && window.__jzOnNetworkChanged(" + online + ")", null);
+        } catch (Throwable ignoredJs) {}
     }
 
     private void registerWebViewNetworkSync() {
@@ -10251,7 +12281,11 @@ public class MainActivity extends Activity {
                     resetRustHttpPoolAsync();
                     pushState(300);
                 }
-                @Override public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities caps) { pushState(0); }
+                @Override public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities caps) {
+                    dnsFailHosts.clear();
+                    resetRustHttpPoolAsync();
+                    pushState(300);
+                }
             };
             cm.registerDefaultNetworkCallback(cb);
             webNetCallback = cb;
@@ -10264,11 +12298,15 @@ public class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         if (now - lastRustPoolResetAt < 1000L) return;
         lastRustPoolResetAt = now;
-        try {
-            if (RustCoreBridge.isAvailable()) {
-                RustCoreBridge.invoke("http_reset_pool", "{}");
+        MirrorNativeKit.enqueuePersist(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (RustCoreBridge.isAvailable()) {
+                        RustCoreBridge.invoke("http_reset_pool", "{}");
+                    }
+                } catch (Throwable ignored) {}
             }
-        } catch (Throwable ignored) {}
+        });
     }
 
     private void unregisterWebViewNetworkSync() {
@@ -10283,6 +12321,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopFrameCapture(false);
         unregisterWebViewNetworkSync();
         MainActivity curMain = activeMainRef != null ? activeMainRef.get() : null;
         if (curMain == this) activeMainRef = null;
@@ -10347,6 +12386,7 @@ public class MainActivity extends Activity {
             webActOrigins[wi] = null;
             webActHints[wi] = null;
             webActEvalTasks[wi] = null;
+            webActInjected[wi] = false;
         }
         webLsView = null; webCopyView = null; webLoginView = null;
         cancelApkDownloadInternal();

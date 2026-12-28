@@ -273,7 +273,8 @@ public final class WorkspaceKit {
         try {
             JSONObject parsedH = (headersJson != null && headersJson.length() > 1)
                     ? new JSONObject(headersJson) : new JSONObject();
-            boolean allowLan = isUserConfiguredStationUrl(ctx, url);
+            boolean allowLan = isUserConfiguredStationUrl(ctx, url)
+                    || isVpnConfiguredStationAllowed(ctx, url);
             boolean started = RustCoreBridge.startHttpStream(
                     ctx, streamId, url.trim(),
                     (method == null || method.trim().length() == 0) ? "POST" : method.trim().toUpperCase(Locale.US),
@@ -535,7 +536,8 @@ public final class WorkspaceKit {
     // 3. Built-in Web Search, Webpage Reader & Image Search (Zero-Key + Optional Tavily)
     // =========================================================================
 
-    private static final String DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
+    // 桌面 UA 单源（MirrorNativeKit.DESKTOP_WEB_UA），防版本分叉。
+    private static final String DESKTOP_UA = MirrorNativeKit.DESKTOP_WEB_UA;
 
     private static boolean isDisallowedIpv4Bytes(int a, int b, int c, int d) {
         if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return true;
@@ -753,38 +755,53 @@ public final class WorkspaceKit {
         }
     }
 
+    /** J-18: private/LAN allow decision is the native opt-in gate only
+     *  (DB row + meta privateHostOptInOrigins + first-allow unlocked).
+     *  The former bgMeta snapshot fallback is deleted: JS-written meta alone
+     *  can no longer allow a LAN origin. Public origins return false here
+     *  (allowPrivate=false) and are validated as public by Rust/Java. */
     public static boolean isUserConfiguredStationUrl(Context ctx, String rawUrl) {
+        return MirrorNativeKit.privateHostGate(ctx, rawUrl, null);
+    }
+
+    /** J-18 narrowed VPN/proxy allow: only a user-configured station
+     *  origin (stations DB row) may pass allowPrivate while a VPN/TUN or
+     *  proxy is active, so TUN DNS answers in CGNAT/ULA ranges do not
+     *  break configured stations. Arbitrary public hostnames get NO
+     *  blanket allow: they go to Rust with allowPrivate=false, where
+     *  SafeDnsResolver filters per resolved address — Fake-IP answers
+     *  (198.18/15, sing-box fc00::/18, mihomo fdfe:dcba:9876::/64) pass,
+     *  true private/LAN answers (192.168/10/172.16/ULA/CGNAT) are
+     *  filtered or blocked, closing DNS rebinding to the LAN. Literal
+     *  private hosts stay strictly gated by privateHostGate. */
+    public static boolean isVpnConfiguredStationAllowed(Context ctx, String rawUrl) {
         if (ctx == null || rawUrl == null) return false;
+        String host = MirrorNativeKit.hostOfUrl(rawUrl);
+        if (host.length() == 0 || isDisallowedHostLiteral(host)) return false;
+        if (!MirrorNativeKit.isConfiguredStationOrigin(ctx, rawUrl)) return false;
         try {
-            String targetOrig = MirrorNativeKit.originOfUrl(rawUrl);
-            if (targetOrig == null || targetOrig.length() == 0) return false;
-            String metaJson = MirrorNativeKit.getBgStationsMetaJson(ctx);
-            if (metaJson != null && metaJson.length() > 2) {
-                try {
-                    JSONArray arr = new JSONArray(metaJson);
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject st = arr.optJSONObject(i);
-                        if (st == null) continue;
-                        String u1 = st.optString("url", "");
-                        if (u1.length() > 0 && targetOrig.equals(MirrorNativeKit.originOfUrl(u1))) return true;
-                        String u2 = st.optString("apiBase", "");
-                        if (u2.length() > 0 && targetOrig.equals(MirrorNativeKit.originOfUrl(u2))) return true;
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                        ctx.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    android.net.Network nw = cm.getActiveNetwork();
+                    if (nw != null) {
+                        android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+                        if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) {
+                            return true;
+                        }
                     }
-                } catch (Exception ignoredMeta) {}
-            }
-            String pmap = MirrorNativeKit.getProxyMapJson(ctx);
-            if (pmap != null && pmap.length() > 2) {
-                try {
-                    JSONObject obj = new JSONObject(pmap);
-                    Iterator<String> it = obj.keys();
-                    while (it.hasNext()) {
-                        String k = it.next();
-                        if (k == null || "_default_".equals(k)) continue;
-                        if (targetOrig.equals(k) || targetOrig.equals(MirrorNativeKit.originOfUrl(k))) return true;
+                    android.net.ProxyInfo dp = cm.getDefaultProxy();
+                    if (dp != null && dp.getHost() != null && dp.getHost().trim().length() > 0 && dp.getPort() > 0) {
+                        return true;
                     }
-                } catch (Exception ignoredPmap) {}
+                }
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
+        try {
+            String spec = RustCoreBridge.resolveProxySpec(ctx, rawUrl);
+            if (spec != null && spec.length() > 0 && !"direct".equalsIgnoreCase(spec)) return true;
+        } catch (Throwable ignored) {}
         return false;
     }
 
@@ -1132,7 +1149,46 @@ public final class WorkspaceKit {
      *  常被切成两半（如“小米/汽车”），命中一半仍可能真相关，另有分数门槛兜底。 */
     static int requiredEntityHits(int entityCount) {
         if (entityCount <= 1) return entityCount;
-        return (entityCount + 1) / 2;
+        if (entityCount == 2) return 2; /* 2 实体须全中，不再 2放1 */
+        return entityCount - entityCount / 3; /* 3→2, 4→3, 6→4 */
+    }
+    /** freshness: 摘要/标题带明确日期且早于窗口 → 旧闻过滤 */
+    static boolean freshnessStaleDate(String text, String freshness) {
+        if (freshness == null) return false;
+        String f = freshness.trim().toLowerCase(Locale.US);
+        long windowMs;
+        if ("day".equals(f)) windowMs = 2L * 86400000L;
+        else if ("week".equals(f)) windowMs = 9L * 86400000L;
+        else if ("month".equals(f)) windowMs = 35L * 86400000L;
+        else return false;
+        if (text == null) return false;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(20\\d{2})[-/年](\\d{1,2})[-/月](\\d{1,2})").matcher(text);
+        if (!m.find()) return false;
+        try {
+            java.util.Calendar c = java.util.Calendar.getInstance();
+            c.set(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)) - 1,
+                    Integer.parseInt(m.group(3)), 0, 0, 0);
+            return System.currentTimeMillis() - c.getTimeInMillis() > windowMs;
+        } catch (Exception e) { return false; }
+    }
+    static boolean engineNoResultsMarker(String html) {
+        if (html == null) return false;
+        String t = html.toLowerCase(Locale.US);
+        return t.contains("no results") || t.contains("未找到") || t.contains("没有找到")
+                || t.contains("暂无结果") || t.contains("no-result") || t.contains("noresults");
+    }
+    // 36 native search cancellation registry
+    private static final java.util.Set<String> SEARCH_CANCELLED =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+    public static void cancelSearch(String callbackId) {
+        if (callbackId != null && callbackId.length() > 0) SEARCH_CANCELLED.add(callbackId);
+    }
+    public static boolean isSearchCancelled(String callbackId) {
+        return callbackId != null && SEARCH_CANCELLED.contains(callbackId);
+    }
+    public static void clearSearchCancel(String callbackId) {
+        if (callbackId != null) SEARCH_CANCELLED.remove(callbackId);
     }
 
     private static String cleanPlaceName(String v) {
@@ -1615,7 +1671,8 @@ public final class WorkspaceKit {
                 .replaceAll("(?:19|20)\\d{2}\\s*[年/-]\\s*\\d{1,2}\\s*[月/-]\\s*\\d{1,2}\\s*[日号]?", " ")
                 .replaceAll("(?:19|20)\\d{2}\\s*年?", " ")
                 .replaceAll("\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]?", " ")
-                .replaceAll("(?i)(?:中国气象网|中央气象台|中国天气网|墨迹天气|彩云天气|和风天气|气象局|气象台|气象网|天气网|今天|今日|明天|明日|后天|未来|实时|当前|最新|现在|本周|这周|一周|7天|七天|天气预报|天气情况|天气状况|空气质量|降雨量|降水量|天气|气温|温度|实况|预报|风力|湿度|怎么样|如何|好不好|冷不冷|热不热|下雨吗|有没有雨|会下雨吗|查一下|请问|帮我查|帮我|查询|的|weather|forecast|today|tomorrow|temperature|in|of)", " ")
+                .replaceAll("(?i)(?:中国气象网|中央气象台|中国天气网|墨迹天气|彩云天气|和风天气|气象局|气象台|气象网|天气网|今天|今日|明天|明日|后天|未来|实时|当前|最新|现在|本周|这周|一周|7天|七天|天气预报|天气情况|天气状况|空气质量|降雨量|降水量|天气|气温|温度|实况|预报|风力|湿度|怎么样|如何|好不好|冷不冷|热不热|下雨吗|有没有雨|会下雨吗|查一下|请问|帮我查|帮我|查询|的)", " ")
+                .replaceAll("(?i)\\b(?:weather|forecast|today|tomorrow|temperature|in|of)\\b", " ")
                 .replaceAll("[?？!！,，。、\\s]+", " ").trim();
         if (s.length() == 0) return cands;
         Set<String> seen = new HashSet<String>();
@@ -1932,15 +1989,27 @@ public final class WorkspaceKit {
             String placeLabel = locName.length() > 0 ? locName.toString() : q;
 
             StringBuilder desc = new StringBuilder();
-            if (cur != null) {
+            if (cur != null && cur.has("temperature_2m") && !cur.isNull("temperature_2m")) {
                 int wCode = cur.optInt("weather_code", -1);
-                desc.append("【实况（").append(cur.optString("time", "")).append("）】")
+                String obsTime = cur.optString("time", "");
+                boolean weatherStaleObservation = false;
+                try {
+                    java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US);
+                    long obsMs = sdf.parse(obsTime).getTime();
+                    weatherStaleObservation = System.currentTimeMillis() - obsMs > 3L * 3600000L;
+                } catch (Exception ignoredObs) {}
+                desc.append("【实况（").append(obsTime).append(weatherStaleObservation ? "，观测已超过3小时、可能不是当前" : "").append("）】")
                         .append(wmoWeatherCodeZh(wCode))
-                        .append("，当前气温 ").append(cur.optDouble("temperature_2m", 0)).append("°C")
-                        .append("，体感 ").append(cur.optDouble("apparent_temperature", 0)).append("°C")
-                        .append("，相对湿度 ").append(cur.optInt("relative_humidity_2m", 0)).append("%")
-                        .append("，风速 ").append(cur.optDouble("wind_speed_10m", 0)).append(" km/h")
-                        .append("，当前降水 ").append(cur.optDouble("precipitation", 0)).append(" mm。");
+                        .append("，当前气温 ").append(cur.optDouble("temperature_2m")).append("°C");
+                if (cur.has("apparent_temperature") && !cur.isNull("apparent_temperature"))
+                    desc.append("，体感 ").append(cur.optDouble("apparent_temperature")).append("°C");
+                if (cur.has("relative_humidity_2m") && !cur.isNull("relative_humidity_2m"))
+                    desc.append("，相对湿度 ").append(cur.optInt("relative_humidity_2m")).append("%");
+                if (cur.has("wind_speed_10m") && !cur.isNull("wind_speed_10m"))
+                    desc.append("，风速 ").append(cur.optDouble("wind_speed_10m")).append(" km/h");
+                if (cur.has("precipitation") && !cur.isNull("precipitation"))
+                    desc.append("，当前降水 ").append(cur.optDouble("precipitation")).append(" mm");
+                desc.append("。");
             }
             if (daily != null) {
                 JSONArray times = daily.optJSONArray("time");
@@ -1953,10 +2022,12 @@ public final class WorkspaceKit {
                     for (int i = 0; i < Math.min(fcDays, times.length()); i++) {
                         if (i > 0) desc.append("；");
                         desc.append(times.optString(i, "")).append(" ")
-                                .append(wcodes != null ? wmoWeatherCodeZh(wcodes.optInt(i, -1)) : "")
-                                .append(" ")
-                                .append(tmin != null ? tmin.optDouble(i, 0) : 0).append("~")
-                                .append(tmax != null ? tmax.optDouble(i, 0) : 0).append("°C");
+                                .append(wcodes != null ? wmoWeatherCodeZh(wcodes.optInt(i, -1)) : "");
+                        boolean hasMin = tmin != null && i < tmin.length() && !tmin.isNull(i);
+                        boolean hasMax = tmax != null && i < tmax.length() && !tmax.isNull(i);
+                        if (hasMin && hasMax) desc.append(" ").append(tmin.optDouble(i)).append("~").append(tmax.optDouble(i)).append("°C");
+                        else if (hasMax) desc.append(" 最高").append(tmax.optDouble(i)).append("°C");
+                        else if (hasMin) desc.append(" 最低").append(tmin.optDouble(i)).append("°C");
                         if (pprob != null && !pprob.isNull(i)) {
                             desc.append("（降水概率").append(pprob.optInt(i, 0)).append("%）");
                         }
@@ -2124,9 +2195,11 @@ public final class WorkspaceKit {
         return "";
     }
 
-    public static void saveSearchApiKey(Context ctx, String apiKey) {
-        if (apiKey == null || apiKey.trim().length() == 0) MirrorNativeKit.vaultRemove(ctx, "sys:tavily_key");
-        else MirrorNativeKit.vaultWrite(ctx, "sys:tavily_key", apiKey.trim());
+    /** J-35: true receipt. */
+    public static boolean saveSearchApiKey(Context ctx, String apiKey) {
+        if (ctx == null) return false;
+        if (apiKey == null || apiKey.trim().length() == 0) return MirrorNativeKit.vaultRemove(ctx, "sys:tavily_key");
+        return MirrorNativeKit.vaultWrite(ctx, "sys:tavily_key", apiKey.trim());
     }
 
     public static boolean hasSearchApiKey(Context ctx) {
@@ -2181,6 +2254,20 @@ public final class WorkspaceKit {
                 System.currentTimeMillis() + SEARCH_BUDGET_MS);
     }
 
+    private static final ThreadLocal<String> SEARCH_CB = new ThreadLocal<String>();
+    public static JSONObject webSearch(Context ctx, String query, int maxResults, String webUa,
+                                       String langHint, String freshness, long deadlineAt, String callbackId) {
+        SEARCH_CB.set(callbackId);
+        try {
+            return webSearch(ctx, query, maxResults, webUa, langHint, freshness, deadlineAt);
+        } finally {
+            SEARCH_CB.remove();
+            clearSearchCancel(callbackId);
+        }
+    }
+    private static boolean searchCancelledHere() {
+        return isSearchCancelled(SEARCH_CB.get());
+    }
     public static JSONObject webSearch(Context ctx, String query, int maxResults, String webUa,
                                        String langHint, String freshness, long deadlineAt) {
         JSONObject out = new JSONObject();
@@ -2228,9 +2315,14 @@ public final class WorkspaceKit {
                         String fd = "tavily请求失败(HTTP " + tResp.optInt("status", 0) + ") ";
                         attempted.append(fd); failedDetail.append(fd);
                     } else {
-                        enginesResponded++;
                         JSONObject j = new JSONObject(tResp.optString("text", "{}"));
                         JSONArray arr = j.optJSONArray("results");
+                        if (arr == null) {
+                            enginesFailed++;
+                            attempted.append("tavily返回无results数组 ");
+                            failedDetail.append("tavily返回无results数组 ");
+                        } else {
+                        enginesResponded++;
                         if (arr != null) {
                             List<ScoredSearchItem> cands = new ArrayList<ScoredSearchItem>();
                             for (int i = 0; i < arr.length(); i++) {
@@ -2244,6 +2336,7 @@ public final class WorkspaceKit {
                             }
                             double bT = rankAndAppendCandidates(cands, cap, 0.12, results);
                             if (bT >= 0) { bestScore = Math.max(bestScore, bT); engine = "tavily"; }
+                        }
                         }
                     }
                 } catch (Exception eTav) {
@@ -2264,12 +2357,29 @@ public final class WorkspaceKit {
                 } else {
                     JSONObject wDirect = tryFetchWeatherDirect(ctx, q);
                     if (wDirect != null && wDirect.optBoolean("ok", false)) {
-                        return wDirect;
+                        if (results.length() == 0) return wDirect;
+                        /* weatherMergedResults: 已有结果不丢，天气置顶合并 */
+                        JSONArray wArr = wDirect.optJSONArray("results");
+                        JSONArray merged = new JSONArray();
+                        java.util.Set<String> seenUrls = new java.util.HashSet<String>();
+                        if (wArr != null) for (int wi = 0; wi < wArr.length(); wi++) {
+                            JSONObject wo = wArr.optJSONObject(wi);
+                            if (wo != null && seenUrls.add(wo.optString("url", ""))) merged.put(wo);
+                        }
+                        for (int ri = 0; ri < results.length(); ri++) {
+                            JSONObject ro = results.optJSONObject(ri);
+                            if (ro != null && seenUrls.add(ro.optString("url", ""))) merged.put(ro);
+                        }
+                        results = merged;
+                        engine = (engine.length() == 0 ? "" : engine + "+") + wDirect.optString("engine", "weather");
+                        enginesResponded++;
+                        bestScore = Math.max(bestScore, 1.0);
                     }
                     attempted.append("直连气象源无响应 ");
                 }
             }
 
+            if (searchCancelledHere()) { out.put("ok", false); out.put("error", "cancelled"); out.put("results", results); out.put("count", results.length()); return out; }
             // 3) 360 Search (www.so.com) — 国内中文检索干净直出（无 Bing TLS 反爬缓存投毒）
             if (searchNeedsMore(results.length(), cap, bestScore) && !intl) {
                 try {
@@ -2306,7 +2416,11 @@ public final class WorkspaceKit {
                         if (sc != null) cands.add(sc);
                     }
                     boolean poisoned360 = rawParsed >= 3 && (cands.size() * 4 < rawParsed);
-                    if (poisoned360) {
+                    if (rawParsed == 0 && !engineNoResultsMarker(html)) {
+                        enginesFailed++;
+                        attempted.append("360空响应未算应答 ");
+                        failedDetail.append("360空响应未算应答 ");
+                    } else if (poisoned360) {
                         enginesFailed++;
                         attempted.append("360反爬返回无关缓存已拦截 ");
                         failedDetail.append("360反爬返回无关缓存已拦截 ");
@@ -2324,6 +2438,7 @@ public final class WorkspaceKit {
 
             if (!intl && engine.indexOf("360") < 0 && attempted.indexOf("360请求失败") < 0 && attempted.indexOf("360反爬") < 0 && searchNeedsMore(results.length(), cap, bestScore)) attempted.append("360无高相关结果 ");
 
+            if (searchCancelledHere()) { out.put("ok", false); out.put("error", "cancelled"); out.put("results", results); out.put("count", results.length()); return out; }
             // 4) DuckDuckGo HTML (英文/国际/代理环境干净结果)
             if (searchNeedsMore(results.length(), cap, bestScore)) {
                 try {
@@ -2353,7 +2468,11 @@ public final class WorkspaceKit {
                         if (sc != null) cands.add(sc);
                     }
                     boolean poisonedDdg = rawParsed >= 3 && (cands.size() * 4 < rawParsed);
-                    if (poisonedDdg) {
+                    if (rawParsed == 0 && !engineNoResultsMarker(html)) {
+                        enginesFailed++;
+                        attempted.append("duckduckgo空响应未算应答 ");
+                        failedDetail.append("duckduckgo空响应未算应答 ");
+                    } else if (poisonedDdg) {
                         enginesFailed++;
                         attempted.append("duckduckgo反爬返回无关缓存已拦截 ");
                         failedDetail.append("duckduckgo反爬返回无关缓存已拦截 ");
@@ -2371,6 +2490,7 @@ public final class WorkspaceKit {
 
             if (engine.indexOf("duckduckgo") < 0 && attempted.indexOf("duckduckgo请求失败") < 0 && attempted.indexOf("duckduckgo反爬") < 0 && searchNeedsMore(results.length(), cap, bestScore)) attempted.append("duckduckgo无高相关结果 ");
 
+            if (searchCancelledHere()) { out.put("ok", false); out.put("error", "cancelled"); out.put("results", results); out.put("count", results.length()); return out; }
             // 5) Bing HTTP (严检模式：带硬核实体门控 + 整页反爬随机缓存投毒熔断，彻底杜绝返回 amazon.cn 等无关结果)
             if (searchNeedsMore(results.length(), cap, bestScore)) {
                 String[] bingUrls = intl
@@ -2409,6 +2529,12 @@ public final class WorkspaceKit {
                         }
                         // 关键防护：Bing 对 Java TLS 反爬会返回 200 OK 的随机缓存页（如亚马逊），命中率 <25% 整页作废！
                         boolean poisonedBing = rawParsed >= 3 && (cands.size() * 4 < rawParsed);
+                        if (rawParsed == 0 && !engineNoResultsMarker(html)) {
+                            bingFailed = true;
+                            attempted.append("bing空响应未算应答 ");
+                            failedDetail.append("bing空响应未算应答 ");
+                            continue;
+                        }
                         if (poisonedBing) {
                             bingFailed = true;
                             attempted.append("bing反爬返回无关缓存已拦截 ");
@@ -2432,8 +2558,10 @@ public final class WorkspaceKit {
 
             if (engine.indexOf("bing") < 0 && attempted.indexOf("bing请求失败") < 0 && attempted.indexOf("bing反爬") < 0 && searchNeedsMore(results.length(), cap, bestScore)) attempted.append("bing无高相关结果 ");
 
+            if (searchCancelledHere()) { out.put("ok", false); out.put("error", "cancelled"); out.put("results", results); out.put("count", results.length()); return out; }
             // 6) Wikipedia API fallback — 仅限纯百科概念词且必须通过硬核实体门控与高分阈值
-            if (results.length() == 0 && isEncyclopedicQuery(q)) {
+            if (results.length() == 0 && isEncyclopedicQuery(q)
+                    && (freshness == null || "any".equalsIgnoreCase(freshness))) {
                 try {
                     String wikiHost = intl ? "en.wikipedia.org" : "zh.wikipedia.org";
                     String api = "https://" + wikiHost + "/w/api.php?action=query&list=search&srsearch="
@@ -2467,6 +2595,20 @@ public final class WorkspaceKit {
                 }
             }
 
+            /* freshness 后过滤：带明确旧日期的结果剔除；无日期不冒充已保证时效 */
+            int staleRemoved = 0;
+            if (freshness != null && !"any".equalsIgnoreCase(freshness) && results.length() > 0) {
+                JSONArray kept = new JSONArray();
+                for (int fi = 0; fi < results.length(); fi++) {
+                    JSONObject fo = results.optJSONObject(fi);
+                    String fTxt = fo == null ? "" : (fo.optString("title", "") + " " + fo.optString("snippet", ""));
+                    if (freshnessStaleDate(fTxt, freshness)) staleRemoved++;
+                    else if (fo != null) kept.put(fo);
+                }
+                results = kept;
+            }
+            out.put("freshnessRequested", freshness == null ? "any" : freshness);
+            out.put("freshnessStaleRemoved", staleRemoved);
             out.put("ok", results.length() > 0);
             out.put("engine", engine);
             out.put("today", searchTodayStr());
@@ -2504,7 +2646,7 @@ public final class WorkspaceKit {
 
     public static JSONObject fetchWebPage(Context ctx, String url, int maxChars, String webUa) {
         JSONObject out = new JSONObject();
-        int cap = (maxChars <= 0 || maxChars > 24000) ? 10000 : maxChars;
+        int cap = maxChars <= 0 ? 10000 : Math.min(maxChars, 24000);
         try {
             if (!MirrorNativeKit.isHttpOrHttpsUrl(url)) throw new Exception("无效的网页地址");
             if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
@@ -3347,6 +3489,7 @@ public final class WorkspaceKit {
         String safe = sanitizeId(wsId);
         if (DEFAULT_WS_ID.equals(safe)) return;
         synchronized (WS_LOCK) { DELETED_WS_IDS.add(safe); WS_ARCHIVE_GEN.put(safe, WS_ARCHIVE_GEN_SEQ.incrementAndGet()); }
+        ARCHIVE_PENDING.remove(safe);
     }
 
     public static long captureWorkspaceArchiveToken(Context ctx, String wsId) {
@@ -4221,25 +4364,77 @@ public final class WorkspaceKit {
         return connectorVaultKey(provider) + ":origin";
     }
 
-    public static void saveConnectorToken(Context ctx, String provider, String token) {
-        saveConnectorToken(ctx, provider, token, "");
+    public static String saveConnectorToken(Context ctx, String provider, String token) {
+        return saveConnectorToken(ctx, provider, token, null);
     }
 
-    public static void saveConnectorToken(Context ctx, String provider, String token, String boundBaseUrl) {
-        String k = connectorVaultKey(provider);
-        String okKey = connectorOriginVaultKey(provider);
-        if (token == null || token.trim().length() == 0) {
-            MirrorNativeKit.vaultRemove(ctx, k);
-            MirrorNativeKit.vaultRemove(ctx, okKey);
-        } else {
-            MirrorNativeKit.vaultWrite(ctx, k, token.trim());
+    /** J-19/W06 TOFU binding held natively; returns receipt JSON
+     *  {ok, boundOrigin, rebindRequired?, error?}.
+     *  - Old bridge (boundBaseUrl null or empty) NEVER clears an existing
+     *    binding; only an explicit empty token clears token+binding.
+     *  - A new/changed binding is recorded only while the app is unlocked. */
+    public static String saveConnectorToken(Context ctx, String provider, String token, String boundBaseUrl) {
+        return saveConnectorToken(ctx, provider, token, boundBaseUrl, null);
+    }
+
+    /** CR-2: bindOrigin (JS-confirmed origin) must match the baseUrl origin;
+     *  a mismatch saves nothing. Binding is recorded only while unlocked
+     *  (app_locked_binding); a missing bindOrigin keeps the legacy
+     *  baseUrl-derived binding and never clears an existing one. */
+    public static String saveConnectorToken(Context ctx, String provider, String token,
+                                            String boundBaseUrl, String bindOrigin) {
+        JSONObject out = new JSONObject();
+        try {
+            String k = connectorVaultKey(provider);
+            String okKey = connectorOriginVaultKey(provider);
+            if (token == null || token.trim().length() == 0) {
+                boolean ok = MirrorNativeKit.vaultRemove(ctx, k);
+                ok = MirrorNativeKit.vaultRemove(ctx, okKey) && ok;
+                out.put("ok", ok); out.put("cleared", true);
+                return out.toString();
+            }
             String p = provider == null ? "" : provider.trim().toLowerCase(Locale.US);
             String orig = "";
             if ("github".equals(p)) orig = "https://api.github.com";
             else if ("gitee".equals(p)) orig = "https://gitee.com";
-            else if (boundBaseUrl != null && boundBaseUrl.trim().length() > 0) orig = MirrorNativeKit.originOfUrl(boundBaseUrl.trim());
-            if (orig.length() > 0) MirrorNativeKit.vaultWrite(ctx, okKey, orig);
-            else MirrorNativeKit.vaultRemove(ctx, okKey);
+            else if (boundBaseUrl != null && boundBaseUrl.trim().length() > 0) {
+                orig = MirrorNativeKit.originOfUrl(boundBaseUrl.trim());
+            }
+            if (bindOrigin != null && bindOrigin.trim().length() > 0
+                    && !"github".equals(p) && !"gitee".equals(p)) {
+                String bindOrig = MirrorNativeKit.originOfUrl(bindOrigin.trim());
+                if (bindOrig.length() == 0 || (orig.length() > 0 && !bindOrig.equals(orig))) {
+                    out.put("ok", false);
+                    out.put("error", "bind_origin_mismatch");
+                    out.put("message", "绑定地址与服务地址不一致，未保存");
+                    return out.toString();
+                }
+                orig = bindOrig;
+            }
+            String existingBind = MirrorNativeKit.vaultRead(ctx, okKey);
+            if (orig.length() == 0) {
+                // No base supplied: keep existing binding untouched.
+                boolean ok = MirrorNativeKit.vaultWrite(ctx, k, token.trim());
+                out.put("ok", ok);
+                out.put("boundOrigin", existingBind == null ? "" : existingBind);
+                if (existingBind == null || existingBind.length() == 0) out.put("rebindRequired", true);
+                return out.toString();
+            }
+            boolean bindingChanges = existingBind == null || !orig.equals(existingBind);
+            if (bindingChanges && MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) {
+                out.put("ok", false);
+                out.put("error", "app_locked_binding");
+                out.put("message", "应用锁定期间不能记录新的连接器绑定，请先解锁");
+                return out.toString();
+            }
+            boolean ok = MirrorNativeKit.vaultWrite(ctx, k, token.trim());
+            if (ok && bindingChanges) ok = MirrorNativeKit.vaultWrite(ctx, okKey, orig);
+            out.put("ok", ok);
+            out.put("boundOrigin", orig);
+            return out.toString();
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("error", "save_failed"); } catch (Exception ignored) {}
+            return out.toString();
         }
     }
 
@@ -4287,11 +4482,17 @@ public final class WorkspaceKit {
                 if (boundConnOrigin != null && boundConnOrigin.length() > 0 && !boundConnOrigin.equalsIgnoreCase(origConnOrigin)) {
                     throw new Exception("安全拦截：连接器令牌已绑定源 (" + boundConnOrigin + ")，拒绝向其他源 (" + origConnOrigin + ") 发送");
                 }
-                if ((boundConnOrigin == null || boundConnOrigin.length() == 0) && origConnOrigin.length() > 0) {
-                    if (!origConnOrigin.toLowerCase(Locale.US).startsWith("https://")) {
-                        throw new Exception("安全拦截：拒绝将连接器令牌绑定到非 HTTPS 源");
-                    }
-                    MirrorNativeKit.vaultWrite(ctx, connectorOriginVaultKey(p), origConnOrigin);
+                if (boundConnOrigin == null || boundConnOrigin.length() == 0) {
+                    // J-19 migration: legacy unbound token is neither sent
+                    // nor silently invalidated; structured rebind prompt.
+                    res.put("ok", false);
+                    res.put("status", 0);
+                    res.put("error", "rebind_required");
+                    res.put("errorCode", "rebind_required");
+                    res.put("provider", p);
+                    res.put("targetOrigin", origConnOrigin);
+                    res.put("message", "该连接器令牌尚未绑定来源，请在设置中填写地址并重新保存令牌以完成绑定");
+                    return res;
                 }
             }
             String curBody = body;
@@ -4397,7 +4598,7 @@ public final class WorkspaceKit {
             int effReadTimeout = (timeoutMs >= 5000 && timeoutMs <= 300000) ? timeoutMs : 120000;
             JSONObject parsedHeaders = (headersJson != null && headersJson.length() > 1)
                     ? new JSONObject(headersJson) : new JSONObject();
-            boolean allowLanF = isUserConfiguredStationUrl(ctx, curUrl);
+            boolean allowLanF = isUserConfiguredStationUrl(ctx, curUrl) || isVpnConfiguredStationAllowed(ctx, curUrl);
             JSONObject rFull = RustCoreBridge.httpFetchEx(
                     ctx, reqId != null ? reqId : ("full-" + System.nanoTime()),
                     curUrl, curMethod, parsedHeaders,
@@ -4480,7 +4681,7 @@ public final class WorkspaceKit {
                 if (!f.exists() || !f.isFile()) return "";
                 String raw = readFileBytesUtf8(f);
                 String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
-                if (dec != null && raw != null && !raw.startsWith("enc:v1:")
+                if (dec != null && raw != null && !MirrorNativeKit.isEncryptedPrefValue(raw)
                         && dec.trim().startsWith("{")) {
                     try { writeFileBytesUtf8(f, MirrorNativeKit.encryptPrefValue(ctx, dec)); }
                     catch (Exception ignoredMigDraft) {}
@@ -4520,7 +4721,7 @@ public final class WorkspaceKit {
                     try {
                         String raw = readFileBytesUtf8(f);
                         String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
-                        if (dec != null && raw != null && !raw.startsWith("enc:v1:")
+                        if (dec != null && raw != null && !MirrorNativeKit.isEncryptedPrefValue(raw)
                                 && dec.trim().startsWith("{")) {
                             try { writeFileBytesUtf8(f, MirrorNativeKit.encryptPrefValue(ctx, dec)); }
                             catch (Exception ignoredMigDraft2) {}
@@ -5289,35 +5490,388 @@ public final class WorkspaceKit {
         return out;
     }
 
+    // ---- 工作区归档合并写队列 -------------------------------------------
+    // 旧链：每次保存一份全量 payload 进单线程 FIFO，桥等 5s 超时后 JS
+    // 再入队重复份，队列雪崩、回读追不上队尾而误报失败，划掉应用时
+    // 排队代次被 shutdownNow 丢弃。新链：同工作区 pending 只留最新
+    // 一份（过时代次不加密不写盘），单写线程串行落盘，JS 入队即回、
+    // 轮询轻量状态确认落盘；状态含 landed/pending/writing/lastError，
+    // landed 代次另落 meta 侧车文件，冷启动不用全量解密回读整份归档。
+    private static final class ArchiveJob {
+        final Context ctx; final String wsId; final String safe;
+        final String json; final long exportedAt; final long token;
+        ArchiveJob(Context ctx, String wsId, String safe, String json, long exportedAt, long token) {
+            this.ctx = ctx; this.wsId = wsId; this.safe = safe;
+            this.json = json; this.exportedAt = exportedAt; this.token = token;
+        }
+    }
+    private static final ConcurrentHashMap<String, ArchiveJob> ARCHIVE_PENDING =
+            new ConcurrentHashMap<String, ArchiveJob>();
+    private static final ConcurrentHashMap<String, Long> ARCHIVE_LANDED =
+            new ConcurrentHashMap<String, Long>();
+    private static final ConcurrentHashMap<String, String> ARCHIVE_LAST_ERROR =
+            new ConcurrentHashMap<String, String>();
+    private static final Object ARCHIVE_QUEUE_LOCK = new Object();
+    private static volatile ArchiveJob archiveWritingJob = null;
+    private static Thread archiveWriterThread = null;
+    /* 在途 tmp 登记：孤儿清理只删未登记的 *.tmp.*（杀进程残留），
+       绝不删写线程正写的 tmp。 */
+    private static final java.util.Set<String> ARCHIVE_ACTIVE_TMP =
+            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private static void sweepStaleArchiveTmp(Context ctx) {
+        try {
+            File[] files = getWsArchivesDir(ctx).listFiles();
+            if (files == null) return;
+            for (int i = 0; i < files.length; i++) {
+                File f = files[i];
+                if (f == null || !f.isFile()) continue;
+                if (f.getName().indexOf(".json.tmp.") < 0) continue;
+                if (ARCHIVE_ACTIVE_TMP.contains(f.getAbsolutePath())) continue;
+                try { f.delete(); } catch (Exception ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static JSONObject archiveReceipt(boolean ok, String state, String error, long exportedAt) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("ok", ok); o.put("state", state);
+            if (error != null && error.length() > 0) o.put("error", error);
+            if (exportedAt > 0) o.put("exportedAt", exportedAt);
+        } catch (Exception ignored) {}
+        return o;
+    }
+
+    /** 入队即回：同工作区 pending 按到达序最新覆盖（时钟回拨时
+     *  代次可能变小，到达序才是内容新旧）。绝不因 landed>=exp
+     *  直接 confirmed：回拨后新内容代次小于已落代次，假确认会
+     *  清 pending 标记而新内容根本没写。工作区已删回 gone。 */
+    public static JSONObject enqueueWorkspaceArchive(Context ctx, String wsId, String jsonStr, long exportedAt) {
+        if (ctx == null || wsId == null || wsId.trim().length() == 0 || jsonStr == null)
+            return archiveReceipt(false, "failed", "archive_write_failed", exportedAt);
+        String safe = sanitizeId(wsId);
+        long token = captureWorkspaceArchiveToken(ctx, wsId);
+        if (token < 0L) return archiveReceipt(false, "failed", "workspace_gone", exportedAt);
+        sweepStaleArchiveTmp(ctx);
+        ArchiveJob job = new ArchiveJob(ctx.getApplicationContext(), wsId, safe, jsonStr, exportedAt, token);
+        synchronized (ARCHIVE_QUEUE_LOCK) {
+            ARCHIVE_PENDING.put(safe, job);
+            if (archiveWriterThread == null || !archiveWriterThread.isAlive()) {
+                archiveWriterThread = new Thread(new Runnable() {
+                    @Override public void run() { archiveWriterLoop(); }
+                }, "ws-archive-writer");
+                archiveWriterThread.setDaemon(true);
+                archiveWriterThread.start();
+            }
+        }
+        return archiveReceipt(false, "unconfirmed", "archive_queued", exportedAt);
+    }
+
+    private static void archiveWriterLoop() {
+        for (;;) {
+            ArchiveJob job = null;
+            synchronized (ARCHIVE_QUEUE_LOCK) {
+                Iterator<Map.Entry<String, ArchiveJob>> it = ARCHIVE_PENDING.entrySet().iterator();
+                if (it.hasNext()) {
+                    Map.Entry<String, ArchiveJob> e = it.next();
+                    job = e.getValue();
+                    ARCHIVE_PENDING.remove(e.getKey(), job);
+                }
+                if (job == null) { archiveWriterThread = null; return; }
+                archiveWritingJob = job;
+            }
+            String err = null;
+            try {
+                err = writeWorkspaceArchiveNow(job.ctx, job.wsId, job.json, job.token, job.exportedAt);
+            } catch (Throwable t) {
+                err = "io_failed";
+            }
+            /* 落后处理与删除同锁复核代次：删除已发生时绝不把
+               landed/meta 重建回来（删除 meta 重建竞态）；成功
+               路径在此再写一次 meta landed 新鲜代次（Q-P0：writeNow
+               内 meta 写失败被吞时这里补齐，冷启动状态不 stale）。 */
+            synchronized (WS_LOCK) {
+                synchronized (ARCHIVE_LOCK) {
+                    if (archiveTokenStillValid(job.ctx, job.wsId, job.safe, job.token)) {
+                        if (err == null) {
+                            Long prev = ARCHIVE_LANDED.get(job.safe);
+                            if (prev == null || job.exportedAt > prev.longValue())
+                                ARCHIVE_LANDED.put(job.safe, job.exportedAt);
+                            ARCHIVE_LAST_ERROR.remove(job.safe);
+                            long dstBytes = 0L;
+                            try { dstBytes = new File(getWsArchivesDir(job.ctx), job.safe + ".json").length(); }
+                            catch (Throwable ignored) {}
+                            writeArchiveMeta(job.ctx, job.safe, job.exportedAt, dstBytes, "");
+                        } else if (!"workspace_gone".equals(err)) {
+                            ARCHIVE_LAST_ERROR.put(job.safe, err);
+                            writeArchiveMeta(job.ctx, job.safe, 0L, 0L, err);
+                        }
+                    }
+                }
+            }
+            synchronized (ARCHIVE_QUEUE_LOCK) {
+                archiveWritingJob = null;
+                ARCHIVE_QUEUE_LOCK.notifyAll();
+            }
+        }
+    }
+
+    /** 等归档队列排空（停机优雅 flush）：超时返回 false，不丢已入队。
+     *  排空判定与取 job/清 writing 同持 ARCHIVE_QUEUE_LOCK：旧实现
+     *  无锁读 pending+writing，写线程 remove pending 与赋 writing
+     *  之间 flush 能看到双空假排空，停机丢在途份。 */
+    public static boolean flushWorkspaceArchives(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+        synchronized (ARCHIVE_QUEUE_LOCK) {
+            for (;;) {
+                if (ARCHIVE_PENDING.isEmpty() && archiveWritingJob == null) return true;
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0L) return false;
+                try { ARCHIVE_QUEUE_LOCK.wait(Math.min(left, 100L)); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); return false;
+                }
+            }
+        }
+    }
+
+    public static void cancelPendingWorkspaceArchive(String wsId) {
+        if (wsId == null) return;
+        synchronized (ARCHIVE_QUEUE_LOCK) {
+            ARCHIVE_PENDING.remove(sanitizeId(wsId));
+            ARCHIVE_QUEUE_LOCK.notifyAll();
+        }
+    }
+
+    private static File archiveMetaFile(Context ctx, String safe) {
+        return new File(getWsArchivesDir(ctx), safe + ".meta.json");
+    }
+
+    private static JSONObject readArchiveMeta(Context ctx, String safe) {
+        try {
+            File f = archiveMetaFile(ctx, safe);
+            if (!f.exists() || !f.isFile()) return null;
+            return new JSONObject(readFileBytesUtf8(f));
+        } catch (Exception e) { return null; }
+    }
+
+    /** meta 侧车只存代次/字节/错误码，不含归档内容。landed 代次
+     *  只进不退（时钟回拨/旧 job 后写不得把新鲜 landed 冲回旧值）；
+     *  原子写 tmp+fsync+rename，杀进程中途不损坏上一份 meta；
+     *  与删除同持 ARCHIVE_LOCK 串行。返回是否真落盘。 */
+    private static boolean writeArchiveMeta(Context ctx, String safe, long exportedAt, long bytes, String error) {
+        synchronized (ARCHIVE_LOCK) {
+            File tmp = null;
+            try {
+                JSONObject prev = readArchiveMeta(ctx, safe);
+                long prevLanded = prev != null ? prev.optLong("landedExportedAt", 0L) : 0L;
+                boolean fresh = exportedAt > 0 && exportedAt >= prevLanded;
+                JSONObject o = new JSONObject();
+                o.put("landedExportedAt", Math.max(prevLanded, exportedAt));
+                o.put("bytes", fresh && bytes > 0 ? bytes
+                        : (prev != null ? prev.optLong("bytes", 0L) : 0L));
+                o.put("landedAt", fresh ? System.currentTimeMillis()
+                        : (prev != null ? prev.optLong("landedAt", 0L) : 0L));
+                o.put("lastError", error != null && error.length() > 0 ? error
+                        : (fresh ? "" : (prev != null ? prev.optString("lastError", "") : "")));
+                File dir = getWsArchivesDir(ctx);
+                File dst = archiveMetaFile(ctx, safe);
+                tmp = new File(dir, safe + ".meta.json.tmp." + System.nanoTime());
+                ARCHIVE_ACTIVE_TMP.add(tmp.getAbsolutePath());
+                FileOutputStream fos = new FileOutputStream(tmp);
+                try {
+                    fos.write(o.toString().getBytes("UTF-8"));
+                    fos.flush();
+                    fos.getFD().sync();
+                } finally { fos.close(); }
+                boolean moved = tmp.renameTo(dst);
+                if (!moved) {
+                    try { tmp.delete(); } catch (Exception ignored) {}
+                    return false;
+                }
+                syncDirQuietly(dir);
+                return true;
+            } catch (Exception ignored) {
+                if (tmp != null) try { tmp.delete(); } catch (Exception ignored2) {}
+                return false;
+            } finally {
+                if (tmp != null) ARCHIVE_ACTIVE_TMP.remove(tmp.getAbsolutePath());
+            }
+        }
+    }
+
+    /** 轻量状态：内存优先，冷启动读 meta 侧车，绝不解密整份归档。 */
+    public static JSONObject workspaceArchiveStatusJson(Context ctx, String wsId) {
+        JSONObject o = new JSONObject();
+        String safe = sanitizeId(wsId == null ? "" : wsId);
+        try {
+            long landed = 0L;
+            Long mem = ARCHIVE_LANDED.get(safe);
+            String lastError = ARCHIVE_LAST_ERROR.get(safe);
+            if (mem != null) landed = mem.longValue();
+            if (ctx != null) {
+                // meta 恒读并取最大值：内存值可能落后于侧车（如直写
+                // 路径只更新了 meta），新鲜 landed 不能被旧内存盖住。
+                JSONObject meta = readArchiveMeta(ctx, safe);
+                if (meta != null) {
+                    landed = Math.max(landed, meta.optLong("landedExportedAt", 0L));
+                    if (lastError == null) lastError = meta.optString("lastError", "");
+                }
+            }
+            long pending = 0L;
+            boolean writing = false;
+            synchronized (ARCHIVE_QUEUE_LOCK) {
+                ArchiveJob p = ARCHIVE_PENDING.get(safe);
+                if (p != null) pending = Math.max(pending, p.exportedAt);
+                ArchiveJob w = archiveWritingJob;
+                writing = w != null && safe.equals(w.safe);
+                if (writing) pending = Math.max(pending, w.exportedAt);
+            }
+            o.put("ok", true);
+            o.put("wsId", wsId == null ? "" : wsId);
+            o.put("landedExportedAt", landed);
+            o.put("pendingExportedAt", pending);
+            o.put("writing", writing);
+            o.put("lastError", lastError != null ? lastError : "");
+        } catch (Exception ignored) {}
+        return o;
+    }
+
+    private static boolean archiveTokenStillValid(Context ctx, String wsId, String safe, long token) {
+        synchronized (WS_LOCK) {
+            if (DELETED_WS_IDS.contains(safe)) return false;
+            if (!isWorkspaceActiveLocked(ctx, wsId, safe)) return false;
+            if (token > 0L) {
+                Long cur = WS_ARCHIVE_GEN.get(safe);
+                if (cur == null || cur.longValue() != token) return false;
+            }
+            return true;
+        }
+    }
+
+    /** 原子落盘：tmp 同目录写满+fsync 后 rename 覆盖，绝不直写 dst
+     *  （杀进程中途直写会损坏上一份好归档）；rename 失败保留旧 dst
+     *  并报 io_failed。返回 null=成功，否则错误码。加密/写 tmp 不占
+     *  WS_LOCK，落位前复核代次防删除后复活。 */
+    private static String writeWorkspaceArchiveNow(Context ctx, String wsId, String jsonStr,
+                                                   long token, long exportedAt) {
+        // v3s 闸门包住加密到 rename 全程，升硬件清理不得在此窗删钥
+        MirrorNativeKit.beginArchiveSwWrite();
+        try {
+            return writeWorkspaceArchiveNowInner(ctx, wsId, jsonStr, token, exportedAt);
+        } finally {
+            MirrorNativeKit.endArchiveSwWrite();
+        }
+    }
+
+    private static String writeWorkspaceArchiveNowInner(Context ctx, String wsId, String jsonStr,
+                                                   long token, long exportedAt) {
+        String safe = sanitizeId(wsId);
+        if (!archiveTokenStillValid(ctx, wsId, safe, token)) return "workspace_gone";
+        String encPayload;
+        try {
+            encPayload = MirrorNativeKit.encryptLargePrefValue(ctx, jsonStr);
+        } catch (Throwable e) {
+            return "encrypt_failed";
+        }
+        if (encPayload == null) return "encrypt_failed";
+        File dir = getWsArchivesDir(ctx);
+        File dst = new File(dir, safe + ".json");
+        File tmp = new File(dir, safe + ".json.tmp." + System.nanoTime());
+        ARCHIVE_ACTIVE_TMP.add(tmp.getAbsolutePath());
+        try {
+            FileOutputStream fos = new FileOutputStream(tmp);
+            try {
+                fos.write(encPayload.getBytes("UTF-8"));
+                fos.flush();
+                fos.getFD().sync();
+            } finally { fos.close(); }
+        } catch (IOException e) {
+            try { tmp.delete(); } catch (Exception ignored) {}
+            ARCHIVE_ACTIVE_TMP.remove(tmp.getAbsolutePath());
+            String m = String.valueOf(e.getMessage());
+            if (m.indexOf("No space") >= 0 || dir.getUsableSpace() < encPayload.length())
+                return "disk_full";
+            return "io_failed";
+        } catch (Exception e) {
+            try { tmp.delete(); } catch (Exception ignored) {}
+            ARCHIVE_ACTIVE_TMP.remove(tmp.getAbsolutePath());
+            return "io_failed";
+        }
+        synchronized (WS_LOCK) {
+            synchronized (ARCHIVE_LOCK) {
+                if (!archiveTokenStillValid(ctx, wsId, safe, token)) {
+                    try { tmp.delete(); } catch (Exception ignored) {}
+                    ARCHIVE_ACTIVE_TMP.remove(tmp.getAbsolutePath());
+                    return "workspace_gone";
+                }
+                boolean moved = false;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    try {
+                        Class<?> filesCls = Class.forName("java.nio.file.Files");
+                        Class<?> pathCls = Class.forName("java.nio.file.Path");
+                        Class<?> optCls = Class.forName("java.nio.file.CopyOption");
+                        Class<?> stdCls = Class.forName("java.nio.file.StandardCopyOption");
+                        Object atomic = Enum.valueOf((Class<Enum>) stdCls, "ATOMIC_MOVE");
+                        Object replace = Enum.valueOf((Class<Enum>) stdCls, "REPLACE_EXISTING");
+                        Object opts = java.lang.reflect.Array.newInstance(optCls, 2);
+                        java.lang.reflect.Array.set(opts, 0, atomic);
+                        java.lang.reflect.Array.set(opts, 1, replace);
+                        filesCls.getMethod("move", pathCls, pathCls, opts.getClass())
+                                .invoke(null, tmp.toPath(), dst.toPath(), opts);
+                        moved = true;
+                    } catch (Throwable ignoredMove) { moved = false; }
+                }
+                if (!moved) moved = tmp.renameTo(dst);
+                ARCHIVE_ACTIVE_TMP.remove(tmp.getAbsolutePath());
+                if (!moved) {
+                    try { tmp.delete(); } catch (Exception ignored) {}
+                    return "io_failed";
+                }
+                syncDirQuietly(dir);
+                writeArchiveMeta(ctx, safe, exportedAt, dst.length(), "");
+                return null;
+            }
+        }
+    }
+
+    private static void syncDirQuietly(File dir) {
+        if (Build.VERSION.SDK_INT < 26) return;
+        try {
+            Class<?> fcCls = Class.forName("java.nio.channels.FileChannel");
+            Class<?> pathCls = Class.forName("java.nio.file.Path");
+            Class<?> optCls = Class.forName("java.nio.file.OpenOption");
+            Class<?> stdCls = Class.forName("java.nio.file.StandardOpenOption");
+            Object read = Enum.valueOf((Class<Enum>) stdCls, "READ");
+            Object opts = java.lang.reflect.Array.newInstance(optCls, 1);
+            java.lang.reflect.Array.set(opts, 0, read);
+            Object ch = fcCls.getMethod("open", pathCls, opts.getClass())
+                    .invoke(null, dir.toPath(), opts);
+            try {
+                fcCls.getMethod("force", boolean.class).invoke(ch, true);
+            } finally {
+                try { ((java.io.Closeable) ch).close(); } catch (Exception ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static boolean saveWorkspaceArchiveData(Context ctx, String wsId, String jsonStr) { return saveWorkspaceArchiveData(ctx, wsId, jsonStr, -1L); }
 
     public static boolean saveWorkspaceArchiveData(Context ctx, String wsId, String jsonStr, long expectedToken) {
         if (ctx == null || wsId == null || wsId.trim().length() == 0 || jsonStr == null) return false;
-        String safe = sanitizeId(wsId);
-        synchronized (WS_LOCK) {
-            if (DELETED_WS_IDS.contains(safe)) return false;
-            if (!isWorkspaceActiveLocked(ctx, wsId, safe)) return false;
-            if (expectedToken > 0L) {
-                Long cur = WS_ARCHIVE_GEN.get(safe);
-                if (cur == null || cur.longValue() != expectedToken) return false;
-            }
-            synchronized (ARCHIVE_LOCK) {
-                try {
-                    File dir = getWsArchivesDir(ctx);
-                    File dst = new File(dir, safe + ".json");
-                    File tmp = new File(dir, safe + ".json.tmp");
-                    String encPayload = MirrorNativeKit.encryptPrefValue(ctx, jsonStr);
-                    writeFileBytesUtf8(tmp, encPayload);
-                    if (!tmp.renameTo(dst)) { writeFileBytesUtf8(dst, encPayload); tmp.delete(); }
-                    return true;
-                } catch (Exception e) { return false; }
-            }
-        }
+        long token = expectedToken > 0L ? expectedToken : captureWorkspaceArchiveToken(ctx, wsId);
+        if (token < 0L) return false;
+        long exportedAt = 0L;
+        try { exportedAt = new JSONObject(jsonStr).optLong("exportedAt", 0L); }
+        catch (Exception ignored) {}
+        sweepStaleArchiveTmp(ctx);
+        return writeWorkspaceArchiveNow(ctx, wsId, jsonStr, token, exportedAt) == null;
     }
 
     public static String loadWorkspaceArchiveData(Context ctx, String wsId) {
         if (ctx == null || wsId == null || wsId.trim().length() == 0) return "";
         String safe = sanitizeId(wsId);
+        String raw;
         synchronized (WS_LOCK) {
             if (DELETED_WS_IDS.contains(safe)) return "";
             if (!isWorkspaceActiveLocked(ctx, wsId, safe)) return "";
@@ -5325,20 +5879,47 @@ public final class WorkspaceKit {
                 try {
                     File f = new File(getWsArchivesDir(ctx), safe + ".json");
                     if (!f.exists() || !f.isFile()) return "";
-                    String raw = readFileBytesUtf8(f);
-                    if (raw == null || raw.length() == 0) return "";
-                    String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
-                    if (dec == null) return "";
-                    if (!raw.startsWith("enc:v1:") && dec.trim().startsWith("{")) {
-                        try {
-                            String reEnc = MirrorNativeKit.encryptPrefValue(ctx, dec);
-                            writeFileBytesUtf8(f, reEnc);
-                        } catch (Exception ignoredMigArc) {}
-                    }
-                    return dec;
+                    raw = readFileBytesUtf8(f);
                 } catch (Exception e) { return ""; }
             }
         }
+        if (raw == null || raw.length() == 0) return "";
+        // 解密在锁外：大归档解密不再堵住保存落位与状态查询。
+        String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
+        if (dec == null) return "";
+        if (!MirrorNativeKit.isEncryptedPrefValue(raw) && dec.trim().startsWith("{")) {
+            MirrorNativeKit.beginArchiveSwWrite();
+            try {
+                String reEnc = MirrorNativeKit.encryptLargePrefValue(ctx, dec);
+                synchronized (ARCHIVE_LOCK) {
+                    File dir = getWsArchivesDir(ctx);
+                    File f = new File(dir, safe + ".json");
+                    if (raw.equals(readFileBytesUtf8(f))) {
+                        File tmp = new File(dir, safe + ".json.tmp." + System.nanoTime());
+                        ARCHIVE_ACTIVE_TMP.add(tmp.getAbsolutePath());
+                        try {
+                            FileOutputStream fos = new FileOutputStream(tmp);
+                            try {
+                                fos.write(reEnc.getBytes("UTF-8"));
+                                fos.flush();
+                                fos.getFD().sync();
+                            } finally { fos.close(); }
+                            if (!tmp.renameTo(f)) {
+                                try { tmp.delete(); } catch (Exception ignored) {}
+                            } else {
+                                syncDirQuietly(dir);
+                            }
+                        } finally {
+                            ARCHIVE_ACTIVE_TMP.remove(tmp.getAbsolutePath());
+                        }
+                    }
+                }
+            } catch (Exception ignoredMigArc) {
+            } finally {
+                MirrorNativeKit.endArchiveSwWrite();
+            }
+        }
+        return dec;
     }
 
     /** Enumerate and decrypt all active native workspace archive files for SQLite migration. */
@@ -5353,7 +5934,7 @@ public final class WorkspaceKit {
                     if (files == null) return out;
                     for (int i = 0; i < files.length; i++) {
                         File f = files[i];
-                        if (f == null || !f.isFile() || !f.getName().endsWith(".json")) continue;
+                        if (f == null || !f.isFile() || !f.getName().endsWith(".json") || f.getName().endsWith(".meta.json")) continue;
                         String safeId = f.getName().substring(0, f.getName().length() - 5);
                         if (DELETED_WS_IDS.contains(safeId)) continue;
                         try {
@@ -5380,9 +5961,24 @@ public final class WorkspaceKit {
         synchronized (WS_LOCK) {
             synchronized (ARCHIVE_LOCK) {
                 try {
+                    ARCHIVE_PENDING.remove(safe);
+                    ARCHIVE_LANDED.remove(safe);
+                    ARCHIVE_LAST_ERROR.remove(safe);
                     File dir = getWsArchivesDir(ctx);
                     File f = new File(dir, safe + ".json"); if (f.exists()) f.delete();
-                    File tmp = new File(dir, safe + ".json.tmp"); if (tmp.exists()) tmp.delete();
+                    File meta = new File(dir, safe + ".meta.json"); if (meta.exists()) meta.delete();
+                    File[] all = dir.listFiles();
+                    if (all != null) {
+                        for (int i = 0; i < all.length; i++) {
+                            String fn = all[i].getName();
+                            if (fn.startsWith(safe + ".json.tmp.")
+                                    || fn.startsWith(safe + ".meta.json.tmp.")
+                                    || fn.equals(safe + ".json.tmp")) {
+                                try { all[i].delete(); } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                    synchronized (ARCHIVE_QUEUE_LOCK) { ARCHIVE_QUEUE_LOCK.notifyAll(); }
                 } catch (Exception ignored) {}
             }
         }
@@ -5448,21 +6044,53 @@ public final class WorkspaceKit {
     // =========================================================================
 
     private static final AtomicBoolean PHONE_CTRL_ENABLED = new AtomicBoolean(false);
+    private static final AtomicBoolean PHONE_PAUSED = new AtomicBoolean(false);
+    /* 独立取消代际:每次急停/关开关 cancelAll 自增。每个控屏操作入
+       口捕获代际,wait/sleep/exec 每步复查;暂停中点停止先升代际再
+       清暂停,剩余子步见代际变化抛中止,绝不因清暂停标志继续执行。
+       新操作捕获新代际可正常进行,不被旧急停误杀。 */
+    private static final AtomicLong PHONE_CANCEL_GEN = new AtomicLong(0);
+    /* 与 JS PHONE_BATCH_MAX 同值:判定范围=执行范围(前 8 步) */
+    private static final int PHONE_BATCH_MAX_STEPS = 8;
+
+    public static void setPhonePaused(boolean paused) {
+        PHONE_PAUSED.set(paused);
+    }
+
+    /** Pause gate checked before every batch sub-step: while paused the
+     *  batch holds in place (no further taps/inputs) until resumed or
+     *  phone control is disabled (which aborts via ensurePhoneEnabled). */
+    private static void waitIfPhonePaused(long gen) throws Exception {
+        while (PHONE_PAUSED.get()) {
+            ensurePhoneEnabledOrThrow(gen);
+            try { Thread.sleep(120); } catch (InterruptedException e) { throw new Exception("操作已中止"); }
+        }
+        ensurePhoneEnabledOrThrow(gen);
+    }
     private static final Set<Process> ACTIVE_PHONE_PROCS = Collections.newSetFromMap(new ConcurrentHashMap<Process, Boolean>());
 
     public static void setPhoneControlEnabled(boolean enabled) {
         PHONE_CTRL_ENABLED.set(enabled);
-        if (!enabled) cancelAllPhoneControl();
+        if (!enabled) { PHONE_PAUSED.set(false); cancelAllPhoneControl(); }
     }
 
-    public static void setPhoneControlEnabled(Context ctx, boolean enabled) {
-        PHONE_CTRL_ENABLED.set(enabled);
-        MirrorNativeKit.setPhoneControlPolicy(ctx, enabled);
-        if (!enabled) cancelAllPhoneControl();
+    /** J-35: receipt = persisted policy commit; in-memory flag only flips
+     *  on confirmed commit so memory/disk never diverge. */
+    public static boolean setPhoneControlEnabled(Context ctx, boolean enabled) {
+        boolean ok = MirrorNativeKit.setPhoneControlPolicy(ctx, enabled);
+        if (ok) {
+            PHONE_CTRL_ENABLED.set(enabled);
+            if (!enabled) { PHONE_PAUSED.set(false); cancelAllPhoneControl(); }
+        }
+        return ok;
     }
 
     public static void syncPhoneControlFromPrefs(Context ctx) {
-        if (ctx != null) PHONE_CTRL_ENABLED.set(MirrorNativeKit.isPhoneControlPolicyEnabled(ctx));
+        if (ctx != null) {
+            boolean en = MirrorNativeKit.isPhoneControlPolicyEnabled(ctx);
+            boolean was = PHONE_CTRL_ENABLED.getAndSet(en);
+            if (was && !en) cancelAllPhoneControl();
+        }
     }
 
     public static boolean isPhoneControlEnabled() {
@@ -5470,15 +6098,20 @@ public final class WorkspaceKit {
     }
 
     public static void cancelAllPhoneControl() {
+        PHONE_CANCEL_GEN.incrementAndGet();
+        PHONE_PAUSED.set(false);
         for (Process p : new ArrayList<Process>(ACTIVE_PHONE_PROCS)) {
             ACTIVE_PHONE_PROCS.remove(p);
             destroyProcess(p);
         }
     }
 
-    private static void ensurePhoneEnabledOrThrow() throws Exception {
+    private static void ensurePhoneEnabledOrThrow(long gen) throws Exception {
         if (!PHONE_CTRL_ENABLED.get()) {
             throw new Exception("Root 控屏已关闭，已立即中止操作");
+        }
+        if (gen != PHONE_CANCEL_GEN.get()) {
+            throw new Exception("控屏操作已急停中止，剩余子步未执行");
         }
     }
 
@@ -5488,16 +6121,16 @@ public final class WorkspaceKit {
         String stderr;
     }
 
-    private static RootCmdRes execRootBytes(String cmd, int timeoutMs, boolean requirePhoneEnabled) throws Exception {
-        if (requirePhoneEnabled) ensurePhoneEnabledOrThrow();
+    private static RootCmdRes execRootBytes(String cmd, int timeoutMs, boolean requirePhoneEnabled, long gen) throws Exception {
+        if (requirePhoneEnabled) ensurePhoneEnabledOrThrow(gen);
         Process proc = null;
         try {
             ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd);
             proc = pb.start();
             ACTIVE_PHONE_PROCS.add(proc);
-            if (requirePhoneEnabled && !PHONE_CTRL_ENABLED.get()) {
+            if (requirePhoneEnabled && (!PHONE_CTRL_ENABLED.get() || gen != PHONE_CANCEL_GEN.get())) {
                 destroyProcess(proc);
-                throw new Exception("Root 控屏已关闭，已立即中止操作");
+                throw new Exception("Root 控屏已关闭或已急停，已立即中止操作");
             }
             try { proc.getOutputStream().close(); } catch (Exception ignored) {}
             final Process fProc = proc;
@@ -5543,9 +6176,7 @@ public final class WorkspaceKit {
             wdFuture.cancel(false);
             try { fOut.get(1200, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
             try { fErr.get(1200, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
-            if (requirePhoneEnabled && !PHONE_CTRL_ENABLED.get()) {
-                throw new Exception("Root 控屏已关闭，已立即中止操作");
-            }
+            if (requirePhoneEnabled) ensurePhoneEnabledOrThrow(gen);
             if (timedOut.get()) throw new Exception("Root 命令执行超时 (" + timeoutMs + "ms)");
             RootCmdRes res = new RootCmdRes();
             res.exitCode = code;
@@ -5558,8 +6189,8 @@ public final class WorkspaceKit {
         }
     }
 
-    private static String execRootText(String cmd, int timeoutMs, boolean requirePhoneEnabled) throws Exception {
-        RootCmdRes r = execRootBytes(cmd, timeoutMs, requirePhoneEnabled);
+    private static String execRootText(String cmd, int timeoutMs, boolean requirePhoneEnabled, long gen) throws Exception {
+        RootCmdRes r = execRootBytes(cmd, timeoutMs, requirePhoneEnabled, gen);
         String out = new String(r.stdout, "UTF-8");
         if (r.exitCode != 0 && out.trim().length() == 0 && r.stderr.length() > 0) {
             throw new Exception(r.stderr);
@@ -5567,15 +6198,15 @@ public final class WorkspaceKit {
         return out;
     }
 
-    private static void sleepAbortable(int totalMs) throws Exception {
+    private static void sleepAbortable(int totalMs, long gen) throws Exception {
         int left = Math.max(0, Math.min(8000, totalMs));
         while (left > 0) {
-            ensurePhoneEnabledOrThrow();
+            ensurePhoneEnabledOrThrow(gen);
             int step = Math.min(100, left);
             try { Thread.sleep(step); } catch (InterruptedException e) { throw new Exception("操作已中止"); }
             left -= step;
         }
-        ensurePhoneEnabledOrThrow();
+        ensurePhoneEnabledOrThrow(gen);
     }
 
     private static String shellSingleQuote(String s) {
@@ -5644,9 +6275,11 @@ public final class WorkspaceKit {
 
     public static JSONObject phoneCheckRoot(Context ctx) {
         JSONObject out = new JSONObject();
+        final long gen = PHONE_CANCEL_GEN.get();
         try {
-            ensurePhoneEnabledOrThrow();
-            String combined = execRootText("id && wm size", 4000, true);
+            if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
+            ensurePhoneEnabledOrThrow(gen);
+            String combined = execRootText("id && wm size", 4000, true, gen);
             boolean isRoot = combined.contains("uid=0");
             out.put("ok", isRoot);
             if (!isRoot) {
@@ -5671,9 +6304,10 @@ public final class WorkspaceKit {
 
     public static JSONObject phoneListApps(Context ctx, String query) {
         JSONObject out = new JSONObject();
+        final long gen = PHONE_CANCEL_GEN.get();
         try {
             if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
-            ensurePhoneEnabledOrThrow();
+            ensurePhoneEnabledOrThrow(gen);
             String qLow = query == null ? "" : query.trim().toLowerCase(Locale.US);
             PackageManager pm = ctx.getPackageManager();
             LinkedHashMap<String, String> pkgLabels = new LinkedHashMap<String, String>();
@@ -5690,7 +6324,7 @@ public final class WorkspaceKit {
             } catch (Exception ignored) {}
 
             try {
-                String pmOut = execRootText("pm list packages -3", 6000, true);
+                String pmOut = execRootText("pm list packages -3", 6000, true, gen);
                 for (String ln : pmOut.split("\\r?\\n")) {
                     String tr = ln.trim();
                     if (tr.startsWith("package:")) {
@@ -5799,6 +6433,9 @@ public final class WorkspaceKit {
                                 if (scrollable) n.put("scroll", true);
                                 n.put("x", cx);
                                 n.put("y", cy);
+                                JSONArray bArr = new JSONArray();
+                                bArr.put(l); bArr.put(t); bArr.put(r); bArr.put(b);
+                                n.put("bounds", bArr);
                                 nodes.put(n);
                             }
                         }
@@ -5811,13 +6448,16 @@ public final class WorkspaceKit {
     }
 
     public static JSONObject phoneCaptureScreen(Context ctx, final boolean withUiTree) {
+        return phoneCaptureScreen(ctx, withUiTree, PHONE_CANCEL_GEN.get());
+    }
+    private static JSONObject phoneCaptureScreen(Context ctx, final boolean withUiTree, final long gen) {
         JSONObject out = new JSONObject();
         Bitmap bmp = null;
         try {
             if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) {
                 throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
             }
-            ensurePhoneEnabledOrThrow();
+            ensurePhoneEnabledOrThrow(gen);
             final File privUiDump = new File(ctx.getApplicationContext().getCacheDir(), "jz_ui_" + System.nanoTime() + ".xml");
             final String quotedUiPath = shellSingleQuote(privUiDump.getAbsolutePath());
             // Run screencap -p, dumpsys focus, and uiautomator dump IN PARALLEL for 2x-3x speed!
@@ -5828,19 +6468,19 @@ public final class WorkspaceKit {
 
             Future<?> fCap = PHONE_TASK_POOL.submit(new Runnable() {
                 @Override public void run() {
-                    try { capRef[0] = execRootBytes("screencap -p", 7000, true); }
+                    try { capRef[0] = execRootBytes("screencap -p", 7000, true, gen); }
                     catch (Exception e) { capErr[0] = e; }
                 }
             });
             Future<?> fMeta = PHONE_TASK_POOL.submit(new Runnable() {
                 @Override public void run() {
                     try {
-                        focusRef[0] = execRootText("dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 1", 2000, true).trim();
+                        focusRef[0] = execRootText("dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 1", 2000, true, gen).trim();
                     } catch (Exception ignored) {}
                     if (withUiTree && PHONE_CTRL_ENABLED.get()) {
                         try {
                             // Tight 2.6s timeout so animated screens never block for 9 seconds
-                            String xml = execRootText("umask 077; uiautomator dump " + quotedUiPath + " >/dev/null 2>&1 && cat " + quotedUiPath + "; rm -f " + quotedUiPath, 2600, true);
+                            String xml = execRootText("umask 077; uiautomator dump " + quotedUiPath + " >/dev/null 2>&1 && cat " + quotedUiPath + "; rm -f " + quotedUiPath, 2600, true, gen);
                             uiRef[0] = parseUiAutomatorXmlNodes(xml);
                         } catch (Exception ignoredUi) {}
                     }
@@ -5849,7 +6489,7 @@ public final class WorkspaceKit {
             try { fCap.get(7500, TimeUnit.MILLISECONDS); } catch (Exception ignored) { fCap.cancel(true); }
             try { fMeta.get(2800, TimeUnit.MILLISECONDS); } catch (Exception ignored) { fMeta.cancel(true); }
 
-            ensurePhoneEnabledOrThrow();
+            ensurePhoneEnabledOrThrow(gen);
             if (capErr[0] != null) throw capErr[0];
             RootCmdRes cap = capRef[0];
             if (cap == null || cap.exitCode != 0 || cap.stdout == null || cap.stdout.length < 100) {
@@ -5902,26 +6542,30 @@ public final class WorkspaceKit {
 
     public static JSONObject phoneLaunchApp(Context ctx, String pkgOrQuery, int waitMs, boolean captureAfter) {
         JSONObject out = new JSONObject();
+        final long gen = PHONE_CANCEL_GEN.get();
         try {
             if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
-            ensurePhoneEnabledOrThrow();
+            ensurePhoneEnabledOrThrow(gen);
             String pkg = resolvePackageName(ctx, pkgOrQuery);
             if (pkg.length() == 0) throw new Exception("未找到匹配的应用：" + pkgOrQuery);
-            String res = execRootText("monkey -p " + shellSingleQuote(pkg) + " -c android.intent.category.LAUNCHER 1 2>&1", 5000, true);
+            if (!pkg.matches("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")) {
+                throw new Exception("安全拦截：非法应用包名格式：" + pkg);
+            }
+            String res = execRootText("monkey -p " + shellSingleQuote(pkg) + " -c android.intent.category.LAUNCHER 1 2>&1", 5000, true, gen);
             if (res.contains("No activities found") || res.contains("monkey aborted")) {
-                String comp = execRootText("cmd package resolve-activity --brief -c android.intent.category.LAUNCHER " + shellSingleQuote(pkg) + " 2>/dev/null | tail -n 1", 4000, true).trim();
-                if (comp.contains("/")) {
-                    execRootText("am start -n " + shellSingleQuote(comp), 5000, true);
+                String comp = execRootText("cmd package resolve-activity --brief -c android.intent.category.LAUNCHER " + shellSingleQuote(pkg) + " 2>/dev/null | tail -n 1", 4000, true, gen).trim();
+                if (comp.matches("^[A-Za-z][A-Za-z0-9_.]*/[A-Za-z0-9_.$]+$")) {
+                    execRootText("am start -n " + shellSingleQuote(comp), 5000, true, gen);
                 } else {
                     throw new Exception("无法启动应用 " + pkg + "：" + res.trim());
                 }
             }
             int effWait = (waitMs >= 200 && waitMs <= 6000) ? waitMs : 900;
-            sleepAbortable(effWait);
+            sleepAbortable(effWait, gen);
             out.put("ok", true);
             out.put("packageName", pkg);
             if (captureAfter) {
-                JSONObject cap = phoneCaptureScreen(ctx, true);
+                JSONObject cap = phoneCaptureScreen(ctx, true, gen);
                 if (cap.optBoolean("ok", false)) {
                     out.put("screenWidth", cap.optInt("screenWidth"));
                     out.put("screenHeight", cap.optInt("screenHeight"));
@@ -5963,36 +6607,36 @@ public final class WorkspaceKit {
         try { return Integer.parseInt(k); } catch (Exception ignored) { return -1; }
     }
 
-    private static String executeSinglePhoneStep(Context ctx, JSONObject act) throws Exception {
-        ensurePhoneEnabledOrThrow();
+    private static String executeSinglePhoneStep(Context ctx, JSONObject act, long gen) throws Exception {
+        ensurePhoneEnabledOrThrow(gen);
         String type = act.optString("type", "").trim().toLowerCase(Locale.US);
         if ("tap".equals(type)) {
             int x = act.optInt("x", -1), y = act.optInt("y", -1);
             if (x < 0 || y < 0) throw new Exception("tap 需要有效的 x, y 坐标");
-            execRootText("input tap " + x + " " + y, 4000, true);
+            execRootText("input tap " + x + " " + y, 4000, true, gen);
             return "tap(" + x + "," + y + ")";
         } else if ("long_press".equals(type)) {
             int x = act.optInt("x", -1), y = act.optInt("y", -1);
             int dur = Math.max(400, Math.min(2500, act.optInt("duration_ms", 700)));
             if (x < 0 || y < 0) throw new Exception("long_press 需要有效的 x, y 坐标");
-            execRootText("input swipe " + x + " " + y + " " + x + " " + y + " " + dur, 5000, true);
+            execRootText("input swipe " + x + " " + y + " " + x + " " + y + " " + dur, 5000, true, gen);
             return "long_press(" + x + "," + y + ")";
         } else if ("swipe".equals(type)) {
             int x1 = act.optInt("x1", -1), y1 = act.optInt("y1", -1);
             int x2 = act.optInt("x2", -1), y2 = act.optInt("y2", -1);
             int dur = Math.max(80, Math.min(1800, act.optInt("duration_ms", 280)));
             if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0) throw new Exception("swipe 需要有效的起点与终点坐标");
-            execRootText("input swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + dur, 5000, true);
+            execRootText("input swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + dur, 5000, true, gen);
             return "swipe(" + x1 + "," + y1 + "->" + x2 + "," + y2 + ")";
         } else if ("key".equals(type)) {
             String kName = act.optString("key", "");
             int code = resolveKeyCode(kName);
             if (code <= 0) throw new Exception("不支持的按键：" + kName);
-            execRootText("input keyevent " + code, 4000, true);
+            execRootText("input keyevent " + code, 4000, true, gen);
             return "key(" + kName + ")";
         } else if ("wait".equals(type)) {
             int ms = Math.max(150, Math.min(6000, act.optInt("wait_ms", 600)));
-            sleepAbortable(ms);
+            sleepAbortable(ms, gen);
             return "wait(" + ms + "ms)";
         } else if ("input_text".equals(type)) {
             String txt = act.optString("text", "");
@@ -6013,7 +6657,7 @@ public final class WorkspaceKit {
             } else {
                 cmd.append("input keyevent 279");
             }
-            execRootText(cmd.toString(), 6000, true);
+            execRootText(cmd.toString(), 6000, true, gen);
             return "input(" + txt.length() + "字)";
         } else {
             throw new Exception("未知手机操控动作：" + type);
@@ -6022,9 +6666,12 @@ public final class WorkspaceKit {
 
     public static JSONObject phoneAction(Context ctx, String actionJson) {
         JSONObject out = new JSONObject();
+        final long gen = PHONE_CANCEL_GEN.get();
+        int batchRequested = -1;
+        int batchExecuted = 0;
         try {
             if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
-            ensurePhoneEnabledOrThrow();
+            ensurePhoneEnabledOrThrow(gen);
             JSONObject act = new JSONObject(actionJson == null ? "{}" : actionJson);
             String type = act.optString("type", "").trim().toLowerCase(Locale.US);
             int defWait = "input_text".equals(type) ? 250 : ("wait".equals(type) ? 0 : 350);
@@ -6034,27 +6681,36 @@ public final class WorkspaceKit {
             if ("batch".equals(type)) {
                 JSONArray seq = act.optJSONArray("actions");
                 if (seq == null || seq.length() == 0) throw new Exception("batch 需要非空 actions 数组");
-                int cap = Math.min(8, seq.length());
+                batchRequested = seq.length();
+                int cap = Math.min(PHONE_BATCH_MAX_STEPS, seq.length());
                 StringBuilder log = new StringBuilder();
                 for (int i = 0; i < cap; i++) {
-                    ensurePhoneEnabledOrThrow();
+                    waitIfPhonePaused(gen);
                     JSONObject sub = seq.optJSONObject(i);
                     if (sub == null) continue;
-                    String r = executeSinglePhoneStep(ctx, sub);
+                    String r = executeSinglePhoneStep(ctx, sub, gen);
+                    batchExecuted++;
                     if (log.length() > 0) log.append(" → ");
                     log.append(r);
                     int subWait = sub.has("wait_ms") ? sub.optInt("wait_ms", 200) : 200;
-                    if (i < cap - 1 && subWait > 0) sleepAbortable(subWait);
+                    if (i < cap - 1 && subWait > 0) sleepAbortable(subWait, gen);
                 }
                 out.put("action", log.toString());
+                out.put("requestedSteps", seq.length());
+                out.put("executedSteps", batchExecuted);
+                out.put("truncated", seq.length() > cap);
+                if (seq.length() > cap) {
+                    out.put("truncNote", "batch 共 " + seq.length() + " 步，原生只执行前 " + cap
+                        + " 步，其余 " + (seq.length() - cap) + " 步已截断未执行，请分批继续");
+                }
             } else {
-                out.put("action", executeSinglePhoneStep(ctx, act));
+                out.put("action", executeSinglePhoneStep(ctx, act, gen));
             }
 
-            if (waitMs > 0) sleepAbortable(waitMs);
+            if (waitMs > 0) sleepAbortable(waitMs, gen);
             out.put("ok", true);
             if (capAfter) {
-                JSONObject cap = phoneCaptureScreen(ctx, true);
+                JSONObject cap = phoneCaptureScreen(ctx, true, gen);
                 if (cap.optBoolean("ok", false)) {
                     out.put("screenWidth", cap.optInt("screenWidth"));
                     out.put("screenHeight", cap.optInt("screenHeight"));
@@ -6069,7 +6725,22 @@ public final class WorkspaceKit {
                 }
             }
         } catch (Exception e) {
-            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
+            try {
+                out.put("ok", false);
+                out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get());
+                out.put("abortedByCancel", gen != PHONE_CANCEL_GEN.get());
+                out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e));
+                if (batchRequested >= 0) {
+                    /* 中途失败/急停也回实执行步数,不虚报 */
+                    out.put("requestedSteps", batchRequested);
+                    out.put("executedSteps", batchExecuted);
+                    out.put("truncated", batchRequested > PHONE_BATCH_MAX_STEPS);
+                    if (batchRequested > PHONE_BATCH_MAX_STEPS) {
+                        out.put("truncNote", "batch 共 " + batchRequested + " 步，原生只执行前 "
+                            + PHONE_BATCH_MAX_STEPS + " 步，其余已截断未执行，请分批继续");
+                    }
+                }
+            } catch (Exception ignored) {}
         }
         return out;
     }

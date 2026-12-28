@@ -79,6 +79,13 @@ public final class MirrorNativeKit {
     private static final String VAULT_KEY_ALIAS = "relay_vault";
     private static final String ENC_PREFIX = "enc:v1:";
     private static final String ENC_SW_PREFIX = "enc:v2:";
+    // enc:v3: 信封加密（大 payload）：随机 DEK 软件 AES-GCM 加密正文，
+    // Keystore 钥只包裹 32 字节 DEK。旧形态整份多 MB 正文直接过
+    // Keystore/TEE doFinal 且全程占 VAULT_LOCK，冷启动大工作区存档
+    // 一份就数秒并堵住全部凭据加解密，是存档超时雪崩的放大器。
+    // enc:v3s: 同上但 DEK 由软件包裹钥包裹（Keystore 异常降级）。
+    private static final String ENC_LARGE_PREFIX = "enc:v3:";
+    private static final String ENC_LARGE_SW_PREFIX = "enc:v3s:";
     private static final String PREF_SW_KEY_FILE = "relay_vault_sw";
     private static final String KEY_SW_AES = "sw_aes_256_b64";
     private static final Object VAULT_LOCK = new Object();
@@ -90,6 +97,7 @@ public final class MirrorNativeKit {
     private static final Object META_LOCK = new Object();
     private static final Object CRASH_LOCK = new Object();
     static final Object STORE_LOCK = new Object();
+    private static volatile Context appCtxRef = null;
     static final Object COOKIE_VAULT_LOCK = new Object();
 
     // v4.0.67: single-thread FIFO executor for bridge persistence work
@@ -105,7 +113,15 @@ public final class MirrorNativeKit {
                     return t;
                 }
             },
-            new ThreadPoolExecutor.CallerRunsPolicy());
+            new ThreadPoolExecutor.DiscardOldestPolicy() /* 全局流畅:永不 CallerRuns 堵桥线程,旧写被新写取代 */);
+    private static final java.util.concurrent.ScheduledExecutorService STORE_DRAIN_SCHED =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "mirror-store-drain");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
     static void enqueuePersist(Runnable task) {
         if (task == null) return;
         try {
@@ -122,7 +138,7 @@ public final class MirrorNativeKit {
     private static volatile long vaultKeystoreSkipUntilMs = 0L;
     private static volatile boolean vaultEncBrokenDiagLogged = false;
     static boolean vaultEncBroken() {
-        return false;
+        return shouldSkipKeystore();
     }
     private static boolean shouldSkipKeystore() {
         return System.currentTimeMillis() < vaultKeystoreSkipUntilMs;
@@ -136,8 +152,10 @@ public final class MirrorNativeKit {
     private static final String KEY_DIAG_LOGS = "diag_logs_json";
     private static final String KEY_BG_META = "bg_stations_meta";
     private static final String KEY_BG_META_VER = "bg_stations_meta_ver";
+    private static final String KEY_BG_META_HASH = "bg_stations_meta_hash";
     private static final String KEY_BG_SCHEDULE = "bg_schedule_cfg";
     private static final String KEY_BG_UPDATES = "bg_pending_updates";
+    private static final String KEY_BG_GEN = "bg_run_gen";
     private static final String KEY_WIDGET_SNAP = "widget_snapshot_json";
     private static final String KEY_LOCK_MODE = "app_lock_mode";
     private static final String KEY_THEME_MODE = "app_theme_mode";
@@ -150,6 +168,10 @@ public final class MirrorNativeKit {
     private static final String KEY_SHELL_ROOT = "policy_shell_root";
     private static final String KEY_PHONE_CTRL = "policy_phone_ctrl_enabled";
     private static final String DEFAULT_WEB_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36";
+    /** 桌面 UA 单源（旧 Login Chrome/131 与 Workspace Chrome/128 分叉统一）。
+     *  登录窗桌面切换按 origin 持久，后台 Rust/离屏执行同 origin 跟随，
+     *  防会话 cookie 绑桌面指纹、后台却用手机 UA 被风控。 */
+    public static final String DESKTOP_WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private MirrorNativeKit() {}
 
@@ -157,20 +179,80 @@ public final class MirrorNativeKit {
         return ctx.getApplicationContext().getSharedPreferences(PREF_NATIVE, Context.MODE_PRIVATE);
     }
 
-    public static void setWebUa(Context ctx, String ua) {
-        if (ctx == null || ua == null || ua.trim().length() < 12) return;
-        nativePrefs(ctx).edit().putString(KEY_WEB_UA, ua.trim()).apply();
+    /** J-35: true receipt = commit() result. J-26: the persisted UA is the
+     *  single generation source shared by foreground WebView and background. */
+    public static boolean setWebUa(Context ctx, String ua) {
+        if (ctx == null || ua == null || ua.trim().length() < 12) return false;
+        return nativePrefs(ctx).edit().putString(KEY_WEB_UA, ua.trim()).commit();
+    }
+
+    /** J-26: first-launch UA generation: derive once from the device WebView
+     *  default (passed in by whichever side runs first), persist with commit,
+     *  and thereafter every consumer reads the same persisted value. */
+    public static String ensureWebUa(Context ctx, String deviceDefaultUa) {
+        if (ctx == null) return DEFAULT_WEB_UA;
+        String saved = nativePrefs(ctx).getString(KEY_WEB_UA, "");
+        if (saved != null && saved.length() >= 12) return saved;
+        String gen = cleanWebUa(deviceDefaultUa);
+        if (gen.length() < 12) gen = DEFAULT_WEB_UA;
+        nativePrefs(ctx).edit().putString(KEY_WEB_UA, gen).commit();
+        return gen;
+    }
+
+    public static String cleanWebUa(String rawUa) {
+        if (rawUa == null) return "";
+        return rawUa.replace("; wv", "").replaceAll("\\bVersion/\\d+\\.\\d+\\s*", "")
+                .replaceAll("\\s{2,}", " ").trim();
+    }
+
+    public static boolean canScheduleExactAlarmsCompat(Context ctx) {
+        if (ctx == null) return false;
+        if (android.os.Build.VERSION.SDK_INT < 31) return true;
+        try {
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            return am != null && am.canScheduleExactAlarms();
+        } catch (Exception e) { return false; }
+    }
+
+    public static boolean clearBgExpiredCooldown(Context ctx, String acctKey) {
+        if (ctx == null || !isValidAcctKey(acctKey)) return false;
+        return nativePrefs(ctx).edit().remove("bg_exp_alert|" + acctKey).commit();
     }
 
     public static String getWebUa(Context ctx) {
         if (ctx == null) return DEFAULT_WEB_UA;
         String ua = nativePrefs(ctx).getString(KEY_WEB_UA, "");
-        return (ua != null && ua.length() >= 12) ? ua : DEFAULT_WEB_UA;
+        if (ua != null && ua.length() >= 12) return ua;
+        // J-26: background-first launch generates+persist the same UA the
+        // foreground will later read (single generation source).
+        return ensureWebUa(ctx, null);
     }
 
-    public static void setShellPolicy(Context ctx, boolean enable, boolean allowRoot) {
-        if (ctx == null) return;
-        nativePrefs(ctx).edit().putBoolean(KEY_SHELL_ENABLED, enable).putBoolean(KEY_SHELL_ROOT, enable && allowRoot).apply();
+    public static boolean isDesktopUaForOrigin(Context ctx, String origin) {
+        if (ctx == null || origin == null || origin.length() == 0) return false;
+        String norm = originOfUrl(origin);
+        return norm.length() > 0
+                && nativePrefs(ctx).getBoolean("web_ua_desktop|" + norm, false);
+    }
+
+    public static boolean setDesktopUaForOrigin(Context ctx, String origin, boolean desktop) {
+        if (ctx == null || origin == null || origin.length() == 0) return false;
+        String norm = originOfUrl(origin);
+        if (norm.length() == 0) return false;
+        SharedPreferences.Editor ed = nativePrefs(ctx).edit();
+        if (desktop) ed.putBoolean("web_ua_desktop|" + norm, true);
+        else ed.remove("web_ua_desktop|" + norm);
+        return ed.commit();
+    }
+
+    public static String getWebUaForOrigin(Context ctx, String origin) {
+        return isDesktopUaForOrigin(ctx, origin) ? DESKTOP_WEB_UA : getWebUa(ctx);
+    }
+
+    public static boolean setShellPolicy(Context ctx, boolean enable, boolean allowRoot) {
+        if (ctx == null) return false;
+        return nativePrefs(ctx).edit().putBoolean(KEY_SHELL_ENABLED, enable)
+                .putBoolean(KEY_SHELL_ROOT, enable && allowRoot).commit();
     }
     public static boolean isShellEnabled(Context ctx) {
         return ctx != null && nativePrefs(ctx).getBoolean(KEY_SHELL_ENABLED, false);
@@ -178,9 +260,9 @@ public final class MirrorNativeKit {
     public static boolean isShellRootEnabled(Context ctx) {
         return ctx != null && nativePrefs(ctx).getBoolean(KEY_SHELL_ENABLED, false) && nativePrefs(ctx).getBoolean(KEY_SHELL_ROOT, false);
     }
-    public static void setPhoneControlPolicy(Context ctx, boolean enable) {
-        if (ctx == null) return;
-        nativePrefs(ctx).edit().putBoolean(KEY_PHONE_CTRL, enable).apply();
+    public static boolean setPhoneControlPolicy(Context ctx, boolean enable) {
+        if (ctx == null) return false;
+        return nativePrefs(ctx).edit().putBoolean(KEY_PHONE_CTRL, enable).commit();
     }
     private static volatile boolean APP_LOCKED_RUNTIME = false;
     private static volatile long LAST_UNLOCK_MS = 0L;
@@ -192,8 +274,14 @@ public final class MirrorNativeKit {
         } else {
             LAST_UNLOCK_MS = System.currentTimeMillis();
         }
+        // R51/J-03: propagate to Rust gateway guard (JNI provided by Rust
+        // side as nativeSetAppLocked; absent in old .so -> guarded no-op).
+        RustCoreBridge.setAppLocked(locked);
     }
 
+    /** Full app lock (launch mask): runtime lock, or launch mode before the
+     *  first native auth of this process (cold start is locked immediately,
+     *  no JS round-trip needed). */
     public static boolean isAppLockedRuntime(Context ctx) {
         if (APP_LOCKED_RUNTIME) return true;
         if (ctx != null && "launch".equals(getLockMode(ctx)) && LAST_UNLOCK_MS == 0L) {
@@ -202,12 +290,52 @@ public final class MirrorNativeKit {
         return false;
     }
 
+    /** J-04: sensitive mode also self-locks sensitive actions on cold start
+     *  until the first native auth succeeds in this process; previously the
+     *  window between process start and JS setting the runtime lock left
+     *  sensitive bridges open. */
     public static boolean isSensitiveActionBlockedByLock(Context ctx) {
         if (APP_LOCKED_RUNTIME) return true;
         if (ctx == null) return false;
         String mode = getLockMode(ctx);
-        if ("launch".equals(mode) && LAST_UNLOCK_MS == 0L) return true;
+        if (("launch".equals(mode) || "sensitive".equals(mode)) && LAST_UNLOCK_MS == 0L) return true;
         return false;
+    }
+
+    /** J-03: default-deny bridge gate. Unregistered method = denied.
+     *  SENSITIVE denied while locked; PUBLIC/CLEANUP/LOCK_CONTROL/
+     *  INTERNAL_NONCE pass here (their own in-method gates still apply). */
+    public static boolean bridgeAllowed(Context ctx, String qualifiedName) {
+        int cat = BridgeRegistry.categoryOf(qualifiedName);
+        if (cat == 0) {
+            if (ctx != null) appendDiagLogEx(ctx, "WARN", "bridge", String.valueOf(qualifiedName), 0,
+                    "未登记桥方法已按默认拒绝拦截", false);
+            return false;
+        }
+        if (cat == BridgeRegistry.SENSITIVE) return !isSensitiveActionBlockedByLock(ctx);
+        return true;
+    }
+
+    /** J-43: acctKey shape = stationId or stationId__acctId, entity ids are
+     *  [A-Za-z0-9][A-Za-z0-9_-]{0,63} with no "__" inside a part, so a key
+     *  can never be confused with another account's slot or with the
+     *  internal __oauth__:/act|/ck| key forms. */
+    public static boolean isValidAcctKey(String acctKey) {
+        if (acctKey == null || acctKey.length() == 0 || acctKey.length() > 130) return false;
+        String[] parts = acctKey.split("__", -1);
+        if (parts.length < 1 || parts.length > 2) return false;
+        for (String part : parts) {
+            if (part.length() == 0 || part.length() > 64) return false;
+            for (int i = 0; i < part.length(); i++) {
+                char c = part.charAt(i);
+                boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9') || c == '_' || c == '-';
+                if (!ok) return false;
+                if (i == 0 && (c == '_' || c == '-')) return false;
+            }
+            if (part.endsWith("_")) return false;
+        }
+        return true;
     }
 
     public static boolean isRecentlyUnlocked(long withinMs) {
@@ -231,7 +359,12 @@ public final class MirrorNativeKit {
 
     public static String getStationSensitiveHeaders(Context ctx, String stationId) {
         if (ctx == null || stationId == null || stationId.trim().length() == 0) return "{}";
-        String v = vaultRead(ctx, "hdr:" + stationId.trim());
+        // Most stations have no protected headers. Do not queue such lookups
+        // behind unrelated Keystore operations during log redaction.
+        String vaultKey = "hdr:" + stationId.trim();
+        if (!ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
+                .contains(vaultKey)) return "{}";
+        String v = vaultRead(ctx, vaultKey);
         return (v != null && v.trim().startsWith("{")) ? v : "{}";
     }
 
@@ -335,6 +468,192 @@ public final class MirrorNativeKit {
         }
     }
 
+    // J-18/W05 SSRF gate (native is authoritative): a private/LAN origin is
+    // allowed ONLY when all three hold:
+    //  (1) a stations DB row exists for that origin (or, for WebDAV, the
+    //      explicitly saved WebDAV config origin passed by the caller);
+    //  (2) meta privateHostOptInOrigins contains the origin (user explicitly
+    //      opted in; read from bg meta items and/or the station row extra);
+    //  (3) the first allow was recorded while the app was not locked.
+    // The old bgMeta-snapshot fallback (JS-written meta alone could allow a
+    // LAN origin when the DB was empty) is deleted.
+    private static final String KEY_PRIV_OPTIN_FIRST = "priv_optin_first|";
+
+    // 内存级站源与私网 opt-in 缓存，避免每条 HTTP 请求/网关路由全表扫描 SQLite + 双重 AES 解密。
+    private static final Object STATION_ORIGIN_CACHE_LOCK = new Object();
+    private static volatile java.util.Set<String> sCachedStationOrigins = null;
+    private static volatile java.util.Set<String> sCachedStationOptIns = null;
+    private static volatile java.util.Set<String> sCachedMetaOptIns = null;
+
+    public static void invalidateStationOriginCache() {
+        synchronized (STATION_ORIGIN_CACHE_LOCK) {
+            sCachedStationOrigins = null;
+            sCachedStationOptIns = null;
+            sCachedMetaOptIns = null;
+        }
+    }
+
+    private static void ensureStationOriginCacheLoaded(Context ctx) {
+        if (sCachedStationOrigins != null && sCachedStationOptIns != null) return;
+        synchronized (STATION_ORIGIN_CACHE_LOCK) {
+            if (sCachedStationOrigins != null && sCachedStationOptIns != null) return;
+            java.util.Set<String> origins = new java.util.HashSet<String>();
+            java.util.Set<String> optIns = new java.util.HashSet<String>();
+            boolean loadOk = false;
+            try {
+                android.database.sqlite.SQLiteDatabase db =
+                        MirrorDbHelper.getInstance(ctx).openReadableDbGuarded();
+                android.database.Cursor c = db.rawQuery(
+                        "SELECT base_url, extra_json FROM stations WHERE deleted_at IS NULL", null);
+                try {
+                    while (c != null && c.moveToNext()) {
+                        java.util.List<String> rowOrigs = new java.util.ArrayList<String>(4);
+                        String bu = originOfUrl(c.getString(0));
+                        if (bu.length() > 0) { origins.add(bu); rowOrigs.add(bu); }
+                        String ej = c.getString(1);
+                        if (ej != null && ej.length() > 2) {
+                            try {
+                                JSONObject ex = new JSONObject(ej);
+                                for (String fk : new String[]{"apiBase", "apiHost", "siteUrl"}) {
+                                    String fo = originOfUrl(ex.optString(fk, ""));
+                                    if (fo.length() > 0) { origins.add(fo); rowOrigs.add(fo); }
+                                }
+                                JSONArray optArr = ex.optJSONArray("privateHostOptInOrigins");
+                                if (optArr != null) {
+                                    for (int oi = 0; oi < optArr.length(); oi++) {
+                                        String oo = originOfUrl(optArr.optString(oi, ""));
+                                        /* opt-in 只对声明它的站行自身 origin 生效，禁止跨站串扰 */
+                                        if (oo.length() > 0 && rowOrigs.contains(oo)) optIns.add(oo);
+                                    }
+                                }
+                                if (ex.optBoolean("allowPrivateHost", false)) {
+                                    optIns.addAll(rowOrigs);
+                                }
+                            } catch (Exception ignoredEj) {}
+                        }
+                    }
+                } finally { if (c != null) c.close(); }
+                loadOk = true;
+            } catch (Exception ignoredDb) {}
+            /* DB 失败不缓存空集，下次请求重试，避免进程生命周期内私网站全被拒 */
+            if (loadOk) { sCachedStationOrigins = origins; sCachedStationOptIns = optIns; }
+        }
+    }
+
+    public static boolean metaOptInContainsOrigin(Context ctx, String targetOrig) {
+        if (ctx == null || targetOrig == null || targetOrig.length() == 0) return false;
+        java.util.Set<String> cached = sCachedMetaOptIns;
+        if (cached != null) return cached.contains(targetOrig);
+        java.util.Set<String> built = new java.util.HashSet<String>();
+        try {
+            String metaJson = getBgStationsMetaJson(ctx);
+            if (metaJson != null && metaJson.length() > 2) {
+                String t = metaJson.trim();
+                if (t.startsWith("[")) {
+                    JSONArray arr = new JSONArray(t);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject st = arr.optJSONObject(i);
+                        if (st != null) collectOptInArray(st.optJSONArray("privateHostOptInOrigins"), built);
+                    }
+                } else if (t.startsWith("{")) {
+                    JSONObject o = new JSONObject(t);
+                    collectOptInArray(o.optJSONArray("privateHostOptInOrigins"), built);
+                    JSONArray arr = o.optJSONArray("stations");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject st = arr.optJSONObject(i);
+                            if (st != null) collectOptInArray(st.optJSONArray("privateHostOptInOrigins"), built);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        synchronized (STATION_ORIGIN_CACHE_LOCK) {
+            sCachedMetaOptIns = built;
+        }
+        return built.contains(targetOrig);
+    }
+
+    private static void collectOptInArray(JSONArray arr, java.util.Set<String> out) {
+        if (arr == null || out == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            String o = originOfUrl(arr.optString(i, ""));
+            if (o.length() > 0) out.add(o);
+        }
+    }
+
+    private static boolean optInArrayContains(JSONArray arr, String targetOrig) {
+        if (arr == null || targetOrig == null) return false;
+        for (int i = 0; i < arr.length(); i++) {
+            String o = originOfUrl(arr.optString(i, ""));
+            if (targetOrig.equals(o)) return true;
+        }
+        return false;
+    }
+
+    /** DB station row for origin; also reports opt-in found in row extra (memory-cached). */
+    private static boolean dbStationRowForOrigin(Context ctx, String targetOrig, boolean[] optInOut) {
+        ensureStationOriginCacheLoaded(ctx);
+        java.util.Set<String> origins = sCachedStationOrigins;
+        java.util.Set<String> optIns = sCachedStationOptIns;
+        boolean rowMatch = origins != null && origins.contains(targetOrig);
+        if (rowMatch && optInOut != null && optIns != null && optIns.contains(targetOrig)) {
+            optInOut[0] = true;
+        }
+        return rowMatch;
+    }
+
+    /** CR-3: the only trusted explicit-saved origin is the WebDAV config
+     *  the user saved through the SENSITIVE-gated bridge. Callers pass this
+     *  helper's result, never the request base itself. */
+    public static String savedWebDavOrigin(Context ctx) {
+        try {
+            JSONObject cfg = new JSONObject(readWebDavCfgRaw(ctx));
+            return cfg.optString("url", "").trim();
+        } catch (Exception ignored) { return ""; }
+    }
+
+    /** J-18: origin belongs to a user-configured station (stations DB
+     *  row matches base_url/apiBase/apiHost/siteUrl origin). Used only
+     *  to narrow the VPN/proxy allow to configured stations; private
+     *  literal origins still need the full privateHostGate opt-in. */
+    public static boolean isConfiguredStationOrigin(Context ctx, String rawUrl) {
+        if (ctx == null || rawUrl == null) return false;
+        String targetOrig = originOfUrl(rawUrl);
+        if (targetOrig.length() == 0) return false;
+        return dbStationRowForOrigin(ctx, targetOrig, null);
+    }
+
+    public static boolean privateHostGate(Context ctx, String rawUrl, String explicitSavedOrigin) {
+        if (ctx == null || rawUrl == null) return false;
+        String targetOrig = originOfUrl(rawUrl);
+        if (targetOrig.length() == 0) return false;
+        boolean[] optInDb = new boolean[]{false};
+        boolean rowExists = dbStationRowForOrigin(ctx, targetOrig, optInDb);
+        // CR-3: explicitSavedOrigin is not trusted on the caller's word: it
+        // must equal the origin actually saved in the WebDAV config, so a
+        // caller cannot self-certify an arbitrary private base. Saving that
+        // config (SENSITIVE bridge, user-typed URL) is the explicit opt-in.
+        boolean explicitSaved = false;
+        if (explicitSavedOrigin != null && targetOrig.equals(originOfUrl(explicitSavedOrigin))) {
+            String savedDav = savedWebDavOrigin(ctx);
+            explicitSaved = savedDav.length() > 0 && targetOrig.equals(originOfUrl(savedDav));
+        }
+        if (!rowExists && !explicitSaved) return false;
+        if (!optInDb[0] && !explicitSaved && !metaOptInContainsOrigin(ctx, targetOrig)) return false;
+        // First allow must be recorded while unlocked; later background runs
+        // may reuse the recorded first-allow.
+        String firstKey = KEY_PRIV_OPTIN_FIRST + targetOrig;
+        long firstAt = nativePrefs(ctx).getLong(firstKey, 0L);
+        if (firstAt > 0L) return true;
+        if (isSensitiveActionBlockedByLock(ctx)) {
+            appendDiagLogEx(ctx, "WARN", "ssrf", targetOrig, 0,
+                    "私网 origin 首次放行被拒：应用处于锁定状态，需先解锁确认", false);
+            return false;
+        }
+        return nativePrefs(ctx).edit().putLong(firstKey, System.currentTimeMillis()).commit();
+    }
+
     public static String originOfUrl(String url) {
         if (url == null || url.trim().length() == 0) return "";
         try {
@@ -417,48 +736,147 @@ public final class MirrorNativeKit {
     }
     public static long clampClockOffsetMs(long offsetMs) { long maxOff = 36L * 3600L * 1000L; return (offsetMs > maxOff || offsetMs < -maxOff) ? 0L : offsetMs; }
     public static String stationDayAt(long tsMs, long clockOffsetMs) { return formatDateForMs(tsMs + clampClockOffsetMs(clockOffsetMs)); }
+    public static Integer parseTzOffsetMin(JSONObject st) {
+        if (st == null || !st.has("tzOffsetMin") || st.isNull("tzOffsetMin")) return null;
+        int m = st.optInt("tzOffsetMin", Integer.MIN_VALUE);
+        return (m >= -720 && m <= 840) ? Integer.valueOf(m) : null;
+    }
+    public static String stationDayAt(long tsMs, long clockOffsetMs, Integer tzOffsetMin) {
+        if (tzOffsetMin != null && tzOffsetMin.intValue() >= -720 && tzOffsetMin.intValue() <= 840) {
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            sdf.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            return sdf.format(new Date(tsMs + tzOffsetMin.intValue() * 60000L));
+        }
+        return stationDayAt(tsMs, clockOffsetMs);
+    }
+    private static int parseWindowMin(String hm) {
+        if (hm == null) return -1;
+        String s = hm.trim();
+        if (s.length() != 5 || s.charAt(2) != ':') return -1;
+        try {
+            int h = Integer.parseInt(s.substring(0, 2));
+            int m = Integer.parseInt(s.substring(3, 5));
+            if (h < 0 || h > 23 || m < 0 || m > 59) return -1;
+            return h * 60 + m;
+        } catch (Exception ignored) { return -1; }
+    }
+    public static boolean isWithinCheckinWindow(long tsMs, long clockOffsetMs, Integer tzOffsetMin, String startHm, String endHm) {
+        int sMin = parseWindowMin(startHm);
+        int eMin = parseWindowMin(endHm);
+        if (sMin < 0 || eMin < 0 || sMin == eMin) return true;
+        java.util.Calendar cal;
+        if (tzOffsetMin != null && tzOffsetMin.intValue() >= -720 && tzOffsetMin.intValue() <= 840) {
+            cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+            cal.setTimeInMillis(tsMs + tzOffsetMin.intValue() * 60000L);
+        } else {
+            cal = java.util.Calendar.getInstance();
+            cal.setTimeInMillis(tsMs + clampClockOffsetMs(clockOffsetMs));
+        }
+        int curMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
+        return sMin < eMin ? (curMin >= sMin && curMin < eMin) : (curMin >= sMin || curMin < eMin);
+    }
 
     public static String nowHm() {
         return new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
     }
 
+    private static volatile Boolean sHapticsEnabled = null;
+    private static volatile Vibrator sCachedVibrator = null;
+    private static volatile boolean sVibratorChecked = false;
+    private static volatile boolean sHasVibrator = false;
+
     public static boolean isHapticsEnabled(Context ctx) {
-        return nativePrefs(ctx).getBoolean(KEY_HAPTICS, true);
+        Boolean cached = sHapticsEnabled;
+        if (cached != null) return cached.booleanValue();
+        boolean val = ctx == null || nativePrefs(ctx).getBoolean(KEY_HAPTICS, true);
+        sHapticsEnabled = Boolean.valueOf(val);
+        return val;
     }
 
-    public static void setHapticsEnabled(Context ctx, boolean on) {
-        nativePrefs(ctx).edit().putBoolean(KEY_HAPTICS, on).apply();
+    public static boolean setHapticsEnabled(Context ctx, boolean on) {
+        sHapticsEnabled = Boolean.valueOf(on);
+        return ctx != null && nativePrefs(ctx).edit().putBoolean(KEY_HAPTICS, on).commit();
     }
 
     @SuppressWarnings("deprecation")
-    public static void haptic(Context ctx, String kind) {
+    public static void haptic(final Context ctx, final String kind) {
         if (ctx == null || !isHapticsEnabled(ctx)) return;
-        try {
-            Vibrator v = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
-            if (v == null || !v.hasVibrator()) return;
-            String k = kind == null ? "tap" : kind;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if ("success".equals(k)) {
-                    v.vibrate(VibrationEffect.createWaveform(
-                            new long[]{0, 14, 38, 22}, new int[]{0, 80, 0, 120}, -1));
-                } else if ("warn".equals(k)) {
-                    v.vibrate(VibrationEffect.createOneShot(28, 145));
-                } else if ("medium".equals(k)) {
-                    v.vibrate(VibrationEffect.createOneShot(16, 95));
-                } else if ("tick".equals(k)) {
-                    v.vibrate(VibrationEffect.createOneShot(8, 42));
-                } else {
-                    v.vibrate(VibrationEffect.createOneShot(11, 55));
-                }
-            } else {
-                long ms = "warn".equals(k) ? 28L : ("success".equals(k) ? 24L : ("medium".equals(k) ? 16L : 10L));
-                v.vibrate(ms);
+        final Context appCtx = ctx.getApplicationContext();
+        final String k = kind == null ? "tap" : kind;
+        /* 120Hz 零卡顿：缓存开关与 Vibrator 并异步派发 Binder IPC，绝不在点击热路径阻塞 JS 线程 */
+        enqueuePersist(new Runnable() {
+            @Override public void run() {
+                try {
+                    Vibrator v = sCachedVibrator;
+                    if (!sVibratorChecked) {
+                        v = (Vibrator) appCtx.getSystemService(Context.VIBRATOR_SERVICE);
+                        sCachedVibrator = v;
+                        sHasVibrator = (v != null && v.hasVibrator());
+                        sVibratorChecked = true;
+                    }
+                    if (v == null || !sHasVibrator) return;
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        if ("success".equals(k)) {
+                            v.vibrate(VibrationEffect.createWaveform(
+                                    new long[]{0, 14, 38, 22}, new int[]{0, 80, 0, 120}, -1));
+                        } else if ("warn".equals(k)) {
+                            v.vibrate(VibrationEffect.createOneShot(28, 145));
+                        } else if ("medium".equals(k)) {
+                            v.vibrate(VibrationEffect.createOneShot(16, 95));
+                        } else if ("tick".equals(k)) {
+                            v.vibrate(VibrationEffect.createOneShot(8, 42));
+                        } else {
+                            v.vibrate(VibrationEffect.createOneShot(11, 55));
+                        }
+                    } else {
+                        long ms = "warn".equals(k) ? 28L : ("success".equals(k) ? 24L : ("medium".equals(k) ? 16L : 10L));
+                        v.vibrate(ms);
+                    }
+                } catch (Exception ignored) {}
             }
-        } catch (Exception ignored) {}
+        });
     }
 
     private static volatile SecretKey cachedVaultKey = null;
     private static volatile SecretKey cachedSwKey = null;
+    /* v3s 归档写入闸门：归档加密产出 enc:v3s 后、rename 落位前，
+       文件系统上还看不到 v3s（dst 仍旧形态、tmp 可能未写），升
+       硬件清理若此刻计数为 0 删软件包裹钥，rename 后的 v3s 归档
+       永久解不开。写入方 begin/end 包住加密到落位全程；清理删钥
+       前查闸门，在途就延期（下轮查询再清）。闸门先于加密取得：
+       清理若先删钥，写入方随后 softwareFallbackKey 会生成并
+       commit 新钥，v3s 绑新钥仍可解。 */
+    private static final Object SW_ARCHIVE_GATE = new Object();
+    private static int swArchiveWritesInFlight = 0;
+    public static void beginArchiveSwWrite() {
+        synchronized (SW_ARCHIVE_GATE) { swArchiveWritesInFlight++; }
+    }
+    public static void endArchiveSwWrite() {
+        synchronized (SW_ARCHIVE_GATE) {
+            if (swArchiveWritesInFlight > 0) swArchiveWritesInFlight--;
+        }
+    }
+    /** 调用方须持 VAULT_LOCK。无在途 v3s 写入才删软件包裹钥；
+     *  钥本就不存在视为已清。返回 false=延期/删除失败，调用方
+     *  不得清降级标记假报已升硬件。 */
+    private static boolean deleteSoftwareKeyIfNoArchiveInFlight(Context ctx) {
+        synchronized (SW_ARCHIVE_GATE) {
+            if (swArchiveWritesInFlight > 0) return false;
+            try {
+                SharedPreferences swSp = ctx.getApplicationContext()
+                        .getSharedPreferences(PREF_SW_KEY_FILE, Context.MODE_PRIVATE);
+                if (!swSp.contains(KEY_SW_AES_WRAPPED) && !swSp.contains(KEY_SW_AES)) {
+                    cachedSwKey = null;
+                    return true;
+                }
+                if (swSp.edit().remove(KEY_SW_AES_WRAPPED).remove(KEY_SW_AES).commit()) {
+                    cachedSwKey = null;
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+            return false;
+        }
+    }
     private static final SecureRandom SW_GCM_RNG = new SecureRandom();
 
     private static void invalidateVaultKeyCache() {
@@ -497,6 +915,285 @@ public final class MirrorNativeKit {
     }
 
     // App-private MODE_PRIVATE AES-256-GCM fallback key (requires zero storage permissions).
+    private static final String KEY_VAULT_SW_FALLBACK = "vault_software_fallback";
+    private static final String KEY_VAULT_SW_SINCE = "vault_software_fallback_since";
+
+    /** J-05: fallback flag is persisted (commit) so it survives process death
+     *  and JS can query it every time the settings page opens, not only once
+     *  at startup. Cleared (persisted) when Keystore encryption recovers. */
+    static void setVaultSoftwareFallbackPersisted(Context ctx, boolean on) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences sp = nativePrefs(ctx);
+            if (on == sp.getBoolean(KEY_VAULT_SW_FALLBACK, false)) return;
+            SharedPreferences.Editor ed = sp.edit().putBoolean(KEY_VAULT_SW_FALLBACK, on);
+            if (on) ed.putLong(KEY_VAULT_SW_SINCE, System.currentTimeMillis());
+            else ed.remove(KEY_VAULT_SW_SINCE);
+            ed.commit();
+        } catch (Exception ignored) {}
+    }
+
+    public static boolean isVaultSoftwareFallback(Context ctx) {
+        if (ctx == null) return false;
+        if (vaultEncBrokenDiagLogged || shouldSkipKeystore()) return true;
+        try { return nativePrefs(ctx).getBoolean(KEY_VAULT_SW_FALLBACK, false); }
+        catch (Exception e) { return false; }
+    }
+
+    /** J-05+B8 bridge payload: {softwareFallback, sinceMs,
+     *  keystoreSkipUntilMs, storageLevel, swRemaining, keystoreHardware}.
+     *  查询即触发自动升硬件扫描（能升的升、升不了明示残余条数）。 */
+    public static String getVaultSecurityStateJson(Context ctx) {
+        JSONObject o = new JSONObject();
+        try {
+            int swRemaining = ctx == null ? 0 : upgradeSoftwareVaultIfPossible(ctx);
+            String level = swRemaining > 0 ? "software" : keystoreStorageLevel();
+            o.put("softwareFallback", swRemaining > 0 || shouldSkipKeystore()
+                    || vaultEncBrokenDiagLogged);
+            o.put("sinceMs", ctx == null ? 0L : nativePrefs(ctx).getLong(KEY_VAULT_SW_SINCE, 0L));
+            o.put("keystoreSkipUntilMs", vaultKeystoreSkipUntilMs);
+            o.put("storageLevel", level);
+            o.put("swRemaining", swRemaining);
+            o.put("keystoreHardware", "hardware".equals(level));
+        } catch (Exception ignored) {}
+        return o.toString();
+    }
+
+/** B8 存储等级实查：KeyInfo.isInsideSecureHardware（API31+ 优先
+     *  getSecurityLevel）。查不到回 unknown，绝不假报硬件。 */
+    private static String keystoreStorageLevel() {
+        try {
+            SecretKey k = vaultKey();
+            javax.crypto.SecretKeyFactory f = javax.crypto.SecretKeyFactory
+                    .getInstance(k.getAlgorithm(), "AndroidKeyStore");
+            android.security.keystore.KeyInfo info = (android.security.keystore.KeyInfo)
+                    f.getKeySpec(k, android.security.keystore.KeyInfo.class);
+            if (Build.VERSION.SDK_INT >= 31) {
+                int lvl = info.getSecurityLevel();
+                if (lvl == android.security.keystore.KeyProperties.SECURITY_LEVEL_STRONGBOX
+                        || lvl == android.security.keystore.KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT) {
+                    return "hardware";
+                }
+                return "keystore";
+            }
+            return info.isInsideSecureHardware() ? "hardware" : "keystore";
+        } catch (Throwable e) {
+            return "unknown";
+        }
+    }
+
+    /** B8 软件加密残余计数：四处 prefs 里 enc:v2:/v2sw: 形态条数。 */
+    static int countSoftwareEncryptedValues(Context ctx) {
+        if (ctx == null) return 0;
+        int n = 0;
+        String[] prefFiles = {PREF_STORE, PREF_NATIVE, PREF_ACCT_COOKIES};
+        for (String pf : prefFiles) {
+            try {
+                for (Object v : ctx.getApplicationContext()
+                        .getSharedPreferences(pf, Context.MODE_PRIVATE).getAll().values()) {
+                    if (v instanceof String && ((String) v).startsWith(ENC_SW_PREFIX)) n++;
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            for (Object v : ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE).getAll().values()) {
+                if (v instanceof String && ((String) v).startsWith("v2sw:")) n++;
+            }
+        } catch (Throwable ignored) {}
+        // enc:v3s: 工作区归档同样绑软件包裹钥：残余计数必须含归档文件，
+        // 否则升硬件清理会删包裹钥、v3s 归档永久解不开。只读文件头判定。
+        try {
+            java.io.File dir = new java.io.File(
+                    ctx.getApplicationContext().getFilesDir(), "ws_archives");
+            java.io.File[] files = dir.listFiles();
+            if (files != null) {
+                for (java.io.File f : files) {
+                    if (f == null || !f.isFile()) continue;
+                    String fn = f.getName();
+                    // 在途 tmp（.json.tmp.*）同样绑软件钥，必须计数；
+                    // meta 侧车及其 tmp 不含归档内容，排除。
+                    boolean archiveFile = (fn.endsWith(".json") && !fn.endsWith(".meta.json"))
+                            || (fn.indexOf(".json.tmp.") >= 0 && fn.indexOf(".meta.json.tmp.") < 0);
+                    if (!archiveFile) continue;
+                    java.io.FileInputStream fis = null;
+                    try {
+                        fis = new java.io.FileInputStream(f);
+                        byte[] head = new byte[16];
+                        int read = fis.read(head);
+                        if (read > 0 && new String(head, 0, read, "UTF-8")
+                                .startsWith(ENC_LARGE_SW_PREFIX)) n++;
+                    } catch (Throwable ignoredOne) {
+                    } finally {
+                        if (fis != null) try { fis.close(); } catch (Exception ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return n;
+    }
+
+    /** B8 能升硬件就自动升：Keystore 探针（加密+解密回读）通过后，
+     *  把全部软件加密值逐条迁移为 Keystore 形态（每条回读校验、
+     *  按文件 commit）；全部迁完才删软件包裹钥，任一条失败保留
+     *  包裹与原值不丢钥。返回迁移后软件残余条数。设置页查询
+     *  getVaultSecurityStateJson 时触发，读路径另有逐条升级。 */
+    public static int upgradeSoftwareVaultIfPossible(Context ctx) {
+        if (ctx == null) return 0;
+        synchronized (VAULT_LOCK) {
+            int remaining = countSoftwareEncryptedValues(ctx);
+            if (remaining == 0) {
+                // 无残余：清降级标记，残留包裹一并删（无数据绑它）；
+                // v3s 归档在途写入时删钥延期，残余按 1 报不假报升完。
+                if (!deleteSoftwareKeyIfNoArchiveInFlight(ctx)) return 1;
+                appendDiagLogEx(ctx, "INFO", "vault", "sw-upgrade", 0,
+                        "软件加密无残余，已删除软件包裹密钥", false);
+                setVaultSoftwareFallbackPersisted(ctx, false);
+                return 0;
+            }
+            if (shouldSkipKeystore()) return remaining;
+            try {
+                String probe = encryptWithKeystoreKey("mirror-ks-probe", ENC_PREFIX, null);
+                String back = decryptGcmPayload(ctx,
+                        probe.substring(ENC_PREFIX.length()), false, null);
+                if (!"mirror-ks-probe".equals(back)) return remaining;
+            } catch (Throwable probeErr) {
+                return remaining;
+            }
+            int migrated = 0;
+            String[] prefFiles = {PREF_STORE, PREF_NATIVE, PREF_ACCT_COOKIES};
+            for (String pf : prefFiles) {
+                try {
+                    SharedPreferences sp = ctx.getApplicationContext()
+                            .getSharedPreferences(pf, Context.MODE_PRIVATE);
+                    Map<String, String> origVals = new LinkedHashMap<String, String>();
+                    Map<String, String> upgradedVals = new LinkedHashMap<String, String>();
+                    for (Map.Entry<String, ?> e : sp.getAll().entrySet()) {
+                        Object v = e.getValue();
+                        if (!(v instanceof String) || !((String) v).startsWith(ENC_SW_PREFIX)) continue;
+                        String plain = decryptPrefValue(ctx, (String) v);
+                        if (plain == null) continue;
+                        String upgraded = encryptWithKeystoreKey(plain, ENC_PREFIX, null);
+                        String verify = decryptGcmPayload(ctx,
+                                upgraded.substring(ENC_PREFIX.length()), false, null);
+                        if (!plain.equals(verify)) continue;
+                        origVals.put(e.getKey(), (String) v);
+                        upgradedVals.put(e.getKey(), upgraded);
+                    }
+                    // P2 落盘前复核原值：迁移期间并发写入的新值不许被
+                    // 旧明文的迁移结果覆盖；原值已变就跳过该条，下轮再迁。
+                    SharedPreferences.Editor ed = sp.edit();
+                    boolean dirty = false;
+                    for (Map.Entry<String, String> e : origVals.entrySet()) {
+                        if (!e.getValue().equals(sp.getString(e.getKey(), null))) continue;
+                        ed.putString(e.getKey(), upgradedVals.get(e.getKey()));
+                        dirty = true;
+                        migrated++;
+                    }
+                    if (dirty && !ed.commit()) migrated = -1;
+                } catch (Throwable fileErr) {
+                    appendDiagLogEx(ctx, "WARN", "vault", "sw-upgrade", 0,
+                            "软件加密迁移文件失败（保留原值）: " + formatThrowableBrief(fileErr), false);
+                }
+            }
+            try {
+                SharedPreferences sp = ctx.getApplicationContext()
+                        .getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE);
+                Map<String, String> origVals = new LinkedHashMap<String, String>();
+                Map<String, String> upgradedVals = new LinkedHashMap<String, String>();
+                for (Map.Entry<String, ?> e : sp.getAll().entrySet()) {
+                    Object v = e.getValue();
+                    if (!(v instanceof String) || !((String) v).startsWith("v2sw:")) continue;
+                    String aad = "vault:" + e.getKey();
+                    String plain = decryptGcmPayload(ctx, ((String) v).substring(5), true, aad);
+                    if (plain == null) continue;
+                    String upgraded = encryptWithKeystoreKey(plain, "v2:", aad);
+                    String verify = decryptGcmPayload(ctx, upgraded.substring(3), false, aad);
+                    if (!plain.equals(verify)) continue;
+                    origVals.put(e.getKey(), (String) v);
+                    upgradedVals.put(e.getKey(), upgraded);
+                }
+                // P2 落盘前复核原值：同上，并发新值优先，跳过已变条目。
+                SharedPreferences.Editor ed = sp.edit();
+                boolean dirty = false;
+                for (Map.Entry<String, String> e : origVals.entrySet()) {
+                    if (!e.getValue().equals(sp.getString(e.getKey(), null))) continue;
+                    ed.putString(e.getKey(), upgradedVals.get(e.getKey()));
+                    dirty = true;
+                    migrated++;
+                }
+                if (dirty && !ed.commit()) migrated = -1;
+            } catch (Throwable vaultErr) {
+                appendDiagLogEx(ctx, "WARN", "vault", "sw-upgrade", 0,
+                        "vault 软件加密迁移失败（保留原值）: " + formatThrowableBrief(vaultErr), false);
+            }
+            int after = countSoftwareEncryptedValues(ctx);
+            if (after == 0) {
+                if (!deleteSoftwareKeyIfNoArchiveInFlight(ctx)) return 1;
+                vaultEncBrokenDiagLogged = false;
+                vaultKeystoreSkipUntilMs = 0L;
+                setVaultSoftwareFallbackPersisted(ctx, false);
+                appendDiagLogEx(ctx, "INFO", "vault", "sw-upgrade", 0,
+                        "软件加密已全部升至 Keystore 并删除软件包裹密钥", false);
+            } else if (migrated > 0) {
+                appendDiagLogEx(ctx, "INFO", "vault", "sw-upgrade", 0,
+                        "软件加密部分升级，残余 " + after + " 条保留软件包裹", false);
+            }
+            return after;
+        }
+    }
+
+    /** 软件回退密钥包裹：KEK 由签名证书+包名+ANDROID_ID 派生，
+     *  落盘只存 AES-GCM 包裹形态（sw_aes_256_wrapped），不再明文
+     *  base64 存 prefs。旧明文形态首次读取后立即迁移包裹并覆盖。
+     *  边界：同权限攻击者（root/已解锁设备读私有目录）仍可派生 KEK，
+     *  这是 Keystore 不可用时的纵深，不是硬件保证。 */
+    private static final String KEY_SW_AES_WRAPPED = "sw_aes_256_wrapped";
+
+    private static SecretKey softwareKek(Context ctx) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        md.update("mirror-sw-kek-v1|".getBytes("UTF-8"));
+        md.update(ctx.getPackageName().getBytes("UTF-8"));
+        try {
+            String aid = android.provider.Settings.Secure.getString(
+                    ctx.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
+            if (aid != null) md.update(aid.getBytes("UTF-8"));
+        } catch (Throwable ignored) {}
+        try {
+            android.content.pm.PackageInfo pi = ctx.getPackageManager().getPackageInfo(
+                    ctx.getPackageName(), android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
+            if (pi.signingInfo != null) {
+                android.content.pm.Signature[] sigs = pi.signingInfo.hasMultipleSigners()
+                        ? pi.signingInfo.getApkContentsSigners()
+                        : pi.signingInfo.getSigningCertificateHistory();
+                if (sigs != null) for (android.content.pm.Signature sig : sigs) md.update(sig.toByteArray());
+            }
+        } catch (Throwable ignored) {}
+        return new SecretKeySpec(md.digest(), "AES");
+    }
+
+    private static String wrapSoftwareKey(Context ctx, byte[] raw) throws Exception {
+        byte[] iv = new byte[12];
+        SW_GCM_RNG.nextBytes(iv);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, softwareKek(ctx), new GCMParameterSpec(128, iv));
+        c.updateAAD("mirror-sw-key".getBytes("UTF-8"));
+        byte[] ct = c.doFinal(raw);
+        return Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+    }
+
+    private static byte[] unwrapSoftwareKey(Context ctx, String wrapped) throws Exception {
+        int idx = wrapped.indexOf(':');
+        if (idx < 0) return null;
+        byte[] iv = Base64.decode(wrapped.substring(0, idx), Base64.NO_WRAP);
+        byte[] ct = Base64.decode(wrapped.substring(idx + 1), Base64.NO_WRAP);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE, softwareKek(ctx), new GCMParameterSpec(128, iv));
+        c.updateAAD("mirror-sw-key".getBytes("UTF-8"));
+        byte[] raw = c.doFinal(ct);
+        return raw != null && raw.length == 32 ? raw : null;
+    }
+
     private static SecretKey softwareFallbackKey(Context ctx) throws Exception {
         SecretKey k = cachedSwKey;
         if (k != null) return k;
@@ -505,18 +1202,74 @@ public final class MirrorNativeKit {
             if (cachedSwKey != null) return cachedSwKey;
             SharedPreferences sp = ctx.getApplicationContext()
                     .getSharedPreferences(PREF_SW_KEY_FILE, Context.MODE_PRIVATE);
-            String b64 = sp.getString(KEY_SW_AES, null);
             byte[] raw = null;
-            if (b64 != null && b64.length() > 0) {
+            String wrapped = sp.getString(KEY_SW_AES_WRAPPED, null);
+            String b64 = sp.getString(KEY_SW_AES, null);
+            boolean hasWrapped = wrapped != null && wrapped.length() > 0;
+            boolean hasPlain = b64 != null && b64.length() > 0;
+            if (hasWrapped) {
+                try { raw = unwrapSoftwareKey(ctx, wrapped); } catch (Throwable unwrapErr) {
+                    appendDiagLogEx(ctx, "ERR", "vault", "sw-key-unwrap", 0,
+                            "软件回退密钥解包失败，已停用软件加密且绝不生成新钥覆盖: "
+                                    + formatThrowableBrief(unwrapErr), false);
+                    throw new IllegalStateException("sw_key_unwrap_failed", unwrapErr);
+                }
+                if (raw == null) {
+                    // wrapped 存在但解包不出 32 字节钥：已有 enc:v2 数据
+                    // 绑在这把钥上，生成新钥覆盖=永久孤儿化。抛错停用+
+                    // 诊断，wrapped 原样保留待恢复（签名/ANDROID_ID 变
+                    // 化或 prefs 损坏都走这里，绝不静默换钥）。
+                    appendDiagLogEx(ctx, "ERR", "vault", "sw-key-unwrap", 0,
+                            "软件回退密钥解包失败（wrapped 存在但无效），已停用软件加密且绝不生成新钥覆盖", false);
+                    throw new IllegalStateException("sw_key_unwrap_failed");
+                }
+                if (hasPlain) {
+                    // 残留明文清理：wrapped 已确认可解，明文键下次读取
+                    // 即删（旧两步迁移中断/混合期残留），失败下轮再清。
+                    try {
+                        if (sp.edit().remove(KEY_SW_AES).commit()) {
+                            appendDiagLogEx(ctx, "INFO", "vault", "sw-key-migrate", 0,
+                                    "已清理残留明文软件密钥键（wrapped 为准）", false);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+            if (raw == null && hasPlain) {
                 try {
                     byte[] dec = Base64.decode(b64, Base64.NO_WRAP);
                     if (dec != null && dec.length == 32) raw = dec;
                 } catch (Throwable ignored) {}
+                if (raw == null) {
+                    // 明文存在但损坏：同样可能绑着 enc:v2 数据，绝不
+                    // 生成新钥覆盖，抛错停用+诊断保留原样待恢复。
+                    appendDiagLogEx(ctx, "ERR", "vault", "sw-key-unwrap", 0,
+                            "软件回退密钥明文形态损坏，已停用软件加密且绝不生成新钥覆盖", false);
+                    throw new IllegalStateException("sw_key_unwrap_failed");
+                }
+                // 旧明文迁移原子化：同一次 commit 写 wrapped + 删明文，
+                // 中断只会留下旧明文或新 wrapped 之一，不留双份混合。
+                try {
+                    if (!sp.edit().putString(KEY_SW_AES_WRAPPED, wrapSoftwareKey(ctx, raw))
+                            .remove(KEY_SW_AES).commit()) {
+                        appendDiagLogEx(ctx, "WARN", "vault", "sw-key-migrate", 0,
+                                "软件密钥包裹迁移 commit 失败，本轮仍用明文钥、下轮重试", false);
+                    }
+                } catch (Throwable migErr) {
+                    appendDiagLogEx(ctx, "WARN", "vault", "sw-key-migrate", 0,
+                            "软件密钥包裹迁移异常，本轮仍用明文钥、下轮重试: "
+                                    + formatThrowableBrief(migErr), false);
+                }
             }
             if (raw == null) {
+                // 仅 wrapped 与明文都空（真首启/从未降级）才生成新钥。
                 raw = new byte[32];
                 SW_GCM_RNG.nextBytes(raw);
-                sp.edit().putString(KEY_SW_AES, Base64.encodeToString(raw, Base64.NO_WRAP)).apply();
+                // J-05: software key must survive an immediate process kill;
+                // apply() could lose it and orphan every sw-encrypted value.
+                if (!sp.edit().putString(KEY_SW_AES_WRAPPED, wrapSoftwareKey(ctx, raw))
+                        .remove(KEY_SW_AES).commit()) {
+                    throw new IllegalStateException("software fallback key commit failed");
+                }
             }
             cachedSwKey = new SecretKeySpec(raw, "AES");
             return cachedSwKey;
@@ -568,6 +1321,7 @@ public final class MirrorNativeKit {
                         if (vaultEncBrokenDiagLogged) {
                             vaultEncBrokenDiagLogged = false;
                             vaultKeystoreSkipUntilMs = 0L;
+                            setVaultSoftwareFallbackPersisted(ctx, false);
                             if (ctx != null) {
                                 appendDiagLogEx(ctx, "INFO", "vault", "pref-enc", 0, "Keystore 存储加密已恢复", false);
                             }
@@ -582,6 +1336,7 @@ public final class MirrorNativeKit {
                 vaultKeystoreSkipUntilMs = System.currentTimeMillis() + 2L * 60L * 1000L;
                 if (ctx != null && !vaultEncBrokenDiagLogged) {
                     vaultEncBrokenDiagLogged = true;
+                    setVaultSoftwareFallbackPersisted(ctx, true);
                     appendDiagLogEx(ctx, "WARN", "vault", "pref-enc", 0, "Keystore 异常，已自动切换至应用私有 AES-256-GCM 加密: " + formatThrowableBrief(lastKsErr), false);
                 }
             }
@@ -593,8 +1348,86 @@ public final class MirrorNativeKit {
         }
     }
 
+    public static boolean isEncryptedPrefValue(String stored) {
+        return stored != null && (stored.startsWith(ENC_PREFIX)
+                || stored.startsWith(ENC_SW_PREFIX)
+                || stored.startsWith(ENC_LARGE_PREFIX)
+                || stored.startsWith(ENC_LARGE_SW_PREFIX));
+    }
+
+    /** 信封加密大 payload：正文软件 AES-GCM（不占 VAULT_LOCK），
+     *  DEK 由 Keystore 钥包裹；Keystore 异常降级软件包裹钥（v3s）。
+     *  格式 enc:v3:<wrapIv>:<wrapCt>:<iv>:<ct>（均为 Base64）。 */
+    public static String encryptLargePrefValue(Context ctx, String plain) {
+        if (plain == null) return null;
+        if (plain.length() == 0) return "";
+        try {
+            byte[] dek = new byte[32];
+            new SecureRandom().nextBytes(dek);
+            byte[] iv = new byte[12];
+            new SecureRandom().nextBytes(iv);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(dek, "AES"),
+                    new GCMParameterSpec(128, iv));
+            byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
+            String dekB64 = Base64.encodeToString(dek, Base64.NO_WRAP);
+            String wrapped = null;
+            String prefix = ENC_LARGE_PREFIX;
+            if (!shouldSkipKeystore()) {
+                synchronized (VAULT_LOCK) {
+                    try {
+                        wrapped = encryptWithKeystoreKey(dekB64, "", null);
+                    } catch (Exception ksErr) {
+                        invalidateVaultKeyCache();
+                        wrapped = null;
+                    }
+                }
+            }
+            if (wrapped == null) {
+                prefix = ENC_LARGE_SW_PREFIX;
+                synchronized (VAULT_LOCK) {
+                    wrapped = encryptWithSoftwareKey(ctx, dekB64, "", null);
+                }
+            }
+            return prefix + wrapped + ":"
+                    + Base64.encodeToString(iv, Base64.NO_WRAP) + ":"
+                    + Base64.encodeToString(ct, Base64.NO_WRAP);
+        } catch (Exception e) {
+            throw new IllegalStateException("Encrypted storage failed", e);
+        }
+    }
+
+    private static String decryptLargePrefValue(Context ctx, String stored, boolean isSw) {
+        try {
+            String body = stored.substring(isSw ? ENC_LARGE_SW_PREFIX.length()
+                    : ENC_LARGE_PREFIX.length());
+            String[] parts = body.split(":", -1);
+            if (parts.length != 4) return null;
+            String dekB64;
+            synchronized (VAULT_LOCK) {
+                dekB64 = decryptGcmPayload(ctx, parts[0] + ":" + parts[1], isSw, null);
+            }
+            if (dekB64 == null) return null;
+            byte[] dek = Base64.decode(dekB64, Base64.NO_WRAP);
+            byte[] iv = Base64.decode(parts[2], Base64.NO_WRAP);
+            byte[] ct = Base64.decode(parts[3], Base64.NO_WRAP);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(dek, "AES"),
+                    new GCMParameterSpec(128, iv));
+            return new String(c.doFinal(ct), "UTF-8");
+        } catch (Exception e) {
+            if (ctx != null) {
+                appendDiagLogEx(ctx, "ERR", "vault", "pref-dec", 0,
+                        "存储解密失败: " + formatThrowableBrief(e), false);
+            }
+            return null;
+        }
+    }
+
     public static String decryptPrefValue(Context ctx, String stored) {
         if (stored == null) return null;
+        if (stored.startsWith(ENC_LARGE_SW_PREFIX)) return decryptLargePrefValue(ctx, stored, true);
+        if (stored.startsWith(ENC_LARGE_PREFIX)) return decryptLargePrefValue(ctx, stored, false);
         boolean isSw = stored.startsWith(ENC_SW_PREFIX);
         boolean isKs = !isSw && stored.startsWith(ENC_PREFIX);
         if (!isSw && !isKs) return stored;
@@ -621,10 +1454,26 @@ public final class MirrorNativeKit {
         if (raw == null) return null;
         String plain = decryptPrefValue(ctx, raw);
         if (plain != null && sp != null && key != null && raw.length() > 0
-                && !raw.startsWith(ENC_PREFIX) && !raw.startsWith(ENC_SW_PREFIX)) {
+                && !isEncryptedPrefValue(raw)) {
             try {
-                sp.edit().putString(key, encryptPrefValue(ctx, plain)).apply();
+                // P2 落盘前复核原值：并发新值不被旧明文迁移覆盖，强制同步 commit 落盘
+                if (raw.equals(sp.getString(key, null))) {
+                    sp.edit().putString(key, encryptPrefValue(ctx, plain)).commit();
+                }
             } catch (Exception ignoredMig) {}
+        } else if (plain != null && sp != null && key != null
+                && raw.startsWith(ENC_SW_PREFIX) && !shouldSkipKeystore()) {
+            // B8 读路径逐条升硬件：Keystore 形态回读校验后 commit 替换，
+            // 失败保留软件形态原值不丢数据。
+            try {
+                String upgraded = encryptWithKeystoreKey(plain, ENC_PREFIX, null);
+                String verify = decryptGcmPayload(ctx,
+                        upgraded.substring(ENC_PREFIX.length()), false, null);
+                // P2 落盘前复核原值：并发新值优先，跳过本次升级
+                if (plain.equals(verify) && raw.equals(sp.getString(key, null))) {
+                    sp.edit().putString(key, upgraded).commit();
+                }
+            } catch (Exception ignoredUp) {}
         }
         return plain;
     }
@@ -633,20 +1482,99 @@ public final class MirrorNativeKit {
     private static final ConcurrentHashMap<String, String> STORE_MEM_CACHE =
             new ConcurrentHashMap<String, String>();
 
+    /** J-32: a fresh login write (sessionAt newer than tombstone) clears it. */
+    static void maybeClearCredTombstoneOnPut(Context ctx, String key, String value) {
+        if (ctx == null || key == null || !key.startsWith("cred_") || value == null) return;
+        long tombAt = credTombstoneAt(ctx, key);
+        if (tombAt <= 0L) return;
+        try {
+            long sessionAt = new JSONObject(value).optLong("sessionAt", 0L);
+            if (sessionAt > tombAt) clearCredTombstone(ctx, key);
+        } catch (Exception ignored) {}
+    }
+
+    /* 全局流畅 P0：非鉴权 storePut 真异步合并落盘。旧实现与
+       storePutSync 同体，每次测速/签到记录都在 JS 桥线程做
+       Keystore 加密+全文件 commit+fsync。现内存缓存立即更新
+       (storeGet 读得到最新值)，落盘在 PERSIST_EXEC 上 250ms
+       窗口合并同键多次写、单次 edit commit 全部待写键。
+       鉴权字段仍走 storePutSync 同步 commit，语义不变；
+       sync/del/batch/CAS 写同键时先摘除待写项，防旧值覆盖。 */
+    // The identity of each pending write is its ticket. A delete, CAS, login
+    // or even another put of the same value invalidates the previous ticket.
+    private static final class PendingWrite {
+        final String value;
+        PendingWrite(String value) { this.value = value; }
+    }
+    private static final java.util.LinkedHashMap<String, PendingWrite> STORE_PENDING =
+            new java.util.LinkedHashMap<>();
+    private static boolean storeDrainScheduled = false;
+    private static void dropStorePendingLocked(String key) {
+        if (key != null) STORE_PENDING.remove(key);
+    }
+    public static void flushStorePending() {
+        final Context app = appCtxRef;
+        final java.util.LinkedHashMap<String, PendingWrite> batch;
+        synchronized (STORE_LOCK) {
+            storeDrainScheduled = false;
+            if (app == null || STORE_PENDING.isEmpty()) return;
+            batch = new java.util.LinkedHashMap<>(STORE_PENDING);
+        }
+        // Do not make the JS bridge wait behind Keystore and the shared
+        // cookie vault for every account. Only publish still-current tickets.
+        try {
+            java.util.HashMap<String, String> encoded = new java.util.HashMap<>();
+            for (java.util.Map.Entry<String, PendingWrite> e : batch.entrySet()) {
+                String value = e.getValue().value;
+                encoded.put(e.getKey(), value == null ? null : encryptPrefValue(app, value));
+            }
+            boolean committed;
+            synchronized (STORE_LOCK) {
+                SharedPreferences.Editor ed = app.getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE).edit();
+                boolean dirty = false;
+                for (java.util.Map.Entry<String, PendingWrite> e : batch.entrySet()) {
+                    if (STORE_PENDING.get(e.getKey()) != e.getValue()) continue;
+                    ed.putString(e.getKey(), encoded.get(e.getKey()));
+                    dirty = true;
+                }
+                if (!dirty) return;
+                committed = ed.commit();
+                if (committed) {
+                    for (java.util.Map.Entry<String, PendingWrite> e : batch.entrySet()) {
+                        if (STORE_PENDING.get(e.getKey()) == e.getValue()) STORE_PENDING.remove(e.getKey());
+                    }
+                }
+            }
+            if (!committed) appendDiagLogEx(app, "ERR", "vault", "storePutAsync", 0, "commit false", false);
+        } catch (Exception e) {
+            appendDiagLogEx(app, "ERR", "vault", "storePutAsync", 0, formatThrowableBrief(e), false);
+        }
+    }
     public static boolean storePut(Context ctx, String key, String value) {
         if (ctx == null || key == null) return false;
+        appCtxRef = ctx.getApplicationContext();
         synchronized (STORE_LOCK) {
-            try {
-                String enc = value == null ? null : encryptPrefValue(ctx, value);
-                ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
-                        .edit().putString(key, enc).apply();
-                STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
-                return true;
-            } catch (Exception e) {
-                appendDiagLogEx(ctx, "ERR", "vault", "storePut:" + key, 0, formatThrowableBrief(e), false);
-                return false;
+            STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
+            STORE_PENDING.put(key, new PendingWrite(value));
+            maybeClearCredTombstoneOnPut(ctx, key, value);
+            if (!storeDrainScheduled) {
+                storeDrainScheduled = true;
+                /* 全局卡顿修复:250ms 合并延迟用调度器,不在单线程落盘队列里睡,
+                   免得 meta 同步回执排在睡眠后面冻 JS。 */
+                try {
+                    STORE_DRAIN_SCHED.schedule(new Runnable() {
+                        @Override public void run() { enqueuePersist(new Runnable() {
+                            @Override public void run() { flushStorePending(); }
+                        }); }
+                    }, 250L, TimeUnit.MILLISECONDS);
+                } catch (Throwable ignoredSched) {
+                    enqueuePersist(new Runnable() {
+                        @Override public void run() { flushStorePending(); }
+                    });
+                }
             }
         }
+        return true;
     }
 
     /** Synchronous-commit variant: apply() can lose the value if the
@@ -654,11 +1582,12 @@ public final class MirrorNativeKit {
     public static boolean storePutSync(Context ctx, String key, String value) {
         if (ctx == null || key == null) return false;
         synchronized (STORE_LOCK) {
+            dropStorePendingLocked(key);
             try {
                 String enc = value == null ? null : encryptPrefValue(ctx, value);
                 boolean ok = ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
                         .edit().putString(key, enc).commit();
-                if (ok) STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value);
+                if (ok) { STORE_MEM_CACHE.put(key, value == null ? STORE_NULL_SENTINEL : value); maybeClearCredTombstoneOnPut(ctx, key, value); }
                 return ok;
             } catch (Exception e) {
                 appendDiagLogEx(ctx, "ERR", "vault", "storePutSync:" + key, 0, formatThrowableBrief(e), false);
@@ -670,10 +1599,14 @@ public final class MirrorNativeKit {
     public static boolean storeDelSync(Context ctx, String key) {
         if (ctx == null || key == null) return false;
         synchronized (STORE_LOCK) {
+            dropStorePendingLocked(key);
             try {
                 boolean ok = ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
                         .edit().remove(key).commit();
-                if (ok) STORE_MEM_CACHE.put(key, STORE_NULL_SENTINEL);
+                if (ok) {
+                    STORE_MEM_CACHE.put(key, STORE_NULL_SENTINEL);
+                    noteCredTombstoneIfCredKey(ctx, key);
+                }
                 return ok;
             } catch (Exception e) { return false; }
         }
@@ -704,27 +1637,137 @@ public final class MirrorNativeKit {
     // Shared foreground/background token-refresh lock registry, keyed by
     // refresh-endpoint origin + account. Entries expire so a crashed holder
     // cannot deadlock refresh forever.
-    private static final java.util.concurrent.ConcurrentHashMap<String, Long> REFRESH_LOCKS =
-            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+    private static final class LockEntry {
+        final String token;
+        final long untilMs;
+        LockEntry(String token, long untilMs) { this.token = token; this.untilMs = untilMs; }
+    }
 
-    public static boolean acquireRefreshLock(String key, long ttlMs) {
-        if (key == null || key.length() == 0) return true;
+    private static final java.util.concurrent.ConcurrentHashMap<String, LockEntry> REFRESH_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<String, LockEntry>();
+
+    public static String acquireRefreshLockToken(String key, long ttlMs) {
+        if (key == null || key.trim().length() == 0) return "";
         long now = System.currentTimeMillis();
         long until = now + Math.max(1000L, ttlMs);
-        Long cur = REFRESH_LOCKS.putIfAbsent(key, until);
-        if (cur == null) return true;
-        if (cur.longValue() <= now && REFRESH_LOCKS.replace(key, cur, until)) return true;
+        String tok = java.util.UUID.randomUUID().toString();
+        LockEntry next = new LockEntry(tok, until);
+        LockEntry cur = REFRESH_LOCKS.putIfAbsent(key, next);
+        if (cur == null) return tok;
+        if (cur.untilMs <= now && REFRESH_LOCKS.replace(key, cur, next)) return tok;
+        return "";
+    }
+
+    public static boolean renewRefreshLockToken(String key, String token, long ttlMs) {
+        if (key == null || key.trim().length() == 0 || token == null || token.length() == 0) return false;
+        LockEntry cur = REFRESH_LOCKS.get(key);
+        if (cur != null && token.equals(cur.token)) {
+            long nextUntil = System.currentTimeMillis() + Math.max(5000L, Math.min(ttlMs, 60000L));
+            return REFRESH_LOCKS.replace(key, cur, new LockEntry(token, nextUntil));
+        }
         return false;
     }
 
+    public static boolean releaseRefreshLockToken(String key, String token) {
+        if (key == null || key.trim().length() == 0 || token == null || token.length() == 0) return false;
+        LockEntry cur = REFRESH_LOCKS.get(key);
+        if (cur != null && token.equals(cur.token)) {
+            return REFRESH_LOCKS.remove(key, cur);
+        }
+        return false;
+    }
+
+    public static boolean acquireRefreshLock(String key, long ttlMs) {
+        return acquireRefreshLockToken(key, ttlMs).length() > 0;
+    }
+
     public static void releaseRefreshLock(String key) {
-        if (key != null) REFRESH_LOCKS.remove(key);
+        // P1-5: 无持有者令牌不再无条件 remove，避免 TTL 超时后误删新持有者的锁；仅清理已过期条目
+        if (key == null || key.trim().length() == 0) return;
+        LockEntry cur = REFRESH_LOCKS.get(key);
+        if (cur != null && cur.untilMs <= System.currentTimeMillis()) {
+            REFRESH_LOCKS.remove(key, cur);
+        }
     }
 
     public static boolean isRefreshLocked(String key) {
-        if (key == null) return false;
-        Long cur = REFRESH_LOCKS.get(key);
-        return cur != null && cur.longValue() > System.currentTimeMillis();
+        if (key == null || key.trim().length() == 0) return false;
+        LockEntry cur = REFRESH_LOCKS.get(key);
+        return cur != null && cur.untilMs > System.currentTimeMillis();
+    }
+
+    // Shared foreground/background check-in mutex registry (tokenized, same pattern as REFRESH_LOCKS).
+    private static final java.util.concurrent.ConcurrentHashMap<String, LockEntry> CHECKIN_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<String, LockEntry>();
+
+    public static String acquireCheckinLockToken(String key, long ttlMs) {
+        if (key == null || key.trim().length() == 0) return "";
+        long now = System.currentTimeMillis();
+        long until = now + Math.max(1000L, ttlMs);
+        String tok = java.util.UUID.randomUUID().toString();
+        LockEntry next = new LockEntry(tok, until);
+        LockEntry cur = CHECKIN_LOCKS.putIfAbsent(key, next);
+        if (cur == null) return tok;
+        if (cur.untilMs <= now && CHECKIN_LOCKS.replace(key, cur, next)) return tok;
+        return "";
+    }
+
+    public static boolean renewCheckinLockToken(String key, String token, long ttlMs) {
+        if (key == null || key.trim().length() == 0 || token == null || token.length() == 0) return false;
+        LockEntry cur = CHECKIN_LOCKS.get(key);
+        if (cur != null && token.equals(cur.token)) {
+            long nextUntil = System.currentTimeMillis() + Math.max(5000L, Math.min(ttlMs, 180000L));
+            return CHECKIN_LOCKS.replace(key, cur, new LockEntry(token, nextUntil));
+        }
+        return false;
+    }
+
+    public static boolean releaseCheckinLockToken(String key, String token) {
+        if (key == null || key.trim().length() == 0 || token == null || token.length() == 0) return false;
+        LockEntry cur = CHECKIN_LOCKS.get(key);
+        if (cur != null && token.equals(cur.token)) {
+            return CHECKIN_LOCKS.remove(key, cur);
+        }
+        return false;
+    }
+
+    private static volatile java.util.concurrent.ScheduledExecutorService LOCK_RENEW_EXEC = null;
+    private static java.util.concurrent.ScheduledExecutorService getLockRenewExec() {
+        java.util.concurrent.ScheduledExecutorService e = LOCK_RENEW_EXEC;
+        if (e == null || e.isShutdown()) {
+            synchronized (MirrorNativeKit.class) {
+                e = LOCK_RENEW_EXEC;
+                if (e == null || e.isShutdown()) {
+                    e = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(new java.util.concurrent.ThreadFactory() {
+                        @Override public Thread newThread(Runnable r) {
+                            Thread t = new Thread(r, "jz-lock-renew");
+                            t.setDaemon(true);
+                            return t;
+                        }
+                    });
+                    LOCK_RENEW_EXEC = e;
+                }
+            }
+        }
+        return e;
+    }
+
+    public static boolean acquireCheckinLock(String key, long ttlMs) {
+        return acquireCheckinLockToken(key, ttlMs).length() > 0;
+    }
+
+    public static void releaseCheckinLock(String key) {
+        if (key == null || key.trim().length() == 0) return;
+        LockEntry cur = CHECKIN_LOCKS.get(key);
+        if (cur != null && cur.untilMs <= System.currentTimeMillis()) {
+            CHECKIN_LOCKS.remove(key, cur);
+        }
+    }
+
+    public static boolean isCheckinLocked(String key) {
+        if (key == null || key.trim().length() == 0) return false;
+        LockEntry cur = CHECKIN_LOCKS.get(key);
+        return cur != null && cur.untilMs > System.currentTimeMillis();
     }
 
     public static String storeGetBatch(Context ctx, String keysJson) {
@@ -756,13 +1799,15 @@ public final class MirrorNativeKit {
                 Iterator<String> it = map.keys();
                 while (it.hasNext()) {
                     String k = it.next();
+                    dropStorePendingLocked(k);
                     Object v = map.opt(k);
                     String val = (v == null || v == JSONObject.NULL) ? null : String.valueOf(v);
                     ed.putString(k, val == null ? null : encryptPrefValue(ctx, val));
                     STORE_MEM_CACHE.put(k, val == null ? STORE_NULL_SENTINEL : val);
                 }
-                ed.apply();
-                return true;
+                boolean okBatch = ed.commit();
+                if (!okBatch) STORE_MEM_CACHE.clear();
+                return okBatch;
             } catch (Exception e) {
                 appendDiagLogEx(ctx, "ERR", "vault", "storePutBatch", 0, formatThrowableBrief(e), false);
                 return false;
@@ -770,13 +1815,44 @@ public final class MirrorNativeKit {
         }
     }
 
-    public static void storeDel(Context ctx, String key) {
-        if (ctx == null || key == null) return;
+    /** J-34: returns the commit receipt; a confirmed delete is never rolled
+     *  back by a process kill. */
+    public static boolean storeDel(Context ctx, String key) {
+        if (ctx == null || key == null) return false;
         synchronized (STORE_LOCK) {
-            ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
-                    .edit().remove(key).apply();
-            STORE_MEM_CACHE.put(key, STORE_NULL_SENTINEL);
+            dropStorePendingLocked(key);
+            boolean ok = ctx.getApplicationContext().getSharedPreferences(PREF_STORE, Context.MODE_PRIVATE)
+                    .edit().remove(key).commit();
+            if (ok) {
+                STORE_MEM_CACHE.put(key, STORE_NULL_SENTINEL);
+                noteCredTombstoneIfCredKey(ctx, key);
+            }
+            return ok;
         }
+    }
+
+    // J-32/W47: credential tombstones. Deleting a cred_* record leaves a
+    // persisted tombstone (generation + time); late async CAS writes whose
+    // expected generation is not newer than the tombstone are rejected, so
+    // an in-flight background write cannot resurrect a logged-out token.
+    private static final String KEY_CRED_TOMB_PREFIX = "cred_tomb|";
+    static void noteCredTombstoneIfCredKey(Context ctx, String key) {
+        if (ctx == null || key == null || !key.startsWith("cred_")) return;
+        try {
+            nativePrefs(ctx).edit()
+                    .putLong(KEY_CRED_TOMB_PREFIX + key, System.currentTimeMillis())
+                    .commit();
+        } catch (Exception ignored) {}
+    }
+    static long credTombstoneAt(Context ctx, String key) {
+        if (ctx == null || key == null) return 0L;
+        try { return nativePrefs(ctx).getLong(KEY_CRED_TOMB_PREFIX + key, 0L); }
+        catch (Exception e) { return 0L; }
+    }
+    static void clearCredTombstone(Context ctx, String key) {
+        if (ctx == null || key == null || !key.startsWith("cred_")) return;
+        try { nativePrefs(ctx).edit().remove(KEY_CRED_TOMB_PREFIX + key).commit(); }
+        catch (Exception ignored) {}
     }
 
     private static boolean credValEq(Object a, Object b) {
@@ -785,84 +1861,144 @@ public final class MirrorNativeKit {
         return String.valueOf(a).equals(String.valueOf(b));
     }
 
-    /** CAS variant: a field is only updated/removed when the stored value
-     *  still equals the snapshot the background run started from (or already
-     *  equals the new value). Foreground rotation in between wins. */
-    public static void patchStoreCredFieldsCas(Context ctx, String credKey, JSONObject updates,
-                                               String[] removals, JSONObject expected) {
-        if (ctx == null || credKey == null || credKey.length() == 0) return;
+    /** CAS variant (P1-4): synchronous commit + monotonic credGen guard + deleted-cred protection.
+     *  Returns the committed JSONObject snapshot (or null if skipped because cred was deleted / stale). */
+    private static boolean isProtectedCredField(String k) {
+        return "webRefresh".equals(k) || "webRefreshPending".equals(k)
+                || "webRefreshPendingAt".equals(k) || "webRefreshPendingReason".equals(k)
+                || "webRefreshQuarantined".equals(k) || "webRefreshManualRequired".equals(k)
+                || "identityMismatchCount".equals(k) || "identityMismatchSince".equals(k)
+                || "sub2RefreshFailCount".equals(k) || "sub2RefreshFailAt".equals(k)
+                || "webToken".equals(k) || "webTokenExp".equals(k)
+                || "webAccessToken".equals(k) || "webAccessExp".equals(k) || "webSid".equals(k)
+                || "webNoRefresh".equals(k) || "webNoRefreshAt".equals(k)
+                || "webNoRefreshOrigin".equals(k)
+                || "sessionOk".equals(k) || "sessionAt".equals(k)
+                // J-32: aligned with JS _AUTH_CRED_FIELDS (same list both sides)
+                || "ckSubmittedAt".equals(k) || "ckSubmittedDay".equals(k)
+                || "bgExpiredAlertUntil".equals(k)
+                // INT: aligned with JS _AUTH_CRED_FIELDS additions
+                || "identityQuarantine".equals(k)
+                || "sub2NoRefresh".equals(k) || "sub2NoRefreshAt".equals(k)
+                || "ckPrecheckUnknownBlockedAt".equals(k);
+    }
+
+    public static JSONObject patchStoreCredFieldsCas(Context ctx, String credKey, JSONObject updates,
+                                                     String[] removals, JSONObject expected) {
+        if (ctx == null || credKey == null || credKey.length() == 0) return null;
+        if (expected == null) return null; // 无预期快照不得无条件覆盖
         synchronized (STORE_LOCK) {
+            dropStorePendingLocked(credKey);
             try {
                 String curRaw = storeGet(ctx, credKey);
+                // P1-4: 凭据已被删除/清空时，绝不回落陈旧副本复活凭据
+                if ((curRaw == null || curRaw.length() <= 2) && expected != null && expected.length() > 0) {
+                    return null;
+                }
+                // J-32/W47: tombstone gate. After an explicit cred delete,
+                // a late write carrying auth fields is rejected unless its
+                // expected snapshot is a fresh login newer than the tombstone
+                // (sessionAt after tombstone time).
+                long tombAt = credTombstoneAt(ctx, credKey);
+                if (tombAt > 0L && (curRaw == null || curRaw.length() <= 2)) {
+                    boolean freshLogin = expected != null
+                            && expected.optLong("sessionAt", 0L) > tombAt;
+                    if (!freshLogin && updates != null) {
+                        Iterator<String> tIt = updates.keys();
+                        while (tIt.hasNext()) {
+                            if (isProtectedCredField(tIt.next())) return null;
+                        }
+                    }
+                }
                 JSONObject cur = (curRaw != null && curRaw.length() > 2) ? new JSONObject(curRaw) : new JSONObject();
+                long curGen = cur.optLong("credGen", 0L);
+                long expGen = expected != null ? expected.optLong("credGen", 0L) : curGen;
+                boolean staleGen = expected != null && curGen > expGen;
+                boolean newerFgSession = expected != null
+                        && (cur.optLong("sessionAt", 0L) > expected.optLong("sessionAt", 0L) || staleGen);
+                boolean dirty = false;
+                boolean skippedToken = false;
                 if (updates != null) {
                     Iterator<String> it = updates.keys();
                     while (it.hasNext()) {
                         String k = it.next();
+                        if ("credGen".equals(k)) continue;
+                        if (newerFgSession && isProtectedCredField(k)) { skippedToken = true; continue; }
                         Object newVal = updates.get(k);
                         Object curVal = cur.has(k) ? cur.opt(k) : null;
                         if (expected != null) {
                             Object expVal = expected.has(k) ? expected.opt(k) : null;
-                            if (!credValEq(curVal, expVal) && !credValEq(curVal, newVal)) continue;
+                            if (!credValEq(curVal, expVal) && !credValEq(curVal, newVal)) { skippedToken = true; continue; }
                         }
-                        cur.put(k, newVal);
+                        if (!credValEq(curVal, newVal)) {
+                            cur.put(k, newVal);
+                            dirty = true;
+                        }
                     }
                 }
                 if (removals != null) {
                     for (String rk : removals) {
-                        if (rk == null) continue;
+                        if (rk == null || "credGen".equals(rk)) continue;
+                        if (newerFgSession && isProtectedCredField(rk)) { skippedToken = true; continue; }
                         if (expected != null) {
                             Object curVal = cur.has(rk) ? cur.opt(rk) : null;
                             Object expVal = expected.has(rk) ? expected.opt(rk) : null;
-                            if (!credValEq(curVal, expVal)) continue;
+                            if (!credValEq(curVal, expVal)) { skippedToken = true; continue; }
                         }
-                        cur.remove(rk);
+                        if (cur.has(rk)) {
+                            cur.remove(rk);
+                            dirty = true;
+                        }
                     }
                 }
-                storePut(ctx, credKey, cur.toString());
-            } catch (Exception ignored) {}
+                if (dirty) {
+                    cur.put("credGen", Math.max(curGen, expGen) + 1L);
+                    if (!storePutSync(ctx, credKey, cur.toString())) return null;
+                }
+                // token 字段被 CAS 跳过时不得把 expected 推进到 cur，否则整轮末旧令牌洗白覆盖新令牌
+                if (skippedToken) return null;
+                return cur;
+            } catch (Exception ignored) {
+                return null;
+            }
         }
     }
 
-    public static void patchStoreCredFields(Context ctx, String credKey, JSONObject updates, String[] removals) {
-        if (ctx == null || credKey == null || credKey.length() == 0) return;
-        synchronized (STORE_LOCK) {
-            try {
-                String curRaw = storeGet(ctx, credKey);
-                JSONObject cur = (curRaw != null && curRaw.length() > 2) ? new JSONObject(curRaw) : new JSONObject();
-                if (updates != null) {
-                    Iterator<String> it = updates.keys();
-                    while (it.hasNext()) {
-                        String k = it.next();
-                        cur.put(k, updates.get(k));
-                    }
-                }
-                if (removals != null) {
-                    for (String rk : removals) {
-                        if (rk != null) cur.remove(rk);
-                    }
-                }
-                storePut(ctx, credKey, cur.toString());
-            } catch (Exception ignored) {}
-        }
+    /** J-32: non-CAS convenience write also returns a receipt (true only
+     *  when the CAS commit landed); callers must not assume success. */
+    public static boolean patchStoreCredFields(Context ctx, String credKey, JSONObject updates, String[] removals) {
+        if (ctx == null || credKey == null || credKey.length() == 0) return false;
+        try {
+            String curRaw = storeGet(ctx, credKey);
+            JSONObject expected = (curRaw != null && curRaw.length() > 2) ? new JSONObject(curRaw) : new JSONObject();
+            return patchStoreCredFieldsCas(ctx, credKey, updates, removals, expected) != null;
+        } catch (Exception ignored) { return false; }
     }
 
     public static boolean vaultWrite(Context ctx, String key, String plain) {
         if (ctx == null || key == null || plain == null) return false;
         synchronized (VAULT_LOCK) {
             String aad = "vault:" + key;
-            boolean preferStableSw = key.startsWith("pw:");
-            if (!preferStableSw && !shouldSkipKeystore()) {
+            // B8: pw: 不再固定软件钥，全部 Keystore 优先、失败才软件兜底
+            if (!shouldSkipKeystore()) {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     try {
                         String stored = encryptWithKeystoreKey(plain, "v2:", aad);
-                        ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
-                                .edit().putString(key, stored).apply();
+                        boolean okCommit = ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
+                                .edit().putString(key, stored).commit();
+                        if (!okCommit) throw new IllegalStateException("vault commit failed");
+                        if (vaultEncBrokenDiagLogged) {
+                            vaultEncBrokenDiagLogged = false;
+                            vaultKeystoreSkipUntilMs = 0L;
+                            setVaultSoftwareFallbackPersisted(ctx, false);
+                        }
                         return true;
                     } catch (Exception e) {
                         invalidateVaultKeyCache();
                         if (attempt > 0) {
                             vaultKeystoreSkipUntilMs = System.currentTimeMillis() + 2L * 60L * 1000L;
+                            vaultEncBrokenDiagLogged = true;
+                            setVaultSoftwareFallbackPersisted(ctx, true);
                             appendDiagLogEx(ctx, "WARN", "vault", key, 0, "Keystore 写入异常，降级应用私有 AES-GCM: " + formatThrowableBrief(e), false);
                         }
                     }
@@ -870,9 +2006,8 @@ public final class MirrorNativeKit {
             }
             try {
                 String stored = encryptWithSoftwareKey(ctx, plain, "v2sw:", aad);
-                ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
-                        .edit().putString(key, stored).apply();
-                return true;
+                return ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
+                        .edit().putString(key, stored).commit();
             } catch (Exception swErr) {
                 appendDiagLogEx(ctx, "ERR", "vault", key, 0, "加密存储写入失败: " + formatThrowableBrief(swErr), false);
                 return false;
@@ -891,7 +2026,21 @@ public final class MirrorNativeKit {
                 boolean isSw = stored.startsWith("v2sw:");
                 boolean hasAad = isSw || stored.startsWith("v2:");
                 String payload = isSw ? stored.substring(5) : (stored.startsWith("v2:") ? stored.substring(3) : stored);
-                return decryptGcmPayload(ctx, payload, isSw, hasAad ? ("vault:" + key) : null);
+                String plain = decryptGcmPayload(ctx, payload, isSw, hasAad ? ("vault:" + key) : null);
+                if (plain != null && isSw && !shouldSkipKeystore()) {
+                    // B8 读路径升硬件（含 pw:），校验后 commit，失败保留原值
+                    try {
+                        String aad = "vault:" + key;
+                        String upgraded = encryptWithKeystoreKey(plain, "v2:", aad);
+                        String verify = decryptGcmPayload(ctx, upgraded.substring(3), false, aad);
+                        if (plain.equals(verify)) {
+                            ctx.getApplicationContext()
+                                    .getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
+                                    .edit().putString(key, upgraded).commit();
+                        }
+                    } catch (Exception ignoredUp) {}
+                }
+                return plain;
             } catch (Exception e) {
                 cachedVaultKey = null;
                 appendDiagLogEx(ctx, "ERR", "vault", key, 0, "加密存储解密失败: " + formatThrowableBrief(e), false);
@@ -900,11 +2049,12 @@ public final class MirrorNativeKit {
         }
     }
 
-    public static void vaultRemove(Context ctx, String key) {
-        if (ctx == null || key == null) return;
+    /** J-34: commit + receipt. */
+    public static boolean vaultRemove(Context ctx, String key) {
+        if (ctx == null || key == null) return false;
         synchronized (VAULT_LOCK) {
-            ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
-                    .edit().remove(key).apply();
+            return ctx.getApplicationContext().getSharedPreferences(PREF_VAULT, Context.MODE_PRIVATE)
+                    .edit().remove(key).commit();
         }
     }
 
@@ -927,29 +2077,26 @@ public final class MirrorNativeKit {
 
     private static volatile String proxyMapCache = null;
 
-    public static void setProxyMapJson(final Context ctx, String json) {
+    /** J-35: true receipt. Persisted synchronously with commit() on the
+     *  caller thread (proxy map is small); the in-memory cache is only
+     *  updated after a confirmed commit, so a failed write never reports
+     *  success and never diverges cache vs disk. */
+    public static boolean setProxyMapJson(final Context ctx, String json) {
+        if (ctx == null) return false;
         final String plain = json == null ? "{}" : json;
-        proxyMapCache = plain;
-        // v4.0.67: persist on the background FIFO executor; the bridge
-        // thread returns immediately. Cache above is already authoritative
-        // for readers in this process.
-        enqueuePersist(new Runnable() {
-            @Override public void run() {
-                if (vaultEncBroken()) {
-                    appendDiagLogEx(ctx, "WARN", "vault", "proxy-map-enc", 0,
-                            "Keystore 熔断期，代理表仅保留内存缓存，拒绝明文落盘", false);
-                    return;
-                }
-                try {
-                    nativePrefs(ctx).edit()
-                            .putString(KEY_PROXY_MAP, encryptPrefValue(ctx, plain))
-                            .apply();
-                } catch (Exception e) {
-                    appendDiagLogEx(ctx, "ERR", "vault", "proxy-map-enc", 0,
-                            "代理表加密失败，已拒绝明文落盘: " + formatThrowableBrief(e), false);
-                }
-            }
-        });
+        try {
+            boolean ok = nativePrefs(ctx).edit()
+                    .putString(KEY_PROXY_MAP, encryptPrefValue(ctx, plain))
+                    .commit();
+            if (ok) proxyMapCache = plain;
+            else appendDiagLogEx(ctx, "WARN", "vault", "proxy-map-commit", 0,
+                    "代理表 commit 失败，未生效", false);
+            return ok;
+        } catch (Exception e) {
+            appendDiagLogEx(ctx, "ERR", "vault", "proxy-map-enc", 0,
+                    "代理表加密失败，已拒绝明文落盘: " + formatThrowableBrief(e), false);
+            return false;
+        }
     }
 
     public static String getBgStationsMetaJson(Context ctx) {
@@ -978,19 +2125,75 @@ public final class MirrorNativeKit {
         return dec;
     }
 
-    public static void saveAcctLs(Context ctx, String origin, String acctKey, String pairsJson) {
-        if (ctx == null || origin == null || acctKey == null || pairsJson == null) return;
-        String normOrigin = originOfUrl(origin);
-        if (normOrigin.length() == 0) normOrigin = origin;
+    /** Q P0: readback must prove disk state, never memory cache.
+     *  Reads shared_prefs/relay_native_v4.xml directly (commit() writes
+     *  it synchronously before returning). Returns null when the file
+     *  exists but cannot be read/parsed for this key shape, "" marker
+     *  handled by callers as unconfirmed (never default success). */
+    private static String readNativePrefsDiskXml(Context ctx) {
         try {
-            nativePrefs(ctx).edit().putString("ls|" + normOrigin + "|" + acctKey, encryptPrefValue(ctx, pairsJson)).apply();
+            java.io.File f = new java.io.File(
+                    ctx.getApplicationContext().getFilesDir().getParentFile(),
+                    "shared_prefs/" + PREF_NATIVE + ".xml");
+            if (!f.isFile()) return "";
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            try {
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                return new String(bos.toByteArray(), "UTF-8");
+            } finally { try { in.close(); } catch (Exception ignored) {} }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String xmlUnescape(String v) {
+        return v.replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&apos;", "'")
+                .replace("&amp;", "&");
+    }
+
+    /** Disk-only proxy map (bypasses proxyMapCache and SP memory map).
+     *  A genuine empty table is "{}" (no file / key never written).
+     *  Decrypt failure / unreadable file returns a distinguishable
+     *  ok:false failure marker — never "" — so JS readback cannot
+     *  confuse decrypt failure with an empty table and judge a
+     *  want={} write landed; failure defaults to unconfirmed. */
+    public static String getProxyMapJsonFromDisk(Context ctx) {
+        if (ctx == null)
+            return "{\"ok\":false,\"state\":\"failed\",\"error\":\"proxy_disk_read_failed\"}";
+        String xml = readNativePrefsDiskXml(ctx);
+        if (xml == null)
+            return "{\"ok\":false,\"state\":\"failed\",\"error\":\"proxy_disk_read_failed\"}";
+        if (xml.length() == 0) return "{}";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "<string name=\"" + KEY_PROXY_MAP + "\">([\\s\\S]*?)</string>").matcher(xml);
+        if (!m.find()) return "{}";
+        String dec = decryptPrefValue(ctx, xmlUnescape(m.group(1)));
+        if (dec == null || dec.length() == 0)
+            return "{\"ok\":false,\"state\":\"failed\",\"error\":\"proxy_disk_decrypt_failed\"}";
+        return dec;
+    }
+
+    /** J-34: commit + receipt; J-43 acctKey shape validated. */
+    public static boolean saveAcctLs(Context ctx, String origin, String acctKey, String pairsJson) {
+        if (ctx == null || origin == null || !isValidAcctKey(acctKey) || pairsJson == null) return false;
+        String normOrigin = originOfUrl(origin);
+        if (normOrigin.length() == 0) return false;
+        try {
+            return nativePrefs(ctx).edit()
+                    .putString("ls|" + normOrigin + "|" + acctKey, encryptPrefValue(ctx, pairsJson))
+                    .commit();
         } catch (Exception e) {
             appendDiagLogEx(ctx, "ERR", "vault", "saveAcctLs", 0, formatThrowableBrief(e), false);
+            return false;
         }
     }
 
     public static String getAcctLs(Context ctx, String origin, String acctKey) {
-        if (ctx == null || origin == null || acctKey == null) return "";
+        if (ctx == null || origin == null || !isValidAcctKey(acctKey)) return "";
         String normOrigin = originOfUrl(origin);
         if (normOrigin.length() == 0) normOrigin = origin;
         SharedPreferences sp = nativePrefs(ctx);
@@ -1004,14 +2207,14 @@ public final class MirrorNativeKit {
         return dec == null ? "" : dec;
     }
 
-    public static void clearAcctLs(Context ctx, String origin, String acctKey) {
-        if (ctx == null || origin == null || acctKey == null) return;
+    public static boolean clearAcctLs(Context ctx, String origin, String acctKey) {
+        if (ctx == null || origin == null || !isValidAcctKey(acctKey)) return false;
         String normOrigin = originOfUrl(origin);
         SharedPreferences.Editor ed = nativePrefs(ctx).edit().remove("ls|" + origin + "|" + acctKey);
         if (normOrigin.length() > 0 && !normOrigin.equals(origin)) {
             ed.remove("ls|" + normOrigin + "|" + acctKey);
         }
-        ed.apply();
+        return ed.commit();
     }
 
     public static String formatThrowableBrief(Throwable t) {
@@ -1078,15 +2281,15 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.1.15";
+        return "4.2.0";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.1.15");
-            o.put("versionCode", 4115);
-            o.put("apiLevel", 4115);
+            o.put("versionName", "4.2.0");
+            o.put("versionCode", 4200);
+            o.put("apiLevel", 4200);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -1309,9 +2512,10 @@ public final class MirrorNativeKit {
         return nativePrefs(ctx).getString(KEY_LOCK_MODE, "off");
     }
 
-    public static void setLockMode(Context ctx, String mode) {
+    public static boolean setLockMode(Context ctx, String mode) {
+        if (ctx == null) return false;
         String m = ("sensitive".equals(mode) || "launch".equals(mode)) ? mode : "off";
-        nativePrefs(ctx).edit().putString(KEY_LOCK_MODE, m).apply();
+        return nativePrefs(ctx).edit().putString(KEY_LOCK_MODE, m).commit();
     }
 
     public static String getThemeMode(Context ctx) {
@@ -1320,10 +2524,10 @@ public final class MirrorNativeKit {
         return ("light".equals(m) || "dark".equals(m)) ? m : "auto";
     }
 
-    public static void setThemeMode(Context ctx, String mode) {
-        if (ctx == null) return;
+    public static boolean setThemeMode(Context ctx, String mode) {
+        if (ctx == null) return false;
         String m = ("light".equals(mode) || "dark".equals(mode)) ? mode : "auto";
-        nativePrefs(ctx).edit().putString(KEY_THEME_MODE, m).apply();
+        return nativePrefs(ctx).edit().putString(KEY_THEME_MODE, m).commit();
     }
 
     public static void saveWebDavConfig(Context ctx, String url, String user, String pass,
@@ -1338,7 +2542,7 @@ public final class MirrorNativeKit {
             o.put("remoteFile", (remoteFile == null || remoteFile.trim().length() == 0)
                     ? "jingzhan-backup.json" : remoteFile.trim());
             o.put("autoDaily", autoDaily);
-            nativePrefs(ctx).edit().putString(KEY_WEBDAV_CFG, encryptPrefValue(ctx, o.toString())).apply();
+            nativePrefs(ctx).edit().putString(KEY_WEBDAV_CFG, encryptPrefValue(ctx, o.toString())).commit();
             if (pass != null && pass.length() > 0) vaultWrite(ctx, "sys:webdav_pass", pass);
             if (clearEncPass) {
                 vaultRemove(ctx, "sys:webdav_enc");
@@ -1407,7 +2611,10 @@ public final class MirrorNativeKit {
                     actualPass = vaultRead(ctx, "sys:webdav_pass");
                 }
             }
-            JSONObject rDav = RustCoreBridge.webdavTest(ctx, safeUrl, user, actualPass);
+            // J-18: WebDAV private host goes through the same opt-in gate;
+            // the explicitly saved WebDAV origin counts as the configured row.
+            boolean allowPrivDav = privateHostGate(ctx, safeUrl, savedWebDavOrigin(ctx));
+            JSONObject rDav = RustCoreBridge.webdavTest(ctx, safeUrl, user, actualPass, allowPrivDav);
             if (!rDav.optBoolean("ok", false)) {
                 int rc = rDav.optInt("status", 0);
                 appendDiagLogEx(ctx, rc >= 500 || rc == 0 ? "ERR" : "WARN", "webdav-rust", url, rc,
@@ -1435,7 +2642,8 @@ public final class MirrorNativeKit {
             String pass = vaultRead(ctx, "sys:webdav_pass");
             String encPass = vaultRead(ctx, "sys:webdav_enc");
             if (base.length() == 0) throw new Exception("请先配置 WebDAV 地址");
-            JSONObject rUp = RustCoreBridge.webdavUpload(ctx, normalizeHttpUrl(base), rfile, user, pass, encPass, content);
+            JSONObject rUp = RustCoreBridge.webdavUpload(ctx, normalizeHttpUrl(base), rfile, user, pass, encPass, content,
+                    privateHostGate(ctx, normalizeHttpUrl(base), savedWebDavOrigin(ctx)));
             if (rUp.optBoolean("ok", false)) {
                 nativePrefs(ctx).edit().putString(KEY_WEBDAV_LAST_DAY, todayStr()).apply();
             } else {
@@ -1466,7 +2674,8 @@ public final class MirrorNativeKit {
             String encPass = (overrideEncPass != null && overrideEncPass.length() > 0)
                     ? overrideEncPass : vaultRead(ctx, "sys:webdav_enc");
             if (base.length() == 0) throw new Exception("请先配置 WebDAV 地址");
-            JSONObject rDown = RustCoreBridge.webdavDownload(ctx, normalizeHttpUrl(base), rfile, user, pass, encPass);
+            JSONObject rDown = RustCoreBridge.webdavDownload(ctx, normalizeHttpUrl(base), rfile, user, pass, encPass,
+                    privateHostGate(ctx, normalizeHttpUrl(base), savedWebDavOrigin(ctx)));
             if (!rDown.optBoolean("ok", false) && !rDown.optBoolean("needPassword", false)) {
                 int rc = rDown.optInt("status", 0);
                 appendDiagLogEx(ctx, rc >= 500 || rc == 0 ? "ERR" : "WARN", "webdav-rust", base, rc,
@@ -1547,38 +2756,202 @@ public final class MirrorNativeKit {
         }
     }
 
-    public static void syncNativeMeta(final Context ctx, final String bgMetaJson,
-                                      final String widgetSnapJson) {
-        // v4.0.67: two large-JSON encryptions move off the bridge thread
-        // onto the same FIFO persist executor as the proxy map.
-        enqueuePersist(new Runnable() {
-            @Override public void run() { syncNativeMetaNow(ctx, bgMetaJson, widgetSnapJson); }
-        });
+    interface MetaCallback { void done(String receipt); }
+
+    // Enqueue directly on the ordered persistence executor. Never wait on the bridge thread.
+    static void enqueueNativeMeta(Context ctx, final String bg, final String widget, final MetaCallback cb) {
+        final Context app = ctx.getApplicationContext();
+        final String failure = "{\"state\":\"failed\",\"error\":\"meta_write_failed\"}";
+        try {
+            PERSIST_EXEC.execute(new Runnable() {
+                @Override public void run() {
+                    String receipt = failure;
+                    try {
+                        if (isSensitiveActionBlockedByLock(app)) {
+                            receipt = "{\"state\":\"failed\",\"error\":\"app_locked\"}";
+                        } else {
+                            String[] err = new String[]{""};
+                            long version = syncNativeMetaNow(app, bg, widget, err);
+                            if (version >= 0L) {
+                                receipt = new JSONObject().put("state", "confirmed").put("ok", true)
+                                    .put("version", version).put("payloadHash", metaPayloadHash(bg, widget)).toString();
+                            } else if (!err[0].isEmpty()) {
+                                receipt = new JSONObject().put("state","failed").put("error", err[0]).toString();
+                            }
+                        }
+                    } catch (Exception ignored) { receipt = failure; }
+                    cb.done(receipt);
+                }
+            });
+        } catch (RuntimeException rejected) { cb.done(failure); }
     }
 
-    private static void syncNativeMetaNow(Context ctx, String bgMetaJson, String widgetSnapJson) {
+    public static boolean syncNativeMeta(final Context ctx, final String bgMetaJson,
+                                         final String widgetSnapJson) {
+        return syncNativeMetaReceipt(ctx, bgMetaJson, widgetSnapJson)
+                .contains("\"state\":\"confirmed\"");
+    }
+
+    /** Misreport fix: three-state receipt. The write runs on the single
+     *  PERSIST_EXEC thread (FIFO); waiting only 3s used to collapse
+     *  "still queued/encrypting" into boolean false, and JS toasted
+     *  "background check-in may use stale config" even though the write
+     *  landed moments later. Timeout now returns unconfirmed with
+     *  versionBefore so JS can re-read getNativeMetaSyncState and only
+     *  warn after a confirmed failure (readback + one retry). */
+    public static String syncNativeMetaReceipt(final Context ctx, final String bgMetaJson,
+                                               final String widgetSnapJson) {
+        if (ctx == null) return "{\"ok\":false,\"state\":\"failed\",\"error\":\"meta_write_failed\"}";
+        final long versionBefore = getNativeMetaVersion(ctx);
+        final String[] errOut = new String[]{""};
+        try {
+            java.util.concurrent.Future<Long> fut = PERSIST_EXEC.submit(new java.util.concurrent.Callable<Long>() {
+                @Override public Long call() {
+                    return syncNativeMetaNow(ctx, bgMetaJson, widgetSnapJson, errOut);
+                }
+            });
+            Long res = fut.get(800L, TimeUnit.MILLISECONDS) /* 全局卡顿:同步等待上限 800ms,超时走既有 unconfirmed 回读 */;
+            if (res != null && res.longValue() >= 0L) {
+                return "{\"ok\":true,\"state\":\"confirmed\",\"version\":" + res.longValue()
+                        + ",\"versionBefore\":" + versionBefore
+                        + ",\"payloadHash\":\"" + metaPayloadHash(bgMetaJson, widgetSnapJson) + "\"}";
+            }
+            // encrypt_failed 有真实产生源：加密抛错与 commit 失败分开报，
+            // JS bridgeReceiptReasonCode 据此分类，不再是无源分类。
+            String errCode = errOut[0] != null && errOut[0].length() > 0 ? errOut[0] : "meta_write_failed";
+            return "{\"ok\":false,\"state\":\"failed\",\"error\":\"" + errCode + "\""
+                    + ",\"versionBefore\":" + versionBefore + "}";
+        } catch (java.util.concurrent.TimeoutException te) {
+            appendDiagLogEx(ctx, "WARN", "vault", "bgMeta-sync", 0,
+                    "后台元数据同步等待超时(unconfirmed,写入可能随后完成) versionBefore=" + versionBefore, false);
+            return "{\"ok\":false,\"state\":\"unconfirmed\",\"error\":\"timeout\""
+                    + ",\"versionBefore\":" + versionBefore + "}";
+        } catch (Throwable t) {
+            appendDiagLogEx(ctx, "WARN", "vault", "bgMeta-sync", 0, "后台元数据同步回执异常: " + formatThrowableBrief(t), false);
+            return "{\"ok\":false,\"state\":\"failed\",\"error\":\"meta_write_failed\""
+                    + ",\"versionBefore\":" + versionBefore + "}";
+        }
+    }
+
+    /** Disk version (shared_prefs/relay_native_v4.xml), not the SP
+     *  in-memory map: only a commit() that reached disk advances it.
+     *  Missing file/key = 0 (fresh install); unreadable = -1 so JS
+     *  readback stays unconfirmed instead of defaulting to success. */
+    public static long getNativeMetaVersion(Context ctx) {
+        if (ctx == null) return -1L;
+        String xml = readNativePrefsDiskXml(ctx);
+        if (xml == null) return -1L;
+        if (xml.length() == 0) return 0L;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "<long name=\"" + KEY_BG_META_VER + "\" value=\"(-?\\d+)\"").matcher(xml);
+        if (!m.find()) return 0L;
+        try {
+            return Long.parseLong(m.group(1));
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /** FNV-1a 64 payload identity hash (JS metaPayloadHash same algorithm).
+     *  Version advance only proves some write landed; hash equality proves
+     *  THIS payload landed. Stored in the same commit as meta+widget. */
+    static String metaPayloadHash(String bgMetaJson, String widgetSnapJson) {
+        try {
+            byte[] bytes = ((bgMetaJson == null ? "" : bgMetaJson) + "\n"
+                    + (widgetSnapJson == null ? "" : widgetSnapJson)).getBytes("UTF-8");
+            long h = 0xcbf29ce484222325L;
+            for (byte b : bytes) { h ^= (b & 0xffL); h *= 0x100000001b3L; }
+            return String.format(Locale.US, "%016x", h);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String getNativeMetaHashDisk(Context ctx) {
+        String xml = readNativePrefsDiskXml(ctx);
+        if (xml == null || xml.length() == 0) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "<string name=\"" + KEY_BG_META_HASH + "\">([0-9a-fA-F]+)</string>").matcher(xml);
+        return m.find() ? m.group(1).toLowerCase(Locale.US) : "";
+    }
+
+    public static String getNativeMetaSyncStateJson(Context ctx) {
+        String xml = readNativePrefsDiskXml(ctx);
+        long ver = -1L;
+        String hash = "";
+        if (xml != null && xml.length() > 0) {
+            java.util.regex.Matcher mv = java.util.regex.Pattern.compile(
+                    "<long name=\"" + KEY_BG_META_VER + "\" value=\"(-?\\d+)\"").matcher(xml);
+            if (mv.find()) {
+                try { ver = Long.parseLong(mv.group(1)); } catch (Exception ignoredV) {}
+            }
+            java.util.regex.Matcher mh = java.util.regex.Pattern.compile(
+                    "<string name=\"" + KEY_BG_META_HASH + "\">([0-9a-fA-F]+)</string>").matcher(xml);
+            if (mh.find()) hash = mh.group(1).toLowerCase(Locale.US);
+        } else {
+            ver = getNativeMetaVersion(ctx);
+            if (ver >= 0L) hash = getNativeMetaHashDisk(ctx);
+        }
+        if (ver < 0L) return "{\"ok\":false,\"state\":\"failed\",\"error\":\"meta_write_failed\"}";
+        return "{\"ok\":true,\"state\":\"confirmed\",\"version\":" + ver
+                + (hash.length() > 0 ? ",\"payloadHash\":\"" + hash + "\"" : "") + "}";
+    }
+
+    /** @return committed bg-meta version, or -1 on failure. */
+    private static long syncNativeMetaNow(Context ctx, String bgMetaJson, String widgetSnapJson,
+                                          String[] errOut) {
+        if (ctx == null) { if (errOut != null) errOut[0] = "meta_write_failed"; return -1L; }
+        invalidateStationOriginCache();
+        boolean okMeta = false;
+        long committedVer = -1L;
         synchronized (META_LOCK) {
+            /* 全局流畅：payload 与磁盘哈希相同直接确认，不再加密+commit */
+            try {
+                String wantHash = metaPayloadHash(bgMetaJson, widgetSnapJson);
+                if (wantHash.length() > 0 && wantHash.equals(getNativeMetaHashDisk(ctx))) {
+                    return getNativeMetaVersion(ctx);
+                }
+            } catch (Exception ignored) {}
             SharedPreferences sp = nativePrefs(ctx);
             long nextVer = sp.getLong(KEY_BG_META_VER, 0L) + 1L;
             SharedPreferences.Editor ed = sp.edit();
-            if (bgMetaJson != null && bgMetaJson.length() > 1) {
+            boolean encErr = false;
+            boolean hasMeta = bgMetaJson != null && bgMetaJson.length() > 1;
+            boolean hasWidget = widgetSnapJson != null && widgetSnapJson.length() > 1;
+            if (hasMeta) {
                 try {
                     ed.putString(KEY_BG_META, encryptPrefValue(ctx, bgMetaJson));
                     ed.putLong(KEY_BG_META_VER, nextVer);
                 } catch (Exception encEx) {
+                    encErr = true;
                     appendDiagLogEx(ctx, "ERR", "vault", "bgMeta-enc", 0, formatThrowableBrief(encEx), false);
                 }
             }
-            if (widgetSnapJson != null && widgetSnapJson.length() > 1) {
+            if (hasWidget) {
                 try {
                     ed.putString(KEY_WIDGET_SNAP, encryptPrefValue(ctx, widgetSnapJson));
                 } catch (Exception encSnapEx) {
+                    encErr = true;
                     appendDiagLogEx(ctx, "ERR", "vault", "widgetSnap-enc", 0, formatThrowableBrief(encSnapEx), false);
                 }
             }
-            ed.apply();
+            // 哈希 widget 分支同步维护：meta-only / widget-only / 双写
+            // 都在同一次 commit 写提交对哈希（与 JS metaPayloadHash
+            // 同入参口径），不再 widget-only 时留旧哈希冒充本 payload。
+            if (!encErr && (hasMeta || hasWidget)) {
+                ed.putString(KEY_BG_META_HASH, metaPayloadHash(bgMetaJson, widgetSnapJson));
+            }
+            okMeta = !encErr && ed.commit();
+            if (errOut != null) errOut[0] = encErr ? "encrypt_failed" : (okMeta ? "" : "meta_write_failed");
+            if (okMeta) {
+                committedVer = hasMeta ? nextVer : sp.getLong(KEY_BG_META_VER, 0L);
+            } else {
+                appendDiagLogEx(ctx, "WARN", "vault", "bgMeta-commit", 0,
+                        encErr ? "后台元数据加密失败(encrypt_failed)，未落盘" : "后台元数据 commit 失败", false);
+            }
         }
         requestWidgetRefreshUI(ctx);
+        return okMeta ? committedVer : -1L;
     }
 
     public static JSONObject getWidgetSnapshot(Context ctx) {
@@ -1599,9 +2972,10 @@ public final class MirrorNativeKit {
         } catch (Exception ignored) {}
     }
 
-    public static void saveBgScheduleConfig(Context ctx, String cfgJson) {
-        nativePrefs(ctx).edit().putString(KEY_BG_SCHEDULE, cfgJson == null ? "{}" : cfgJson).apply();
-        scheduleBgTasks(ctx);
+    public static boolean saveBgScheduleConfig(Context ctx, String cfgJson) {
+        if (ctx == null) return false;
+        boolean ok = nativePrefs(ctx).edit().putString(KEY_BG_SCHEDULE, cfgJson == null ? "{}" : cfgJson).commit();
+        return ok && scheduleBgTasks(ctx);
     }
 
     public static String getBgScheduleConfigJson(Context ctx) {
@@ -1643,7 +3017,24 @@ public final class MirrorNativeKit {
                     if (targetPassed || ranToday) {
                         cal.add(Calendar.DAY_OF_MONTH, 1);
                     }
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
+                    long triggerAt = cal.getTimeInMillis();
+                    boolean scheduledExact = false;
+                    try {
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            if (am.canScheduleExactAlarms()) {
+                                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                                scheduledExact = true;
+                            }
+                        } else if (android.os.Build.VERSION.SDK_INT >= 23) {
+                            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                            scheduledExact = true;
+                        }
+                    } catch (SecurityException ignoredExact) {
+                        scheduledExact = false;
+                    }
+                    if (!scheduledExact) {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                    }
                     // R-01: today's target already passed (e.g. user just enabled
                     // bg check-in in settings, or the alarm was missed) -> catch
                     // up today instead of silently waiting for tomorrow. The
@@ -1659,7 +3050,7 @@ public final class MirrorNativeKit {
         }
     }
 
-    public static void scheduleBgTasks(Context ctx) {
+    public static boolean scheduleBgTasks(Context ctx) {
         try {
             scheduleDailyAlarmOnly(ctx);
             JSONObject cfg = new JSONObject(getBgScheduleConfigJson(ctx));
@@ -1684,14 +3075,18 @@ public final class MirrorNativeKit {
                                 .setPersisted(true)
                                 .setExtras(pb)
                                 .build();
-                        js.schedule(ji);
+                        if (js.schedule(ji) != JobScheduler.RESULT_SUCCESS) return false;
                     }
                 } else {
                     js.cancel(JOB_ID_PERIODIC);
                 }
+            } else if (bgRefresh) {
+                return false;
             }
+            return true;
         } catch (Exception e) {
             appendDiagLog(ctx, "bg", "schedule", 0, String.valueOf(e));
+            return false;
         }
     }
 
@@ -1788,12 +3183,61 @@ public final class MirrorNativeKit {
         }
     }
 
+    // P1-5/P1-10: 正向识别会话/鉴权 Cookie（未知命名放宽见 ResidualFixLogic）
+    private static boolean hasSessionCookieInHeader(String ckHeader) {
+        if (ckHeader == null || ckHeader.length() == 0) return false;
+        for (String p : ckHeader.split(";")) {
+            int eq = p.indexOf('=');
+            if (eq <= 0) continue;
+            if (ResidualFixLogic.isSessionCookieName(
+                    p.substring(0, eq).trim(), p.substring(eq + 1).trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** J-50: live CookieManager first (only when act|origin proves the live
+     *  slot belongs to this account), snapshot second with per-cookie expiry
+     *  from the cka| attribute table (J-30). No act = never read live (no
+     *  cross-account bleed). J-43: malformed acctKey reads nothing. */
     private static String readCookieHeaderForAcct(Context ctx, String origin, String acctKey, boolean allowCmFallback) {
+        if (!isValidAcctKey(acctKey)) return null;
         synchronized (COOKIE_VAULT_LOCK) {
             try {
                 String normOrig = originOfUrl(origin);
-                if (normOrig.length() == 0) normOrig = origin;
+                if (normOrig.length() == 0) return null;
                 SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREF_ACCT_COOKIES, Context.MODE_PRIVATE);
+                String curActive = sp.getString("act|" + normOrig, null);
+                boolean actIsMine = acctKey.equals(curActive);
+                if (allowCmFallback && actIsMine) {
+                    try {
+                        CookieManager cmInst = CookieManager.getInstance();
+                        java.util.LinkedHashMap<String, String> cMap = new java.util.LinkedHashMap<String, String>();
+                        String[] cPaths = new String[]{"", "/api/user/auth", "/api/user/auth/refresh", "/auth/status"};
+                        for (String cp : cPaths) {
+                            String cs = cmInst.getCookie(normOrig + cp);
+                            if (cs != null && cs.length() > 0) {
+                                for (String part : cs.split(";")) {
+                                    String tr = part.trim();
+                                    int eq = tr.indexOf('=');
+                                    if (eq > 0) {
+                                        String ckName = tr.substring(0, eq).trim();
+                                        if (ckName.length() > 0) cMap.put(ckName, tr.substring(eq + 1).trim());
+                                    }
+                                }
+                            }
+                        }
+                        if (!cMap.isEmpty()) {
+                            StringBuilder csb = new StringBuilder();
+                            for (Map.Entry<String, String> ce : cMap.entrySet()) {
+                                if (csb.length() > 0) csb.append("; ");
+                                csb.append(ce.getKey()).append("=").append(ce.getValue());
+                            }
+                            return csb.toString();
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 String targetKey = "ck|" + normOrig + "|" + acctKey;
                 String matchedKey = targetKey;
                 String raw = sp.getString(targetKey, null);
@@ -1803,63 +3247,34 @@ public final class MirrorNativeKit {
                 }
                 raw = decryptAndMigratePref(ctx, sp, matchedKey, raw);
                 if (raw != null && raw.length() > 2) {
+                    JSONObject attrs = null;
+                    try {
+                        String aRaw = sp.getString("cka|" + normOrig + "|" + acctKey, null);
+                        aRaw = decryptAndMigratePref(ctx, sp, "cka|" + normOrig + "|" + acctKey, aRaw);
+                        if (aRaw != null && aRaw.length() > 2) attrs = new JSONObject(aRaw);
+                    } catch (Exception ignoredAttrs) {}
+                    long nowMs = System.currentTimeMillis();
                     JSONObject obj = new JSONObject(raw);
+                    // P1-10: 过期 cookie 删除落盘而非只跳过发送。
+                    if (attrs != null && ResidualFixLogic.pruneExpiredCookies(obj, attrs, nowMs) > 0) {
+                        SharedPreferences.Editor pruneEd = sp.edit();
+                        if (obj.length() == 0) pruneEd.remove(matchedKey);
+                        else pruneEd.putString(matchedKey, encryptPrefValue(ctx, obj.toString()));
+                        if (attrs.length() == 0) pruneEd.remove("cka|" + normOrig + "|" + acctKey);
+                        else pruneEd.putString("cka|" + normOrig + "|" + acctKey,
+                                encryptPrefValue(ctx, attrs.toString()));
+                        pruneEd.commit();
+                    }
                     StringBuilder sb = new StringBuilder();
                     Iterator<String> it = obj.keys();
                     while (it.hasNext()) {
                         String k = it.next();
                         String v = obj.optString(k, "");
-                        if (k != null && k.length() > 0) {
-                            if (sb.length() > 0) sb.append("; ");
-                            sb.append(k).append("=").append(v);
-                        }
+                        if (k == null || k.length() == 0) continue;
+                        if (sb.length() > 0) sb.append("; ");
+                        sb.append(k).append("=").append(v);
                     }
                     if (sb.length() > 0) return sb.toString();
-                }
-                if (allowCmFallback && normOrig != null && normOrig.length() > 0) {
-                    boolean hasSibling = false;
-                    String pfx = "ck|" + normOrig + "|";
-                    Map<String, ?> all = sp.getAll();
-                    if (all != null) {
-                        for (Map.Entry<String, ?> ent : all.entrySet()) {
-                            String ek = ent.getKey();
-                            if (ek != null && ek.startsWith(pfx) && !ek.equals(targetKey)) {
-                                Object ev = ent.getValue();
-                                if (ev instanceof String && ((String) ev).length() > 2) {
-                                    hasSibling = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if (!hasSibling) {
-                        try {
-                            CookieManager cmInst = CookieManager.getInstance();
-                            java.util.LinkedHashMap<String, String> cMap = new java.util.LinkedHashMap<String, String>();
-                            String[] cPaths = new String[]{"", "/api/user/auth", "/api/user/auth/refresh", "/auth/status"};
-                            for (String cp : cPaths) {
-                                String cs = cmInst.getCookie(normOrig + cp);
-                                if (cs != null && cs.length() > 0) {
-                                    for (String p : cs.split(";")) {
-                                        String tr = p.trim();
-                                        int eq = tr.indexOf('=');
-                                        if (eq > 0) {
-                                            String ckName = tr.substring(0, eq).trim();
-                                            if (ckName.length() > 0) cMap.put(ckName, tr.substring(eq + 1).trim());
-                                        }
-                                    }
-                                }
-                            }
-                            if (!cMap.isEmpty()) {
-                                StringBuilder csb = new StringBuilder();
-                                for (Map.Entry<String, String> ce : cMap.entrySet()) {
-                                    if (csb.length() > 0) csb.append("; ");
-                                    csb.append(ce.getKey()).append("=").append(ce.getValue());
-                                }
-                                return csb.toString();
-                            }
-                        } catch (Throwable ignored) {}
-                    }
                 }
                 return null;
             } catch (Exception e) {
@@ -1888,16 +3303,1501 @@ public final class MirrorNativeKit {
     }
 
     /**
+     * INT-2/R02: credRemovals CAS. Rust removals carry credRemovalsExpectGen
+     * (the credGen the run started from) and per-key credRemovalGuards
+     * {key,expectValue,expectGen}. A removal is dropped when the stored
+     * credGen has moved past both the run's start gen and this run's own
+     * last committed snapshot (i.e. a newer foreground login/rotation
+     * landed meanwhile — an old rt 401 must not delete the new token),
+     * or when a guard's expectValue no longer matches the stored value.
+     * Patch fields are unaffected (they keep their own CAS in
+     * patchStoreCredFieldsCas). Returns the removals allowed to land.
+     */
+    static String[] filterCredRemovalsCas(Context ctx, String credKey, JSONArray remsArr,
+                                          JSONObject payload, JSONObject expectedSnap, String diagTarget) {
+        if (remsArr == null || remsArr.length() == 0) return null;
+        java.util.ArrayList<String> all = new java.util.ArrayList<String>();
+        for (int i = 0; i < remsArr.length(); i++) {
+            String k = remsArr.optString(i, "");
+            if (k.length() > 0) all.add(k);
+        }
+        if (all.isEmpty()) return null;
+        try {
+            JSONObject cur = new JSONObject();
+            String curRaw = (credKey != null && credKey.length() > 0) ? storeGet(ctx, credKey) : null;
+            if (curRaw != null && curRaw.length() > 2) cur = new JSONObject(curRaw);
+            long curGen = cur.optLong("credGen", 0L);
+            boolean hasExpectGen = payload != null && payload.has("credRemovalsExpectGen");
+            long expectGen = hasExpectGen ? payload.optLong("credRemovalsExpectGen", 0L) : curGen;
+            long ownGen = expectedSnap != null ? expectedSnap.optLong("credGen", 0L) : expectGen;
+            if (hasExpectGen && curGen != expectGen && curGen != ownGen) {
+                appendDiagLog(ctx, "bg-cred-cas", diagTarget == null ? "" : diagTarget, 0,
+                        "credRemovals 已跳过：当前 credGen=" + curGen + " 与本轮 expectGen=" + expectGen
+                                + " 不一致（疑似前台已换新凭据），不删新令牌 keys=" + all);
+                return new String[0];
+            }
+            JSONArray guards = payload != null ? payload.optJSONArray("credRemovalGuards") : null;
+            if (guards != null && guards.length() > 0) {
+                java.util.ArrayList<String> kept = new java.util.ArrayList<String>();
+                for (String k : all) {
+                    boolean drop = false;
+                    for (int gi = 0; gi < guards.length(); gi++) {
+                        JSONObject g = guards.optJSONObject(gi);
+                        if (g == null || !k.equals(g.optString("key", ""))) continue;
+                        String expectVal = g.optString("expectValue", "");
+                        String curVal = cur.has(k) ? String.valueOf(cur.opt(k)) : "";
+                        if (expectVal.length() > 0 && !expectVal.equals(curVal)) { drop = true; break; }
+                    }
+                    if (drop) {
+                        appendDiagLog(ctx, "bg-cred-cas", diagTarget == null ? "" : diagTarget, 0,
+                                "credRemoval 已跳过：key=" + k + " 当前值与 guard 期望不一致（新令牌不删）");
+                    } else {
+                        kept.add(k);
+                    }
+                }
+                return kept.toArray(new String[0]);
+            }
+        } catch (Throwable t) {
+            appendDiagLog(ctx, "bg-cred-cas", diagTarget == null ? "" : diagTarget, 0,
+                    "credRemovals CAS 校验异常，保守跳过 removals: " + formatThrowableBrief(t));
+            return new String[0];
+        }
+        return all.toArray(new String[0]);
+    }
+
+    /**
      * Rust bg_engine 入口（2026-12-22 已接线）：单账号刷新/探活/签到全走 Rust，
      * 与原 Java 实现等价（token 刷新与凭据回写、visit 防假已签、generic 预检、
      * ckApi 同源校验、probe 语义、时钟 date、CSRF、LAN 边界、ckDelaySec）。
      * credPatch/credRemovals/diag 在此统一落盘，编排器只处理 meta/widget/通知。
      */
+    /** CM 镜像回读：setCookie 后 getCookie 必须含期望 name=value
+     *  （删除项必须不在）。flush() 本身非落盘保证，回读+ vault 双写
+     *  是包内可证明上限；回读失败重试一次后仍失败只记诊断不推翻
+     *  vault 已落盘事实（vault 为权威源，CM 为镜像）。 */
+    /** 清理指定 cookie 键在精确域/父域/常见路径/Secure 维度下的陈旧变体，消除同名双键触发服务端踢下线。 */
+    private static void purgeStaleCmCookieVariants(CookieManager cm, String origin,
+                                                   java.util.Set<String> names, boolean includeParents) {
+        if (cm == null || origin == null || origin.length() == 0 || names == null || names.isEmpty()) return;
+        try {
+            Uri parsed = Uri.parse(origin);
+            String host = parsed.getHost();
+            if (host == null || host.length() == 0) return;
+            String lowH = host.toLowerCase(Locale.US);
+            boolean isHttps = origin.startsWith("https://");
+            java.util.LinkedHashSet<String> domains = new java.util.LinkedHashSet<String>();
+            domains.add("");
+            domains.add(lowH);
+            domains.add("." + lowH);
+            if (includeParents) {
+                for (String pd : ResidualFixLogic.parentDomains(lowH)) {
+                    domains.add(pd);
+                    domains.add("." + pd);
+                }
+            }
+            String[] paths = new String[]{"/", "/api", "/api/user", "/api/v1", "/auth", "/console"};
+            for (String name : names) {
+                if (name == null || name.length() == 0) continue;
+                String lowN = name.toLowerCase(Locale.US);
+                if ("cf_clearance".equals(lowN) || "__cf_bm".equals(lowN) || "_cfuvid".equals(lowN)
+                        || lowN.startsWith("acw_") || "cdn_sec_tc".equals(lowN)) continue;
+                for (String path : paths) {
+                    String targetUrl = "/".equals(path) ? origin : (origin + path);
+                    for (String dm : domains) {
+                        String dmAttr = dm.length() == 0 ? "" : ("; Domain=" + dm);
+                        String exp = name + "=; Path=" + path + dmAttr
+                                + "; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
+                        cm.setCookie(targetUrl, exp);
+                        if (isHttps) {
+                            cm.setCookie(targetUrl, exp + "; Secure");
+                            cm.setCookie(targetUrl, exp + "; Secure; SameSite=None; Partitioned");
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean readbackCmCookies(CookieManager cm, String origin,
+                                             java.util.LinkedHashMap<String, String> expect,
+                                             java.util.HashSet<String> removed) {
+        try {
+            java.util.HashMap<String, String> live = new java.util.HashMap<String, String>();
+            String[] urls = new String[]{origin, origin + "/api", origin + "/api/user/auth/refresh", origin + "/auth/status"};
+            for (String u : urls) {
+                String raw = cm.getCookie(u);
+                if (raw == null || raw.length() == 0) continue;
+                java.util.HashMap<String, String> seenVal = new java.util.HashMap<String, String>();
+                for (String part : raw.split(";")) {
+                    int eq = part.indexOf('=');
+                    if (eq > 0) {
+                        String k = part.substring(0, eq).trim();
+                        String v = part.substring(eq + 1).trim();
+                        if (k.length() > 0) {
+                            String prevV = seenVal.get(k);
+                            /* 同名同值合法重复不误判；异值双键才判失败触发清理重写 */
+                            if (expect.containsKey(k) && prevV != null && !prevV.equals(v)) return false;
+                            seenVal.put(k, v);
+                            live.put(k, v);
+                        }
+                    }
+                }
+            }
+            for (Map.Entry<String, String> e : expect.entrySet()) {
+                if (!e.getValue().equals(live.get(e.getKey()))) return false;
+            }
+            for (String rn : removed) {
+                if (live.containsKey(rn) && live.get(rn).length() > 0) return false;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean persistBgSetCookies(Context ctx, JSONObject st, String siteOrig, String acctKey,
+                                               boolean allowSiteCm, boolean allowApiCm, JSONArray scArr) {
+        if (ctx == null || st == null || scArr == null || scArr.length() == 0 || !isValidAcctKey(acctKey)) return true;
+        try {
+            synchronized (COOKIE_VAULT_LOCK) {
+                SharedPreferences ckSp = ctx.getApplicationContext().getSharedPreferences(PREF_ACCT_COOKIES, Context.MODE_PRIVATE);
+                java.util.LinkedHashMap<String, java.util.ArrayList<String>> byOrig = new java.util.LinkedHashMap<String, java.util.ArrayList<String>>();
+                String allowOrig1 = originOfUrl(siteOrig);
+                String allowOrig2 = originOfUrl(st.optString("apiHost", ""));
+                String allowOrig3 = originOfUrl(st.optString("apiBase", ""));
+                for (int sci = 0; sci < scArr.length(); sci++) {
+                    JSONObject scObj = scArr.optJSONObject(sci);
+                    String scOrig = (scObj != null) ? originOfUrl(scObj.optString("origin", "")) : allowOrig1;
+                    String scVal = (scObj != null) ? scObj.optString("cookie", "").trim() : scArr.optString(sci, "").trim();
+                    if (scOrig.length() == 0) scOrig = allowOrig1;
+                    if (scOrig.length() == 0 || scVal.length() == 0) continue;
+                    boolean origAllowed = scOrig.equals(allowOrig1)
+                            || (allowOrig2.length() > 0 && scOrig.equals(allowOrig2))
+                            || (allowOrig3.length() > 0 && scOrig.equals(allowOrig3));
+                    if (!origAllowed) continue;
+                    java.util.ArrayList<String> lst = byOrig.get(scOrig);
+                    if (lst == null) { lst = new java.util.ArrayList<String>(); byOrig.put(scOrig, lst); }
+                    lst.add(scVal);
+                }
+                for (Map.Entry<String, java.util.ArrayList<String>> ent : byOrig.entrySet()) {
+                    String normOrig = ent.getKey();
+                    String ckTargetKey = "ck|" + normOrig + "|" + acctKey;
+                    String storedRaw = ckSp.getString(ckTargetKey, null);
+                    String decRaw = decryptAndMigratePref(ctx, ckSp, ckTargetKey, storedRaw);
+                    if (storedRaw != null && storedRaw.length() > 0 && (decRaw == null || decRaw.length() == 0)) {
+                        return false;
+                    }
+                    JSONObject ckObj = (decRaw != null && decRaw.length() > 2) ? new JSONObject(decRaw) : new JSONObject();
+                    JSONObject ckAttrs = MainActivity.loadCookieAttrs(ctx, ckSp, normOrig, acctKey);
+                    boolean ckDirty = false;
+                    for (String scVal : ent.getValue()) {
+                        String firstPart = scVal.split(";", 2)[0].trim();
+                        int eq = firstPart.indexOf('=');
+                        if (eq > 0) {
+                            String cn = firstPart.substring(0, eq).trim();
+                            String cv = firstPart.substring(eq + 1).trim();
+                            if (cn.length() > 0) {
+                                if (cv.length() == 0 || scVal.toLowerCase(Locale.US).contains("max-age=0")) {
+                                    ckObj.remove(cn);
+                                    ckAttrs.remove(cn);
+                                } else {
+                                    ckObj.put(cn, cv);
+                                    ckAttrs.put(cn, MainActivity.parseSetCookieAttrs(scVal));
+                                }
+                                ckDirty = true;
+                            }
+                        }
+                    }
+                    if (ckDirty) {
+                        SharedPreferences.Editor ckEd = ckSp.edit();
+                        if (ckObj.length() == 0) {
+                            ckEd.remove(ckTargetKey);
+                            ckEd.remove("cka|" + normOrig + "|" + acctKey);
+                        } else {
+                            ckEd.putString(ckTargetKey, encryptPrefValue(ctx, ckObj.toString()));
+                            ckEd.putString("cka|" + normOrig + "|" + acctKey,
+                                    encryptPrefValue(ctx, ckAttrs.toString()));
+                        }
+                        boolean okCommit = ckEd.commit();
+                        if (!okCommit) return false;
+                    }
+                    String curActiveCm = ckSp.getString("act|" + normOrig, null);
+                    boolean cmSafe = curActiveCm != null && curActiveCm.equals(acctKey);
+                    boolean origAllowCm = normOrig.equals(allowOrig1) ? allowSiteCm : allowApiCm;
+                    if (origAllowCm && cmSafe) {
+                        CookieManager cm = CookieManager.getInstance();
+                        if (cm != null) {
+                            java.util.LinkedHashMap<String, String> expect = new java.util.LinkedHashMap<String, String>();
+                            java.util.HashSet<String> removed = new java.util.HashSet<String>();
+                            for (String scVal : ent.getValue()) {
+                                cm.setCookie(normOrig, scVal);
+                                String firstPart = scVal.split(";", 2)[0].trim();
+                                int eq = firstPart.indexOf('=');
+                                if (eq > 0) {
+                                    String cn = firstPart.substring(0, eq).trim();
+                                    String cv = firstPart.substring(eq + 1).trim();
+                                    if (cv.length() == 0 || scVal.toLowerCase(Locale.US).contains("max-age=0")) {
+                                        expect.remove(cn); removed.add(cn);
+                                    } else {
+                                        removed.remove(cn); expect.put(cn, cv);
+                                    }
+                                }
+                            }
+                            MainActivity.awaitCookieManagerBarrier(cm, normOrig);
+                            boolean cmReadbackOk = readbackCmCookies(cm, normOrig, expect, removed);
+                            if (!cmReadbackOk) {
+                                /* expect 键清父域变体；removed 键只清精确域，
+                                   不连坐兄弟子域共享 SSO */
+                                purgeStaleCmCookieVariants(cm, normOrig, expect.keySet(), true);
+                                purgeStaleCmCookieVariants(cm, normOrig, removed, false);
+                                MainActivity.awaitCookieManagerBarrier(cm, normOrig);
+                                for (String scVal : ent.getValue()) cm.setCookie(normOrig, scVal);
+                                MainActivity.awaitCookieManagerBarrier(cm, normOrig);
+                                cmReadbackOk = readbackCmCookies(cm, normOrig, expect, removed);
+                            }
+                            if (!cmReadbackOk) {
+                                appendDiagLogEx(ctx, "WARN", "vault", "cm-readback", 0,
+                                        "CookieManager 回读未确认（含父子域重键校验，vault 已落盘为权威源）origin=" + normOrig
+                                                + " keys=" + expect.keySet(), false);
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * R52/J-37 后台页面真执行合并：Rust 返回 pageExecTask 时，在 refresh+checkin
+     * 锁内写防重守卫（write-ahead）、离屏开页执行 ACT_JS、按前台口径核验
+     * （金额回执 / 余额 delta 二次刷新），把判定合并回 res。失败如实回落
+     * pageModePending + 原因码，绝不假标 done。C18 与此无关、未动。
+     */
+
+    /** 页+接口统一顺序的降级半段：页面明确未提交（守卫已清、非 ambiguous）
+     *  时同轮降级直调接口（ckSuppressPageExec 防 Rust 再发页面任务），
+     *  与前台 pageExplicitlyNotSubmitted 降级同口径。needVisible 站仅
+     *  custom ckApi 可降级（家族接口可能同样要验证，前台同口径）；
+     *  无接口路径返回 false 保持 pending 通知。 */
+    private static boolean tryBgApiFallback(Context ctx, JSONObject st, JSONObject cred,
+                                            String credKey, String acctKey, boolean allowCmFallback,
+                                            boolean allowApiCmFallback, long deadlineMs,
+                                            JSONObject req, JSONObject res, String pageReason,
+                                            JSONObject[] expectedCredRef,
+                                            RustCoreBridge.TokenPersistCallback waCb) {
+        try {
+            // abort/ambiguous 标记传导进降级决策：页面已点击/已提交待确认/
+            // abort 结果未知一律绝不降级接口双提（客户端放弃等待不证明
+            // 服务端未处理）。只有明确未提交出口才走到这里。
+            if (res != null && (res.optBoolean("ckAmbiguousManual", false)
+                    || res.optBoolean("ckAbortedAmbiguous", false))) {
+                appendDiagLog(ctx, "bg-page", st.optString("name", ""), 0,
+                        "[" + pageReason + "] ambiguous/abort 标记在场，拒绝降级接口防双提");
+                return false;
+            }
+            JSONObject ckApi = st.optJSONObject("ckApi");
+            boolean hasCkApi = ckApi != null && ckApi.optString("url", "").trim().length() > 0;
+            boolean customCkApi = hasCkApi && ckApi.optBoolean("custom", false);
+            String fam = st.optString("adapterResolved", "");
+            if (fam.length() == 0) fam = "webview".equals(st.optString("type", "")) ? "sub2" : "newapi";
+            boolean stdFam = "newapi".equals(fam) || "sub2".equals(fam) || "voapi".equals(fam)
+                    || ("generic".equals(fam) && "chatgpt2api".equals(st.optString("genStyle", "")));
+            boolean needVisible = st.optBoolean("ckNeedVisible", false);
+            boolean eligible = customCkApi || (!needVisible && (hasCkApi || stdFam));
+            if (!eligible) return false;
+            long remain = deadlineMs > 0L ? deadlineMs - System.currentTimeMillis() : 25000L;
+            if (remain < 3000L) return false;
+            JSONObject reqF = new JSONObject(req.toString());
+            reqF.put("doCheckin", true);
+            reqF.put("doRefresh", true);
+            reqF.put("doProbeKey", false);
+            reqF.put("ckSuppressPageExec", true);
+            reqF.put("ckSubmittedUnconfirmed", false);
+            reqF.put("deadlineMs", System.currentTimeMillis() + Math.min(remain, 30000L));
+            if (res.optBoolean("refOk", false) && res.has("balance") && !res.isNull("balance")) {
+                reqF.put("prevBalance", res.optDouble("balance"));
+            }
+            JSONObject resF = RustCoreBridge.bgSyncAccount(reqF, waCb);
+            if (resF == null || resF.optBoolean("pageExecTask", false)) return false;
+            String outcomeF = resF.optString("checkinOutcome", "");
+            if (outcomeF.length() == 0) return false;
+            // 终局 credPatch/setCookies 同步落盘（write-ahead 已覆盖轮换，
+            // 这里补整轮信封，与主路径同口径）。
+            JSONObject patchF = resF.optJSONObject("credPatch");
+            JSONArray remsF = resF.optJSONArray("credRemovals");
+            if ((patchF != null && patchF.length() > 0) || (remsF != null && remsF.length() > 0)) {
+                String[] rems = filterCredRemovalsCas(ctx, credKey, remsF, resF,
+                        expectedCredRef[0], st.optString("name", ""));
+                String[][] holder = new String[][]{rems};
+                patchF = stampNoRefreshPatch(patchF, holder, originOfUrl(st.optString("siteUrl", "")));
+                JSONObject committed = patchStoreCredFieldsCas(ctx, credKey, patchF, holder[0], expectedCredRef[0]);
+                if (committed != null) expectedCredRef[0] = new JSONObject(committed.toString());
+            }
+            JSONArray scF = resF.optJSONArray("setCookies");
+            if (scF != null && scF.length() > 0) {
+                persistBgSetCookies(ctx, st, originOfUrl(st.optString("siteUrl", "")), acctKey, allowCmFallback, allowApiCmFallback, scF);
+            }
+            long submittedF = resF.optLong("ckSubmittedAt", 0L);
+            res.put("checkinOutcome", outcomeF);
+            res.put("reasonCode", resF.optString("reasonCode", resF.optString("skipReason", "")));
+            res.put("skipReason", resF.optString("skipReason", ""));
+            res.put("pageModePending", resF.optBoolean("pageModePending", false));
+            res.put("pending", resF.optBoolean("pending", "manual".equals(outcomeF)));
+            res.put("checkinMethod", "bg_page_api_fallback");
+            res.put("bgPageApiOrder", "page_first_api_degrade");
+            if (resF.optBoolean("expired", false)) res.put("expired", true);
+            if (resF.has("balance") && !resF.isNull("balance")) {
+                res.put("balance", resF.optDouble("balance"));
+                res.put("refOk", resF.optBoolean("refOk", false));
+            }
+            for (String dk : new String[]{"deltaUsd", "deltaCny", "deltaPoints"}) {
+                if (resF.has(dk)) res.put(dk, resF.optDouble(dk));
+            }
+            JSONArray diagF = resF.optJSONArray("diag");
+            if (diagF != null && diagF.length() > 0) {
+                JSONArray mergedDiag = res.optJSONArray("diag");
+                if (mergedDiag == null) mergedDiag = new JSONArray();
+                for (int di = 0; di < diagF.length(); di++) mergedDiag.put(diagF.opt(di));
+                res.put("diag", mergedDiag);
+            }
+            if (resF.optBoolean("ckAmbiguousManual", false)) res.put("ckAmbiguousManual", true);
+            if (submittedF > 0L) res.put("ckSubmittedAt", submittedF);
+            appendDiagLog(ctx, "bg-page", st.optString("name", ""), 0,
+                    "[" + pageReason + "] 页面明确未提交，同轮降级接口 outcome=" + outcomeF);
+            return true;
+        } catch (Throwable t) {
+            appendDiagLogEx(ctx, "WARN", "bg-page", st.optString("name", ""), 0,
+                    "页面降级接口异常，保持 pending: " + formatThrowableBrief(t), false);
+            return false;
+        }
+    }
+
+    private static String reloginReasonText(String code) {
+        if ("relogin_bg_done".equals(code)) return "后台已重登签到（余额上涨按签到进账记，如今日有充值/其他入账请核对流水）";
+        if ("relogin_bg_human".equals(code)) return "后台重登需本人完成验证（人机/两步验证/密码），今日未签到，需打开 App 处理";
+        if ("relogin_bg_unconfirmed".equals(code)) return "后台已重登但进账未核实，今日签到未确认（守卫释放：打开 App 补核流水/状态证实已签或未签、或跨站日自动过期；同日不重复重登）";
+        if ("relogin_bg_timeout".equals(code)) return "后台重登超时，今日未签到，将自动重试";
+        if ("relogin_bg_proxy".equals(code)) return "本站配了站级代理，后台重登需打开 App 前台执行，今日未签到";
+        if ("relogin_bg_session".equals(code)) return "账号会话切换未确认，后台重登需打开 App 前台执行，今日未签到";
+        if ("relogin_bg_mismatch".equals(code)) return "后台重登登录页配置不符，今日未签到，需打开 App 核对";
+        if ("relogin_bg_capped".equals(code)) return "今日后台重登已多次尝试仍未完成，今日未签到，需打开 App 处理";
+        return "后台重登未完成，今日未签到，需打开 App 处理";
+    }
+
+    /**
+     * 重登型后台静默重登签到合并：守卫 write-ahead -> 离屏 LOGIN_JS 真重登
+     * -> 证据判定只认 OAuth 回调 checked_in / 余额 delta（流水由前台
+     * 核实链补，后台无证据绝不假标）。人机/2FA/密码回落 pending 通知
+     * 明示未签；已提交未确认保留守卫不重复重登。
+     */
+    private static void mergeBgReloginExec(Context ctx, JSONObject st, JSONObject cred,
+                                           String credKey, String acctKey, String acctId,
+                                           long deadlineMs, JSONObject req, JSONObject res,
+                                           String guardPrefKey, String guardDayStr, long guardTs,
+                                           JSONObject[] expectedCredRef,
+                                           RustCoreBridge.TokenPersistCallback waCb) {
+        try {
+            if (res == null || !req.optBoolean("reloginCkBg", false)) return;
+            // 2026-12-26 会话恢复口径：普通站过期后用保存的账号密码/GitHub/L站
+            // 自动重登恢复会话，与 reloginCk「重登即签到」证据口径拆开——
+            // 身份核实成功即恢复，随后正常刷新+签到，不落签到守卫挡当天。
+            boolean sessionRecovery = req.optBoolean("sessionRecovery", false);
+            String doneOutcome = res.optString("checkinOutcome", "");
+            if ("done".equals(doneOutcome) || "already".equals(doneOutcome)) return;
+            String dispName = st.optString("name", "");
+            long nowMs = System.currentTimeMillis();
+            if (!sessionRecovery && guardTs > 0L && (nowMs - guardTs) < 26L * 60L * 60L * 1000L) {
+                res.put("checkinOutcome", "manual");
+                res.put("ckAmbiguousManual", true);
+                res.put("ckSubmittedAt", guardTs);
+                res.put("reasonCode", "relogin_bg_unconfirmed");
+                res.put("skipReason", "relogin_bg_unconfirmed");
+                res.put("pageModePending", true);
+                res.put("pageModeTerminal", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_relogin_exec");
+                res.put("guardRelease", "foreground_log_or_status_or_next_station_day");
+                appendDiagLog(ctx, "bg-relogin", dispName, 0, "已有未确认提交守卫，后台重登不重复执行；守卫释放：前台补核流水/状态证实已签或未签、或跨站日过期");
+                return;
+            }
+            String attemptKey = (sessionRecovery ? "relogin_session_attempt|" : "relogin_exec_attempt|") + acctKey + "|" + guardDayStr;
+            int attempts = nativePrefs(ctx).getInt(attemptKey, 0);
+            if (attempts >= (sessionRecovery ? 3 : 2)) {
+                res.put("checkinOutcome", "manual");
+                res.put("reasonCode", "relogin_bg_capped");
+                res.put("skipReason", "relogin_bg_capped");
+                res.put("pageModePending", true);
+                res.put("pageModeTerminal", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_relogin_exec");
+                appendDiagLog(ctx, "bg-relogin", dispName, 0,
+                        "今日后台重登已达 " + attempts + " 次上限，留 pending 前台处理");
+                return;
+            }
+            long guardNow = System.currentTimeMillis();
+            boolean guardPrefOk = sessionRecovery || guardPrefKey.length() == 0
+                    || nativePrefs(ctx).edit().putLong(guardPrefKey, guardNow).commit();
+            boolean guardCredOk = true;
+            if (!sessionRecovery && credKey != null && credKey.length() > 0) {
+                JSONObject guardPatch = new JSONObject();
+                guardPatch.put("ckSubmittedAt", guardNow);
+                guardPatch.put("ckSubmittedDay", guardDayStr);
+                JSONObject committedGuard = patchStoreCredFieldsCas(ctx, credKey, guardPatch, null, expectedCredRef[0]);
+                if (committedGuard != null) {
+                    expectedCredRef[0] = new JSONObject(committedGuard.toString());
+                    if (cred != null) {
+                        cred.put("ckSubmittedAt", guardNow);
+                        cred.put("ckSubmittedDay", guardDayStr);
+                    }
+                } else {
+                    guardCredOk = false;
+                }
+            }
+            if (!guardPrefOk || !guardCredOk) {
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                appendDiagLogEx(ctx, "ERR", "bg-relogin", dispName, 0,
+                        "防重守卫落盘未确认，中止后台重登", false);
+                res.put("checkinOutcome", "manual");
+                res.put("reasonCode", "relogin_bg_session");
+                res.put("skipReason", "relogin_bg_session");
+                res.put("pageModePending", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_relogin_exec");
+                return;
+            }
+            nativePrefs(ctx).edit().putInt(attemptKey, attempts + 1).commit();
+            Double beforeBal = res.optBoolean("refOk", false) && res.has("balance") && !res.isNull("balance")
+                    ? Double.valueOf(res.optDouble("balance")) : null;
+            boolean baselineFromPrev = false;
+            if (beforeBal == null && req.has("prevBalance") && !req.isNull("prevBalance")) {
+                // 基线失效（会话过期读不到新鲜余额正是重登原因）：用上次
+                // 已知余额作 delta 基线，二次确认+文案披露其他入账污染。
+                beforeBal = Double.valueOf(req.optDouble("prevBalance"));
+                baselineFromPrev = true;
+            }
+            String credUidPre = cred != null ? cred.optString("webUserId", cred.optString("userId", "")) : "";
+            JSONObject exec = BgReloginExecutor.execute(ctx, st, acctKey, acctId, deadlineMs, credUidPre);
+            String skippedReason = exec != null ? exec.optString("skipped", "") : "";
+            if (skippedReason.length() > 0) {
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                int curAttempts = nativePrefs(ctx).getInt(attemptKey, 0);
+                if (curAttempts > 0) nativePrefs(ctx).edit().putInt(attemptKey, curAttempts - 1).commit();
+                res.put("checkinOutcome", "manual");
+                res.put("reasonCode", skippedReason);
+                res.put("skipReason", skippedReason);
+                res.put("pageModePending", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_relogin_exec");
+                appendDiagLog(ctx, "bg-relogin", dispName, 0,
+                        "[" + skippedReason + "] 后台重登未执行，留 pending");
+                return;
+            }
+            String stage = exec != null ? exec.optString("stage", "") : "";
+            JSONObject oauthCb = exec != null ? exec.optJSONObject("oauthCb") : null;
+            String execUid = exec != null ? exec.optString("userId", "") : "";
+            String credUid = credUidPre;
+            boolean identityBindable = exec != null && exec.optBoolean("identityBindable", false)
+                    && "done".equals(stage) && execUid.length() > 0 && credUid.length() == 0;
+            boolean identityVerified = exec != null && exec.optBoolean("identityVerified", false)
+                    && "done".equals(stage) && execUid.length() > 0
+                    && (identityBindable || execUid.equals(credUid));
+            // checked_in 只认 done+身份核实后的 OAuth 回调，半途回调不算。
+            boolean checkedInCb = "done".equals(stage) && identityVerified
+                    && oauthCb != null && oauthCb.optBoolean("checked_in", false);
+            boolean identityMismatch = "done".equals(stage) && !identityVerified;
+            if (identityMismatch) {
+                res.put("checkinOutcome", "manual");
+                res.put("ckAmbiguousManual", true);
+                res.put("ckSubmittedAt", guardNow);
+                res.put("reasonCode", "relogin_bg_unconfirmed");
+                res.put("skipReason", "relogin_bg_unconfirmed");
+                res.put("pageModePending", true);
+                res.put("pageModeTerminal", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_relogin_exec");
+                res.put("guardRelease", "foreground_log_or_status_or_next_station_day");
+                appendDiagLogEx(ctx, "WARN", "bg-relogin", dispName, 0,
+                        "后台重登身份未核实（execUid空=" + (execUid.length() == 0)
+                                + " credUid空=" + (credUid.length() == 0)
+                                + " 不一致=" + (execUid.length() > 0 && credUid.length() > 0 && !execUid.equals(credUid))
+                                + "），不写凭据不落戳，会话已回滚；前台登录一次绑定身份后后台才落戳", false);
+                return;
+            }
+            // done 凭据回收 CAS（令牌轮换防陈旧 refresh 吊销）：身份核实
+            // 后才写，credUid 空绝不把未知账号凭据绑到本账号。
+            if (identityVerified && credKey != null && credKey.length() > 0) {
+                JSONObject lsPatch = new JSONObject();
+                String capTok = exec.optString("token", "");
+                String capRef = exec.optString("refresh", "");
+                String capBearer = exec.optString("bearer", "");
+                String capUserRaw = exec.optString("user", "");
+                if (capTok.length() > 0) lsPatch.put("webToken", capTok);
+                if (capRef.length() > 0) lsPatch.put("webRefresh", capRef);
+                if (capBearer.length() > 0) lsPatch.put("webAccessToken", capBearer);
+                if (capUserRaw.length() > 0) lsPatch.put("webUserRaw", capUserRaw);
+                if (execUid.length() > 0) lsPatch.put("webUserId", execUid);
+                if (lsPatch.length() > 0) {
+                    JSONObject committedLs = patchStoreCredFieldsCas(ctx, credKey, lsPatch, null, expectedCredRef[0]);
+                    if (committedLs != null) {
+                        expectedCredRef[0] = new JSONObject(committedLs.toString());
+                        if (cred != null) {
+                            Iterator<String> lIt = lsPatch.keys();
+                            while (lIt.hasNext()) {
+                                String k = lIt.next();
+                                cred.put(k, lsPatch.opt(k));
+                            }
+                        }
+                    }
+                }
+            }
+            // 证据：checked_in 回调，或刷新余额 delta（二次确认上涨持续）。
+            boolean evidence = checkedInCb;
+            double deltaAmt = 0.0;
+            String res2Outcome = "";
+            boolean res2PageExecTask = false;
+            if (!evidence && identityVerified) {
+                JSONObject req2 = new JSONObject(req.toString());
+                req2.put("doCheckin", sessionRecovery && req.optBoolean("doCheckin", false));
+                req2.put("reloginCkBg", false);
+                req2.put("sessionRecovery", false);
+                req2.put("doProbeKey", false);
+                req2.put("doRefresh", true);
+                // req2 注入本次重登新凭据+新鲜 cookie，否则刷新仍用旧
+                // 过期令牌，余额读不到、delta 证据链断裂。
+                String capTok2 = exec.optString("token", "");
+                String capRef2 = exec.optString("refresh", "");
+                String capBearer2 = exec.optString("bearer", "");
+                if (capTok2.length() > 0) req2.put("webToken", capTok2);
+                if (capRef2.length() > 0) req2.put("webRefresh", capRef2);
+                if (capBearer2.length() > 0) req2.put("webAccessToken", capBearer2);
+                if (execUid.length() > 0) req2.put("userId", execUid);
+                String siteOrig2 = originOfUrl(st.optString("siteUrl", st.optString("url", "")));
+                String freshCk = readCookieHeaderForAcct(ctx, siteOrig2, acctKey, false);
+                if (freshCk != null && freshCk.length() > 0) req2.put("cookie", freshCk);
+                long verifyDeadline = System.currentTimeMillis() + 25000L;
+                if (deadlineMs > 0L) verifyDeadline = Math.min(verifyDeadline, deadlineMs);
+                req2.put("deadlineMs", verifyDeadline);
+                if (beforeBal != null) req2.put("prevBalance", beforeBal.doubleValue());
+                JSONObject res2 = RustCoreBridge.bgSyncAccount(req2, waCb);
+                if (res2 != null) {
+                    JSONObject patch2 = res2.optJSONObject("credPatch");
+                    if (patch2 != null && patch2.length() > 0) {
+                        JSONObject mergedPatch = res.optJSONObject("credPatch");
+                        if (mergedPatch == null) mergedPatch = new JSONObject();
+                        Iterator<String> pIt = patch2.keys();
+                        while (pIt.hasNext()) {
+                            String k = pIt.next();
+                            mergedPatch.put(k, patch2.opt(k));
+                        }
+                        res.put("credPatch", mergedPatch);
+                        // 立即 CAS 落盘（bgSyncAccountViaRust 主落盘段在 mergeBgReloginExec 之前已执行）
+                        try {
+                            JSONObject committedP2 = patchStoreCredFieldsCas(ctx, credKey, patch2, null, expectedCredRef[0]);
+                            if (committedP2 != null) {
+                                expectedCredRef[0] = new JSONObject(committedP2.toString());
+                                if (cred != null) {
+                                    Iterator<String> pIt2 = patch2.keys();
+                                    while (pIt2.hasNext()) {
+                                        String k2 = pIt2.next();
+                                        if (committedP2.has(k2)) cred.put(k2, committedP2.opt(k2));
+                                    }
+                                    if (committedP2.has("credGen")) cred.put("credGen", committedP2.optLong("credGen", 0L));
+                                }
+                            }
+                        } catch (Throwable ignoredP2) {}
+                    }
+                    JSONArray sc2 = res2.optJSONArray("setCookies");
+                    if (sc2 != null && sc2.length() > 0) {
+                        JSONArray mergedSc = res.optJSONArray("setCookies");
+                        if (mergedSc == null) mergedSc = new JSONArray();
+                        for (int i = 0; i < sc2.length(); i++) mergedSc.put(sc2.opt(i));
+                        res.put("setCookies", mergedSc);
+                        if (acctKey != null && acctKey.length() > 0) {
+                            try { persistBgSetCookies(ctx, st, siteOrig2, acctKey, false, false, sc2); }
+                            catch (Throwable ignoredSc2) {}
+                        }
+                    }
+                    String oc2 = res2.optString("checkinOutcome", "");
+                    res2Outcome = oc2;
+                    if (res2.optBoolean("pageExecTask", false)) {
+                        res2PageExecTask = true;
+                        res.put("pageExecTask", true);
+                    }
+                    for (String dk : new String[]{"deltaUsd", "deltaCny", "deltaPoints", "ckSubmittedAt", "checkinConfirmPending"}) {
+                        if (res2.has(dk) && !res2.isNull(dk)) res.put(dk, res2.opt(dk));
+                    }
+                    if ("done".equals(oc2) || "already".equals(oc2)) evidence = true;
+                    Double afterBal = res2.has("balance") && !res2.isNull("balance")
+                            ? Double.valueOf(res2.optDouble("balance")) : null;
+                    if (!evidence && beforeBal != null && afterBal != null
+                            && BgPageExecLogic.deltaCredited(beforeBal, afterBal, null)) {
+                        // 二次余额确认只刷余额、绝不再触发 doCheckin（防重复 POST 签到）
+                        JSONObject reqConfirm = new JSONObject(req2.toString());
+                        reqConfirm.put("doCheckin", false);
+                        JSONObject res3 = RustCoreBridge.bgSyncAccount(reqConfirm, waCb);
+                        Double confirmBal = res3 != null && res3.has("balance") && !res3.isNull("balance")
+                                ? Double.valueOf(res3.optDouble("balance")) : null;
+                        if (BgPageExecLogic.deltaCredited(beforeBal, confirmBal, null)) {
+                            evidence = true;
+                            deltaAmt = confirmBal.doubleValue() - beforeBal.doubleValue();
+                            res.put("balance", confirmBal.doubleValue());
+                            res.put("refOk", true);
+                        }
+                    } else if (afterBal != null && res2.optBoolean("refOk", false)) {
+                        res.put("balance", afterBal.doubleValue());
+                        res.put("refOk", true);
+                    }
+                }
+            }
+            if (sessionRecovery && "done".equals(stage) && identityVerified) {
+                // 会话已恢复：以重登后刷新/签到结果为准，不要求进账证据。
+                res.put("expired", false);
+                res.put("sessionRecovered", true);
+                res.put("checkinMethod", "bg_relogin_exec");
+                res.put("pending", false);
+                res.put("pageModePending", false);
+                String ocSr = res.optString("checkinOutcome", "");
+                // req2 结果已在上方合并 balance/refOk；保留 already 口径并写回 delta 进账。
+                if (evidence) {
+                    res.put("checkinOutcome", "already".equals(res2Outcome) ? "already" : "done");
+                    res.put("reasonCode", "session_recovered");
+                    res.put("skipReason", "session_recovered");
+                    if (deltaAmt > 0.0001 && !res.has("deltaUsd") && !res.has("deltaCny") && !res.has("deltaPoints")) {
+                        if (isPointsStation(st)) res.put("deltaPoints", deltaAmt);
+                        else if (st.optBoolean("voCny", false)) res.put("deltaCny", deltaAmt);
+                        else if (!isTokensStation(st)) res.put("deltaUsd", deltaAmt);
+                    }
+                } else if (res2PageExecTask) {
+                    res.put("checkinOutcome", "manual");
+                    res.put("reasonCode", "session_recovered");
+                    res.put("skipReason", "session_recovered");
+                } else if ("expired".equals(ocSr) || "manual".equals(ocSr) || ocSr.length() == 0) {
+                    res.put("checkinOutcome", res.optBoolean("refOk", false) ? "retry" : "manual");
+                    res.put("reasonCode", "session_recovered");
+                    res.put("skipReason", "session_recovered");
+                    res.put("pending", !res.optBoolean("refOk", false));
+                }
+                appendDiagLog(ctx, "bg-relogin", dispName, 0,
+                        "[session_recovered] 后台自动重登已恢复会话 refOk="
+                                + res.optBoolean("refOk", false) + " outcome="
+                                + res.optString("checkinOutcome", ""));
+                return;
+            }
+            // 登录算签到全覆盖：身份核实的真重登即算成功（freegg/AgentRouter
+            // GitHub 等），不要求 delta/checked_in 证据，金额不编数。
+            if (!sessionRecovery && "done".equals(stage) && identityVerified) evidence = true;
+            boolean crossDay = !guardDayStr.equals(stationDayAt(System.currentTimeMillis(),
+                    clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L)), parseTzOffsetMin(st)));
+            if (evidence && !crossDay) {
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                res.put("checkinOutcome", "done");
+                res.put("reasonCode", "relogin_bg_done");
+                res.put("skipReason", "relogin_bg_done");
+                res.put("pageModePending", false);
+                res.put("pending", false);
+                res.put("checkinMethod", "bg_relogin_exec");
+                if (deltaAmt > 0.0001) {
+                    if (isPointsStation(st)) res.put("deltaPoints", deltaAmt);
+                    else if (st.optBoolean("voCny", false)) res.put("deltaCny", deltaAmt);
+                    else if (!isTokensStation(st)) res.put("deltaUsd", deltaAmt);
+                }
+                nativePrefs(ctx).edit().remove("reloginNoEvidence|" + acctKey).commit();
+                res.put("evidenceKind", checkedInCb ? "checked_in" : (deltaAmt > 0.0001 ? "delta" : "relogin"));
+                if (!checkedInCb) res.put("deltaUncertain", true);
+                appendDiagLog(ctx, "bg-relogin", dispName, 0,
+                        "[relogin_bg_done] 后台重登签到完成 evidence="
+                                + (checkedInCb ? "checked_in" : "delta")
+                                + (baselineFromPrev ? " baseline=prevBalance" : "")
+                                + (deltaAmt > 0 ? " amount=" + deltaAmt : "")
+                                + (!checkedInCb ? "（余额上涨按签到进账记，如今日有充值/其他入账请核对流水）" : ""));
+                return;
+            }
+            if ("done".equals(stage)) {
+                // 已重登但无进账证据：保留守卫不重复重登，pending 明示未确认。
+                // 无 checked_in 站不天天 pending 通知：连续 2 天无证据后
+                // 降噪（仍不假标 done、守卫同日保留、前台可补核流水），
+                // 后台仍每日真重登，只是 不再天天弹 pending。
+                String noEvKey = "reloginNoEvidence|" + acctKey;
+                String noEvRaw = nativePrefs(ctx).getString(noEvKey, "");
+                int noEvCount = 1;
+                if (noEvRaw != null && noEvRaw.contains(":")) {
+                    String[] noEvParts = noEvRaw.split(":", 2);
+                    if (!guardDayStr.equals(noEvParts[0])) {
+                        try { noEvCount = Integer.parseInt(noEvParts[1]) + 1; } catch (Exception ignoredNoEv) {}
+                    } else {
+                        try { noEvCount = Integer.parseInt(noEvParts[1]); } catch (Exception ignoredNoEv2) {}
+                    }
+                }
+                nativePrefs(ctx).edit().putString(noEvKey, guardDayStr + ":" + noEvCount).commit();
+                boolean quietPending = noEvCount >= 2;
+                res.put("checkinOutcome", "manual");
+                res.put("ckAmbiguousManual", true);
+                res.put("ckSubmittedAt", guardNow);
+                res.put("reasonCode", "relogin_bg_unconfirmed");
+                res.put("skipReason", "relogin_bg_unconfirmed");
+                res.put("pageModePending", !quietPending);
+                res.put("pageModeTerminal", true);
+                res.put("pending", !quietPending);
+                res.put("checkinMethod", "bg_relogin_exec");
+                res.put("guardRelease", "foreground_log_or_status_or_next_station_day");
+                appendDiagLog(ctx, "bg-relogin", dispName, 0,
+                        "[relogin_bg_unconfirmed] 后台已重登但未核实到进账/checked_in，保留守卫不重复重登；"
+                                + "守卫释放：前台补核流水/状态证实已签或未签、或跨站日过期；"
+                                + "无证据连续天数=" + noEvCount + (quietPending ? "，已降噪不天天 pending（仍未标已签）" : ""));
+                return;
+            }
+            // human：人机/2FA/密码/超时。登录未完成、签到未提交，清守卫；
+            // pending 通知明示今日未签，尝试上限防空转。
+            clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+            String humanReason = exec != null ? exec.optString("reason", "") : "";
+            String reason = ("timeout".equals(humanReason) || "net-error".equals(humanReason)
+                    || "queue_timeout".equals(humanReason))
+                    ? "relogin_bg_timeout" : "relogin_bg_human";
+            res.put("checkinOutcome", "manual");
+            res.put("reasonCode", reason);
+            res.put("skipReason", reason);
+            res.put("pageModePending", true);
+            res.put("pageModeTerminal", true);
+            res.put("pending", true);
+            res.put("checkinMethod", "bg_relogin_exec");
+            appendDiagLog(ctx, "bg-relogin", dispName, 0,
+                    "[" + reason + "] 后台重登未完成（" + humanReason + "），今日未签到，pending 通知明示");
+        } catch (Throwable t) {
+            try {
+                res.put("checkinOutcome", "manual");
+                res.put("ckAmbiguousManual", true);
+                res.put("reasonCode", "relogin_bg_unconfirmed");
+                res.put("skipReason", "relogin_bg_unconfirmed");
+                res.put("pageModePending", true);
+                res.put("pageModeTerminal", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_relogin_exec");
+            } catch (Exception ignored) {}
+            appendDiagLogEx(ctx, "ERR", "bg-relogin", st.optString("name", ""), 0,
+                    "后台重登合并异常，标 ambiguous pending：" + formatThrowableBrief(t), false);
+        }
+    }
+
+    /**
+     * Phase2 TierB：后台 api 型站型包真执行。仅原生同步且验签/社区哈希
+     * 通过、bgAllowed 的包；守卫 write-ahead 先落，ambiguous 不重提；
+     * done 须余额 delta 独立核验（证据 App 独立裁定），already 认状态预检；
+     * absent 回传 spInvalidated 失效信号。降级包后台关。
+     */
+    private static void mergeBgStationPackApi(Context ctx, JSONObject st, JSONObject cred,
+                                              String credKey, String acctKey, long deadlineMs,
+                                              JSONObject req, JSONObject res,
+                                              String guardPrefKey, String guardDayStr, long guardTs,
+                                              JSONObject[] expectedCredRef,
+                                              RustCoreBridge.TokenPersistCallback waCb) {
+        try {
+            if (res == null || st == null || !req.optBoolean("doCheckin", false)) return;
+            JSONObject plugin = st.optJSONObject("plugin");
+            if (plugin == null) return;
+            // TierB bgAllowed 判断源统一原生同步表：JS plugin 只提供 id，
+            // mode/bgAllowed/downgraded 以同步条目为准（下方 entry 复核）。
+            StationPackNative.applyNativeBgState(ctx, st);
+            if (!"api".equals(plugin.optString("mode", ""))) return;
+            if (!plugin.optBoolean("bgAllowed", false)
+                    || plugin.optBoolean("downgraded", true)) return;
+            String outcome0 = res.optString("checkinOutcome", "");
+            if ("done".equals(outcome0) || "already".equals(outcome0)) return;
+            if (res.optBoolean("ckAmbiguousManual", false)
+                    || res.optBoolean("ckAbortedAmbiguous", false)) return;
+            long nowMs = System.currentTimeMillis();
+            if (guardTs > 0L && (nowMs - guardTs) < 26L * 60L * 60L * 1000L) return;
+            String packId = plugin.optString("id", "");
+            JSONObject entry = StationPackNative.findSyncedPack(ctx, packId);
+            if (entry == null || !entry.optBoolean("bgAllowed", false)
+                    || entry.optBoolean("downgraded", true)) return;
+            JSONObject pack = entry.optJSONObject("pack");
+            if (pack == null) return;
+            String siteOrigin = originOfUrl(st.optString("siteUrl", st.optString("url", "")));
+            if (siteOrigin.length() == 0 || !siteOrigin.startsWith("https://")) return;
+            String dispName = st.optString("name", "");
+
+            // spec 声明（与 JS spRequestSpec 同形）供原生取值
+            JSONObject spec = new JSONObject();
+            spec.put("packId", packId);
+            spec.put("downgraded", false);
+            JSONArray originsArr = new JSONArray();
+            originsArr.put(siteOrigin);
+            spec.put("stationOrigins", originsArr);
+            JSONObject authDecl = new JSONObject();
+            JSONObject vars = pack.optJSONObject("auth") != null
+                    ? pack.optJSONObject("auth").optJSONObject("vars") : null;
+            if (vars != null) {
+                Iterator<String> vit = vars.keys();
+                while (vit.hasNext()) {
+                    String vn = vit.next();
+                    JSONObject vd = vars.optJSONObject(vn);
+                    if (vd == null) continue;
+                    JSONObject decl = new JSONObject();
+                    decl.put("source", vd.optString("source", ""));
+                    decl.put("key", vd.optString("key", ""));
+                    decl.put("optional", "session".equals(vd.optString("source", "")));
+                    authDecl.put(vn, decl);
+                }
+            }
+            spec.put("auth", authDecl);
+            JSONObject authValues;
+            try {
+                authValues = StationPackNative.resolveAuthValues(ctx, spec, acctKey);
+            } catch (StationPackNative.SpException e) {
+                // 缺值 fail-closed：未提交，不落守卫
+                appendDiagLog(ctx, "bg-sp", dispName, 0,
+                        "站型包后台取值未过（" + e.code + "），未提交");
+                return;
+            }
+
+            // write-ahead 守卫（与页面执行同口径）
+            long guardNow = System.currentTimeMillis();
+            boolean guardPrefOk = guardPrefKey.length() == 0
+                    || nativePrefs(ctx).edit().putLong(guardPrefKey, guardNow).commit();
+            boolean guardCredOk = true;
+            if (credKey != null && credKey.length() > 0) {
+                JSONObject guardPatch = new JSONObject();
+                guardPatch.put("ckSubmittedAt", guardNow);
+                guardPatch.put("ckSubmittedDay", guardDayStr);
+                JSONObject committedGuard = patchStoreCredFieldsCas(
+                        ctx, credKey, guardPatch, null, expectedCredRef[0]);
+                if (committedGuard != null) {
+                    expectedCredRef[0] = new JSONObject(committedGuard.toString());
+                    if (cred != null) {
+                        cred.put("ckSubmittedAt", guardNow);
+                        cred.put("ckSubmittedDay", guardDayStr);
+                    }
+                } else {
+                    guardCredOk = false;
+                }
+            }
+            if (!guardPrefOk || !guardCredOk) {
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                appendDiagLogEx(ctx, "ERR", "bg-sp", dispName, 0,
+                        "站型包后台守卫落盘未确认，中止执行未提交", false);
+                return;
+            }
+
+            JSONObject payload = new JSONObject();
+            payload.put("pack", pack);
+            payload.put("origin", siteOrigin);
+            JSONObject origins = new JSONObject();
+            origins.put("site", siteOrigin);
+            String apiOrig = originOfUrl(st.optString("apiHost", ""));
+            if (apiOrig.length() > 0) origins.put("api", apiOrig);
+            String webOrig = originOfUrl(st.optString("webUrl", ""));
+            if (webOrig.length() > 0) origins.put("auth", webOrig);
+            payload.put("origins", origins);
+            payload.put("authValues", authValues);
+            payload.put("cookie", StationPackNative.cookieHeader(ctx, siteOrigin, acctKey));
+            payload.put("downgraded", false);
+            String verdictJson = RustCoreBridge.invoke(
+                    "stationpack_run_api", payload.toString());
+            JSONObject verdict = new JSONObject(verdictJson);
+            String outcome = verdict.optString("outcome", "ambiguous");
+            boolean submitted = verdict.optBoolean("submitted", true);
+            res.put("plugin", plugin);
+            res.put("checkinMethod", "bg_stationpack_api");
+
+            if ("already".equals(outcome)) {
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                res.put("checkinOutcome", "already");
+                res.put("pending", false);
+                res.put("pageModePending", false);
+                return;
+            }
+            if ("absent".equals(outcome)) {
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                res.put("spInvalidated", true);
+                JSONObject invPlugin = new JSONObject(plugin.toString());
+                invPlugin.put("invalidated", true);
+                res.put("plugin", invPlugin);
+                appendDiagLog(ctx, "bg-sp", dispName, 0,
+                        "站型包接口失效（absent），回传失效信号，未提交");
+                return;
+            }
+            if ("expired".equals(outcome)) {
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                res.put("expired", true);
+                return;
+            }
+            if ("blocked".equals(outcome) && !submitted) {
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                appendDiagLog(ctx, "bg-sp", dispName, 0,
+                        "站型包后台被拦（" + verdict.optString("error", "blocked")
+                                + "），未提交");
+                return;
+            }
+            if ("ok".equals(outcome)) {
+                // 证据独立裁定：余额 delta 核验，不过不落 done、守卫保留
+                Double beforeBal = res.optBoolean("refOk", false)
+                        && res.has("balance") && !res.isNull("balance")
+                        ? Double.valueOf(res.optDouble("balance")) : null;
+                boolean credited = false;
+                if (beforeBal != null) {
+                    JSONObject req2 = new JSONObject(req.toString());
+                    req2.put("doCheckin", false);
+                    req2.put("doProbeKey", false);
+                    req2.put("doRefresh", true);
+                    long verifyDeadline = System.currentTimeMillis() + 25000L;
+                    if (deadlineMs > 0L) verifyDeadline = Math.min(verifyDeadline, deadlineMs);
+                    req2.put("deadlineMs", verifyDeadline);
+                    req2.put("prevBalance", beforeBal.doubleValue());
+                    JSONObject res2 = RustCoreBridge.bgSyncAccount(req2, waCb);
+                    if (res2 != null && res2.has("balance") && !res2.isNull("balance")) {
+                        double after = res2.optDouble("balance");
+                        double reward = verdict.optDouble("reward", 0);
+                        credited = BgPageExecLogic.deltaCredited(beforeBal,
+                                Double.valueOf(after),
+                                reward > 0 ? Double.valueOf(reward) : null);
+                        res.put("balance", after);
+                        res.put("refOk", res2.optBoolean("refOk", false));
+                    }
+                }
+                if (credited) {
+                    clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                    res.put("checkinOutcome", "done");
+                    res.put("pending", false);
+                    res.put("pageModePending", false);
+                    if (verdict.optDouble("reward", 0) > 0) {
+                        res.put("ckAmount", verdict.optDouble("reward", 0));
+                    }
+                } else {
+                    res.put("checkinOutcome", "manual");
+                    res.put("ckAmbiguousManual", true);
+                    res.put("ckSubmittedAt", guardNow);
+                    res.put("reasonCode", "sp_unverified");
+                    res.put("pending", true);
+                    appendDiagLog(ctx, "bg-sp", dispName, 0,
+                            "站型包后台已提交但余额未核实进账，保留守卫不重提");
+                }
+                return;
+            }
+            // ambiguous：保留守卫不重提
+            res.put("checkinOutcome", "manual");
+            res.put("ckAmbiguousManual", true);
+            res.put("ckSubmittedAt", guardNow);
+            res.put("reasonCode", "sp_ambiguous");
+            res.put("pending", true);
+        } catch (Throwable t) {
+            appendDiagLogEx(ctx, "WARN", "bg-sp", st.optString("name", ""), 0,
+                    "站型包后台执行异常，结果未知保留守卫: "
+                            + formatThrowableBrief(t), false);
+            try {
+                res.put("checkinOutcome", "manual");
+                res.put("ckAmbiguousManual", true);
+                res.put("pending", true);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private static void mergeBgPageExec(Context ctx, JSONObject st, JSONObject cred,
+                                        String credKey, String acctKey, boolean allowCmFallback,
+                                        boolean allowApiCmFallback,
+                                        long deadlineMs, JSONObject req, JSONObject res,
+                                        String guardPrefKey, String guardDayStr, long guardTs,
+                                        JSONObject[] expectedCredRef,
+                                        RustCoreBridge.TokenPersistCallback waCb) {
+        try {
+            if (res == null || !res.optBoolean("pageExecTask", false)) return;
+            if (!req.optBoolean("doCheckin", false)) return;
+            res.remove("pageExecTask");
+            // TierA bgAllowed/unsupported 判断源统一原生同步表。
+            StationPackNative.applyNativeBgState(ctx, st);
+            // Phase2：站型包含未支持页面原语时后台不执行点击，显式 manual 未提交。
+            if (BgPageExecLogic.pluginUnsupportedBlocks(st)) {
+                res.put("checkinOutcome", "manual");
+                res.put("reasonCode", "sp_unsupported_primitive");
+                res.put("skipReason", "sp_unsupported_primitive");
+                res.put("pageModePending", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_stationpack_page");
+                JSONObject spPlugin = st.optJSONObject("plugin");
+                if (spPlugin != null) res.put("plugin", spPlugin);
+                appendDiagLog(ctx, "bg-sp", st.optString("name", ""), 0,
+                        "站型包含未支持页面原语，后台未执行、未提交，留前台处理");
+                return;
+            }
+            String dispName = st.optString("name", "");
+            long nowMs = System.currentTimeMillis();
+            // 已有未确认提交守卫：绝不重开页面重提（ambiguous 不重发）。
+            if (guardTs > 0L && (nowMs - guardTs) < 26L * 60L * 60L * 1000L) {
+                res.put("checkinOutcome", "manual");
+                res.put("ckAmbiguousManual", true);
+                res.put("ckSubmittedAt", guardTs);
+                res.put("reasonCode", "ambiguous_guard_pending");
+                res.put("skipReason", "ambiguous_guard_pending");
+                res.put("pageModePending", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_page_exec");
+                appendDiagLog(ctx, "bg-page", dispName, 0, "已有未确认提交守卫，后台页面签到不重提，留待确认");
+                return;
+            }
+            String attemptKey = "page_exec_attempt|" + acctKey + "|" + guardDayStr;
+            int attempts = nativePrefs(ctx).getInt(attemptKey, 0);
+            if (!BgPageExecLogic.attemptAllowed(attempts)) {
+                if (tryBgApiFallback(ctx, st, cred, credKey, acctKey, allowCmFallback, allowApiCmFallback, deadlineMs, req, res,
+                        "page_exec_capped", expectedCredRef, waCb)) return;
+                res.put("checkinOutcome", "manual");
+                res.put("reasonCode", "page_exec_capped");
+                res.put("skipReason", "page_exec_capped");
+                res.put("pageModePending", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_page_exec");
+                appendDiagLog(ctx, "bg-page", dispName, 0,
+                        "今日后台页面真执行已达 " + attempts + " 次上限，留 pending 前台处理");
+                return;
+            }
+            // write-ahead：点击前先落守卫（prefs + cred 同步 commit），进程被杀也不双点。
+            long guardNow = System.currentTimeMillis();
+            boolean guardPrefOk = guardPrefKey.length() == 0
+                    || nativePrefs(ctx).edit().putLong(guardPrefKey, guardNow).commit();
+            boolean guardCredOk = true;
+            if (credKey != null && credKey.length() > 0) {
+                JSONObject guardPatch = new JSONObject();
+                guardPatch.put("ckSubmittedAt", guardNow);
+                guardPatch.put("ckSubmittedDay", guardDayStr);
+                JSONObject committedGuard = patchStoreCredFieldsCas(ctx, credKey, guardPatch, null, expectedCredRef[0]);
+                if (committedGuard != null) {
+                    expectedCredRef[0] = new JSONObject(committedGuard.toString());
+                    if (cred != null) {
+                        cred.put("ckSubmittedAt", guardNow);
+                        cred.put("ckSubmittedDay", guardDayStr);
+                    }
+                } else {
+                    guardCredOk = false;
+                }
+            }
+            if (!guardPrefOk || !guardCredOk) {
+                // 未实际提交：清掉已落盘的那一半守卫，绝不留盲拦残留。
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                // 守卫落盘未确认绝不点击：前台守卫看不见 = 双提交风险。
+                appendDiagLogEx(ctx, "ERR", "bg-page", dispName, 0,
+                        "防重守卫落盘未确认（pref=" + guardPrefOk + " cred=" + guardCredOk + "），中止后台页面执行", false);
+                // 守卫落盘失败不降级接口：前台守卫看不见时接口提交同样
+                // 有双提风险，排除该降级出口，只留 pending 前台处理。
+                res.put("checkinOutcome", "manual");
+                res.put("reasonCode", "page_exec_session");
+                res.put("skipReason", "page_exec_session");
+                res.put("pageModePending", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_page_exec");
+                return;
+            }
+            nativePrefs(ctx).edit().putInt(attemptKey, attempts + 1).commit();
+            JSONObject act = BgPageActExecutor.execute(ctx, st, cred, acctKey,
+                    !allowCmFallback, deadlineMs);
+            String skippedReason = act != null ? act.optString("skipped", "") : "";
+            if (skippedReason.length() > 0) {
+                // 未真执行（前台活跃/代理/切槽未确认等）：清守卫、退次数，pending 回落通知。
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+                int curAttempts = nativePrefs(ctx).getInt(attemptKey, 0);
+                if (curAttempts > 0) nativePrefs(ctx).edit().putInt(attemptKey, curAttempts - 1).commit();
+                res.put("checkinOutcome", "manual");
+                res.put("reasonCode", skippedReason);
+                res.put("skipReason", skippedReason);
+                res.put("pageModePending", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_page_exec");
+                appendDiagLog(ctx, "bg-page", dispName, 0,
+                        "[" + skippedReason + "] 后台页面签到未执行，留 pending 前台处理");
+                tryBgApiFallback(ctx, st, cred, credKey, acctKey, allowCmFallback, allowApiCmFallback, deadlineMs, req, res,
+                        skippedReason, expectedCredRef, waCb);
+                return;
+            }
+            JSONObject verdict = BgPageExecLogic.mapResult(act, st.optDouble("quotaPerUnit", 500000.0));
+            String outcome = verdict.optString("outcome", "manual");
+            String reason = verdict.optString("reasonCode", "page_exec_mismatch");
+            boolean pending = verdict.optBoolean("pageModePending", true);
+            boolean ambiguous = verdict.optBoolean("ambiguous", false);
+            if (ambiguous && act != null && (act.optBoolean("timeout", false)
+                    || act.optBoolean("cancelled", false) || act.optBoolean("aborted", false))) {
+                // abort→ambiguous 标记落 res，降级决策与通知链都认。
+                res.put("ckAbortedAmbiguous", true);
+            }
+            boolean clearGuard = verdict.optBoolean("clearGuard", false);
+            double amount = verdict.optDouble("amount", 0.0);
+            // 路径失效自动重学（后台）：学到的按钮失效且明确未点击时，
+            // 同轮剥离 learned 配置走通用发现重试一次；成功即静默签到，
+            // 前台下次打开再学回新路径。手填/点选配置不剥离。
+            if ("manual".equals(outcome) && "page_exec_mismatch".equals(reason)
+                    && act != null && !act.optBoolean("clicked", false)
+                    && ("learned".equals(st.optString("ckBtnTextSrc", ""))
+                        || "learned".equals(st.optString("ckAnchorKwSrc", "")))) {
+                try {
+                    JSONObject genericSt = new JSONObject(st.toString());
+                    genericSt.remove("ckBtnSelector");
+                    genericSt.remove("ckBtnText");
+                    genericSt.remove("ckBtnTextSrc");
+                    genericSt.remove("ckBtnAnchor");
+                    genericSt.remove("ckAnchorKwSrc");
+                    genericSt.remove("ckSteps");
+                    genericSt.remove("ckFramePath");
+                    JSONObject act2 = BgPageActExecutor.execute(ctx, genericSt, cred, acctKey,
+                            !allowCmFallback, deadlineMs);
+                    if (act2 != null && act2.optString("skipped", "").length() == 0) {
+                        JSONObject verdict2 = BgPageExecLogic.mapResult(act2,
+                                st.optDouble("quotaPerUnit", 500000.0));
+                        String outcome2 = verdict2.optString("outcome", "manual");
+                        // 重试只要已点击/ambiguous 原样采纳判定保留守卫，
+                        // 绝不丢弃后回落 manual/API 双提。
+                        if ("done".equals(outcome2) || "already".equals(outcome2)
+                                || verdict2.optBoolean("needsBalanceVerify", false)
+                                || act2.optBoolean("clicked", false)
+                                || (act2.optBoolean("cancelled", false)
+                                    && !act2.optBoolean("preClick", false))
+                                || verdict2.optBoolean("ambiguous", false)) {
+                            act = act2;
+                            verdict = verdict2;
+                            outcome = outcome2;
+                            reason = verdict2.optString("reasonCode", reason);
+                            pending = verdict2.optBoolean("pageModePending", pending);
+                            ambiguous = verdict2.optBoolean("ambiguous", false);
+                            clearGuard = verdict2.optBoolean("clearGuard", false);
+                            amount = verdict2.optDouble("amount", 0.0);
+                            appendDiagLog(ctx, "bg-page", dispName, 0,
+                                    "原签到路径已失效，后台通用发现重试成功 outcome=" + outcome);
+                        }
+                    }
+                } catch (Throwable tRelearn) {
+                    // 重试异常结果未知（可能已点击）：ambiguous 保留守卫，
+                    // 绝不保持原 manual 判定回落 API 双提。
+                    outcome = "manual";
+                    reason = "page_exec_unconfirmed";
+                    pending = true;
+                    ambiguous = true;
+                    clearGuard = false;
+                    res.put("ckAbortedAmbiguous", true);
+                    appendDiagLogEx(ctx, "WARN", "bg-page", dispName, 0,
+                            "后台通用发现重试异常，结果未知标 ambiguous 保留守卫不回落接口："
+                                    + formatThrowableBrief(tRelearn), false);
+                }
+            }
+            // 余额 delta 核验：基线只认本轮 refOk 新鲜余额，陈旧 prevBalance 不作基线。
+            if (verdict.optBoolean("needsBalanceVerify", false)) {
+                Double beforeBal = res.optBoolean("refOk", false) && res.has("balance") && !res.isNull("balance")
+                        ? Double.valueOf(res.optDouble("balance")) : null;
+                if (beforeBal == null && !verdict.optBoolean("netOk", false)) {
+                    outcome = "manual";
+                    reason = "page_exec_unconfirmed";
+                    pending = true;
+                    ambiguous = true;
+                    clearGuard = false;
+                } else if (beforeBal != null) {
+                JSONObject req2 = new JSONObject(req.toString());
+                req2.put("doCheckin", false);
+                req2.put("doProbeKey", false);
+                req2.put("doRefresh", true);
+                long verifyDeadline = System.currentTimeMillis() + 25000L;
+                if (deadlineMs > 0L) verifyDeadline = Math.min(verifyDeadline, deadlineMs);
+                req2.put("deadlineMs", verifyDeadline);
+                if (beforeBal != null) req2.put("prevBalance", beforeBal.doubleValue());
+                JSONObject res2 = RustCoreBridge.bgSyncAccount(req2, waCb);
+                if (res2 != null) {
+                    JSONObject patch2 = res2.optJSONObject("credPatch");
+                    if (patch2 != null && patch2.length() > 0) {
+                        JSONObject mergedPatch = res.optJSONObject("credPatch");
+                        if (mergedPatch == null) mergedPatch = new JSONObject();
+                        Iterator<String> pIt = patch2.keys();
+                        while (pIt.hasNext()) {
+                            String k = pIt.next();
+                            mergedPatch.put(k, patch2.opt(k));
+                        }
+                        res.put("credPatch", mergedPatch);
+                    }
+                    JSONArray sc2 = res2.optJSONArray("setCookies");
+                    if (sc2 != null && sc2.length() > 0) {
+                        JSONArray mergedSc = res.optJSONArray("setCookies");
+                        if (mergedSc == null) mergedSc = new JSONArray();
+                        for (int i = 0; i < sc2.length(); i++) mergedSc.put(sc2.opt(i));
+                        res.put("setCookies", mergedSc);
+                    }
+                    Double afterBal = res2.has("balance") && !res2.isNull("balance")
+                            ? Double.valueOf(res2.optDouble("balance")) : null;
+                    Double expectedAmt = amount > 0 ? Double.valueOf(amount) : null;
+                    boolean deltaOk = BgPageExecLogic.deltaCredited(beforeBal, afterBal, expectedAmt);
+                    if (deltaOk) {
+                        // 二次确认上涨持续，防瞬时错账（Rust done 路径同口径）。
+                        JSONObject res3 = RustCoreBridge.bgSyncAccount(req2, waCb);
+                        Double confirmBal = res3 != null && res3.has("balance") && !res3.isNull("balance")
+                                ? Double.valueOf(res3.optDouble("balance")) : null;
+                        if (!BgPageExecLogic.deltaCredited(beforeBal, confirmBal, expectedAmt)) {
+                            deltaOk = false;
+                        } else {
+                            afterBal = confirmBal;
+                        }
+                    }
+                    if (deltaOk) {
+                        outcome = "done";
+                        reason = "page_exec_done";
+                        pending = false;
+                        ambiguous = false;
+                        clearGuard = true;
+                        amount = afterBal.doubleValue() - beforeBal.doubleValue();
+                        res.put("balance", afterBal.doubleValue());
+                        res.put("refOk", true);
+                    } else if (res2.optBoolean("expired", false)) {
+                        outcome = "expired";
+                        reason = "page_exec_relogin";
+                        pending = true;
+                        ambiguous = true;
+                        clearGuard = false;
+                        res.put("expired", true);
+                    } else if (afterBal != null && res2.optBoolean("refOk", false)) {
+                        res.put("balance", afterBal.doubleValue());
+                        res.put("refOk", true);
+                        if ("done".equals(outcome)) {
+                            // successHint 金额未见 delta 进账：降 unconfirmed 不落戳。
+                            outcome = "manual";
+                            reason = "page_exec_unconfirmed";
+                            pending = true;
+                            ambiguous = true;
+                            clearGuard = false;
+                        }
+                    } else if ("done".equals(outcome) && !verdict.optBoolean("netOk", false)) {
+                        // 余额复核刷新失败/超时：不得默认落 done，降为 unconfirmed 保留守卫。
+                        outcome = "manual";
+                        reason = "page_exec_unconfirmed";
+                        pending = true;
+                        ambiguous = true;
+                        clearGuard = false;
+                    }
+                } else if ("done".equals(outcome) && !verdict.optBoolean("netOk", false)) {
+                    outcome = "manual";
+                    reason = "page_exec_unconfirmed";
+                    pending = true;
+                    ambiguous = true;
+                    clearGuard = false;
+                }
+                }
+            }
+            // LS 轮换令牌回收 -> cred CAS（防陈旧 refresh 触发令牌族吊销）。
+            JSONObject cap = act != null ? act.optJSONObject("_lsCapture") : null;
+            if (cap != null && cred != null) {
+                String capUid = cap.optString("userId", "");
+                String credUid = cred.optString("webUserId", cred.optString("userId", ""));
+                if (capUid.length() > 0 && credUid.length() > 0 && !capUid.equals(credUid)) {
+                    appendDiagLogEx(ctx, "WARN", "bg-page", dispName, 0,
+                            "LS 回收身份与账号不一致，丢弃回收令牌防串号", false);
+                    cap = null;
+                }
+            }
+            if (cap != null && credKey != null && credKey.length() > 0) {
+                JSONObject lsPatch = new JSONObject();
+                String capTok = cap.optString("token", "");
+                String capRef = cap.optString("refresh", "");
+                String capBearer = cap.optString("bearer", "");
+                String capUserRaw = cap.optString("userRaw", "");
+                String capUserId = cap.optString("userId", "");
+                if (capTok.length() > 0) lsPatch.put("webToken", capTok);
+                if (capRef.length() > 0) lsPatch.put("webRefresh", capRef);
+                if (capBearer.length() > 0) lsPatch.put("webAccessToken", capBearer);
+                if (capUserRaw.length() > 0) lsPatch.put("webUserRaw", capUserRaw);
+                if (capUserId.length() > 0) lsPatch.put("webUserId", capUserId);
+                if (lsPatch.length() > 0) {
+                    JSONObject committedLs = patchStoreCredFieldsCas(ctx, credKey, lsPatch, null, expectedCredRef[0]);
+                    if (committedLs != null) {
+                        expectedCredRef[0] = new JSONObject(committedLs.toString());
+                        if (cred != null) {
+                            Iterator<String> lIt = lsPatch.keys();
+                            while (lIt.hasNext()) {
+                                String k = lIt.next();
+                                cred.put(k, lsPatch.opt(k));
+                            }
+                        }
+                    }
+                }
+            }
+            // 跨站日完成：昨日奖励不记今日已签，降 unconfirmed 待核对。
+            if (("done".equals(outcome) || "already".equals(outcome))
+                    && !guardDayStr.equals(stationDayAt(System.currentTimeMillis(),
+                            clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L)), parseTzOffsetMin(st)))) {
+                outcome = "manual";
+                reason = "page_exec_unconfirmed";
+                pending = true;
+                ambiguous = true;
+                clearGuard = false;
+                amount = 0;
+            }
+            if (clearGuard) {
+                clearBgPageGuard(ctx, cred, credKey, guardPrefKey, expectedCredRef);
+            }
+            if (clearGuard && !ambiguous && "manual".equals(outcome)
+                    && tryBgApiFallback(ctx, st, cred, credKey, acctKey, allowCmFallback, allowApiCmFallback, deadlineMs, req, res,
+                            reason, expectedCredRef, waCb)) {
+                return;
+            }
+            res.put("checkinOutcome", outcome);
+            res.put("reasonCode", reason);
+            res.put("skipReason", reason);
+            res.put("pageModePending", pending);
+            res.put("pending", pending);
+            res.put("checkinMethod", "bg_page_exec");
+            if (pending && ("page_exec_human".equals(reason) || "page_exec_capped".equals(reason)
+                    || "page_exec_mismatch".equals(reason) || ambiguous)) {
+                res.put("pageModeTerminal", true);
+            }
+            if (ambiguous) {
+                res.put("ckAmbiguousManual", true);
+                res.put("ckSubmittedAt", guardNow);
+            }
+            if ("expired".equals(outcome)) res.put("expired", true);
+            if ("done".equals(outcome) && amount > 0.0001) {
+                // delta 分账与 Rust 同口径：积分/人民币分账，token 站不记账。
+                if (isPointsStation(st)) res.put("deltaPoints", amount);
+                else if (st.optBoolean("voCny", false)) res.put("deltaCny", amount);
+                else if (!isTokensStation(st)) res.put("deltaUsd", amount);
+            }
+            appendDiagLog(ctx, "bg-page", dispName, 0,
+                    "[" + reason + "] 后台页面真执行结果 outcome=" + outcome
+                            + " clicked=" + (act != null && act.optBoolean("clicked", false))
+                            + " chPassed=" + (act != null && act.optBoolean("chPassed", false))
+                            + " netHits=" + (act != null ? act.optInt("netHits", -1) : -1)
+                            + (amount > 0 ? " amount=" + amount : "")
+                            + (pending ? "，留 pending 前台处理" : ""));
+        } catch (Throwable t) {
+            // 执行器异常：结果未知按 ambiguous pending，绝不假标、绝不重提。
+            try {
+                res.put("checkinOutcome", "manual");
+                res.put("ckAmbiguousManual", true);
+                res.put("reasonCode", "page_exec_timeout");
+                res.put("skipReason", "page_exec_timeout");
+                res.put("pageModePending", true);
+                res.put("pending", true);
+                res.put("checkinMethod", "bg_page_exec");
+            } catch (Exception ignored) {}
+            appendDiagLogEx(ctx, "ERR", "bg-page", st.optString("name", ""), 0,
+                    "后台页面真执行异常，标 ambiguous pending：" + formatThrowableBrief(t), false);
+        }
+    }
+
+    private static String pageExecReasonText(String code) {
+        if ("page_exec_done".equals(code)) return "后台页面签到已完成";
+        if ("page_exec_already".equals(code)) return "后台页面签到确认今日已签";
+        if ("page_exec_human".equals(code)) return "后台页面签到遇人机验证，需打开 App 前台处理";
+        if ("page_exec_relogin".equals(code)) return "后台页面签到发现登录失效，需重新登录";
+        if ("page_exec_timeout".equals(code)) return "后台页面签到结果未确认，需打开 App 核对";
+        if ("page_exec_unconfirmed".equals(code)) return "后台页面签到已提交待确认，需打开 App 核对";
+        if ("page_exec_mismatch".equals(code)) return "后台页面签到未找到签到入口，需打开 App 前台处理";
+        if ("page_exec_failed".equals(code)) return "后台页面签到被站点拒绝，将自动重试";
+        if ("page_exec_proxy".equals(code)) return "本站配了站级代理，后台页面签到需打开 App 前台执行";
+        if ("page_exec_session".equals(code)) return "账号会话切换未确认，后台页面签到需打开 App 前台执行";
+        if ("page_exec_capped".equals(code)) return "今日后台页面签到已多次尝试，需打开 App 前台处理";
+        return "页面模式签到需打开 App 前台执行";
+    }
+
+    private static void clearBgPageGuard(Context ctx, JSONObject cred, String credKey,
+                                         String guardPrefKey, JSONObject[] expectedCredRef) {
+        try {
+            boolean credCleared = true;
+            if (credKey != null && credKey.length() > 0) {
+                JSONObject cleared = patchStoreCredFieldsCas(ctx, credKey, null,
+                        new String[]{"ckSubmittedAt", "ckSubmittedDay"}, expectedCredRef[0]);
+                if (cleared != null) expectedCredRef[0] = new JSONObject(cleared.toString());
+                else credCleared = false;
+            }
+            if (credCleared && guardPrefKey != null && guardPrefKey.length() > 0) {
+                nativePrefs(ctx).edit().remove(guardPrefKey).commit();
+            }
+            if (cred != null) {
+                cred.remove("ckSubmittedAt");
+                cred.remove("ckSubmittedDay");
+            }
+        } catch (Exception ignored) {}
+    }
+    /**
+     * NoRefresh 双源下发（P1-3/P1-12 残余）：sub2 合并 cred(Rust 写) 与
+     * st(前台写) 两源、时间戳成对，TTL 才接线通；web 按基址+TTL 判定，
+     * 换基址后旧 404 标记不下发。返回 web 标记是否因换基址失效
+     * （调用方在锁内据此清 cred 旧标记）。
+     */
+    private static boolean applyNoRefreshToReq(JSONObject req, JSONObject credObj,
+                                               JSONObject st, String siteOrig, String apiOrig) {
+        try {
+            long[] sub2 = ResidualFixLogic.mergeNoRefresh(
+                    credObj != null && credObj.optBoolean("sub2NoRefresh", false),
+                    credObj != null ? credObj.optLong("sub2NoRefreshAt", 0L) : 0L,
+                    st != null && st.optBoolean("sub2NoRefresh", false),
+                    st != null ? st.optLong("sub2NoRefreshAt", 0L) : 0L);
+            req.put("sub2NoRefresh", sub2[0] != 0L);
+            req.put("sub2NoRefreshAt", sub2[1]);
+            boolean webFlag = credObj != null && credObj.optBoolean("webNoRefresh", false);
+            long webAt = credObj != null ? credObj.optLong("webNoRefreshAt", 0L) : 0L;
+            String bound = credObj != null ? credObj.optString("webNoRefreshOrigin", "") : "";
+            boolean active = ResidualFixLogic.webNoRefreshActive(
+                    webFlag, webAt, bound, siteOrig, apiOrig, System.currentTimeMillis());
+            req.put("webNoRefresh", active);
+            req.put("webNoRefreshAt", active ? webAt : 0L);
+            return webFlag && bound.trim().length() > 0 && !active
+                    && webAt > 0L
+                    && System.currentTimeMillis() - webAt < ResidualFixLogic.NO_REFRESH_TTL_MS;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** credPatch/removals 落盘前统一处理 NoRefresh：
+     *  web 写 true 盖基址戳、清标记连带清戳；sub2 清除转负墓碑
+     *  （flag=false+now），防 st 旧标记在后台成功后继续挡刷新。
+     *  返回可能新建/扩充的 patch，rems 经 holder 回传。 */
+    private static JSONObject stampNoRefreshPatch(JSONObject patch, String[][] remsHolder, String origin) {
+        ResidualFixLogic.stampWebNoRefreshOrigin(patch, origin);
+        String[] rems = remsHolder != null ? remsHolder[0] : null;
+        if (rems != null) {
+            java.util.ArrayList<String> kept = new java.util.ArrayList<String>();
+            boolean webCleared = false;
+            boolean sub2Cleared = false;
+            for (String r : rems) {
+                if ("webNoRefresh".equals(r) || "webNoRefreshAt".equals(r)) webCleared = true;
+                if ("sub2NoRefresh".equals(r) || "sub2NoRefreshAt".equals(r)) {
+                    sub2Cleared = true;
+                    continue; // 转负墓碑 patch，不真删
+                }
+                kept.add(r);
+            }
+            if (webCleared && !kept.contains("webNoRefreshOrigin")) {
+                kept.add("webNoRefreshOrigin");
+            }
+            if (sub2Cleared) {
+                try {
+                    if (patch == null) patch = new JSONObject();
+                    if (!patch.optBoolean("sub2NoRefresh", false)) {
+                        patch.put("sub2NoRefresh", false);
+                        patch.put("sub2NoRefreshAt", System.currentTimeMillis());
+                    }
+                } catch (Exception ignored) {}
+            }
+            if (remsHolder != null) remsHolder[0] = kept.toArray(new String[0]);
+        }
+        return patch;
+    }
+
     public static JSONObject bgSyncAccountViaRust(Context ctx, JSONObject st, JSONObject cred,
                                                   String credKey, String acctKey, String acctId,
                                                   boolean allowCmFallback,
                                                   boolean doRefresh, boolean doProbeKey, boolean doCheckin,
                                                   Double prevBalance) {
+        return bgSyncAccountViaRust(ctx, st, cred, credKey, acctKey, acctId,
+                allowCmFallback, doRefresh, doProbeKey, doCheckin, prevBalance, 0L, "");
+    }
+
+    public static JSONObject bgSyncAccountViaRust(Context ctx, JSONObject st, JSONObject cred,
+                                                  String credKey, String acctKey, String acctId,
+                                                  boolean allowCmFallback,
+                                                  boolean doRefresh, boolean doProbeKey, boolean doCheckin,
+                                                  Double prevBalance, long deadlineMs, String runId) {
+        return bgSyncAccountViaRust(ctx, st, cred, credKey, acctKey, acctId,
+                allowCmFallback, allowCmFallback, doRefresh, doProbeKey, doCheckin, prevBalance, deadlineMs, runId);
+    }
+
+    public static JSONObject bgSyncAccountViaRust(Context ctx, JSONObject st, JSONObject cred,
+                                                  String credKey, String acctKey, String acctId,
+                                                  boolean allowCmFallback, boolean allowApiCmFallback,
+                                                  boolean doRefresh, boolean doProbeKey, boolean doCheckin,
+                                                  Double prevBalance, long deadlineMs, String runId) {
         try {
             if (!RustCoreBridge.isAvailable() || st == null) {
                 return new JSONObject("{\"ok\":false,\"error\":\"rust_unavailable\"}");
@@ -1915,29 +4815,81 @@ public final class MirrorNativeKit {
             req.put("siteUrl", siteUrl);
             req.put("apiBase", st.optString("apiBase", ""));
             req.put("apiHost", st.optString("apiHost", ""));
+            String apiOrigCk = originOfUrl(st.optString("apiHost", ""));
+            if (apiOrigCk.length() == 0) apiOrigCk = originOfUrl(st.optString("apiBase", ""));
             String ck = readCookieHeaderForAcct(ctx, siteOrig, acctKey, allowCmFallback);
             if (ck != null && ck.length() > 0) req.put("cookie", ck);
+            if (apiOrigCk.length() > 0 && !apiOrigCk.equals(siteOrig)) {
+                String apiCk0 = readCookieHeaderForAcct(ctx, apiOrigCk, acctKey, allowApiCmFallback);
+                if (apiCk0 != null && apiCk0.length() > 0) req.put("apiCookie", apiCk0);
+            }
+            String expCoolKeyInit = "bg_exp_alert|" + (acctKey != null && acctKey.length() > 0 ? acctKey : (st.optString("id", "") + "|" + (acctId != null ? acctId : "default")));
+            long expCoolLastInit = nativePrefs(ctx).getLong(expCoolKeyInit, 0L);
+            long expCoolUntilInit = expCoolLastInit > 0L ? (expCoolLastInit + 6L * 60L * 60L * 1000L) : 0L;
             if (cred != null) {
                 req.put("webToken", cred.optString("webToken", ""));
+                req.put("webTokenExp", cred.optLong("webTokenExp", 0L));
                 req.put("webAccessToken", cred.optString("webAccessToken", ""));
+                req.put("webAccessExp", cred.optLong("webAccessExp", 0L));
                 req.put("webRefresh", cred.optString("webRefresh", ""));
+                req.put("webRefreshPending", cred.optString("webRefreshPending", ""));
+                req.put("webRefreshManualRequired", cred.optBoolean("webRefreshManualRequired", false));
+                req.put("identityMismatchCount", cred.optLong("identityMismatchCount", 0L));
+                req.put("identityMismatchSince", cred.optLong("identityMismatchSince", 0L));
+                req.put("sub2RefreshFailCount", cred.optLong("sub2RefreshFailCount", 0L));
+                req.put("sub2RefreshFailAt", cred.optLong("sub2RefreshFailAt", 0L));
+                req.put("sessionAt", cred.optLong("sessionAt", 0L));
+                req.put("ckSubmittedAtMs", cred.optLong("ckSubmittedAt", 0L));
+                req.put("ckPrecheckUnknownBlockedAtMs", cred.optLong("ckPrecheckUnknownBlockedAt", 0L));
+                expCoolUntilInit = Math.max(expCoolUntilInit, cred.optLong("bgExpiredAlertUntil", 0L));
                 req.put("webSid", cred.optString("webSid", ""));
-                req.put("webNoRefresh", cred.optBoolean("webNoRefresh", false));
+                applyNoRefreshToReq(req, cred, st, siteOrig, apiOrigCk);
+                req.put("credGen", cred.optLong("credGen", 0L));
+                JSONObject iq0 = cred.optJSONObject("identityQuarantine");
+                if (iq0 != null) req.put("identityQuarantine", iq0);
+                req.put("webRefreshQuarantined", cred.optString("webRefreshQuarantined", ""));
                 req.put("apiToken", cred.optString("token", ""));
                 req.put("userId", cred.optString("userId", cred.optString("webUserId", "")));
                 req.put("email", cred.optString("email", cred.optString("webEmail", "")));
                 req.put("primaryApiKey", pickPrimaryKeyBg(cred));
             }
-            req.put("sub2NoRefresh", st.optBoolean("sub2NoRefresh", false));
+            if (expCoolUntilInit > 0L) req.put("expiredCooldownUntilMs", expCoolUntilInit);
+            if (cred == null) applyNoRefreshToReq(req, null, st, siteOrig, apiOrigCk);
             req.put("probeUa", st.optString("probeUa", ""));
             req.put("veloera", st.optBoolean("veloera", false));
             if (st.has("visitCk")) req.put("visitCk", st.optBoolean("visitCk", false));
             req.put("ckPage", st.optString("ckPage", ""));
             req.put("checkinPath", st.optString("checkinPath", ""));
+            JSONObject ckFoundReq = st.optJSONObject("ckFound");
+            if (ckFoundReq != null && "page".equals(ckFoundReq.optString("kind", ""))) {
+                req.put("ckFoundUrl", ckFoundReq.optString("url", ""));
+            }
             JSONObject ckApi = st.optJSONObject("ckApi");
             if (ckApi != null) req.put("ckApi", ckApi);
+            JSONArray ckStepsArr = st.optJSONArray("ckSteps");
+            if (ckStepsArr != null && ckStepsArr.length() > 0) req.put("ckSteps", ckStepsArr);
+            req.put("ckBtnSelector", st.optString("ckBtnSelector", ""));
+            req.put("ckBtnText", st.optString("ckBtnText", ""));
+            JSONObject ckAnc = st.optJSONObject("ckBtnAnchor");
+            if (ckAnc != null) {
+                req.put("ckBtnAnchor", ckAnc);
+                if (ckAnc.optString("kw", "").length() > 0) {
+                    req.put("ckBtnKw", ckAnc.optString("kw", ""));
+                }
+            }
+            req.put("ckNeedVisible", st.optBoolean("ckNeedVisible", false));
+            req.put("ckApiFirst", st.optBoolean("ckApiFirst", false));
+            if (deadlineMs > 0L) req.put("deadlineMs", deadlineMs);
+            Integer bgExplicitTzMin = parseTzOffsetMin(st);
+            req.put("tzOffsetMs", bgExplicitTzMin != null ? (bgExplicitTzMin.longValue() * 60000L) : (long) java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()));
+            if (runId != null && runId.length() > 0) req.put("runId", runId);
             double ckDelay = st.optDouble("ckDelaySec", 0.0);
-            if (ckDelay > 0) req.put("ckDelaySec", Math.min(30.0, ckDelay));
+            // 等待秒数真等且只等一遍：Rust 为单一等待 owner（页面候选旧口径
+            // 扣下 delay 指望 ACT 等，但 Rust 走接口签到时 ACT 不开页、delay
+            // 被吞；后台 hint 已不再带 delayMs 防双等）。
+            if (ckDelay > 0 && !Double.isNaN(ckDelay) && !Double.isInfinite(ckDelay)) {
+                req.put("ckDelaySec", Math.min(30.0, ckDelay));
+            }
             req.put("quotaPerUnit", st.optDouble("quotaPerUnit", 500000.0));
             if (prevBalance != null) req.put("prevBalance", prevBalance.doubleValue());
             req.put("isPoints", isPointsStation(st));
@@ -1971,63 +4923,358 @@ public final class MirrorNativeKit {
             } catch (Exception ignoredSensHdr) {}
             if (customHdrs.length() > 0) req.put("customHeaders", customHdrs);
             boolean acctUsageOff = st.optBoolean("usageDisabled", false);
+            // INT-1: quarantineAction/manual from meta station/account
+            String quarantineAction = st.optString("quarantineAction", "");
+            boolean manualSync = st.optBoolean("manual", false);
             JSONArray bgAccts = st.optJSONArray("accounts");
             if (bgAccts != null && acctKey != null && acctKey.length() > 0) {
                 for (int ai = 0; ai < bgAccts.length(); ai++) {
                     JSONObject ao = bgAccts.optJSONObject(ai);
                     if (ao != null && acctKey.equals(ao.optString("acctKey", ""))) {
                         acctUsageOff = ao.optBoolean("usageDisabled", false);
+                        if (ao.optString("quarantineAction", "").length() > 0) {
+                            quarantineAction = ao.optString("quarantineAction", "");
+                        }
+                        manualSync = manualSync || ao.optBoolean("manual", false);
                         break;
                     }
                 }
             }
+            req.put("quarantineAction", quarantineAction);
+            req.put("manual", manualSync);
             req.put("doRefresh", doRefresh);
             req.put("doProbeKey", doProbeKey && !acctUsageOff);
-            req.put("doCheckin", doCheckin);
-            req.put("allowPrivate", WorkspaceKit.isUserConfiguredStationUrl(ctx, siteUrl));
+            // 重登型签到由 Java 后台重登执行器真执行，Rust 只刷新不提交，
+            // 防接口/页面路径与重登双提交。
+            req.put("doCheckin", doCheckin && !st.optBoolean("reloginCk", false));
+            req.put("reloginCkBg", doCheckin && st.optBoolean("reloginCk", false));
+            req.put("allowPrivate", WorkspaceKit.isUserConfiguredStationUrl(ctx, siteUrl)
+                    || WorkspaceKit.isVpnConfiguredStationAllowed(ctx, siteUrl));
             req.put("proxySpec", RustCoreBridge.resolveProxySpec(ctx, siteUrl));
-            req.put("defaultUa", getWebUa(ctx));
+            req.put("defaultUa", getWebUaForOrigin(ctx, siteOrig));
             // Participate in the shared refresh lock so foreground and
             // background never rotate the same refresh token concurrently.
             String apiOrigForLock = originOfUrl(st.optString("apiHost", ""));
             if (apiOrigForLock.length() == 0) apiOrigForLock = originOfUrl(st.optString("apiBase", ""));
             if (apiOrigForLock.length() == 0) apiOrigForLock = siteOrig;
             String refreshLockKey = apiOrigForLock + "|" + (acctKey == null ? "" : acctKey);
-            boolean lockHeld = false;
+            String refreshLockTok = "";
+            // P1-4: 合理锁 TTL (30s) + 验主心跳续租，避免 120s 僵尸锁或长任务期间锁过期
+            final long LOCK_LEASE_MS = 30000L;
             long lockWaitDeadline = System.currentTimeMillis() + 8000L;
             while (System.currentTimeMillis() < lockWaitDeadline) {
-                if (acquireRefreshLock(refreshLockKey, 120000L)) { lockHeld = true; break; }
+                refreshLockTok = acquireRefreshLockToken(refreshLockKey, LOCK_LEASE_MS);
+                if (refreshLockTok.length() > 0) break;
                 try { Thread.sleep(200L); } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     break;
                 }
             }
-            if (!lockHeld) { JSONObject busy=new JSONObject(); try{busy.put("ok",false);busy.put("ckOutcome","retry");busy.put("error","lock_busy");}catch(Exception ignoredBusy){} return busy; }
-            JSONObject expectedCred = null;
-            try { if (cred != null) expectedCred = new JSONObject(cred.toString()); } catch (Exception ignoredExp) {}
+            if (refreshLockTok.length() == 0) { JSONObject busy=new JSONObject(); try{busy.put("ok",false);busy.put("checkinOutcome","retry");busy.put("skipReason","refresh_lock_busy");busy.put("reasonCode","refresh_lock_busy");busy.put("error","lock_busy");}catch(Exception ignoredBusy){} return busy; }
+            final String ckLockKey = siteOrig + "|" + (acctKey == null ? "" : acctKey);
+            String ckLockTok = "";
+            if (doCheckin) {
+                long ckWaitDeadline = System.currentTimeMillis() + 4000L;
+                while (System.currentTimeMillis() < ckWaitDeadline) {
+                    ckLockTok = acquireCheckinLockToken(ckLockKey, LOCK_LEASE_MS);
+                    if (ckLockTok.length() > 0) break;
+                    try { Thread.sleep(200L); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                if (ckLockTok.length() == 0) {
+                    if (!doRefresh && !doProbeKey) {
+                        releaseRefreshLockToken(refreshLockKey, refreshLockTok);
+                        JSONObject busy = new JSONObject();
+                        try { busy.put("ok", false); busy.put("checkinOutcome", "retry"); busy.put("skipReason", "checkin_lock_busy"); busy.put("reasonCode", "checkin_lock_busy"); busy.put("error", "checkin_lock_busy"); } catch (Exception ignoredBusy2) {}
+                        return busy;
+                    }
+                    req.put("doCheckin", false);
+                    req.put("reloginCkBg", false);
+                }
+            }
+            final String fRefLockKey = refreshLockKey;
+            final String fRefLockTok = refreshLockTok;
+            final String fCkLockTok = ckLockTok;
+            java.util.concurrent.ScheduledFuture<?> renewFuture = null;
+            try {
+                renewFuture = getLockRenewExec().scheduleAtFixedRate(new Runnable() {
+                    @Override public void run() {
+                        if (fRefLockTok.length() > 0) renewRefreshLockToken(fRefLockKey, fRefLockTok, LOCK_LEASE_MS);
+                        if (fCkLockTok.length() > 0) renewCheckinLockToken(ckLockKey, fCkLockTok, LOCK_LEASE_MS);
+                    }
+                }, 10000L, 10000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (Throwable ignoredRenew) {}
             JSONObject res;
             try {
-                res = RustCoreBridge.bgSyncAccount(req);
+                // P0-3 / P1-4: 进锁后重读最新凭据；若凭据已被删除，绝不回落陈旧 cred 副本
+                final JSONObject[] expectedCredRef = new JSONObject[1];
+                boolean credDeletedInStore = false;
+                if (credKey != null && credKey.length() > 0) {
+                    String latestRaw = storeGet(ctx, credKey);
+                    if (latestRaw != null && latestRaw.length() > 2) {
+                        try {
+                            JSONObject latestC = new JSONObject(latestRaw);
+                            expectedCredRef[0] = new JSONObject(latestRaw);
+                            req.put("webToken", latestC.optString("webToken", ""));
+                            req.put("webTokenExp", latestC.optLong("webTokenExp", 0L));
+                            req.put("webAccessToken", latestC.optString("webAccessToken", ""));
+                            req.put("webAccessExp", latestC.optLong("webAccessExp", 0L));
+                            req.put("webRefresh", latestC.optString("webRefresh", ""));
+                            req.put("webRefreshPending", latestC.optString("webRefreshPending", ""));
+                            req.put("webRefreshManualRequired", latestC.optBoolean("webRefreshManualRequired", false));
+                            req.put("identityMismatchCount", latestC.optLong("identityMismatchCount", 0L));
+                            req.put("identityMismatchSince", latestC.optLong("identityMismatchSince", 0L));
+                            req.put("sub2RefreshFailCount", latestC.optLong("sub2RefreshFailCount", 0L));
+                            req.put("sub2RefreshFailAt", latestC.optLong("sub2RefreshFailAt", 0L));
+                            req.put("sessionAt", latestC.optLong("sessionAt", 0L));
+                            req.put("ckSubmittedAtMs", latestC.optLong("ckSubmittedAt", 0L));
+                            long expCoolLock = Math.max(expCoolUntilInit, latestC.optLong("bgExpiredAlertUntil", 0L));
+                            if (expCoolLock > 0L) req.put("expiredCooldownUntilMs", expCoolLock);
+                            req.put("webSid", latestC.optString("webSid", ""));
+                            boolean webStaleBase = applyNoRefreshToReq(req, latestC, st, siteOrig, apiOrigCk);
+                            if (webStaleBase && credKey != null && credKey.length() > 0) {
+                                // 换基址后旧 webNoRefresh 标记清掉，不再靠 TTL 熬一天。
+                                JSONObject staleCleared = patchStoreCredFieldsCas(ctx, credKey, null,
+                                        new String[]{"webNoRefresh", "webNoRefreshAt", "webNoRefreshOrigin"},
+                                        expectedCredRef[0]);
+                                if (staleCleared != null) {
+                                    expectedCredRef[0] = new JSONObject(staleCleared.toString());
+                                }
+                            }
+                            req.put("credGen", latestC.optLong("credGen", 0L));
+                            JSONObject iqL = latestC.optJSONObject("identityQuarantine");
+                            if (iqL != null) req.put("identityQuarantine", iqL);
+                            else req.remove("identityQuarantine");
+                            req.put("webRefreshQuarantined", latestC.optString("webRefreshQuarantined", ""));
+                            if (cred != null) {
+                                Iterator<String> lIt = latestC.keys();
+                                while (lIt.hasNext()) { String lk = lIt.next(); cred.put(lk, latestC.opt(lk)); }
+                            }
+                        } catch (Exception ignoredFresh) {}
+                    } else if (cred != null && cred.length() > 0) {
+                        // 凭据库里已被清空/退出，不得回落陈旧内存副本
+                        credDeletedInStore = true;
+                        req.remove("webToken");
+                        req.remove("webAccessToken");
+                        req.remove("webRefresh");
+                        req.remove("webRefreshPending");
+                        req.remove("webSid");
+                        req.remove("apiToken");
+                        req.put("webNoRefresh", false);
+                        req.put("webNoRefreshAt", 0L);
+                        req.put("sub2NoRefresh", false);
+                        req.put("sub2NoRefreshAt", 0L);
+                    }
+                }
+                if (credDeletedInStore) {
+                    JSONObject delRes = new JSONObject();
+                    delRes.put("ok", true);
+                    delRes.put("expired", true);
+                    delRes.put("skipReason", "cred_deleted");
+                    return delRes;
+                }
+                // P1-5: 锁内重读站点域与 API 域最新 Cookie，按同源隔离下发 Rust
+                String freshCkInLock = readCookieHeaderForAcct(ctx, siteOrig, acctKey, allowCmFallback);
+                if (freshCkInLock != null && freshCkInLock.length() > 0) req.put("cookie", freshCkInLock);
+                else req.remove("cookie");
+                if (apiOrigCk.length() > 0 && !apiOrigCk.equals(siteOrig)) {
+                    String freshApiCkInLock = readCookieHeaderForAcct(ctx, apiOrigCk, acctKey, allowApiCmFallback);
+                    if (freshApiCkInLock != null && freshApiCkInLock.length() > 0) req.put("apiCookie", freshApiCkInLock);
+                    else req.remove("apiCookie");
+                }
+                // P1-6: ambiguous 守卫覆盖整个当日签到周期（非 15 分钟），仅当状态端点明确未签才解除
+                long stClockOffBg = clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L));
+                Integer stTzBg = parseTzOffsetMin(st);
+                String guardDayStr = stationDayAt(System.currentTimeMillis(), stClockOffBg, stTzBg);
+                String guardPrefKey = (acctKey != null && acctKey.length() > 0) ? ("ck_guard|" + acctKey + "|" + guardDayStr) : "";
+                long guardTs = guardPrefKey.length() > 0 ? nativePrefs(ctx).getLong(guardPrefKey, 0L) : 0L;
+                if (guardTs <= 0L && expectedCredRef[0] != null) {
+                    long credSubAt = expectedCredRef[0].optLong("ckSubmittedAt", 0L);
+                    String credSubDay = expectedCredRef[0].optString("ckSubmittedDay", "");
+                    if (credSubAt > 0L && (guardDayStr.equals(credSubDay) || (credSubDay.length() == 0 && stationDayAt(credSubAt, stClockOffBg, stTzBg).equals(guardDayStr)))) {
+                        guardTs = credSubAt;
+                    }
+                }
+                if (guardTs > 0L) req.put("ckSubmittedAtMs", Math.max(req.optLong("ckSubmittedAtMs", 0L), guardTs));
+                if (guardTs > 0L && (System.currentTimeMillis() - guardTs) < 26L * 60L * 60L * 1000L) {
+                    req.put("ckSubmittedUnconfirmed", true);
+                }
+                // P0-4: write-ahead 回调——Rust 刷新轮换成功/身份不符隔离时立刻同步 commit 落盘，不等整轮结束
+                final Context fCtx = ctx;
+                final String fCredKey = credKey;
+                final JSONObject fCred = cred;
+                final String fSiteOrig = siteOrig;
+                final String fAcctKey = acctKey;
+                final JSONObject fSt = st;
+                final boolean fAllowSiteCm = allowCmFallback;
+                final boolean fAllowApiCm = allowApiCmFallback;
+                RustCoreBridge.TokenPersistCallback waCb = new RustCoreBridge.TokenPersistCallback() {
+                    @Override public boolean onPersist(String patchJson) {
+                        if (patchJson == null || patchJson.length() < 2 || fCredKey == null || fCredKey.length() == 0) return false;
+                        try {
+                            JSONObject pObj = new JSONObject(patchJson);
+                            JSONObject waPatch = pObj.optJSONObject("credPatch");
+                            JSONArray waRemsArr = pObj.optJSONArray("credRemovals");
+                            JSONArray waScArr = pObj.optJSONArray("setCookies");
+                            boolean credOk = true;
+                            if ((waPatch != null && waPatch.length() > 0) || (waRemsArr != null && waRemsArr.length() > 0)) {
+                                // INT-2: removals CAS (patch keeps its own CAS)
+                                String[] waRems = filterCredRemovalsCas(fCtx, fCredKey, waRemsArr, pObj,
+                                        expectedCredRef[0], fSt != null ? fSt.optString("name", "") : "");
+                                String[][] waRemsHolder = new String[][]{waRems};
+                                waPatch = stampNoRefreshPatch(waPatch, waRemsHolder, fSiteOrig);
+                                waRems = waRemsHolder[0];
+                                JSONObject committed = patchStoreCredFieldsCas(fCtx, fCredKey, waPatch, waRems, expectedCredRef[0]);
+                                if (committed == null) {
+                                    credOk = false;
+                                } else {
+                                    expectedCredRef[0] = new JSONObject(committed.toString());
+                                    if (fCred != null) {
+                                        if (waPatch != null) {
+                                            Iterator<String> wIt = waPatch.keys();
+                                            while (wIt.hasNext()) { String wk = wIt.next(); if (committed.has(wk)) fCred.put(wk, committed.opt(wk)); else fCred.remove(wk); }
+                                        }
+                                        if (waRems != null) {
+                                            for (String rk : waRems) fCred.remove(rk);
+                                        }
+                                        if (committed.has("credGen")) fCred.put("credGen", committed.optLong("credGen", 0L));
+                                    }
+                                }
+                            }
+                            // P0-4: NewAPI 轮换响应携带的 Set-Cookie 同步 write-ahead 落盘
+                            if (credOk && waScArr != null && waScArr.length() > 0 && fAcctKey != null && fAcctKey.length() > 0) {
+                                credOk = persistBgSetCookies(fCtx, fSt, fSiteOrig, fAcctKey, fAllowSiteCm, fAllowApiCm, waScArr);
+                            }
+                            return credOk;
+                        } catch (Throwable ignoredWa) {
+                            return false;
+                        }
+                    }
+                };
+                res = RustCoreBridge.bgSyncAccount(req, waCb);
+                if (res.optBoolean("ckGuardCleared", false) && guardPrefKey.length() > 0) {
+                    nativePrefs(ctx).edit().remove(guardPrefKey).commit();
+                    if (credKey != null && credKey.length() > 0) {
+                        JSONObject clearedSnap = patchStoreCredFieldsCas(ctx, credKey, null,
+                                new String[]{"ckSubmittedAt", "ckSubmittedDay"}, expectedCredRef[0]);
+                        if (clearedSnap != null) expectedCredRef[0] = clearedSnap;
+                    }
+                }
+                long retSubmittedAt = res.optLong("ckSubmittedAt", 0L);
+                if (retSubmittedAt > 0L && guardPrefKey.length() > 0) {
+                    nativePrefs(ctx).edit().putLong(guardPrefKey, retSubmittedAt).commit();
+                }
+                // credential patch-back (持锁完成同步 CAS 落盘，防止并发刷新竞态)
+                JSONObject patch = res.optJSONObject("credPatch");
+                JSONArray remsArr = res.optJSONArray("credRemovals");
+                if ((patch != null && patch.length() > 0) || (remsArr != null && remsArr.length() > 0)) {
+                    // INT-2: removals CAS (patch keeps its own CAS)
+                    String[] rems = filterCredRemovalsCas(ctx, credKey, remsArr, res,
+                            expectedCredRef[0], st.optString("name", ""));
+                    String[][] remsHolder = new String[][]{rems};
+                    patch = stampNoRefreshPatch(patch, remsHolder, siteOrig);
+                    rems = remsHolder[0];
+                    JSONObject committedEnd = patchStoreCredFieldsCas(ctx, credKey, patch, rems, expectedCredRef[0]);
+                    if (committedEnd != null) {
+                        expectedCredRef[0] = new JSONObject(committedEnd.toString());
+                    }
+                    if (committedEnd != null && cred != null) {
+                        if (patch != null) {
+                            Iterator<String> pIt = patch.keys();
+                            while (pIt.hasNext()) {
+                                String k = pIt.next();
+                                if (committedEnd.has(k)) cred.put(k, committedEnd.opt(k));
+                            }
+                        }
+                        if (rems != null) {
+                            for (String k : rems) { if (!committedEnd.has(k)) cred.remove(k); }
+                        }
+                        if (committedEnd.has("credGen")) cred.put("credGen", committedEnd.optLong("credGen", 0L));
+                    }
+                }
+                // P0-2: 终局信封 Set-Cookie 与 write-ahead 同一落盘路径
+                // （origin 白名单+属性表+CM 回读校验），不再双份实现漂移。
+                JSONArray scArr = res.optJSONArray("setCookies");
+                if (scArr != null && scArr.length() > 0 && acctKey != null && acctKey.length() > 0) {
+                    persistBgSetCookies(ctx, st, siteOrig, acctKey, allowCmFallback, allowApiCmFallback, scArr);
+                }
+                // R52/J-37: Rust 判定页面模式 -> 持锁真执行离屏页面签到并合并核验结果。
+                // 锁覆盖执行+核验全程，防前后台双点；守卫 write-ahead 防进程被杀后重提。
+                mergeBgPageExec(ctx, st, cred, credKey, acctKey, allowCmFallback, allowApiCmFallback, deadlineMs,
+                        req, res, guardPrefKey, guardDayStr, guardTs, expectedCredRef, waCb);
+                // 2026-12-26 三模式全自动触发：普通站（非 reloginCk）会话
+                // 过期且该账号存了自动登录方式（账号密码/GitHub/L站）时，
+                // 后台自动填表/点授权恢复会话，不再只标已失效等前台。
+                // 使用按账号克隆的 stForRelogin，绝不原地篡改共享 st 污染同站其他子号。
+                JSONObject stForRelogin = st;
+                {
+                    String acctMode = "";
+                    boolean acctHasPw = false;
+                    boolean foundAcctObj = false;
+                    JSONArray bgAcctsSr = st.optJSONArray("accounts");
+                    if (bgAcctsSr != null) {
+                        for (int aiSr = 0; aiSr < bgAcctsSr.length(); aiSr++) {
+                            JSONObject aoSr = bgAcctsSr.optJSONObject(aiSr);
+                            if (aoSr != null && acctKey != null
+                                    && acctKey.equals(aoSr.optString("acctKey", ""))) {
+                                foundAcctObj = true;
+                                acctMode = aoSr.optString("reloginMode", "");
+                                acctHasPw = aoSr.optBoolean("hasPw", false);
+                                break;
+                            }
+                        }
+                    }
+                    if (!foundAcctObj || (bgAcctsSr != null && bgAcctsSr.length() <= 1)) {
+                        if (acctMode.length() == 0) acctMode = st.optString("reloginMode", "");
+                        if (!acctHasPw) acctHasPw = st.optBoolean("hasPw", false);
+                    }
+                    boolean hasAutoMaterial = acctHasPw
+                            || "password".equals(acctMode)
+                            || "github".equals(acctMode)
+                            || "linuxdo".equals(acctMode);
+                    if (!hasAutoMaterial) {
+                        String vaultKeySr = (acctId == null || acctId.length() == 0
+                                || "default".equals(acctId))
+                                ? ("pw:" + st.optString("id", ""))
+                                : ("pw:" + st.optString("id", "") + "__" + acctId);
+                        try {
+                            String entSr = vaultRead(ctx, vaultKeySr);
+                            hasAutoMaterial = entSr != null && entSr.length() > 0;
+                            if (hasAutoMaterial) acctHasPw = true;
+                        } catch (Throwable ignoredSr) {}
+                    }
+                    if (req.optBoolean("reloginCkBg", false) || (st.optBoolean("webLogin", false)
+                            && (res.optBoolean("expired", false)
+                                || "expired".equals(res.optString("checkinOutcome", "")))
+                            && hasAutoMaterial)) {
+                        stForRelogin = new JSONObject(st.toString());
+                        stForRelogin.put("reloginMode", acctMode);
+                        stForRelogin.put("hasPw", acctHasPw);
+                        if (!req.optBoolean("reloginCkBg", false)) {
+                            req.put("reloginCkBg", true);
+                            req.put("sessionRecovery", true);
+                            appendDiagLog(ctx, "bg-relogin", st.optString("name", ""), 0,
+                                    "会话过期且存有自动登录方式，后台自动重登恢复 mode="
+                                            + (acctMode.length() > 0 ? acctMode : "password"));
+                        }
+                    }
+                }
+                boolean wasSessionRecovery = req.optBoolean("sessionRecovery", false);
+                mergeBgReloginExec(ctx, stForRelogin, cred, credKey, acctKey, acctId, deadlineMs,
+                        req, res, guardPrefKey, guardDayStr, guardTs, expectedCredRef, waCb);
+                if (wasSessionRecovery && res.optBoolean("sessionRecovered", false)
+                        && res.optBoolean("pageExecTask", false)) {
+                    mergeBgPageExec(ctx, st, cred, credKey, acctKey, allowCmFallback, allowApiCmFallback, deadlineMs,
+                            req, res, guardPrefKey, guardDayStr, guardTs, expectedCredRef, waCb);
+                }
+                mergeBgStationPackApi(ctx, st, cred, credKey, acctKey, deadlineMs,
+                        req, res, guardPrefKey, guardDayStr, guardTs, expectedCredRef, waCb);
             } finally {
-                if (lockHeld) releaseRefreshLock(refreshLockKey);
-            }
-            // credential patch-back (token rotation / webNoRefresh / refresh removal)
-            JSONObject patch = res.optJSONObject("credPatch");
-            JSONArray remsArr = res.optJSONArray("credRemovals");
-            if ((patch != null && patch.length() > 0) || (remsArr != null && remsArr.length() > 0)) {
-                String[] rems = null;
-                if (remsArr != null && remsArr.length() > 0) {
-                    rems = new String[remsArr.length()];
-                    for (int i = 0; i < remsArr.length(); i++) rems[i] = remsArr.optString(i, "");
-                }
-                if (cred != null && patch != null) {
-                    Iterator<String> pIt = patch.keys();
-                    while (pIt.hasNext()) { String k = pIt.next(); cred.put(k, patch.opt(k)); }
-                }
-                if (cred != null && rems != null) {
-                    for (String k : rems) cred.remove(k);
-                }
-                patchStoreCredFieldsCas(ctx, credKey, patch, rems, expectedCred);
+                if (renewFuture != null) { try { renewFuture.cancel(false); } catch (Throwable ignoredRf) {} }
+                if (ckLockTok.length() > 0) releaseCheckinLockToken(ckLockKey, ckLockTok);
+                if (refreshLockTok.length() > 0) releaseRefreshLockToken(refreshLockKey, refreshLockTok);
             }
             JSONArray diagArr = res.optJSONArray("diag");
             if (diagArr != null) {
@@ -2129,7 +5376,7 @@ public final class MirrorNativeKit {
                     totalUsd += curBal; // CNY 站不折美元、不进 USD 合计（禁猜汇率）
                 }
                 long wClockOff = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", 0L)) : clampClockOffsetMs(st.optLong("srvClockOffsetMs", 0L));
-                String wToday = stationDayAt(System.currentTimeMillis(), wClockOff);
+                String wToday = stationDayAt(System.currentTimeMillis(), wClockOff, parseTzOffsetMin(st));
                 boolean aBannedW = a.optBoolean("banned", false);
                 String wCkState = a.optString("checkin", "");
                 boolean ckEligible = !aBannedW && !stCkDisabled && !"none".equals(wCkState) && ("todo".equals(wCkState) || "done".equals(wCkState));
@@ -2257,17 +5504,42 @@ public final class MirrorNativeKit {
                     nsp.edit()
                             .putString(KEY_BG_META, encryptPrefValue(ctx, freshArr.toString()))
                             .putLong(KEY_BG_META_VER, curVer + 1L)
+                            .putString(KEY_BG_META_HASH, metaPayloadHash(freshArr.toString(),
+                                    readMetaPrefDecrypted(ctx, nsp, KEY_WIDGET_SNAP, "{}")))
                             .commit();
                 }
             } catch (Exception ignored) {}
         }
     }
 
+    /** CR-4a: monotonic background-run generation. Every bg update record
+     *  carries it as "gen"; JS rejects whole records older than the last
+     *  applied gen, so a stale run can never overwrite newer state. */
+    private static long nextBgGen(Context ctx) {
+        synchronized (UPDATES_LOCK) {
+            SharedPreferences sp = nativePrefs(ctx);
+            long gen = sp.getLong(KEY_BG_GEN, 0L) + 1L;
+            sp.edit().putLong(KEY_BG_GEN, gen).commit();
+            return gen;
+        }
+    }
+
     public static JSONObject runBackgroundSyncAndCheckin(Context ctx, boolean doCheckin,
                                                          boolean doRefresh, boolean notifyUser) {
+        long defaultDeadline = System.currentTimeMillis() + 8L * 60L * 1000L;
+        String defaultRunId = "bg-" + System.currentTimeMillis() + "-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        return runBackgroundSyncAndCheckin(ctx, doCheckin, doRefresh, notifyUser, defaultDeadline, defaultRunId);
+    }
+
+    public static JSONObject runBackgroundSyncAndCheckin(Context ctx, boolean doCheckin,
+                                                         boolean doRefresh, boolean notifyUser,
+                                                         long deadlineMs, String runId) {
         synchronized (BG_SYNC_LOCK) {
             JSONObject summary = new JSONObject();
-            int okCk = 0, alreadyCk = 0, manualCk = 0, retryableCk = 0, expiredN = 0, lowBalN = 0, refOk = 0;
+            int okCk = 0, alreadyCk = 0, manualCk = 0, retryableCk = 0, expiredN = 0, expiredTotal = 0, lowBalN = 0, refOk = 0, pageModePendingN = 0, pageModeTerminalN = 0, skippedManualN = 0, reloginCkN = 0;
+            final long bgGen = nextBgGen(ctx);
+            StringBuilder pageModeNames = new StringBuilder();
+            StringBuilder pageModeReasons = new StringBuilder();
             double totalDeltaUsd = 0.0;
             StringBuilder alertNames = new StringBuilder();
             String today = todayStr();
@@ -2290,6 +5562,7 @@ public final class MirrorNativeKit {
                     JSONArray dbStArr = MirrorDbHelper.getInstance(ctx).loadStationsMetaForBg();
                     if (dbStArr != null && dbStArr.length() > 0) stArr = dbStArr;
                 }
+                boolean metaEmpty = (stArr.length() == 0);
                 JSONObject cfg = new JSONObject(getBgScheduleConfigJson(ctx));
                 double lowThresh = cfg.optDouble("lowBalanceThreshold", 0.0);
 
@@ -2302,23 +5575,244 @@ public final class MirrorNativeKit {
                 boolean metaMutated = false;
                 boolean interrupted = false;
 
+                // Opt-6 (Plan B): 后台多站点 4 路同源互斥并发预执行（同源多账号仍严格串行，
+                // 不并发修改 stArr / newUpdates / allWidgetRows，Phase 2 按原顺序原子落盘）。
+                final Map<String, Integer> siteOrigAcctCount = new LinkedHashMap<String, Integer>();
+                final Map<String, Integer> apiOrigAcctCount = new LinkedHashMap<String, Integer>();
+                for (int si = 0; si < stArr.length(); si++) {
+                    JSONObject sOther = stArr.optJSONObject(si);
+                    if (sOther == null) continue;
+                    JSONArray oa = sOther.optJSONArray("accounts");
+                    int acCnt = (oa != null ? oa.length() : 1);
+                    String oSite = originOfUrl(sOther.optString("siteUrl", ""));
+                    String oApi = originOfUrl(sOther.optString("apiHost", ""));
+                    if (oApi.length() == 0) oApi = originOfUrl(sOther.optString("apiBase", ""));
+                    if (oSite.length() > 0) {
+                        Integer prev = siteOrigAcctCount.get(oSite);
+                        siteOrigAcctCount.put(oSite, (prev == null ? 0 : prev.intValue()) + acCnt);
+                        Integer prevA = apiOrigAcctCount.get(oSite);
+                        apiOrigAcctCount.put(oSite, (prevA == null ? 0 : prevA.intValue()) + acCnt);
+                    }
+                    if (oApi.length() > 0 && !oApi.equals(oSite)) {
+                        Integer prevA2 = apiOrigAcctCount.get(oApi);
+                        apiOrigAcctCount.put(oApi, (prevA2 == null ? 0 : prevA2.intValue()) + acCnt);
+                    }
+                }
+                final ConcurrentHashMap<String, Object[]> bgPrefetchMap = new ConcurrentHashMap<String, Object[]>();
+                final java.util.HashSet<String> bgScheduledKeys = new java.util.HashSet<String>();
+                final Map<String, List<Object[]>> bgOriginGroups = new LinkedHashMap<String, List<Object[]>>();
+                final Map<String, String> bgOriginAlias = new LinkedHashMap<String, String>();
+                int bgTotalTasks = 0;
+                for (int pi = 0; pi < stArr.length(); pi++) {
+                    JSONObject pst = stArr.optJSONObject(pi);
+                    if (pst == null) continue;
+                    JSONArray paccts = pst.optJSONArray("accounts");
+                    if (paccts == null) continue;
+                    String pOrig = originOfUrl(pst.optString("siteUrl", ""));
+                    String pApiOrig = originOfUrl(pst.optString("apiHost", ""));
+                    if (pApiOrig.length() == 0) pApiOrig = originOfUrl(pst.optString("apiBase", ""));
+                    Integer cSite = pOrig.length() > 0 ? siteOrigAcctCount.get(pOrig) : null;
+                    Integer cApi = pApiOrig.length() > 0 ? apiOrigAcctCount.get(pApiOrig) : null;
+                    boolean pAllowCm = (cSite == null ? 0 : cSite.intValue()) <= 1;
+                    boolean pAllowApiCm = (pApiOrig.length() == 0 || pApiOrig.equals(pOrig))
+                            ? pAllowCm : ((cApi == null ? 0 : cApi.intValue()) <= 1);
+                    boolean pStCkDis = pst.optBoolean("checkinDisabled", false);
+                    long pStClockOff = clampClockOffsetMs(pst.optLong("srvClockOffsetMs", 0L));
+                    Integer pStTzMin = parseTzOffsetMin(pst);
+                    String pStCkWinStart = pst.optString("ckWindowStart", "");
+                    String pStCkWinEnd = pst.optString("ckWindowEnd", "");
+                    String gKey1 = pOrig.length() > 0 ? bgOriginAlias.get(pOrig) : null;
+                    String gKey2 = pApiOrig.length() > 0 ? bgOriginAlias.get(pApiOrig) : null;
+                    String gKey;
+                    if (gKey1 != null && gKey2 != null && !gKey1.equals(gKey2)) {
+                        gKey = gKey1;
+                        List<Object[]> movedGrp = bgOriginGroups.remove(gKey2);
+                        if (movedGrp != null && !movedGrp.isEmpty()) {
+                            List<Object[]> dstGrp = bgOriginGroups.get(gKey1);
+                            if (dstGrp == null) {
+                                dstGrp = new ArrayList<Object[]>();
+                                bgOriginGroups.put(gKey1, dstGrp);
+                            }
+                            dstGrp.addAll(movedGrp);
+                        }
+                        for (Map.Entry<String, String> ae : bgOriginAlias.entrySet()) {
+                            if (gKey2.equals(ae.getValue())) ae.setValue(gKey1);
+                        }
+                    } else if (gKey1 != null) {
+                        gKey = gKey1;
+                    } else if (gKey2 != null) {
+                        gKey = gKey2;
+                    } else {
+                        gKey = pOrig.length() > 0 ? pOrig : (pApiOrig.length() > 0 ? pApiOrig : ("st#" + pi));
+                    }
+                    if (pOrig.length() > 0) bgOriginAlias.put(pOrig, gKey);
+                    if (pApiOrig.length() > 0) bgOriginAlias.put(pApiOrig, gKey);
+                    for (int pj = 0; pj < paccts.length(); pj++) {
+                        JSONObject pa = paccts.optJSONObject(pj);
+                        if (pa == null) continue;
+                        if (pa.optBoolean("banned", false)) continue;
+                        boolean pBgSkip = pa.optBoolean("manualReloginRequired", false)
+                                || (pa.has("bgEligible") && !pa.optBoolean("bgEligible", true));
+                        if (pBgSkip) continue;
+                        String pAid = pa.optString("id", "default");
+                        String pCredKey = pa.optString("credKey", "");
+                        String pAcctKey = pa.optString("acctKey", "");
+                        String pCredRaw = storeGet(ctx, pCredKey);
+                        JSONObject pCred = null;
+                        if (pCredRaw != null && pCredRaw.length() > 2) {
+                            try { pCred = new JSONObject(pCredRaw); } catch (Exception ignoredP) {}
+                        }
+                        boolean pHasKey = pickPrimaryKeyBg(pCred).length() > 0;
+                        String pCk = pOrig.length() > 0 ? readCookieHeaderForAcct(ctx, pOrig, pAcctKey, pAllowCm) : null;
+                        if (!hasSessionCookieInHeader(pCk) && pApiOrig.length() > 0 && !pApiOrig.equals(pOrig)) {
+                            String pCkApi = readCookieHeaderForAcct(ctx, pApiOrig, pAcctKey, pAllowApiCm);
+                            if (hasSessionCookieInHeader(pCkApi)) pCk = pCkApi;
+                        }
+                        boolean pHasStoredCk = hasSessionCookieInHeader(pCk);
+                        boolean pHasAuth = pHasStoredCk || (pCred != null && (pCred.optBoolean("sessionOk", false)
+                                || pCred.optString("webToken", "").length() > 0
+                                || pCred.optString("webAccessToken", "").length() > 0
+                                || pCred.optString("webRefresh", "").length() > 0
+                                || pCred.optString("webRefreshPending", "").length() > 0
+                                || (pCred.optString("token", "").length() > 0 && pCred.optString("userId", "").length() > 0)));
+                        boolean pHasAutoMat = pa.optBoolean("hasPw", false)
+                                || "password".equals(pa.optString("reloginMode", ""))
+                                || "github".equals(pa.optString("reloginMode", ""))
+                                || "linuxdo".equals(pa.optString("reloginMode", ""))
+                                || pst.optBoolean("hasPw", false)
+                                || "password".equals(pst.optString("reloginMode", ""))
+                                || "github".equals(pst.optString("reloginMode", ""))
+                                || "linuxdo".equals(pst.optString("reloginMode", ""));
+                        JSONObject pCs = pCred != null ? pCred.optJSONObject("connSummary") : null;
+                        boolean pHasCs = pCs != null;
+                        boolean pCsOk = pHasCs && pCs.optBoolean("ok", false);
+                        boolean pCsBgOnly = pHasCs && pCs.optBoolean("bg", false);
+                        boolean pUsageDis = pa.optBoolean("usageDisabled", false);
+                        long pClockOff = pa.has("srvClockOffsetMs") ? clampClockOffsetMs(pa.optLong("srvClockOffsetMs", pStClockOff)) : pStClockOff;
+                        long pNowMs = System.currentTimeMillis();
+                        String pToday = stationDayAt(pNowMs, pClockOff, pStTzMin);
+                        boolean pInCkWin = isWithinCheckinWindow(pNowMs, pClockOff, pStTzMin, pStCkWinStart, pStCkWinEnd);
+                        String pCkState = pa.optString("checkin", "");
+                        boolean pCkElig = !pStCkDis && !"none".equals(pCkState) && ("todo".equals(pCkState) || "done".equals(pCkState));
+                        boolean pCkDone = pCkElig && "done".equals(pCkState) && pToday.equals(pa.optString("checkinDay", ""));
+                        boolean pCkPend = pToday.equals(pa.optString("checkinPendingDay", ""));
+                        boolean pWantRef = doRefresh && (pHasAuth || pHasAutoMat);
+                        boolean pWantProbe = doRefresh && pHasKey && !pUsageDis && (!pHasCs || pCsOk || pCsBgOnly);
+                        boolean pWantCk = doCheckin && pCkElig && (pHasAuth || pHasAutoMat) && !pCkDone && !pCkPend && pInCkWin;
+                        if (!pWantRef && !pWantProbe && !pWantCk) continue;
+                        Double pBal = pa.has("balance") && !pa.isNull("balance") ? pa.optDouble("balance") : null;
+                        List<Object[]> grp = bgOriginGroups.get(gKey);
+                        if (grp == null) {
+                            grp = new ArrayList<Object[]>();
+                            bgOriginGroups.put(gKey, grp);
+                        }
+                        String pTaskKey = pi + "|" + pj;
+                        bgScheduledKeys.add(pTaskKey);
+                        grp.add(new Object[]{
+                                pTaskKey, pst, pCred, pCredKey, pAcctKey, pAid,
+                                Boolean.valueOf(pAllowCm), Boolean.valueOf(pAllowApiCm),
+                                Boolean.valueOf(pWantRef), Boolean.valueOf(pWantProbe), Boolean.valueOf(pWantCk), pBal
+                        });
+                        bgTotalTasks++;
+                    }
+                }
+                final boolean usedParallelPrefetch = bgOriginGroups.size() > 1 && bgTotalTasks > 1;
+                if (usedParallelPrefetch) {
+                    int nThreads = Math.min(4, bgOriginGroups.size());
+                    final java.util.concurrent.atomic.AtomicBoolean bgPoolAborted = new java.util.concurrent.atomic.AtomicBoolean(false);
+                    final CountDownLatch bgLatch = new CountDownLatch(bgOriginGroups.size());
+                    ThreadPoolExecutor bgPool = new ThreadPoolExecutor(
+                            nThreads, nThreads, 15L, TimeUnit.SECONDS,
+                            new ArrayBlockingQueue<Runnable>(Math.max(8, bgOriginGroups.size() + 2)),
+                            new ThreadFactory() {
+                                private int seq = 0;
+                                @Override public Thread newThread(Runnable r) {
+                                    Thread t = new Thread(r, "mirror-bg-sync-" + (++seq));
+                                    t.setDaemon(true);
+                                    return t;
+                                }
+                            });
+                    try {
+                        for (final List<Object[]> grpTasks : bgOriginGroups.values()) {
+                            bgPool.execute(new Runnable() {
+                                @Override public void run() {
+                                    try {
+                                        for (Object[] tk : grpTasks) {
+                                            if (bgPoolAborted.get() || Thread.currentThread().isInterrupted()
+                                                    || (deadlineMs > 0L && System.currentTimeMillis() >= deadlineMs)) {
+                                                bgPoolAborted.set(true);
+                                                if (runId != null && runId.length() > 0) RustCoreBridge.bgCancelRun(runId);
+                                                break;
+                                            }
+                                            String tkKey = (String) tk[0];
+                                            JSONObject tkSt = (JSONObject) tk[1];
+                                            JSONObject tkCred = (JSONObject) tk[2];
+                                            JSONObject tkRs = bgSyncAccountViaRust(ctx, tkSt, tkCred,
+                                                    (String) tk[3], (String) tk[4], (String) tk[5],
+                                                    ((Boolean) tk[6]).booleanValue(), ((Boolean) tk[7]).booleanValue(),
+                                                    ((Boolean) tk[8]).booleanValue(), ((Boolean) tk[9]).booleanValue(),
+                                                    ((Boolean) tk[10]).booleanValue(), (Double) tk[11], deadlineMs, runId);
+                                            bgPrefetchMap.put(tkKey, new Object[]{tkRs, tkCred});
+                                        }
+                                    } finally {
+                                        bgLatch.countDown();
+                                    }
+                                }
+                            });
+                        }
+                        long waitMs = deadlineMs > 0L ? Math.max(500L, (deadlineMs - System.currentTimeMillis()) + 3000L) : 180000L;
+                        boolean doneAll = bgLatch.await(waitMs, TimeUnit.MILLISECONDS);
+                        if (!doneAll || bgPoolAborted.get()) {
+                            interrupted = true;
+                            bgPoolAborted.set(true);
+                            if (runId != null && runId.length() > 0) RustCoreBridge.bgCancelRun(runId);
+                        }
+                    } catch (InterruptedException ieBg) {
+                        interrupted = true;
+                        bgPoolAborted.set(true);
+                        if (runId != null && runId.length() > 0) RustCoreBridge.bgCancelRun(runId);
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        bgPool.shutdownNow();
+                    }
+                }
+
                 for (int i = 0; i < stArr.length(); i++) {
-                    if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
+                    if (!usedParallelPrefetch && (Thread.currentThread().isInterrupted() || (deadlineMs > 0L && System.currentTimeMillis() >= deadlineMs))) {
+                        interrupted = true;
+                        if (runId != null && runId.length() > 0) RustCoreBridge.bgCancelRun(runId);
+                        break;
+                    }
                     JSONObject st = stArr.optJSONObject(i);
                     if (st == null) continue;
                     JSONArray accts = st.optJSONArray("accounts");
                     if (accts == null) continue;
                     String stId = st.optString("id", "");
                     String stOrigin = originOfUrl(st.optString("siteUrl", ""));
+                    String stApiOrigin = originOfUrl(st.optString("apiHost", ""));
+                    if (stApiOrigin.length() == 0) stApiOrigin = originOfUrl(st.optString("apiBase", ""));
                     int sameOrigCount = 0;
+                    int sameApiOrigCount = 0;
                     for (int si = 0; si < stArr.length(); si++) {
                         JSONObject sOther = stArr.optJSONObject(si);
-                        if (sOther != null && stOrigin.length() > 0 && stOrigin.equals(originOfUrl(sOther.optString("siteUrl", "")))) {
-                            JSONArray oa = sOther.optJSONArray("accounts");
-                            sameOrigCount += (oa != null ? oa.length() : 1);
+                        if (sOther == null) continue;
+                        JSONArray oa = sOther.optJSONArray("accounts");
+                        int acCnt = (oa != null ? oa.length() : 1);
+                        if (stOrigin.length() > 0 && stOrigin.equals(originOfUrl(sOther.optString("siteUrl", "")))) {
+                            sameOrigCount += acCnt;
+                        }
+                        if (stApiOrigin.length() > 0) {
+                            String oApi = originOfUrl(sOther.optString("apiHost", ""));
+                            if (oApi.length() == 0) oApi = originOfUrl(sOther.optString("apiBase", ""));
+                            String oSite = originOfUrl(sOther.optString("siteUrl", ""));
+                            if (stApiOrigin.equals(oApi) || stApiOrigin.equals(oSite)) {
+                                sameApiOrigCount += acCnt;
+                            }
                         }
                     }
                     boolean allowCmFallback = sameOrigCount <= 1;
+                    boolean allowApiCmFallback = (stApiOrigin.length() == 0 || stApiOrigin.equals(stOrigin))
+                            ? allowCmFallback : (sameApiOrigCount <= 1);
                     boolean isVoCny = st.optBoolean("voCny", false);
                     boolean isPts = isPointsStation(st);
                     boolean isTok = isTokensStation(st);
@@ -2335,7 +5829,11 @@ public final class MirrorNativeKit {
                     boolean stAnyCkTodo = false;
 
                     for (int j = 0; j < accts.length(); j++) {
-                        if (Thread.currentThread().isInterrupted()) { interrupted = true; break; }
+                        if (!usedParallelPrefetch && (Thread.currentThread().isInterrupted() || (deadlineMs > 0L && System.currentTimeMillis() >= deadlineMs))) {
+                            interrupted = true;
+                            if (runId != null && runId.length() > 0) RustCoreBridge.bgCancelRun(runId);
+                            break;
+                        }
                         JSONObject a = accts.optJSONObject(j);
                         if (a == null) continue;
                         try {
@@ -2352,9 +5850,62 @@ public final class MirrorNativeKit {
                             }
 
                             boolean hasKey = pickPrimaryKeyBg(cred).length() > 0;
-                            boolean hasAuth = cred != null && (cred.optBoolean("sessionOk", false)
+                            String storedCk = (stOrigin != null && stOrigin.length() > 0)
+                                    ? readCookieHeaderForAcct(ctx, stOrigin, acctKey, allowCmFallback) : null;
+                            if (!hasSessionCookieInHeader(storedCk)) {
+                                String apiOrigCk = originOfUrl(st.optString("apiHost", ""));
+                                if (apiOrigCk.length() == 0) apiOrigCk = originOfUrl(st.optString("apiBase", ""));
+                                if (apiOrigCk.length() > 0 && !apiOrigCk.equals(stOrigin)) {
+                                    storedCk = readCookieHeaderForAcct(ctx, apiOrigCk, acctKey, allowApiCmFallback);
+                                }
+                            }
+                            boolean hasStoredCk = hasSessionCookieInHeader(storedCk);
+                            // J-33/W13: token-only account act evidence. If the
+                            // live slot is unclaimed, claim it for this account
+                            // (commit) so live reads are provably ours; if it
+                            // belongs to another account, degrade explicitly
+                            // (diag + authDegraded) and never read live.
+                            String authDegraded = "";
+                            boolean tokenOnlyAuth = !hasStoredCk && cred != null
+                                    && cred.optString("token", "").length() > 0
+                                    && cred.optString("userId", "").length() > 0;
+                            if (tokenOnlyAuth && stOrigin.length() > 0 && isValidAcctKey(acctKey)) {
+                                try {
+                                    SharedPreferences ckSpAct = ctx.getApplicationContext()
+                                            .getSharedPreferences(PREF_ACCT_COOKIES, Context.MODE_PRIVATE);
+                                    String curAct = ckSpAct.getString("act|" + stOrigin, null);
+                                    if (curAct == null || curAct.length() == 0) {
+                                        if (ckSpAct.edit().putString("act|" + stOrigin, acctKey).commit()) {
+                                            appendDiagLog(ctx, "bg-auth", dispName, 0,
+                                                    "token-only 账号已写入 act 标志接通 live 槽");
+                                        } else {
+                                            authDegraded = "act_write_failed";
+                                        }
+                                    } else if (!curAct.equals(acctKey)) {
+                                        authDegraded = "act_other_account";
+                                        appendDiagLog(ctx, "bg-auth", dispName, 0,
+                                                "live 槽属于其他账号，token-only 降级为仅凭据模式，不读 live");
+                                    }
+                                } catch (Exception ignoredAct) { authDegraded = "act_check_failed"; }
+                            } else if (!hasStoredCk && cred != null && cred.optBoolean("sessionOk", false)
+                                    && stOrigin.length() > 0 && isValidAcctKey(acctKey)) {
+                                try {
+                                    SharedPreferences ckSpAct2 = ctx.getApplicationContext()
+                                            .getSharedPreferences(PREF_ACCT_COOKIES, Context.MODE_PRIVATE);
+                                    String curAct2 = ckSpAct2.getString("act|" + stOrigin, null);
+                                    if (curAct2 == null || curAct2.length() == 0) {
+                                        authDegraded = "no_act";
+                                        appendDiagLog(ctx, "bg-auth", dispName, 0,
+                                                "无 act 标志，降级为快照/凭据模式，不读 live");
+                                    }
+                                } catch (Exception ignoredAct2) {}
+                            }
+                            boolean hasAuth = hasStoredCk || (cred != null && (cred.optBoolean("sessionOk", false)
                                     || cred.optString("webToken", "").length() > 0
-                                    || (cred.optString("token", "").length() > 0 && cred.optString("userId", "").length() > 0));
+                                    || cred.optString("webAccessToken", "").length() > 0
+                                    || cred.optString("webRefresh", "").length() > 0
+                                    || cred.optString("webRefreshPending", "").length() > 0
+                                    || (cred.optString("token", "").length() > 0 && cred.optString("userId", "").length() > 0)));
                             Double beforeBal = a.has("balance") && !a.isNull("balance") ? a.optDouble("balance") : null;
                             Double curBal = beforeBal;
                             if (hasAuth || hasKey || beforeBal != null) stConn = true;
@@ -2374,33 +5925,150 @@ public final class MirrorNativeKit {
                             String metaConnState = a.optString("connState", "");
                             boolean aUsageDisabled = a.optBoolean("usageDisabled", false);
                             long acctClockOffMs = a.has("srvClockOffsetMs") ? clampClockOffsetMs(a.optLong("srvClockOffsetMs", stClockOffMs)) : stClockOffMs;
-                            String stToday = stationDayAt(System.currentTimeMillis(), acctClockOffMs);
+                            Integer stTzMin = parseTzOffsetMin(st);
+                            String stCkWinStart = st.optString("ckWindowStart", "");
+                            String stCkWinEnd = st.optString("ckWindowEnd", "");
+                            long acctNowMs = System.currentTimeMillis();
+                            String stToday = stationDayAt(acctNowMs, acctClockOffMs, stTzMin);
+                            boolean inCkWindowBg = isWithinCheckinWindow(acctNowMs, acctClockOffMs, stTzMin, stCkWinStart, stCkWinEnd);
                             String aCkState = a.optString("checkin", "");
                             boolean ckEligible = !aBanned && !stCkDisabled && !"none".equals(aCkState) && ("todo".equals(aCkState) || "done".equals(aCkState));
                             boolean ckDone = ckEligible && "done".equals(aCkState) && stToday.equals(a.optString("checkinDay", ""));
                             if (ckEligible) { totalElig++; stAnyCkElig = true; }
                             String apiProbe = "skip";
                             String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0, deltaCny = 0.0;
-                            boolean wantRefresh = doRefresh && hasAuth && !aBanned;
-                            boolean wantProbe = doRefresh && hasKey && !aBanned && !aUsageDisabled && (!hasCs || csOk || csBgOnly);
-                            boolean wantCheckin = doCheckin && ckEligible && hasAuth && !ckDone && !st.optBoolean("reloginCk", false);
-                            if (doCheckin && ckEligible && !ckDone && (!hasAuth || st.optBoolean("reloginCk", false))) {
-                                manualCk++;
+                            boolean ckPendingManual = stToday.equals(a.optString("checkinPendingDay", ""));
+                            boolean hasCustomCkApi = st.optJSONObject("ckApi") != null
+                                    && st.optJSONObject("ckApi").optString("url", "").trim().length() > 0;
+                            String stFamBg = st.optString("adapterResolved", "");
+                            if (stFamBg.length() == 0) stFamBg = "webview".equals(st.optString("type", "")) ? "sub2" : "newapi";
+                            boolean isStdApiFamBg = "newapi".equals(stFamBg) || "sub2".equals(stFamBg) || "voapi".equals(stFamBg)
+                                    || ("generic".equals(stFamBg) && "chatgpt2api".equals(st.optString("genStyle", "")));
+                            JSONObject ckAnchorBg = st.optJSONObject("ckBtnAnchor");
+                            boolean hasPageOnlyCfgBg = (st.optJSONArray("ckSteps") != null && st.optJSONArray("ckSteps").length() > 0)
+                                    || st.optString("ckBtnSelector", "").trim().length() > 0
+                                    || st.optString("ckBtnText", "").trim().length() > 0
+                                    || (ckAnchorBg != null && ckAnchorBg.length() > 0)
+                                    || st.optString("ckPage", "").trim().length() > 0;
+                            // P1-8: needVisible 仅拦截纯页面型站点，不阻断标准接口站后台签到
+                            boolean isNeedVisibleBg = st.optBoolean("ckNeedVisible", false) && !hasCustomCkApi && (!isStdApiFamBg || hasPageOnlyCfgBg);
+                            boolean isReloginCkBg = st.optBoolean("reloginCk", false);
+                            // CR-4b/W39: bgEligible=false / manualReloginRequired
+                            // accounts are skipped entirely in background (no
+                            // refresh/probe/check-in spin); foreground manual
+                            // login clears the flag and re-enables them.
+                            boolean metaManualRelogin = a.optBoolean("manualReloginRequired", false);
+                            boolean bgSkipManual = metaManualRelogin
+                                    || (a.has("bgEligible") && !a.optBoolean("bgEligible", true));
+                            if (bgSkipManual && !aBanned && (doRefresh || doCheckin)) skippedManualN++;
+                            boolean hasAutoMatBg = a.optBoolean("hasPw", false)
+                                    || "password".equals(a.optString("reloginMode", ""))
+                                    || "github".equals(a.optString("reloginMode", ""))
+                                    || "linuxdo".equals(a.optString("reloginMode", ""))
+                                    || st.optBoolean("hasPw", false)
+                                    || "password".equals(st.optString("reloginMode", ""))
+                                    || "github".equals(st.optString("reloginMode", ""))
+                                    || "linuxdo".equals(st.optString("reloginMode", ""));
+                            boolean wantRefresh = doRefresh && (hasAuth || hasAutoMatBg) && !aBanned && !bgSkipManual;
+                            boolean wantProbe = doRefresh && hasKey && !aBanned && !aUsageDisabled && !bgSkipManual && (!hasCs || csOk || csBgOnly);
+                            // R52/J-37: needVisible 纯页面站也进 Rust 判定，pageExecTask 由后台离屏执行器真执行。
+                            boolean wantCheckin = doCheckin && ckEligible && (hasAuth || hasAutoMatBg) && !ckDone && !ckPendingManual && !bgSkipManual && inCkWindowBg;
+                            // P1-8: 后台三道门拦截写明结构化原因码并回传 UI/日志，禁止静默不签
+                            String ckSkipReason = "";
+                            String ckSkipText = "";
+                            String ckMethodUsed = "";
+                            boolean manualReloginReq = false;
+                            String bgReasonCode = "";
+                            boolean pageModePending = false;
+                            boolean bgConfirmPending = false;
+                            String bgServerDateUntrusted = "";
+                            JSONObject bgQuarantineSummary = null;
+                            long credGenBg = cred != null ? cred.optLong("credGen", 0L) : 0L;
+                            if (doCheckin && !ckDone) {
+                                if (bgSkipManual && ckEligible) {
+                                    ckSkipReason = "manual_relogin_required";
+                                    ckSkipText = "需手动重新登录，后台已停止重试";
+                                } else if (!ckEligible) {
+                                    ckSkipReason = aBanned ? "account_banned" : (stCkDisabled ? "checkin_disabled" : "ck_ineligible");
+                                    ckSkipText = aBanned ? "账号已封禁" : (stCkDisabled ? "已关闭签到" : "当前账号未开启签到");
+                                } else if (!hasAuth && !hasAutoMatBg) {
+                                    ckSkipReason = "no_auth";
+                                    ckSkipText = "缺少有效登录凭据/会话 Cookie";
+                                    manualCk++;
+                                } else if (!inCkWindowBg) {
+                                    ckSkipReason = "outside_checkin_window";
+                                    ckSkipText = "分站签到时间窗外（" + stCkWinStart + "–" + stCkWinEnd + "），本次后台安全跳过";
+                                } else if (ckPendingManual) {
+                                    ckSkipReason = "ambiguous_guard_pending";
+                                    ckSkipText = "当日存在未确认签到提交，已防重跳过";
+                                }
+                                if (ckSkipReason.length() > 0 && ckEligible && !ckPendingManual) {
+                                    appendDiagLog(ctx, "bg-ck-gate", dispName, 0, "[" + ckSkipReason + "] " + ckSkipText);
+                                }
                             }
+                            String curTaskKey = i + "|" + j;
+                            Object[] pfHit = usedParallelPrefetch ? bgPrefetchMap.remove(curTaskKey) : null;
                             if (wantRefresh || wantProbe || wantCheckin) {
-                                JSONObject rs = bgSyncAccountViaRust(ctx, st, cred, credKey, acctKey, aid,
-                                        allowCmFallback, wantRefresh, wantProbe, wantCheckin, curBal);
+                                JSONObject rs;
+                                if (pfHit != null && pfHit[0] instanceof JSONObject) {
+                                    rs = (JSONObject) pfHit[0];
+                                    if (pfHit[1] instanceof JSONObject) cred = (JSONObject) pfHit[1];
+                                } else if (usedParallelPrefetch && bgScheduledKeys.contains(curTaskKey)) {
+                                    interrupted = true;
+                                    rs = null;
+                                } else {
+                                    rs = bgSyncAccountViaRust(ctx, st, cred, credKey, acctKey, aid,
+                                            allowCmFallback, allowApiCmFallback, wantRefresh, wantProbe, wantCheckin, curBal, deadlineMs, runId);
+                                }
+                                if (rs != null) {
+                                manualReloginReq = rs.optBoolean("manualReloginRequired", false);
+                                bgConfirmPending = rs.optBoolean("checkinConfirmPending", false);
+                                bgServerDateUntrusted = rs.optString("serverDateUntrusted", "");
+                                bgQuarantineSummary = rs.optJSONObject("identityQuarantine");
+                                bgReasonCode = rs.optString("reasonCode", "");
+                                if (rs.optBoolean("pageModeTerminal", false)) pageModeTerminalN++;
+                                if (rs.optBoolean("pageModePending", false)) {
+                                    // J-37/R52: 后台已真执行页面签到仍未完成
+                                    // （人机/页面不符/未确认等）才 pending+通知，
+                                    // 绝不标 done、绝不假装。
+                                    pageModePending = true;
+                                    pageModePendingN++;
+                                    ckSkipReason = bgReasonCode.length() > 0 ? bgReasonCode
+                                            : "page_mode_foreground_required";
+                                    ckSkipText = ckSkipReason.startsWith("relogin_bg_")
+                                            ? reloginReasonText(ckSkipReason)
+                                            : pageExecReasonText(ckSkipReason);
+                                    if (pageModeNames.length() > 0) pageModeNames.append("、");
+                                    pageModeNames.append(dispName);
+                                    if (ckSkipText.length() > 0) {
+                                        if (pageModeReasons.length() > 0) pageModeReasons.append("\n");
+                                        pageModeReasons.append(dispName).append("：").append(ckSkipText);
+                                    }
+                                    appendDiagLog(ctx, "bg-ck-gate", dispName, 0,
+                                            "[" + ckSkipReason + "] 后台页面真执行未完成，已标 pending 并通知，未标完成");
+                                } else if (bgReasonCode.startsWith("page_exec_") || bgReasonCode.startsWith("relogin_bg_")) {
+                                    ckSkipReason = bgReasonCode;
+                                    ckSkipText = bgReasonCode.startsWith("relogin_bg_")
+                                            ? reloginReasonText(bgReasonCode)
+                                            : pageExecReasonText(bgReasonCode);
+                                    if (bgReasonCode.startsWith("relogin_bg_")) reloginCkN++;
+                                }
+                                if (rs.optString("skipReason", "").length() > 0 && ckSkipReason.length() == 0) {
+                                    ckSkipReason = rs.optString("skipReason", "");
+                                }
+                                if (rs.optString("checkinMethod", "").length() > 0) {
+                                    ckMethodUsed = rs.optString("checkinMethod", "");
+                                }
                                 // Process the returned outcome even if interrupted:
                                 // Rust may already have POSTed check-in / rotated
                                 // credentials; discarding it loses checkinDay and
                                 // the catch-up run would re-POST. Loop tops stop
                                 // further accounts.
-                                long srvMs = parseHttpDateMs(rs.optString("date", ""));
-                                if (srvMs > 0L) {
-                                    acctClockOffMs = clampClockOffsetMs(srvMs - System.currentTimeMillis());
-                                    stClockOffMs = acctClockOffMs;
-                                    st.put("srvClockOffsetMs", stClockOffMs);
-                                }
+                                // INT-6/R43: upstream HTTP Date is untrusted and
+                                // must not set the ledger day/clock offset. Rust
+                                // no longer emits `date` (serverDateUntrusted is
+                                // display-only); day derives from local tz +
+                                // business date fields already in meta.
                                 ckOutcome = rs.has("checkinOutcome") ? rs.optString("checkinOutcome", null) : null;
                                 if (ckOutcome != null) ckOccurredAt = System.currentTimeMillis();
                                 if (rs.optBoolean("wafBlocked", false)) {
@@ -2409,21 +6077,33 @@ public final class MirrorNativeKit {
                                 }
                                 if (rs.optBoolean("expired", false)) {
                                     isExpired = true;
-                                    expiredN++;
+                                    expiredTotal++;
                                     String famBg = st.optString("adapterResolved", "");
                                     if (famBg.length() == 0) famBg = "webview".equals(st.optString("type", "")) ? "sub2" : "newapi";
                                     markBgSessionExpired(ctx, cred, credKey, "sub2".equals(famBg) || "voapi".equals(famBg));
                                     a.put("state", "needlogin");
                                     acctMutated = true;
                                     metaMutated = true;
-                                    if (alertNames.length() > 0) alertNames.append("、");
-                                    alertNames.append(dispName).append("(掉线)");
-                                    if (!"expired".equals(ckOutcome)) {
-                                        appendDiagLog(ctx, "bg-ref", dispName,
-                                                rs.optInt("refStatus", 0) > 0 ? rs.optInt("refStatus", 0) : 401,
-                                                "后台刷新 401/403 登录失效");
+                                    // P1-8: expired 后台告警冷却（6 小时内不重复上报同一账号）
+                                    String expCoolKey = "bg_exp_alert|" + (acctKey != null && acctKey.length() > 0 ? acctKey : (stId + "|" + aid));
+                                    long nowExpMs = System.currentTimeMillis();
+                                    long lastExpAlert = nativePrefs(ctx).getLong(expCoolKey, 0L);
+                                    if (!rs.optBoolean("expiredSuppressed", false) && (nowExpMs - lastExpAlert >= 6L * 60L * 60L * 1000L)) {
+                                        expiredN++;
+                                        nativePrefs(ctx).edit().putLong(expCoolKey, nowExpMs).commit();
+                                        if (alertNames.length() > 0) alertNames.append("、");
+                                        alertNames.append(dispName).append("(掉线)");
+                                        if (!"expired".equals(ckOutcome)) {
+                                            appendDiagLog(ctx, "bg-ref", dispName,
+                                                    rs.optInt("refStatus", 0) > 0 ? rs.optInt("refStatus", 0) : 401,
+                                                    "后台刷新 401/403 登录失效");
+                                        }
                                     }
                                 } else if (rs.optBoolean("refOk", false) && rs.has("balance") && !rs.isNull("balance")) {
+                                    String expCoolClrKey = "bg_exp_alert|" + (acctKey != null && acctKey.length() > 0 ? acctKey : (stId + "|" + aid));
+                                    if (nativePrefs(ctx).contains(expCoolClrKey)) {
+                                        nativePrefs(ctx).edit().remove(expCoolClrKey).commit();
+                                    }
                                     curBal = rs.optDouble("balance");
                                     a.put("balance", curBal);
                                     a.put("state", "ok");
@@ -2448,10 +6128,11 @@ public final class MirrorNativeKit {
                                     }
                                 }
                                 if ("done".equals(ckOutcome) || "already".equals(ckOutcome)) {
-                                    stToday = stationDayAt(ckOccurredAt, acctClockOffMs);
+                                    stToday = stationDayAt(ckOccurredAt, acctClockOffMs, stTzMin);
                                     ckDone = true;
                                     a.put("checkin", "done");
                                     a.put("checkinDay", stToday);
+                                    a.remove("checkinPendingDay");
                                     acctMutated = true;
                                     metaMutated = true;
                                     if ("done".equals(ckOutcome)) okCk++; else alreadyCk++;
@@ -2463,8 +6144,49 @@ public final class MirrorNativeKit {
                                     manualCk++;
                                     retryableCk++;
                                 } else if (ckOutcome != null && !"expired".equals(ckOutcome)) {
+                                    if ("manual".equals(ckOutcome) && rs.optBoolean("ckAmbiguousManual", false)) {
+                                        stToday = stationDayAt(ckOccurredAt, acctClockOffMs, stTzMin);
+                                        a.put("checkinPendingDay", stToday);
+                                        acctMutated = true;
+                                        metaMutated = true;
+                                    }
                                     manualCk++;
+                                } else if (pageModePending && !"done".equals(ckOutcome) && !"already".equals(ckOutcome)) {
+                                    manualCk++;
+                                } else if (ckOutcome == null && !ckDone && !isExpired && ckEligible && !isReloginCkBg && rs.optBoolean("checkedInHint", false)) {
+                                    // 后台静默刷新收到服务端明确的今日已签信号（如官网手动签到）：同步原生元数据、小组件与前台
+                                    ckOccurredAt = System.currentTimeMillis();
+                                    stToday = stationDayAt(ckOccurredAt, acctClockOffMs, stTzMin);
+                                    ckDone = true;
+                                    ckOutcome = "already";
+                                    pageModePending = false;
+                                    ckSkipReason = "";
+                                    ckSkipText = "";
+                                    a.put("checkin", "done");
+                                    a.put("checkinDay", stToday);
+                                    a.remove("checkinPendingDay");
+                                    acctMutated = true;
+                                    metaMutated = true;
+                                    appendDiagLog(ctx, "bg-ref", dispName, 200, "后台刷新同步到官网今日已签到状态");
+                                } else if (wantCheckin && !isExpired && (rs.optBoolean("persistFailed", false) || !rs.optBoolean("ok", true))) {
+                                    // write-ahead 落盘失败或同步未成功时跳过签到，不得把当日标 done，计入可重试
+                                    manualCk++;
+                                    retryableCk++;
                                 }
+                                }
+                            }
+                            if (doCheckin && ckEligible && ckPendingManual && !ckDone && !pageModePending) {
+                                manualCk++;
+                                pageModePending = true;
+                                pageModePendingN++;
+                                pageModeTerminalN++;
+                                if (pageModeNames.length() > 0) pageModeNames.append("、");
+                                pageModeNames.append(dispName);
+                                if (ckSkipText.length() > 0) {
+                                    if (pageModeReasons.length() > 0) pageModeReasons.append("\n");
+                                    pageModeReasons.append(dispName).append("：").append(ckSkipText);
+                                }
+                                appendDiagLog(ctx, "bg-ck-gate", dispName, 0, "[" + ckSkipReason + "] " + ckSkipText);
                             }
 
                             if (ckEligible) {
@@ -2486,7 +6208,10 @@ public final class MirrorNativeKit {
                                 if (subExpStr.length() >= 10) {
                                     try {
                                         java.text.SimpleDateFormat sdfExp = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
-                                        java.util.Date expD = sdfExp.parse(subExpStr.substring(0, 10));
+                                        sdfExp.setLenient(false);
+                                        java.text.ParsePosition ppExp = new java.text.ParsePosition(0);
+                                        java.util.Date expD = sdfExp.parse(subExpStr.substring(0, 10), ppExp);
+                                        if (ppExp.getIndex() != 10) expD = null;
                                         if (expD != null) {
                                             long daysLeft = (long) Math.ceil((expD.getTime() - System.currentTimeMillis()) / 86400000.0);
                                             st.put("subDaysLeft", daysLeft);
@@ -2564,7 +6289,7 @@ public final class MirrorNativeKit {
 
                             boolean apiProbeBad = "fail".equals(apiProbe) || "net_err".equals(apiProbe);
                             boolean apiProbeRecovered = "ok".equals(apiProbe) && csBgOnly && !hasCs;
-                            if (refSucceeded || ckOutcome != null || isExpired || isNetErr || apiProbeBad || "ok".equals(apiProbe)) {
+                            if (refSucceeded || ckOutcome != null || isExpired || isNetErr || apiProbeBad || "ok".equals(apiProbe) || (ckSkipReason.length() > 0 && ckEligible) || pageModePending || manualReloginReq || bgSkipManual || bgReasonCode.length() > 0 || authDegraded.length() > 0 || bgConfirmPending || bgQuarantineSummary != null) {
                                 long nowTs = System.currentTimeMillis();
                                 JSONObject up = new JSONObject();
                                 up.put("stId", stId);
@@ -2576,19 +6301,65 @@ public final class MirrorNativeKit {
                                     up.put("balAt", nowTs);
                                 }
                                 long effCkAt = ckOccurredAt > 0L ? ckOccurredAt : nowTs;
-                                String effBizDay = stationDayAt(effCkAt, acctClockOffMs);
+                                String effBizDay = stationDayAt(effCkAt, acctClockOffMs, stTzMin);
                                 if (acctClockOffMs != 0L) up.put("srvClockOffsetMs", acctClockOffMs);
                                 if ("done".equals(ckOutcome) || "already".equals(ckOutcome)) { up.put("checkinDone", true); up.put("checkinDay", effBizDay); up.put("checkinAt", effCkAt); }
                                 if (deltaUsd > 0.0001) { up.put("deltaUsd", deltaUsd); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("usd", deltaUsd).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 else if (deltaPts > 0.0001) { up.put("deltaPoints", deltaPts); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("points", deltaPts).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 else if (deltaCny > 0.0001) { up.put("deltaCny", deltaCny); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("cny", deltaCny).put("at", effCkAt)); up.put("deltaLedger", dl); }
-                                if (isExpired) up.put("expired", true);
-                                else if (refSucceeded) up.put("expired", false);
+                                if (isExpired) {
+                                    up.put("expired", true);
+                                    up.put("expiredAt", nowTs);
+                                    if (manualReloginReq || (cred != null && cred.optBoolean("webRefreshManualRequired", false))) {
+                                        up.put("manualReloginRequired", true);
+                                    }
+                                } else if (refSucceeded) up.put("expired", false);
+                                // J-40/J-44/W16: reason code + generation always
+                                // written back when present, not only on expiry.
+                                String effReason = bgReasonCode.length() > 0 ? bgReasonCode : ckSkipReason;
+                                if (effReason.length() > 0) {
+                                    up.put("reasonCode", effReason);
+                                    up.put("reasonDay", today);
+                                }
+                                if (manualReloginReq || bgSkipManual) up.put("manualReloginRequired", true);
+                                // CR-4c: manual flag is cleared by JS producers
+                                // (login proven valid / checkinDone in
+                                // bgReasonApply); background never runs a
+                                // manual-flagged account, so no false write
+                                // is produced here (dead branch removed).
+                                up.put("gen", bgGen);
+                                long credGenNow = cred != null ? cred.optLong("credGen", credGenBg) : credGenBg;
+                                if (credGenNow > 0L) up.put("credGen", credGenNow);
+                                if (pageModePending) up.put("checkinPending", true);
+                                // INT-5 + R52: pending 显式真/假回写，JS 据 false 清旧 pending。
+                                if (pageModePending || bgReasonCode.startsWith("page_exec_")
+                                        || "done".equals(ckOutcome) || "already".equals(ckOutcome)) {
+                                    up.put("pageModePending", pageModePending);
+                                }
+                                if (bgConfirmPending) up.put("checkinConfirmPending", true);
+                                if (bgServerDateUntrusted.length() > 0) {
+                                    up.put("serverDateUntrusted", bgServerDateUntrusted);
+                                }
+                                JSONObject iqSum = bgQuarantineSummary;
+                                if (iqSum != null) up.put("identityQuarantine", iqSum);
+                                else if (cred != null && cred.optJSONObject("identityQuarantine") == null
+                                        && cred.optString("webRefreshQuarantined", "").length() == 0) {
+                                    // explicitly cleared (adopt/discard/expired): JS drops summary+action
+                                    up.put("identityQuarantine", JSONObject.NULL);
+                                }
+                                if (authDegraded.length() > 0) up.put("authDegraded", authDegraded);
                                 if (isNetErr) up.put("netError", true);
                                 else if (refSucceeded) up.put("netError", false);
                                 up.put("wafBlocked", isWaf);
                                 if (apiProbeBad || "ok".equals(apiProbe)) {
                                     up.put("apiProbe", apiProbe);
+                                }
+                                if (ckSkipReason.length() > 0) {
+                                    up.put("ckSkipReason", ckSkipReason);
+                                    if (ckSkipText.length() > 0) up.put("ckSkipText", ckSkipText);
+                                }
+                                if (ckMethodUsed.length() > 0) {
+                                    up.put("checkinMethod", ckMethodUsed);
                                 }
                                 newUpdates.put(uk, up);
                             }
@@ -2770,6 +6541,60 @@ public final class MirrorNativeKit {
                             if (nu.has("apiProbe")) {
                                 prev.put("apiProbe", nu.optString("apiProbe", ""));
                             }
+                            if (nu.has("ckSkipReason")) {
+                                prev.put("ckSkipReason", nu.optString("ckSkipReason", ""));
+                                if (nu.has("ckSkipText")) prev.put("ckSkipText", nu.optString("ckSkipText", ""));
+                            } else if (nu.optBoolean("checkinDone", false)) {
+                                prev.remove("ckSkipReason");
+                                prev.remove("ckSkipText");
+                            }
+                            if (nu.has("checkinMethod")) {
+                                prev.put("checkinMethod", nu.optString("checkinMethod", ""));
+                            }
+                            // J-40/J-44: cross-day clears stale reason codes;
+                            // an older credGen never overwrites newer reason
+                            // state; checkinDone clears pending/manual/reason.
+                            String prevReasonDay = prev.optString("reasonDay", "");
+                            boolean crossDay = prevReasonDay.length() > 0 && !today.equals(prevReasonDay);
+                            long nuGen = nu.optLong("credGen", 0L);
+                            long prevGen = prev.optLong("credGen", 0L);
+                            long nuBgGen = nu.optLong("gen", 0L);
+                            long prevBgGen = prev.optLong("gen", 0L);
+                            boolean genStale = (nuGen > 0L && prevGen > 0L && nuGen < prevGen)
+                                    || (nuBgGen > 0L && prevBgGen > nuBgGen);
+                            if (nu.optBoolean("checkinDone", false)) {
+                                prev.remove("reasonCode"); prev.remove("reasonDay");
+                                prev.remove("manualReloginRequired");
+                                prev.remove("expiredAt"); prev.remove("checkinPending");
+                                prev.remove("pageModePending"); prev.remove("checkinConfirmPending");
+                            } else if (!genStale) {
+                                if (nu.has("reasonCode")) {
+                                    prev.put("reasonCode", nu.optString("reasonCode", ""));
+                                    prev.put("reasonDay", nu.optString("reasonDay", today));
+                                } else if (crossDay) {
+                                    prev.remove("reasonCode"); prev.remove("reasonDay");
+                                    prev.remove("manualReloginRequired");
+                                    prev.remove("expiredAt"); prev.remove("checkinPending");
+                                    prev.remove("ckSkipReason"); prev.remove("ckSkipText");
+                                }
+                                if (nu.has("manualReloginRequired")) {
+                                    prev.put("manualReloginRequired", nu.optBoolean("manualReloginRequired", false));
+                                }
+                                if (nu.has("expiredAt")) prev.put("expiredAt", nu.optLong("expiredAt", 0L));
+                                if (nu.has("checkinPending")) prev.put("checkinPending", nu.optBoolean("checkinPending", false));
+                                if (nu.has("authDegraded")) prev.put("authDegraded", nu.optString("authDegraded", ""));
+                                // INT-5 merge: pending/quarantine fields
+                                if (nu.has("pageModePending")) prev.put("pageModePending", nu.optBoolean("pageModePending", false));
+                                if (nu.has("checkinConfirmPending")) prev.put("checkinConfirmPending", nu.optBoolean("checkinConfirmPending", false));
+                                if (nu.has("serverDateUntrusted")) prev.put("serverDateUntrusted", nu.optString("serverDateUntrusted", ""));
+                                if (nu.has("identityQuarantine")) {
+                                    JSONObject nuIq = nu.optJSONObject("identityQuarantine");
+                                    if (nuIq != null) prev.put("identityQuarantine", nuIq);
+                                    else prev.put("identityQuarantine", JSONObject.NULL);
+                                }
+                            }
+                            if (nuGen > prevGen) prev.put("credGen", nuGen);
+                            if (nuBgGen > prevBgGen) prev.put("gen", nuBgGen);
                             upMap.put(uk, prev);
                         }
                     }
@@ -2836,16 +6661,28 @@ public final class MirrorNativeKit {
                     long curVer = nsp.getLong(KEY_BG_META_VER, 0L);
                     SharedPreferences.Editor ed = nsp.edit();
                     if (curVer == startMetaVer) {
+                        boolean metaEncOk = !metaMutated;
+                        boolean widgetEncOk = stArr.length() == 0;
                         if (metaMutated) {
                             try {
                                 ed.putString(KEY_BG_META, encryptPrefValue(ctx, stArr.toString()));
                                 ed.putLong(KEY_BG_META_VER, curVer + 1L);
+                                metaEncOk = true;
                             } catch (Exception ignoredEnc1) {}
                         }
                         if (stArr.length() > 0) {
                             try {
                                 ed.putString(KEY_WIDGET_SNAP, encryptPrefValue(ctx, wSnap.toString()));
+                                widgetEncOk = true;
                             } catch (Exception ignoredEnc2) {}
+                        }
+                        // 哈希随 widget 分支同步维护：meta 未变只写 widget
+                        // 时哈希按磁盘现 meta + 新 widget 重算同 commit，
+                        // 不留旧哈希与磁盘对脱节（混合期残余见报告）。
+                        if (metaEncOk && widgetEncOk && (metaMutated || stArr.length() > 0)) {
+                            String finalMeta = metaMutated ? stArr.toString()
+                                    : readMetaPrefDecrypted(ctx, nsp, KEY_BG_META, "[]");
+                            ed.putString(KEY_BG_META_HASH, metaPayloadHash(finalMeta, wSnap.toString()));
                         }
                     } else if (metaMutated && !acctMetaPatches.isEmpty()) {
                         try {
@@ -2882,25 +6719,40 @@ public final class MirrorNativeKit {
                                 try {
                                     ed.putString(KEY_BG_META, encryptPrefValue(ctx, freshArr.toString()));
                                     ed.putLong(KEY_BG_META_VER, curVer + 1L);
+                                    ed.putString(KEY_BG_META_HASH, metaPayloadHash(freshArr.toString(),
+                                            readMetaPrefDecrypted(ctx, nsp, KEY_WIDGET_SNAP, "{}")));
                                 } catch (Exception ignoredEnc3) {}
                                 /* v4.0.27 B9：版本冲突合并后基于最新元数据重算小组件快照，保留前台编辑且立即反映新余额 */
                                 try {
                                     JSONObject recomputedSnap = buildWidgetSnapshotFromMeta(freshArr, prevSnap, today, totalDeltaUsd);
-                                    if (freshArr.length() > 0) ed.putString(KEY_WIDGET_SNAP, encryptPrefValue(ctx, recomputedSnap.toString()));
+                                    if (freshArr.length() > 0) {
+                                        ed.putString(KEY_WIDGET_SNAP, encryptPrefValue(ctx, recomputedSnap.toString()));
+                                        ed.putString(KEY_BG_META_HASH, metaPayloadHash(freshArr.toString(), recomputedSnap.toString()));
+                                    }
                                 } catch (Exception ignoredSnap) {}
                             }
                         } catch (Exception ignored) {}
                     }
                     if (doCheckin) {
-                        ed.putString(KEY_LAST_DAILY_RUN_DAY, today);
+                        if (totalElig == 0) {
+                            // J-39: empty run is NOT today-done. Mark
+                            // no_eligible so a later run (next day or after
+                            // adding a station) can still check in.
+                            ed.putString("bg_last_daily_state",
+                                    "no_eligible|" + today + "|" + stArr.length());
+                        } else {
+                            ed.putString(KEY_LAST_DAILY_RUN_DAY, today);
+                            ed.putString("bg_last_daily_state",
+                                    "ran|" + today + "|" + stArr.length());
+                        }
                     }
-                    ed.apply();
+                    ed.commit();
                 }
                 requestWidgetRefreshUI(ctx);
 
                 boolean effNotify = notifyUser && cfg.optBoolean("notify", true);
                 if (effNotify) {
-                    if (doCheckin) {
+                    if (doCheckin && (okCk > 0 || alreadyCk > 0 || manualCk > 0 || totalDeltaUsd > 0.0001)) {
                         StringBuilder sb = new StringBuilder();
                         sb.append("成功 ").append(okCk).append(" 项");
                         if (alreadyCk > 0) sb.append(" · 已签 ").append(alreadyCk);
@@ -2917,15 +6769,53 @@ public final class MirrorNativeKit {
                     }
                 }
 
-                summary.put("ok", true);
+                if (doCheckin && notifyUser && pageModePendingN == 0 && !interrupted && totalElig > 0) {
+                    // 后台真执行已全部完成：撤掉旧的待前台处理通知并清去重签名。
+                    try {
+                        NotificationManager nm5003 = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm5003 != null) nm5003.cancel(5003);
+                        nativePrefs(ctx).edit().remove("notify5003Sig").commit();
+                    } catch (Exception ignored5003) {}
+                }
+                if (notifyUser && pageModePendingN > 0) {
+                    // Minor-3: same pending set notified once per day,
+                    // periodic catch-up must not spam 5003.
+                    String sig5003 = today + "|" + pageModeNames.toString() + "|" + pageModeReasons.toString();
+                    SharedPreferences nsp = nativePrefs(ctx);
+                    if (!sig5003.equals(nsp.getString("notify5003Sig", ""))) {
+                        nsp.edit().putString("notify5003Sig", sig5003).commit();
+                        String reasons5003 = pageModeReasons.toString();
+                        if (reasons5003.length() > 2000) reasons5003 = reasons5003.substring(0, 2000) + "…";
+                        postNotification(ctx, CHANNEL_CHECKIN, 5003, "镜站 · 签到待前台处理",
+                                pageModeNames.toString()
+                                        + (reasons5003.length() > 0
+                                                ? "\n签到失败：\n" + reasons5003
+                                                : " 需打开 App 完成页面模式签到"));
+                    }
+                }
+                // J-40/J-44: summary ok is false whenever manual/expired/
+                // retryable/page-mode/skipped-manual work remains; never a
+                // blanket true. skippedManual is terminal-for-background
+                // (needs foreground login), not retryable spin.
+                summary.put("ok", manualCk == 0 && expiredTotal == 0 && retryableCk == 0
+                        && pageModePendingN == 0 && skippedManualN == 0 && reloginCkN == 0);
+                summary.put("reloginCk", reloginCkN);
+                summary.put("pageModePending", pageModePendingN);
+                summary.put("pageModeTerminal", pageModeTerminalN);
+                summary.put("skippedManual", skippedManualN);
+                summary.put("gen", bgGen);
+                summary.put("noEligible", doCheckin && totalElig == 0);
                 summary.put("refOk", refOk);
                 summary.put("okCk", okCk);
                 summary.put("alreadyCk", alreadyCk);
                 summary.put("manualCk", manualCk);
+                summary.put("expiredTotal", expiredTotal);
             summary.put("retryableCk", retryableCk);
                 summary.put("expired", expiredN);
                 summary.put("lowBal", lowBalN);
                 summary.put("deltaUsd", totalDeltaUsd);
+                summary.put("totalElig", totalElig);
+                summary.put("metaEmpty", metaEmpty);
             } catch (Exception e) {
                 appendDiagLog(ctx, "bg", "run", 0, String.valueOf(e));
                 try {
@@ -2966,9 +6856,9 @@ public final class MirrorNativeKit {
                         remain.put(o);
                     }
                 }
-                sp.edit().putString(KEY_BG_UPDATES, remain.toString()).apply();
+                sp.edit().putString(KEY_BG_UPDATES, remain.toString()).commit();
             } catch (Exception e) {
-                sp.edit().putString(KEY_BG_UPDATES, "[]").apply();
+                sp.edit().putString(KEY_BG_UPDATES, "[]").commit();
             }
         }
     }
@@ -3002,7 +6892,7 @@ public final class MirrorNativeKit {
                         remain.put(o);
                     }
                 }
-                sp.edit().putString(KEY_BG_UPDATES, remain.toString()).apply();
+                sp.edit().putString(KEY_BG_UPDATES, remain.toString()).commit();
             } catch (Exception ignored) {}
         }
     }
@@ -3012,7 +6902,7 @@ public final class MirrorNativeKit {
             SharedPreferences sp = nativePrefs(ctx);
             String raw = sp.getString(KEY_BG_UPDATES, "[]");
             if (!"[]".equals(raw)) {
-                sp.edit().putString(KEY_BG_UPDATES, "[]").apply();
+                sp.edit().putString(KEY_BG_UPDATES, "[]").commit();
             }
             return raw;
         }
