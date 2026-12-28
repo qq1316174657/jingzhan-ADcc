@@ -15,30 +15,36 @@ def calc_version_code(ver: str) -> int:
         return major * 1000 + minor * 100 + patch
     return major * 10000 + minor * 100 + patch
 
-def replace_with_pattern(path: pathlib.Path, pattern: str, replacement: str, dry_run: bool, desc: str, count_limit: int = 0) -> Tuple[bool, str]:
+_PENDING_WRITES = {}
+
+def replace_with_pattern(path: pathlib.Path, pattern: str, replacement: str, dry_run: bool, desc: str, count_limit: int = 0, optional: bool = False) -> Tuple[bool, str]:
     if not path.is_file():
-        return False, f"[SKIP] {path.name} 不存在"
-    original = path.read_text(encoding="utf-8")
+        # J-15: a missing core file is an error, never a silent SKIP.
+        # Only explicitly optional files (docs) may skip, and say so.
+        if optional:
+            return True, f"[SKIP-OPTIONAL] {path.name} 不存在（可选文件）"
+        return False, f"[MISS] {path.name} 不存在（{desc}）"
+    original = _PENDING_WRITES.get(path, path.read_text(encoding="utf-8"))
     updated, count = re.subn(pattern, replacement, original, count=count_limit, flags=re.MULTILINE)
     if count == 0:
         return False, f"[MISS] {path.name} 未匹配到 {desc}"
     if updated == original:
         return True, f"[SAME] {path.name} ({desc}) 已是目标版本"
     if not dry_run:
-        path.write_text(updated, encoding="utf-8")
+        _PENDING_WRITES[path] = updated
     prefix = "[DRY] " if dry_run else "[OK]  "
     return True, f"{prefix}{path.name} ({desc}) 更新 {count} 处"
 
 def update_package_json(path: pathlib.Path, ver: str, dry_run: bool) -> str:
     if not path.is_file():
-        return f"[SKIP] {path.name} 不存在"
-    data = json.loads(path.read_text(encoding="utf-8"))
+        return f"[MISS] {path.name} 不存在（web/package.json 是核心文件）"
+    data = json.loads(_PENDING_WRITES.get(path, path.read_text(encoding="utf-8")))
     old = data.get("version")
     if old == ver:
         return f"[SAME] web/package.json 已是 {ver}"
     data["version"] = ver
     if not dry_run:
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _PENDING_WRITES[path] = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     prefix = "[DRY] " if dry_run else "[OK]  "
     return f"{prefix}web/package.json {old} -> {ver}"
 
@@ -78,20 +84,46 @@ def main() -> int:
     _, msg = replace_with_pattern(mnk, r'(o\.put\("versionName",\s*")[^"]+("\);)', rf"\g<1>{ver}\g<2>", args.dry_run, "diag versionName"); logs.append(msg)
     _, msg = replace_with_pattern(mnk, r'(o\.put\("versionCode",\s*)\d+(\);)', rf"\g<1>{ver_code}\g<2>", args.dry_run, "diag versionCode"); logs.append(msg)
     _, msg = replace_with_pattern(mnk, r'(o\.put\("apiLevel",\s*)\d+(\);)', rf"\g<1>{ver_code}\g<2>", args.dry_run, "diag apiLevel"); logs.append(msg)
+    ma = root / "native-patch/src/com/adcc/relaypreview/MainActivity.java"
+    _, msg = replace_with_pattern(ma, r'(public int getNativeApiLevel\(\) \{\s*\n\s*return )\d+(;)', rf"\g<1>{ver_code}\g<2>", args.dry_run, f"MainActivity getNativeApiLevel={ver_code}"); logs.append(msg)
+    plock = root / "web/package-lock.json"
+    if not plock.is_file():
+        logs.append("[SKIP-OPTIONAL] web/package-lock.json 不存在（可选文件）")
+    if plock.is_file():
+        dlock = json.loads(plock.read_text(encoding="utf-8"))
+        changed = False
+        if dlock.get("version") != ver:
+            dlock["version"] = ver; changed = True
+        if isinstance(dlock.get("packages"), dict) and "" in dlock["packages"] and dlock["packages"][""].get("version") != ver:
+            dlock["packages"][""]["version"] = ver; changed = True
+        if not changed:
+            logs.append(f"[SAME] web/package-lock.json 已是 {ver}")
+        else:
+            if not args.dry_run:
+                _PENDING_WRITES[plock] = json.dumps(dlock, ensure_ascii=False, indent=2) + "\n"
+            logs.append(f"{'[DRY] ' if args.dry_run else '[OK]  '}web/package-lock.json -> {ver}")
     rcb = root / "native-patch/src/com/adcc/relaypreview/RustCoreBridge.java"
     _, msg = replace_with_pattern(rcb, r'(o\.put\("version",\s*")[^"]+("\);)', rf"\g<1>{ver}\g<2>", args.dry_run, "RustCoreBridge fallback version"); logs.append(msg)
     _, msg = replace_with_pattern(rcb, r'("version\\":\\")[^\\]+(\\"})', rf"\g<1>{ver}\g<2>", args.dry_run, "RustCoreBridge catch JSON"); logs.append(msg)
     mdh = root / "native-patch/src/com/adcc/relaypreview/MirrorDbHelper.java"
     _, msg = replace_with_pattern(mdh, r'(p\.optString\("appVersion",\s*"v)[^"]+("\))', rf"\g<1>{ver}\g<2>", args.dry_run, "MirrorDbHelper source_version"); logs.append(msg)
     for doc_name in ("README.md", "README_EN.md"):
-        _, msg = replace_with_pattern(root / doc_name, r"(Version-v)\d+\.\d+\.\d+(-)", rf"\g<1>{ver}\g<2>", args.dry_run, f"{doc_name} version badge"); logs.append(msg)
-    _, msg = replace_with_pattern(root / "RUST_WEB_ARCH.md", r"(# 镜站（v)\d+\.\d+\.\d+(）)", rf"\g<1>{ver}\g<2>", args.dry_run, "RUST_WEB_ARCH.md header"); logs.append(msg)
+        _, msg = replace_with_pattern(root / doc_name, r"(Version-v)\d+\.\d+\.\d+(-)", rf"\g<1>{ver}\g<2>", args.dry_run, f"{doc_name} version badge", optional=True); logs.append(msg)
+    _, msg = replace_with_pattern(root / "RUST_WEB_ARCH.md", r"(# 镜站（v)\d+\.\d+\.\d+(）)", rf"\g<1>{ver}\g<2>", args.dry_run, "RUST_WEB_ARCH.md header", optional=True); logs.append(msg)
 
     print(f"=== 镜站版本同步 -> v{ver} (versionCode={ver_code}) ===")
+    has_miss = False
     for line in logs:
         print(" ", line)
+        if "[MISS]" in line:
+            has_miss = True
+    if has_miss:
+        print("ERROR: 存在未匹配的版本号替换项 ([MISS])，已中止且未写入任何文件，请检查 bump-version.py 正则", file=sys.stderr)
+        return 1
     if args.dry_run:
         return 0
+    for p_out, content_out in _PENDING_WRITES.items():
+        p_out.write_text(content_out, encoding="utf-8")
     if args.rebuild_web or args.verify:
         rc = subprocess.call(["python3", str(root / "scripts/build-web.py")])
         if rc != 0:

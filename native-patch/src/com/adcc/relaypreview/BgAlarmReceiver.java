@@ -26,6 +26,8 @@ public class BgAlarmReceiver extends BroadcastReceiver {
     private static final String KEY_CATCHUP_COUNT = "bg_catchup_count";
     private static final String KEY_CATCHUP_LAST_MS = "bg_catchup_last_ms";
     private static final int MAX_CATCHUP_PER_DAY = 6;
+    private static final String KEY_CATCHUP_REFUND_DAY = "bg_catchup_refund_day";
+    private static final String KEY_CATCHUP_REFUND_COUNT = "bg_catchup_refund_count";
     private static final long MIN_CATCHUP_INTERVAL_MS = 20L * 60L * 1000L;
 
     @Override
@@ -100,19 +102,45 @@ public class BgAlarmReceiver extends BroadcastReceiver {
                     .putString(KEY_CATCHUP_DAY, today)
                     .putInt(KEY_CATCHUP_COUNT, count + 1)
                     .putLong(KEY_CATCHUP_LAST_MS, now)
-                    .apply();
+                    .commit();
             int st = MirrorNativeKit.enqueueImmediateBgJobStatus(app, true, true, notify, false);
             MirrorNativeKit.appendDiagLogEx(app, "INFO", "bg", "catchup", 0,
                     "reason=" + reason + " attempt=" + (count + 1) + " enqueueStatus=" + st, false);
             if (st == 0) {
                 // Enqueue itself failed: give the attempt back (spacing still
                 // applies via KEY_CATCHUP_LAST_MS) so a later trigger can retry.
-                sp.edit().putInt(KEY_CATCHUP_COUNT, count).apply();
+                sp.edit().putInt(KEY_CATCHUP_COUNT, count).commit();
             }
         } catch (Exception e) {
             MirrorNativeKit.appendDiagLogEx(app, "WARN", "bg", "catchup", 0,
                     MirrorNativeKit.formatThrowableBrief(e), false);
         }
+    }
+
+    /**
+     * expired/skippedManual/reloginCk 后台终局时退还一次 catch-up 次数：
+     * 这类终局靠用户前台处理，次数被终局跑次耗尽后当天重登也补不了签
+     * （旧口径当天只补一次的 Java 侧残余）。退还有每日上限且保留
+     * MIN_CATCHUP_INTERVAL 间隔，防退还变重试空转。
+     */
+    static void refundCatchupAttempt(Context ctx) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences sp = MirrorNativeKit.nativePrefs(ctx.getApplicationContext());
+            String today = MirrorNativeKit.todayStr();
+            int refunds = today.equals(sp.getString(KEY_CATCHUP_REFUND_DAY, ""))
+                    ? sp.getInt(KEY_CATCHUP_REFUND_COUNT, 0) : 0;
+            if (!ResidualFixLogic.catchupRefundAllowed(refunds)) return;
+            int count = today.equals(sp.getString(KEY_CATCHUP_DAY, ""))
+                    ? sp.getInt(KEY_CATCHUP_COUNT, 0) : 0;
+            if (count <= 0) return;
+            sp.edit()
+                    .putString(KEY_CATCHUP_DAY, today)
+                    .putInt(KEY_CATCHUP_COUNT, count - 1)
+                    .putString(KEY_CATCHUP_REFUND_DAY, today)
+                    .putInt(KEY_CATCHUP_REFUND_COUNT, refunds + 1)
+                    .commit();
+        } catch (Exception ignored) {}
     }
 
     /** Record that a check-in job was just enqueued by another path (daily alarm). */
@@ -127,7 +155,7 @@ public class BgAlarmReceiver extends BroadcastReceiver {
                     .putString(KEY_CATCHUP_DAY, today)
                     .putInt(KEY_CATCHUP_COUNT, count + 1)
                     .putLong(KEY_CATCHUP_LAST_MS, System.currentTimeMillis())
-                    .apply();
+                    .commit();
         } catch (Exception ignored) {}
     }
 }

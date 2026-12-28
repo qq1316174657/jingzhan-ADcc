@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "official-freegg-visit",
+  "name": "freegg 首访即领",
+  "version": "1.0.0",
+  "author": "镜站官方",
+  "description": "freegg/wududu 每日首登/首访发额：访问 /dashboard/overview 与 /keys 触发，delta/流水裁定",
+  "bgCapable": false,
+  "bg": {
+    "visit": false
+  },
+  "permissions": [
+    "checkin",
+    "balance",
+    "models",
+    "page-visit"
+  ],
+  "match": {
+    "domains": [
+      "freegg.app",
+      "*.freegg.app",
+      "wududu.edu.kg"
+    ],
+    "priority": 50
+  },
+  "auth": {
+    "vars": {
+      "userId": {
+        "source": "userId"
+      },
+      "webToken": {
+        "source": "session"
+      }
+    },
+    "loginPath": "/sign-in",
+    "defaultHeaders": {
+      "New-Api-User": "${auth.userId}"
+    }
+  },
+  "metrics": {
+    "balance": {
+      "request": {
+        "method": "GET",
+        "path": "/api/user/self"
+      },
+      "paths": [
+        "data.quota"
+      ],
+      "scale": 0.000002,
+      "currency": "USD"
+    },
+    "models": {
+      "request": {
+        "method": "GET",
+        "path": "/v1/models"
+      },
+      "paths": [
+        "data"
+      ],
+      "idPath": "id"
+    }
+  },
+  "checkin": {
+    "mode": "visit",
+    "visitPaths": [
+      "/dashboard/overview",
+      "/keys"
+    ]
+  },
+  "evidence": {
+    "requireBalanceDelta": true,
+    "confirmByStatusRecheck": false
+  }
+}

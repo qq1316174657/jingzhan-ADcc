@@ -126,7 +126,7 @@ html:not(.fx-simple) .cm-share-drawer.open .cm-share-inner {
     transition: none !important;
   }
 }
-.cm-load-err { color: var(--warn, var(--sub)); }
+.cm-load-err { color: var(--amber, var(--sub)); }
 .cm-api-card { margin-bottom: 0.75rem; }
 .cm-api-card .f-note { word-break: break-all; }
 
@@ -193,7 +193,7 @@ html:not(.fx-simple) .cm-mine-enter {
 .cm-chev { align-self: center; flex: none; color: var(--dim); font-size: 1.25rem; line-height: 1; }
 .cm-ann-mask {
   position: fixed; inset: 0; z-index: 120;
-  background: rgba(28, 40, 58, .38);
+  background: var(--backdrop, rgba(28, 40, 58, .38));
   opacity: 0; pointer-events: none;
   transition: opacity 300ms ease;
 }
@@ -202,7 +202,9 @@ html:not(.fx-simple) .cm-mine-enter {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 121;
   display: flex; flex-direction: column; overflow: hidden;
   max-height: 86dvh; overscroll-behavior: contain;
-  background: var(--card, #fbfcfe); color: var(--ink);
+  /* 玻璃主题 --card 半透明，单层会透出后面列表重叠；叠在实色 --bg 上合成不透明底，不加 backdrop-filter，动画不变 */
+  background: linear-gradient(var(--card, #fbfcfe), var(--card, #fbfcfe)), var(--bg, #fbfcfe);
+  color: var(--ink);
   border-radius: 1.625rem 1.625rem 0 0;
   padding: .625rem 1.25rem calc(1.25rem + var(--safe-b, 0px));
   transform: translate3d(0, 105%, 0);
@@ -212,26 +214,46 @@ html:not(.fx-simple) .cm-mine-enter {
 .cm-ann-sheet.open { transform: translate3d(0, 0, 0); }
 .cm-ann-head { flex: none; padding-bottom: .375rem; }
 .cm-ann-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-.cm-ann-grab { width: 2.625rem; height: .3125rem; border-radius: 99px; background: var(--line, #d3dde8); margin: .125rem auto .875rem; }
+.cm-ann-grab { width: 2.625rem; height: .3125rem; border-radius: 99px; background: var(--hair); margin: .125rem auto .875rem; }
 .cm-ann-title { font-size: calc(1.3125rem * var(--font-scale, 1)); font-weight: 700; }
 .cm-ann-field {
   display: flex; align-items: flex-start; gap: .625rem;
-  padding: .75rem 0; border-bottom: 1px solid var(--line, rgba(120,140,165,.14));
+  padding: .75rem 0; border-bottom: 1px solid var(--hair2);
 }
 .cm-ann-lab { flex: none; width: 4.625rem; font-size: calc(.8125rem * var(--font-scale, 1)); color: var(--dim); padding-top: .125rem; }
 .cm-ann-val { flex: 1; min-width: 0; font-size: calc(.875rem * var(--font-scale, 1)); line-height: 1.55; word-break: break-all; user-select: text; -webkit-user-select: text; }
+.cm-ann-body { -webkit-touch-callout: none; }
+.cm-ann-body.cm-ann-pressing { opacity: .55; }
+.cm-ann-hint { display: block; margin-top: .25rem; font-size: calc(.75rem * var(--font-scale, 1)); color: var(--dim); }
 .cm-ann-copy {
   flex: none; height: 2.125rem; padding: 0 .875rem; border: 0; border-radius: 99px;
-  background: var(--chip-bg, #e3edfb); color: var(--accent, #1d4ed8);
+  background: var(--blue-soft); color: var(--accent, var(--blue));
   font-size: calc(.8125rem * var(--font-scale, 1)); font-weight: 600;
 }
 .cm-ann-acts {
   flex: none; margin-top: .875rem; padding-top: .75rem;
-  border-top: 1px solid var(--line, rgba(120,140,165,.14));
+  border-top: 1px solid var(--hair2);
   flex-wrap: wrap;
 }
 .cm-ann-acts .btn { flex: 1 1 calc(50% - 0.25rem); min-width: 7.5rem; height: 2.875rem; min-height: 2.875rem; }
 html.fx-simple .cm-ann-sheet, html.fx-simple .cm-ann-mask { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .cm-ann-sheet, .cm-ann-mask { transition: none; }
+}
+
+/* 我的投稿长按菜单 + 编辑表单：抽屉复用公告 sheet 参数（420ms），
+   按压态只动 transform/opacity，菜单按钮满宽大触控区 */
+#communityHost .cm-mine-row.cm-mine-pressing {
+  transform: scale3d(.985, .985, 1);
+  opacity: .92;
+}
+html:not(.fx-simple) #communityHost .cm-mine-row {
+  transition: transform 180ms cubic-bezier(.22,1,.36,1), opacity 180ms ease;
+}
+.cm-mine-menu-sheet .cm-submit { margin-top: .625rem; min-height: 2.875rem; }
+.cm-mine-menu-title { word-break: break-word; }
+.cm-mine-menu-note { margin-top: .375rem; }
+.cm-mine-edit-card .cm-actions .btn { flex: 1 1 calc(50% - .25rem); min-height: 2.875rem; }
+@media (prefers-reduced-motion: reduce) {
+  #communityHost .cm-mine-row { transition: none !important; }
 }

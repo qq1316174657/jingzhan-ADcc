@@ -90,6 +90,23 @@ export interface StationAccount {
   acctStatus?: 'banned' | 'active' | string;
   banReason?: string | null;
   banAt?: number | null;
+  bgReasonCode?: string | null;
+  bgReasonText?: string | null;
+  bgReasonAt?: number | null;
+  bgReasonDay?: string | null;
+  manualReloginRequired?: boolean;
+  manualReloginRequiredAt?: number | null;
+  expiredAt?: number | null;
+  bgGenApplied?: number | null;
+  sub2NoRefreshAt?: number | null;
+  pageModePending?: boolean;
+  pageModePendingAt?: number | null;
+  checkinConfirmPending?: boolean;
+  checkinConfirmPendingAt?: number | null;
+  serverDateUntrusted?: string | null;
+  identityQuarantineSummary?: { present: boolean; family?: string; atMs?: number; reason?: string; hasAccessToken?: boolean; hasRefreshToken?: boolean; hasSid?: boolean } | null;
+  quarantineAction?: 'adopt' | 'discard' | '' | null;
+  credGen?: number | null;
 }
 
 export interface StationConfig extends StationAccount {
@@ -133,10 +150,16 @@ export interface StationConfig extends StationAccount {
   ckSteps?: CheckinStep[] | null;
   ckBtnAnchor?: Record<string, unknown> | null;
   ckApi?: { url: string; method?: string; body?: string } | null;
+  /* 站型包单一生效源：包 id 或 'auto'（priority 最高候选）；旧类型字段由 bind 同步 */
+  pluginId?: string | null;
+  pluginVars?: Record<string, string> | null;
+  pluginLoginPath?: string | null;
+  pluginPrev?: Record<string, unknown> | null;
   ckFound?: Record<string, unknown> | null;
   ckTriedAt?: number | null;
   ckAbsentDay?: string | null;
   ckNeedVisible?: boolean;
+  allowPrivateHost?: boolean;
   reloginCk?: boolean;
   reloginMode?: ReloginMode | null;
   visitCk?: boolean;
@@ -144,6 +167,29 @@ export interface StationConfig extends StationAccount {
   loginPath?: string | null;
   checkinDisabled?: boolean;
   remark?: string | null;
+  tzOffsetMin?: number | null;
+  ckWindowStart?: string | null;
+  ckWindowEnd?: string | null;
   activeAcctId?: string;
   accounts?: StationAccount[];
+}
+
+export interface GatewayConfig {
+  enabled: boolean;
+  port: number;
+  allowLan: boolean;
+  lanTls: boolean;
+  tlsFingerprint: string;
+  apiKey: string;
+  checkinAckKey?: string;
+  strategy: 'smart' | 'cost' | 'order' | 'rotate';
+  onlyVerified: boolean;
+  affinity: boolean;
+  failover: boolean;
+  crossProtocol: boolean;
+  autoContinue: boolean;
+  connectTimeoutSec: number;
+  firstByteTimeoutSec: number;
+  idleTimeoutSec: number;
+  bodyTimeoutSec: number;
 }

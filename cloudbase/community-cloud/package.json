@@ -1,0 +1,15 @@
+{
+  "description": "镜站社区 CloudBase 云函数包：站点清单/投稿/自动验站/审核队列/公告抓取",
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "jingzhan-community-cloud",
+  "private": true,
+  "scripts": {
+    "check": "node scripts/check.js",
+    "sync-lib": "node scripts/sync-lib.js",
+    "test": "node --test test/smoke.test.js test/auto-approve.test.js test/fix137-c.test.js test/edit-resubmit.test.js test/c18-strong-signal.test.js test/ann-pin.test.js test/activity-register-count.test.js test/remaining-vuln.test.js test/stationpack-cloud.test.js",
+    "deploy-zips": "node scripts/make-deploy-zips.js"
+  },
+  "version": "1.0.0"
+}

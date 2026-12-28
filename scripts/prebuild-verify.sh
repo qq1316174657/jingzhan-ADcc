@@ -27,7 +27,7 @@ fail() { echo -e "${RED}[FAIL]${NC} $1" >&2; exit 1; }
 step() { echo -e "\n${BLUE}==> $1${NC}"; }
 cd "${ROOT_DIR}"
 
-step "1/8 检查本地工具链"
+step "1/9 检查本地工具链"
 command -v python3 >/dev/null 2>&1 || fail "缺少依赖命令: python3"
 HAS_NODE="false"; HAS_NPM="false"; HAS_CARGO="false"
 command -v node >/dev/null 2>&1 && HAS_NODE="true"
@@ -40,7 +40,7 @@ if [[ "${SKIP_MISSING_TOOLS}" != "true" ]]; then
 fi
 pass "工具链状态: python3=OK, node=${HAS_NODE}, npm=${HAS_NPM}, cargo=${HAS_CARGO}"
 
-step "2/8 校验 web/manifest.json 与全部 JS 模块语法"
+step "2/9 校验 web/manifest.json 与全部 JS 模块语法"
 python3 - "${WEB_DIR}" "${HAS_NODE}" <<'PY'
 import json, pathlib, subprocess, sys
 web_dir = pathlib.Path(sys.argv[1]); has_node = sys.argv[2] == "true"
@@ -52,13 +52,26 @@ if has_node:
     for mod in manifest["modules"]:
         res = subprocess.run(["node", "--check", str(web_dir / mod)], capture_output=True, text=True)
         if res.returncode != 0: print(f"JS 语法错误 -> {mod}:\n{res.stderr}", file=sys.stderr); sys.exit(1)
-    print(f"已验证 {len(manifest['styles'])} 个 CSS 与 {len(manifest['modules'])} 个 JS 模块（node --check 0 错误）")
+    import tempfile
+    bundled = "".join((web_dir / m).read_text(encoding="utf-8") for m in manifest["modules"])
+    with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+        tf.write(bundled); tmp_b = tf.name
+    try:
+        res_b = subprocess.run(["node", "--check", tmp_b], capture_output=True, text=True)
+        if res_b.returncode != 0: print(f"合并 JS 语法错误:\n{res_b.stderr}", file=sys.stderr); sys.exit(1)
+    finally:
+        pathlib.Path(tmp_b).unlink(missing_ok=True)
+    cb_handlers = web_dir.parent / "cloudbase/community-cloud/lib/handlers.js"
+    if cb_handlers.is_file():
+        res_c = subprocess.run(["node", "--check", str(cb_handlers)], capture_output=True, text=True)
+        if res_c.returncode != 0: print(f"CloudBase handlers.js 语法错误:\n{res_c.stderr}", file=sys.stderr); sys.exit(1)
+    print(f"已验证 {len(manifest['styles'])} 个 CSS、{len(manifest['modules'])} 个 JS 模块及合并脚本（node --check 0 错误）")
 else:
     print(f"已验证 {len(manifest['styles'])} 个 CSS 与 {len(manifest['modules'])} 个 JS 模块文件存在（未安装 node，跳过 --check）")
 PY
 pass "manifest 与模块校验完成"
 
-step "3/8 检查多端版本号一致性"
+step "3/9 检查多端版本号一致性"
 python3 - "${ROOT_DIR}" "${EXPECT_VERSION}" "${STRICT_VERSION}" <<'PY'
 import json, pathlib, re, sys
 root = pathlib.Path(sys.argv[1]); expect_ver = sys.argv[2].strip().lstrip("vV"); strict = sys.argv[3] == "true"
@@ -77,7 +90,36 @@ versions = {
     "web/src/body.html": rx("web/src/body.html", r'id="updCurVer">当前 v([^<]+)<'),
     "web/src/modules/00-rust-core-runtime.js": rx("web/src/modules/00-rust-core-runtime.js", r"appVersion:\s*'v([^']+)'"),
 }
+ver_codes = {
+    "native-patch/AndroidManifest.xml(versionCode)": rx("native-patch/AndroidManifest.xml", r'android:versionCode="(\d+)"'),
+    "web/src/modules/01-core-bridge-state.js(APP_VERSION_CODE)": rx("web/src/modules/01-core-bridge-state.js", r"var\s+APP_VERSION_CODE\s*=\s*(\d+)"),
+    "native-patch/.../MirrorNativeKit.java(versionCode)": rx("native-patch/src/com/adcc/relaypreview/MirrorNativeKit.java", r'o\.put\("versionCode",\s*(\d+)\)'),
+    "native-patch/.../MirrorNativeKit.java(apiLevel)": rx("native-patch/src/com/adcc/relaypreview/MirrorNativeKit.java", r'o\.put\("apiLevel",\s*(\d+)\)'),
+    "native-patch/.../MainActivity.java(getNativeApiLevel)": rx("native-patch/src/com/adcc/relaypreview/MainActivity.java", r'public int getNativeApiLevel\(\) \{\s*\n\s*return (\d+);'),
+}
 for k, v in versions.items(): print(f"  {k}: {v}")
+for k, v in ver_codes.items(): print(f"  {k}: {v}")
+vc_vals = set(ver_codes.values())
+if len(vc_vals) > 1 or ("" in vc_vals):
+    msg = f"versionCode 不一致: {ver_codes}"
+    if strict: print(f"ERROR: {msg}", file=sys.stderr); sys.exit(1)
+    else: print(f"WARN: {msg}")
+# J-15: versionCode must correspond to versionName (bump calc_version_code rule)
+def calc_code(ver):
+    parts = ver.split(".")
+    if len(parts) != 3 or not all(x.isdigit() for x in parts):
+        return None
+    major, minor, patch = (int(x) for x in parts)
+    if minor < 10 and patch < 100:
+        return major * 1000 + minor * 100 + patch
+    return major * 10000 + minor * 100 + patch
+manifest_ver = versions["native-patch/AndroidManifest.xml"]
+manifest_code = ver_codes["native-patch/AndroidManifest.xml(versionCode)"]
+expect_code = calc_code(manifest_ver)
+if expect_code is None or not manifest_code.isdigit() or int(manifest_code) != expect_code:
+    print(f"ERROR: versionCode/versionName 不对应: {manifest_ver} 应为 {expect_code}，实际 {manifest_code}", file=sys.stderr)
+    sys.exit(1)
+print(f"  versionCode<->versionName 对应 OK: {manifest_ver} <-> {manifest_code}")
 vals = set(versions.values())
 mismatch = len(vals) > 1 or ("" in vals) or (bool(expect_ver) and any(v != expect_ver for v in versions.values()))
 if mismatch:
@@ -87,7 +129,7 @@ if mismatch:
 PY
 pass "版本号检查完成"
 
-step "4/8 执行 TypeScript 严格类型检查与 core 构建"
+step "4/9 执行 TypeScript 严格类型检查与 core 构建"
 if [[ "${SKIP_TS_CHECK}" == "true" ]]; then
   warn "已跳过 TS 检查（CI 前置步骤已执行）"
 elif [[ "${HAS_NPM}" == "true" ]]; then
@@ -97,12 +139,28 @@ else
   warn "未检测到 npm，跳过 TS 严格类型检查"
 fi
 
-step "5/8 由 web/src 生成 design-final.html（构建产物，不入仓）"
-python3 "${ROOT_DIR}/scripts/build-web.py" --check
-python3 "${ROOT_DIR}/scripts/build-web.py"
-pass "scripts/build-web.py 生成通过"
+step "5/9 校验 design-final.html 与 web/src 一致（只验不生成）"
+# Verify-only gate: a stale/mismatched design-final.html FAILS here.
+# Regenerating inside the gate would mask exactly the drift this step
+# exists to catch (and silently overwrite a hand-synced html). To
+# rebuild intentionally, run `python3 scripts/build-web.py` manually
+# first, then re-run this gate. (build-rust-web-apk.sh still builds
+# the html itself in its normal packaging flow.)
+# design-final.html is a gitignored build artifact: on a fresh checkout
+# (CI) it simply does not exist yet — generating it then is not masking
+# drift, there is nothing to drift from. But an EXISTING html that no
+# longer matches web/src is real drift and must fail, never be silently
+# regenerated over.
+if [[ ! -f "${ROOT_DIR}/design-final.html" ]]; then
+  echo "design-final.html 不存在（全新检出），先生成再校验"
+  python3 "${ROOT_DIR}/scripts/build-web.py"
+fi
+if ! python3 "${ROOT_DIR}/scripts/build-web.py" --verify; then
+  fail "design-final.html 与 web/src 不一致：先手动 python3 scripts/build-web.py 重新生成并确认 diff，再重跑门禁（门禁不自动重生成掩盖漂移）"
+fi
+pass "scripts/build-web.py --verify 通过（design-final.html 与 web/src 一致）"
 
-step "6/8 执行 UI 审计"
+step "6/9 执行 UI 审计"
 if [[ "${SKIP_UI_AUDIT}" == "true" ]]; then
   warn "已跳过 UI 审计（调用方已执行）"
 else
@@ -110,7 +168,7 @@ else
   pass "scripts/impeccable-ui-audit.py 通过"
 fi
 
-step "7/8 执行 Rust Core 单元测试与 panic 守卫扫描"
+step "7/9 执行 Rust Core 单元测试与 panic 守卫扫描"
 if [[ "${SKIP_RUST_TEST}" == "true" ]]; then
   warn "已跳过 cargo test（CI 前置步骤已执行，仍执行 unwrap/expect 静态扫描）"
 elif [[ "${HAS_CARGO}" == "true" ]]; then
@@ -136,44 +194,64 @@ print("Rust 生产代码 0 unwrap()/expect() 守卫通过")
 PY
 pass "Rust 守卫与测试步骤完成"
 
-step "8/8 Java 语法编译检查（javac + android.jar，R 类由 aapt2 生成故用桩）"
-# P1: 此前门禁不查 Java，非法转义一路绿灯到 CI。无 R.java 时生成最小桩类
-# 覆盖源码引用到的 R.* 字段，只验语法/类型，不产出可用 class。
+step "8/9 Java 编译检查（aapt2 真生成 R + javac bootclasspath）与桥登记表回归"
+# J-10: no R stub. aapt2 compile+link produces the real R.java; javac runs
+# with -bootclasspath <android.jar> -source/-target 8 (minSdk 24 bytecode).
+# Missing javac/android.jar/aapt2 is an explicit failure unless the caller
+# passed --skip-missing-tools.
+python3 "${ROOT_DIR}/scripts/test-bridge-registry.py" || fail "桥登记表回归失败（J-03）"
+python3 "${ROOT_DIR}/scripts/test-build-gates.py" || fail "构建门禁回归失败（J-11/J-12/J-14/J-15）"
 ANDROID_JAR_CAND=""
-for cand in "${ANDROID_JAR:-}" "${ANDROID_HOME:-}/platforms/android-36/android.jar" "${ANDROID_HOME:-}/platforms/android-34/android.jar" "$HOME/sdk/android-sdk/platforms/android-36/android.jar" "$HOME/sdk/android-sdk/platforms/android-34/android.jar" "/usr/local/lib/android/sdk/platforms/android-34/android.jar"; do
+for cand in "${ANDROID_JAR:-}" "${ANDROID_HOME:-}/platforms/android-36/android.jar" "${ANDROID_HOME:-}/platforms/android-34/android.jar" "${HOME:-}/sdk/android-sdk/platforms/android-36/android.jar" "${HOME:-}/sdk/android-sdk/platforms/android-34/android.jar" "/usr/local/lib/android/sdk/platforms/android-34/android.jar"; do
   if [[ -n "$cand" && -f "$cand" ]]; then ANDROID_JAR_CAND="$cand"; break; fi
 done
-if command -v javac >/dev/null 2>&1 && [[ -n "$ANDROID_JAR_CAND" ]]; then
+AAPT2_CAND=""
+for cand in "${AAPT2:-}" "${BUILD_TOOLS:-}/aapt2" "${ANDROID_HOME:-}/build-tools/36.0.0/aapt2" "${ANDROID_HOME:-}/build-tools/34.0.0/aapt2" "${HOME:-}/sdk/android-sdk/build-tools/36.0.0/aapt2" "${HOME:-}/sdk/android-sdk/build-tools/34.0.0/aapt2" "/usr/local/lib/android/sdk/build-tools/34.0.0/aapt2"; do
+  if [[ -n "$cand" && -x "$cand" ]]; then AAPT2_CAND="$cand"; break; fi
+done
+if command -v javac >/dev/null 2>&1 && [[ -n "$ANDROID_JAR_CAND" && -n "$AAPT2_CAND" ]]; then
   JAVA_TMP="$(mktemp -d)"
-  python3 - "${ROOT_DIR}" "${JAVA_TMP}" <<'PYEOF'
-import pathlib, re, sys
-root = pathlib.Path(sys.argv[1]); tmp = pathlib.Path(sys.argv[2])
-refs = {}
-for java in (root / "native-patch/src").rglob("*.java"):
-    for m in re.finditer(r"\bR\.(\w+)\.(\w+)", java.read_text(encoding="utf-8", errors="ignore")):
-        refs.setdefault(m.group(1), set()).add(m.group(2))
-out = ["package com.adcc.relaypreview;", "public final class R {"]
-for cls in sorted(refs):
-    out.append(f"  public static final class {cls} {{")
-    for i, field in enumerate(sorted(refs[cls])):
-        out.append(f"    public static final int {field} = {i + 1};")
-    out.append("  }")
-out.append("}")
-(tmp / "R.java").write_text("\n".join(out) + "\n", encoding="utf-8")
-PYEOF
-  mapfile -t JAVA_FILES < <(find native-patch/src -name "*.java" | sort)
-  if javac -encoding UTF-8 -cp "$ANDROID_JAR_CAND" -d "$JAVA_TMP/classes" "$JAVA_TMP/R.java" "${JAVA_FILES[@]}" 2>"$JAVA_TMP/javac.log"; then
-    pass "javac 语法检查通过（${#JAVA_FILES[@]} 个 Java 文件，android.jar: $ANDROID_JAR_CAND）"
+  mkdir -p "$JAVA_TMP/gen" "$JAVA_TMP/classes" "$JAVA_TMP/assets"
+  # aapt2 link needs the asset present; use a placeholder name only here
+  # (real design-final.html freshness is gated in step 5 / build scripts).
+  : > "$JAVA_TMP/assets/design-final.html"
+  if ! "$AAPT2_CAND" compile --dir native-patch/res -o "$JAVA_TMP/res.zip" 2>"$JAVA_TMP/aapt2.log"; then
+    cat "$JAVA_TMP/aapt2.log" >&2; rm -rf "$JAVA_TMP"; fail "aapt2 compile 失败"
+  fi
+  if ! "$AAPT2_CAND" link -I "$ANDROID_JAR_CAND" --manifest native-patch/AndroidManifest.xml \
+        --java "$JAVA_TMP/gen" -A "$JAVA_TMP/assets" -o "$JAVA_TMP/unsigned.apk" \
+        "$JAVA_TMP/res.zip" 2>>"$JAVA_TMP/aapt2.log"; then
+    cat "$JAVA_TMP/aapt2.log" >&2; rm -rf "$JAVA_TMP"; fail "aapt2 link 失败"
+  fi
+  mapfile -t JAVA_FILES < <(find native-patch/src "$JAVA_TMP/gen" -name "*.java" | sort)
+  if javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR_CAND" \
+        -d "$JAVA_TMP/classes" "${JAVA_FILES[@]}" 2>"$JAVA_TMP/javac.log"; then
+    pass "aapt2 + javac 通过（${#JAVA_FILES[@]} 个 Java 文件含真 R.java，bootclasspath: $ANDROID_JAR_CAND）"
   else
     cat "$JAVA_TMP/javac.log" >&2
     rm -rf "$JAVA_TMP"
-    fail "javac 语法检查失败"
+    fail "javac 编译检查失败"
   fi
   rm -rf "$JAVA_TMP"
 elif [[ "${SKIP_MISSING_TOOLS}" == "true" ]]; then
-  warn "未检测到 javac 或 android.jar，跳过 Java 语法检查"
+  warn "未检测到 javac/android.jar/aapt2，跳过 Java 编译检查（--skip-missing-tools）"
 else
-  fail "缺少 javac 或 android.jar（设 ANDROID_JAR/ANDROID_HOME，或 --skip-missing-tools 跳过）"
+  fail "缺少 javac、android.jar 或 aapt2（设 ANDROID_JAR/ANDROID_HOME/BUILD_TOOLS，或 --skip-missing-tools 明确跳过）"
+fi
+step "9/9 执行 JS 全套测试（web + scripts + 云函数，假检测全查接入门禁）"
+if [[ "${HAS_NODE}" == "true" ]]; then
+  (cd "${WEB_DIR}" && npm test --silent) || fail "web/test 全套失败"
+  for t in scripts/test-bg-page-exec.mjs scripts/test-github-login.mjs scripts/test-j18-vpn-gate.mjs scripts/test-lizi-checkin.mjs scripts/test-residual-java.mjs; do
+    node "$t" > /tmp/jz-prebuild-test.log 2>&1 || { cat /tmp/jz-prebuild-test.log >&2; fail "$t 失败"; }
+    echo "  PASS $t"
+  done
+  (cd cloudbase/community-cloud && npm test --silent > /tmp/jz-prebuild-cloud.log 2>&1) || { cat /tmp/jz-prebuild-cloud.log >&2; fail "cloudbase/community-cloud 测试失败"; }
+  echo "  PASS cloudbase/community-cloud npm test"
+  pass "JS 全套测试通过（web/test + scripts/test-*.mjs + 云函数）"
+elif [[ "${SKIP_MISSING_TOOLS}" == "true" ]]; then
+  warn "未检测到 node，跳过 JS 全套测试（--skip-missing-tools）"
+else
+  fail "缺少 node，JS 全套测试无法执行"
 fi
 echo -e "\n${GREEN}========================================${NC}"
 echo -e "${GREEN}MirrorStation 发版前校验门禁全部通过！${NC}"

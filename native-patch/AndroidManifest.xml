@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.adcc.relaypreview"
-    android:versionCode="4115"
-    android:versionName="4.1.15">
+    android:versionCode="4200"
+    android:versionName="4.2.0">
 
     <!-- targetSdk 34 为有意为之：升 35 前须先处理 dataSync 前台服务每日 6 小时上限/
          开机自启限制与强制 edge-to-edge，勿直接改数字（见审查 B-08/R-06）。 -->
@@ -19,7 +19,9 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <queries>
@@ -80,6 +82,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter android:label="同步签到状态 · 镜站">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="jingzhan" android:host="checkin-done" />
+            </intent-filter>
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
@@ -96,10 +109,17 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- J-09: specialUse on API 34+ (no dataSync 6h/day cap, boot-start
+             allowed), dataSync below. targetSdk stays 34 for now; the type
+             migration is what unblocks a later target 35 bump. -->
         <service
             android:name=".ContinuousTaskService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started continuous task and local gateway keep-alive with progress notification" />
+        </service>
 
         <receiver
             android:name=".BgDailyAlarmReceiver"

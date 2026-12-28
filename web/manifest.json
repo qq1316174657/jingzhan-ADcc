@@ -31,7 +31,10 @@
     "src/modules/16-youth-motion-engine.js",
     "src/modules/17-local-gateway.js",
     "src/modules/18-demo-motion.js",
-    "src/modules/19-community.js"
+    "src/modules/19-community.js",
+    "src/modules/20-checkin-plugins.js",
+    "src/modules/21-performance.js",
+    "src/modules/22-account-desk.js"
   ],
   "output": "../design-final.html"
 }

@@ -236,6 +236,84 @@ pub fn resolve_safe_path(root_dir: &str, rel_path: &str) -> Result<(PathBuf, Str
     }
 }
 
+/// 站型包域名白名单（Phase 1 铁律 1：原生/Rust 层强制，不信任 JS 自查）。
+/// 通配只许最左侧子域标签一层，注册域与顶级域必须具体，禁 `*.com` 类；
+/// 与 JS spDomainPatternOk/spHostMatchesDomains 同口径。
+pub fn stationpack_pattern_ok(pat: &str) -> bool {
+    let p = pat.trim().to_ascii_lowercase();
+    if p.is_empty() || p.len() > 253 {
+        return false;
+    }
+    if p.chars().any(|c| c.is_whitespace() || "/:@\\?#[]".contains(c)) {
+        return false;
+    }
+    let mut labels: Vec<&str> = p.split('.').collect();
+    if labels.first() == Some(&"*") {
+        labels.remove(0);
+    } else if p.contains('*') {
+        return false;
+    }
+    if labels.len() < 2 {
+        return false;
+    }
+    for lb in &labels {
+        if lb.is_empty() || lb.len() > 63 || lb.starts_with('-') || lb.ends_with('-') {
+            return false;
+        }
+        if !lb.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return false;
+        }
+    }
+    let tld = labels[labels.len() - 1];
+    if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    if labels.len() == 2 {
+        let joined = labels.join(".");
+        const SUFFIX2: &[&str] = &[
+            "co.uk", "org.uk", "ac.uk", "com.cn", "net.cn", "org.cn", "gov.cn",
+            "com.tw", "com.hk", "com.au", "co.jp", "co.kr", "com.br", "com.sg", "edu.kg",
+            "github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev", "workers.dev",
+            "herokuapp.com", "appspot.com", "azurewebsites.net", "cloudfront.net",
+            "firebaseapp.com", "web.app", "r2.dev", "deno.dev", "fly.dev", "onrender.com",
+            "railway.app",
+        ];
+        if SUFFIX2.contains(&joined.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Phase2 官方验签入口（实现 stationpack.rs，ring Ed25519 + 域分离规范化 JSON）。
+pub fn stationpack_verify_envelope_json(env_json: &str) -> String {
+    crate::stationpack::verify_pack_envelope_json(env_json)
+}
+
+pub fn stationpack_host_allowed(patterns: &[String], host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    for pat in patterns {
+        let p = pat.trim().to_ascii_lowercase();
+        if !stationpack_pattern_ok(&p) {
+            continue; // 非法 pattern 永不放行
+        }
+        if let Some(suffix) = p.strip_prefix("*.") {
+            if h.len() > suffix.len() + 1 && h.ends_with(&format!(".{}", suffix)) {
+                let left = &h[..h.len() - suffix.len() - 1];
+                if !left.is_empty() && !left.contains('.') {
+                    return true;
+                }
+            }
+        } else if h == p {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +346,24 @@ mod tests {
         assert_eq!(normalize_rel_path("src/main.rs").unwrap(), "src/main.rs");
         assert!(normalize_rel_path("../secret").is_err());
         assert!(normalize_rel_path("foo/.JZ_SNAPSHOTS/bar").is_err());
+    }
+
+    #[test]
+    fn test_stationpack_allowlist() {
+        assert!(stationpack_pattern_ok("*.example.com"));
+        assert!(stationpack_pattern_ok("example.com"));
+        assert!(!stationpack_pattern_ok("*.com"));
+        assert!(!stationpack_pattern_ok("*"));
+        assert!(!stationpack_pattern_ok("a.*.example.com"));
+        assert!(!stationpack_pattern_ok("*.co.uk"));
+        assert!(!stationpack_pattern_ok("127.0.0.1"));
+        let pats = vec!["example.com".to_string(), "*.example.com".to_string()];
+        assert!(stationpack_host_allowed(&pats, "example.com"));
+        assert!(stationpack_host_allowed(&pats, "a.example.com"));
+        assert!(!stationpack_host_allowed(&pats, "a.b.example.com"));
+        assert!(!stationpack_host_allowed(&pats, "evil-example.com"));
+        assert!(!stationpack_host_allowed(&pats, "example.com.evil.com"));
+        assert!(!stationpack_host_allowed(&["*.com".to_string()], "evil.com"));
     }
 
     #[test]

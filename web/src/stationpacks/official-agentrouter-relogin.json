@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "id": "official-agentrouter-relogin",
+  "name": "AgentRouter 重登",
+  "version": "1.0.0",
+  "author": "镜站官方",
+  "description": "AgentRouter 退出重登即签到；站方 checked_in 标志不可靠，只认重登前后 delta/流水",
+  "bgCapable": false,
+  "bg": {
+    "relogin": false
+  },
+  "permissions": [
+    "checkin",
+    "balance",
+    "models",
+    "relogin"
+  ],
+  "match": {
+    "domains": [
+      "agentrouter.org",
+      "*.agentrouter.org",
+      "ps.air-outer.com"
+    ],
+    "priority": 50
+  },
+  "auth": {
+    "vars": {
+      "userId": {
+        "source": "userId"
+      },
+      "webToken": {
+        "source": "session"
+      }
+    },
+    "loginPath": "/login",
+    "defaultHeaders": {
+      "New-Api-User": "${auth.userId}"
+    }
+  },
+  "metrics": {
+    "balance": {
+      "request": {
+        "method": "GET",
+        "path": "/api/user/self"
+      },
+      "paths": [
+        "data.quota"
+      ],
+      "scale": 2e-06,
+      "currency": "USD"
+    },
+    "models": {
+      "request": {
+        "method": "GET",
+        "path": "/v1/models"
+      },
+      "paths": [
+        "data"
+      ],
+      "idPath": "id"
+    }
+  },
+  "checkin": {
+    "mode": "relogin",
+    "status": {
+      "request": {
+        "method": "GET",
+        "path": "/api/user/checkin"
+      },
+      "claimedWhen": "resp.data.stats.checked_in_today == true",
+      "uncheckedWhen": "resp.data.stats.checked_in_today == false"
+    }
+  },
+  "evidence": {
+    "requireBalanceDelta": true,
+    "confirmByStatusRecheck": false,
+    "log": {
+      "request": {
+        "method": "GET",
+        "path": "/api/log/self?p=1&page_size=50&type=0"
+      },
+      "itemsPath": "data.items",
+      "typePath": "type",
+      "typeEquals": 4,
+      "textPaths": [
+        "content"
+      ],
+      "keywords": [
+        "签到",
+        "check-in"
+      ],
+      "amountPath": "quota",
+      "amountScale": 2e-06,
+      "timePath": "created_at",
+      "userPath": "user_id"
+    },
+    "oauthCallback": {
+      "checkedInField": "checked_in"
+    }
+  }
+}

@@ -5,9 +5,8 @@ set -euo pipefail
 # Usage: ./build-native-apk.sh [keystore_path] [key_alias] [output_apk]
 # Signing passwords are read from environment only (never argv):
 #   KEYSTORE_PASS / KEY_PASS   (KEY_ALIAS env also supported)
-# With no arguments it uses the bundled signing/release.keystore and its
-# default credentials (maintainer private flow). WARNING: a tree containing
-# signing/ must never be pushed to a public repo.
+# Signing credentials must be supplied via environment or GitHub Secrets.
+# Never commit signing/ or credential defaults to a public repository.
 
 # Resolve output path against the caller's cwd before cd-ing to the script dir.
 OUT_APK_ARG="${3:-}"
@@ -21,7 +20,7 @@ fi
 cd "$(dirname "$0")"
 
 KEYSTORE="${1:-${KEYSTORE_PATH:-signing/release.keystore}}"
-KEY_ALIAS="${2:-${KEY_ALIAS:-androiddebugkey}}"
+KEY_ALIAS="${2:-${KEY_ALIAS:-}}"
 STORE_PASS="${KEYSTORE_PASS:-}"
 KEY_PASS="${KEY_PASS:-}"
 
@@ -109,7 +108,8 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 mkdir -p "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/assets"
 if [ "${MIRROR_SKIP_WEB_REBUILD:-0}" = "1" ] && [ -f "design-final.html" ]; then
-  echo "[0/5] Reusing design-final.html gated by prebuild (MIRROR_SKIP_WEB_REBUILD=1)..."
+  echo "[0/5] Verifying design-final.html freshness (MIRROR_SKIP_WEB_REBUILD=1)..."
+  python3 scripts/build-web.py --verify
 elif [ -f "scripts/build-web.py" ] && [ -f "web/manifest.json" ]; then
   if ! command -v python3 >/dev/null 2>&1; then
     echo "ERROR: Modular web sources exist (web/manifest.json) but python3 is not in PATH. Refusing to pack stale design-final.html." >&2
@@ -150,19 +150,45 @@ if [ "$REQUIRE_RUST_CORE" = "1" ]; then
       exit 1
     fi
   done
+  if [ -f rust-core/Cargo.toml ]; then
+    command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 required to verify .so stamp" >&2; exit 1; }
+    CUR_RUST_VER="$(grep -m1 '^version' rust-core/Cargo.toml | cut -d'"' -f2)"
+    # J-11: unstamped/stale/swapped .so is a hard error, no escape hatch.
+    python3 scripts/rust-stamp.py verify native-patch/jniLibs "${CUR_RUST_VER:-unknown}" "$ANDROID_MIN_API" "$RUST_ABIS"
+  fi
 fi
-if [ -d "native-patch/jniLibs" ] && find native-patch/jniLibs -name "*.so" | grep -q .; then
-  echo "[4b/5] Packing Rust native libraries (native-patch/jniLibs -> lib/)..."
-  mkdir -p "$WORK_DIR/so_stage/lib"
-  cp -R native-patch/jniLibs/. "$WORK_DIR/so_stage/lib/"
+# J-12: pack ONLY the target ABIs' libmirror_core.so; leftover old-ABI
+# directories in jniLibs never enter the APK.
+SO_PACKED=0
+mkdir -p "$WORK_DIR/so_stage/lib"
+for abi in $RUST_ABIS; do
+  if [ -s "native-patch/jniLibs/$abi/libmirror_core.so" ]; then
+    mkdir -p "$WORK_DIR/so_stage/lib/$abi"
+    cp "native-patch/jniLibs/$abi/libmirror_core.so" "$WORK_DIR/so_stage/lib/$abi/libmirror_core.so"
+    SO_PACKED=1
+  elif [ "$REQUIRE_RUST_CORE" = "1" ]; then
+    echo "ERROR: Missing Rust native library native-patch/jniLibs/$abi/libmirror_core.so" >&2
+    exit 1
+  fi
+done
+if [ "$SO_PACKED" = "1" ]; then
+  echo "[4b/5] Packing Rust native libraries for ABIs: $RUST_ABIS"
   (cd "$WORK_DIR/so_stage" && zip -q -r "$WORK_DIR/unsigned.apk" lib)
-  if [ "$REQUIRE_RUST_CORE" = "1" ] && command -v unzip >/dev/null 2>&1; then
+  if command -v unzip >/dev/null 2>&1; then
+    APK_LIBS="$(unzip -l "$WORK_DIR/unsigned.apk" | grep -oE 'lib/[^ ]+\.so' | sort || true)"
+    EXPECT_LIBS=""
     for abi in $RUST_ABIS; do
-      if ! unzip -l "$WORK_DIR/unsigned.apk" | grep -q "lib/$abi/libmirror_core.so"; then
-        echo "ERROR: Post-pack check failed: lib/$abi/libmirror_core.so missing from APK!" >&2
-        exit 1
+      if [ -s "native-patch/jniLibs/$abi/libmirror_core.so" ]; then
+        EXPECT_LIBS="${EXPECT_LIBS}lib/$abi/libmirror_core.so
+"
       fi
     done
+    EXPECT_LIBS="$(printf '%s' "$EXPECT_LIBS" | sort)"
+    if [ "$APK_LIBS" != "$EXPECT_LIBS" ]; then
+      echo "ERROR: APK lib list mismatch. got: $APK_LIBS expect: $EXPECT_LIBS" >&2
+      exit 1
+    fi
+    echo "APK lib list exact-match OK: $(printf '%s' "$APK_LIBS" | tr '\n' ' ')"
   fi
 fi
 "$ZIPALIGN_BIN" -f -p 4 "$WORK_DIR/unsigned.apk" "$WORK_DIR/aligned.apk"

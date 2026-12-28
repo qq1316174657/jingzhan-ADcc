@@ -4,11 +4,11 @@
   try {
     var savedPal = localStorage.getItem(PALETTE_LS);
     if (savedPal === 'viridian' || savedPal === 'crimson' || savedPal === 'cobalt') paletteMode = savedPal;
-  } catch (ePal) {}
+  } catch (ePal) { typeof diagSwallow === 'function' && diagSwallow('15:7', ePal); }
   function setPaletteMode(p, silent) {
     paletteMode = (p === 'viridian' || p === 'crimson') ? p : 'cobalt';
     document.documentElement.setAttribute('data-palette', paletteMode);
-    try { localStorage.setItem(PALETTE_LS, paletteMode); } catch (ePal2) {}
+    try { localStorage.setItem(PALETTE_LS, paletteMode); } catch (ePal2) { typeof diagSwallow === 'function' && diagSwallow('15:11', ePal2); }
     var row = document.getElementById('paletteRow');
     if (row) {
       var st = row.querySelector('.ar-state');

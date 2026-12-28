@@ -1,6 +1,6 @@
 {
   "name": "jingzhan-web",
-  "version": "4.1.15",
+  "version": "4.2.0",
   "private": true,
   "type": "module",
   "description": "MirrorStation (镜站) Modular Web Frontend for Rust+Web+SQLite Mobile Stack",
@@ -10,7 +10,8 @@
     "build:vite": "vite build && python3 ../scripts/build-web.py --check",
     "typecheck": "tsc --noEmit",
     "dev": "vite",
-    "audit": "python3 ../scripts/impeccable-ui-audit.py"
+    "audit": "python3 ../scripts/impeccable-ui-audit.py",
+    "test": "node test/fix137-w.test.mjs && node test/fix137-int.test.mjs && node test/fix137-cr.test.mjs && node test/bg-page-exec.test.mjs && node test/community-edit.test.mjs && node test/toast-falsepositive.test.mjs && node test/unfixed-special.test.mjs && node test/tradeoff-advantage.test.mjs && node test/assistant-autoexec.test.mjs && node test/login-checkin-device.test.mjs && node test/relogin-detect.test.mjs && node test/checkin-status-copy.test.mjs && node test/fake-detect-audit.test.mjs && node test/fake-detect-round2.test.mjs && node test/checkin-learn-bg.test.mjs && node test/checkin-round2.test.mjs && node test/checkin-round3.test.mjs && node test/checkin-round4.test.mjs && node test/workspace-archive-save.test.mjs && node test/activity-register-count.test.mjs && node test/remaining-vuln.test.mjs && node test/stationpack.test.mjs && node test/announce-dedup.test.mjs && node test/agentskit-audit.test.mjs && node test/final-abc.test.mjs && node test/final-p0.test.mjs && node test/stationpack-pull-ui.test.mjs && node test/gateway-deepfix.test.mjs && node test/gateway-selftest-async.test.mjs && node test/q403-tools-qfix.test.mjs && node test/perf-smooth.test.mjs && node test/perf-qfix.test.mjs && node test/q-ck-timeout.test.mjs && node test/checkin-p0-20261226.test.mjs && node test/login-autofill-20261226.test.mjs && node test/perf-global-20261226.test.mjs && node test/lag-report-merge-20261226.test.mjs && node test/deep-audit-fix-20261226.test.mjs && node test/full-security-audit.test.mjs && node test/relogin-session-fullaudit.test.mjs && node test/devtools-deepfix-20261226.test.mjs && node test/audit-20261227-motion-func.test.mjs && node test/batch1-roadmap-4117-4118.test.mjs && node test/batch2-roadmap-4119.test.mjs && node test/batch3-roadmap-420.test.mjs && node test/batch4-roadmap-421.test.mjs && node test/edit-selfdup-ledger-20261227.test.mjs"
   },
   "devDependencies": {
     "typescript": "5.6.3",

@@ -6,11 +6,11 @@ export interface MuseBridgeApi {
   sessionFetchEx(url: string, method: string, headersJson: string, body: string, acctKey: string, callbackId: string): void;
   sessionFetchEx2(url: string, method: string, headersJson: string, body: string, acctKey: string, timeoutMs: number, callbackId: string): void;
   acctSessionSave(origin: string, acctKey: string): void;
-  acctSessionSwitch(origin: string, acctKey: string): void;
+  acctSessionSwitch(origin: string, acctKey: string): boolean;
   acctSessionPrepareBlank(origin: string, acctKey: string): void;
   acctSessionClear(origin: string, acctKey: string): void;
   oauthCookieSave(acctKey: string): void;
-  oauthCookieRestore(acctKey: string): void;
+  oauthCookieRestore(acctKey: string): boolean;
   oauthCookieClear(acctKey: string): void;
   oauthCookieStatus(acctKey: string): string;
   isOnline(): boolean;
@@ -34,6 +34,7 @@ export interface MuseBridgeApi {
   openWebAcct(url: string, mode: string, title: string, hintJson: string, acctKey: string, callbackId: string): void;
   clearSessionFor(url: string): void;
   storePut(key: string, value: string): boolean;
+  storePutSync?(key: string, value: string): boolean;
   storeGet(key: string): string;
   storeDel(key: string): void;
   vaultPut(key: string, value: string): boolean;
@@ -48,12 +49,15 @@ export interface MuseBridgeApi {
   getDeviceDiagInfo(): string;
   getSystemFontScale(): number;
   getThemeMode(): string;
-  setThemeMode(mode: string): void;
+  setThemeMode(mode: string): boolean;
   clearDnsCache(): void;
   haptic(kind: string): void;
   isHapticsEnabled(): boolean;
-  setHapticsEnabled(on: boolean): void;
-  setProxyMap(json: string): void;
+  setHapticsEnabled(on: boolean): boolean;
+  setProxyMap(json: string): string; /* JSON三态回执 */
+  setWebUa(ua: string): string; /* JSON三态回执 */
+  getVaultSecurityStateAsync(callbackId: string): void;
+  getVaultSecurityState(): string; /* {softwareFallback,sinceMs,keystoreSkipUntilMs,storageLevel,swRemaining,keystoreHardware} */
   getProxyMap(): string;
   acctLsSave(origin: string, acctKey: string, pairsJson: string): void;
   acctLsGet(origin: string, acctKey: string): string;
@@ -63,13 +67,16 @@ export interface MuseBridgeApi {
   getDiagLogs(): string;
   clearDiagLogs(): void;
   getLockMode(): string;
-  setLockMode(mode: string): void;
+  setLockMode(mode: string): boolean;
   isBiometricReady(): boolean;
   requestBiometricAuth(title: string, subtitle: string, callbackId: string): void;
   hasNotificationPermission(): boolean;
   requestNotificationPermission(): void;
-  syncNativeMeta(bgMetaJson: string, widgetSnapJson: string): void;
-  setBgSchedule(cfgJson: string): void;
+  syncNativeMeta(bgMetaJson: string, widgetSnapJson: string): boolean;
+  clearBgExpiredCooldown?(acctKey: string): boolean;
+  getExactAlarmStatus?(): boolean;
+  requestExactAlarmPermission?(): boolean;
+  setBgSchedule(cfgJson: string): boolean;
   getBgSchedule(): string;
   runBgCheckinNow(): void;
   peekBgUpdates(): string;
@@ -97,7 +104,8 @@ export interface MuseBridgeApi {
   downloadAndInstallApk(url: string, expectedSha256: string, callbackId: string): void;
   openExternalBrowser(url: string): void;
   setScreenOrientation(mode: string): void;
-  saveSearchApiKey(key: string): void;
+  saveSearchApiKey(key: string): string; /* JSON三态回执 */
+  copyToClipboard(text: string): string; /* JSON三态回执 */
   hasSearchApiKey(): boolean;
   netWebSearch(query: string, maxResults: number, callbackId: string): void;
   netWebSearchEx(query: string, maxResults: number, langHint: string, freshness: string, callbackId: string): void;
@@ -105,7 +113,7 @@ export interface MuseBridgeApi {
   netImageSearch(query: string, count: number, callbackId: string): void;
   httpStreamStart(url: string, method: string, headersJson: string, body: string, timeoutMs: number, streamId: string): void;
   httpStreamCancel(streamId: string): void;
-  setShellPolicy(enable: boolean, allowRoot: boolean): void;
+  setShellPolicy(enable: boolean, allowRoot: boolean): string; /* JSON三态回执 */
   shellRun(command: string, wsId: string, useRoot: boolean, timeoutMs: number, streamId: string): void;
   shellCancel(streamId: string): void;
   openNativePreview(title: string, htmlStr: string): void;
@@ -118,7 +126,7 @@ export interface MuseBridgeApi {
   wsCreate(name: string): string;
   wsDelete(wsId: string): string;
   wsRename(wsId: string, newName: string): string;
-  wsSaveArchive(wsId: string, jsonStr: string): void;
+  wsSaveArchive(wsId: string, jsonStr: string): string; /* JSON三态回执 */
   wsLoadArchive(wsId: string): string;
   wsExportArchive(filename: string, archiveJson: string, callbackId: string): void;
   wsPickArchive(callbackId: string): void;
@@ -137,8 +145,8 @@ export interface MuseBridgeApi {
   wsPatchFile(wsId: string, relPath: string, searchStr: string, replaceStr: string, replaceAll: boolean, snapshotId: string, callbackId: string): void;
   wsDeleteFile(wsId: string, relPath: string, snapshotId: string, callbackId: string): void;
   wsRollback(wsId: string, snapshotId: string, callbackId: string): void;
-  connSaveToken(provider: string, token: string): void;
-  connSaveTokenEx(provider: string, token: string, baseUrl: string): void;
+  connSaveToken(provider: string, token: string): string; /* JSON回执 {ok,error?} */
+  connSaveTokenEx(provider: string, token: string, baseUrl: string, bindOrigin?: string): string; /* JSON回执 {ok,boundOrigin?,error?} */
   connHasToken(provider: string): boolean;
   connApiFetch(provider: string, baseUrl: string, pathOrUrl: string, method: string, body: string, callbackId: string): void;
   saveGhToken(token: string): void;
@@ -151,7 +159,7 @@ export interface MuseBridgeApi {
   chatDraftClear(sessId: string): void;
   chatDraftList(): string;
   chatPickImages(callbackId: string): void;
-  setPhoneControlEnabled(enabled: boolean): void;
+  setPhoneControlEnabled(enabled: boolean): string; /* JSON三态回执 */
   phoneCancelAll(): void;
   phoneCheckRoot(callbackId: string): void;
   phoneListApps(query: string, callbackId: string): void;
@@ -189,7 +197,7 @@ export interface MuseBridgeApi {
   webLoginEx2(url: string, oauthPref: string, acctKey: string, callbackId: string): void;
   gatewayInvoke(cmd: string, payloadJson: string): string;
   gatewayGetLanIps(): string;
-  wsSaveArchive(wsId: string, archiveJson: string): string;
+  wsSaveArchive(wsId: string, archiveJson: string): string; /* JSON三态回执 */
   wsLoadArchive(wsId: string): string;
   wsExportArchive(filename: string, archiveJson: string, callbackId: string): void;
   wsPickArchive(callbackId: string): void;

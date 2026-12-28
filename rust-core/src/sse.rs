@@ -20,8 +20,11 @@ use url::Url;
 
 const MAX_STREAM_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STREAM_DURATION: Duration = Duration::from_secs(10 * 60);
+const MAX_SSE_STREAMS_GLOBAL: usize = 32; // R37
+const MAX_SSE_STREAMS_PER_ORIGIN: usize = 8;
 
 struct StreamHandle {
+    origin: String,
     token: u64,
     cancelled: Arc<AtomicBool>,
     cancel_tx: Option<oneshot::Sender<()>>,
@@ -95,10 +98,18 @@ where
         Ok(r) => r,
         Err(e) => { emit(&sid, json!({"type": "error", "status": 0, "error": e}).to_string()); return false; }
     };
+    // R37: global + per-origin concurrency caps, explicit rejection.
+    let req_origin = origin_of_url(&req.url);
+    if ACTIVE_STREAMS.len() >= MAX_SSE_STREAMS_GLOBAL
+        || ACTIVE_STREAMS.iter().filter(|e| e.value().origin == req_origin).count() >= MAX_SSE_STREAMS_PER_ORIGIN {
+        emit(&sid, json!({"type": "error", "status": 0, "code": "sse_concurrency_limit",
+            "error": "SSE 并发流数已达上限，请稍后再试"}).to_string());
+        return false;
+    }
     let token = STREAM_SEQ.fetch_add(1, Ordering::Relaxed);
     let cancelled = Arc::new(AtomicBool::new(false));
     let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
-    ACTIVE_STREAMS.insert(sid.clone(), StreamHandle { token, cancelled: cancelled.clone(), cancel_tx: Some(cancel_tx) });
+    ACTIVE_STREAMS.insert(sid.clone(), StreamHandle { origin: req_origin, token, cancelled: cancelled.clone(), cancel_tx: Some(cancel_tx) });
     rt.spawn(async move {
         let cancel_flag = cancelled.clone();
         let sid_inner = sid.clone();
@@ -263,6 +274,25 @@ mod tests {
         assert_eq!(utf8_safe_boundary("你好".as_bytes()), 6);
     }
 
+    #[test]
+    fn test_r37_sse_concurrency_cap_rejects() {
+        // Fill per-origin cap with dummy handles, next spawn must reject explicitly.
+        for i in 0..MAX_SSE_STREAMS_PER_ORIGIN {
+            ACTIVE_STREAMS.insert(format!("r37-dummy-{}", i), StreamHandle {
+                origin: "http://127.0.0.1:9".to_string(), token: 9000 + i as u64,
+                cancelled: Arc::new(AtomicBool::new(false)), cancel_tx: None });
+        }
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let ok = spawn_http_stream(StreamStartRequest {
+            stream_id: "r37-overflow".to_string(), url: "http://127.0.0.1:9/x".to_string(),
+            method: "GET".to_string(), headers: BTreeMap::new(), body: None, timeout_ms: 0,
+            allow_private_first_hop: true, proxy_spec: String::new(), default_ua: String::new(),
+        }, move |_sid, payload| seen2.lock().unwrap().push(payload));
+        for i in 0..MAX_SSE_STREAMS_PER_ORIGIN { ACTIVE_STREAMS.remove(&format!("r37-dummy-{}", i)); }
+        assert!(!ok, "over-cap stream must be rejected");
+        assert!(seen.lock().unwrap().iter().any(|p| p.contains("sse_concurrency_limit")));
+    }
     #[test]
     fn test_cancel_missing_stream_is_safe() {
         assert!(!cancel_stream("nonexistent-stream-id"));

@@ -1,0 +1,83 @@
+{
+  "envId": "REPLACE_WITH_YOUR_ENV_ID",
+  "functionRoot": "./functions",
+  "functions": [
+    {
+      "handler": "index.main",
+      "memorySize": 256,
+      "name": "fetchAnnouncements",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 128,
+      "name": "listStations",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 128,
+      "name": "listActivities",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 128,
+      "name": "listAnnouncements",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 256,
+      "name": "submitStation",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 128,
+      "name": "reviewQueue",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 128,
+      "name": "submissionStatus",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 128,
+      "name": "registerClick",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 128,
+      "name": "deleteSubmission",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 128,
+      "name": "submitStationPack",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    },
+    {
+      "handler": "index.main",
+      "memorySize": 128,
+      "name": "listStationPacks",
+      "runtime": "Nodejs20.19",
+      "timeout": 60
+    }
+  ]
+}

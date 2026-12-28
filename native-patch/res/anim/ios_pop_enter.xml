@@ -3,5 +3,5 @@
     android:interpolator="@android:interpolator/fast_out_slow_in"
     android:duration="240">
     <translate android:fromXDelta="-22%" android:toXDelta="0%" />
-    <alpha android:fromAlpha="0.88" android:toAlpha="1.0" />
+    <alpha android:fromAlpha="1.0" android:toAlpha="1.0" />
 </set>

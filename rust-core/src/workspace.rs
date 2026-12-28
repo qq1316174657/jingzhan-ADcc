@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_READ_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_WRITE_FILE_BYTES: usize = 4 * 1024 * 1024; // R27 same per-file cap as read
+const MAX_WORKSPACE_TOTAL_BYTES: u64 = 256 * 1024 * 1024; // aligns zip_pack quota
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn err_json(msg: impl Into<String>) -> String { json!({"ok": false, "error": msg.into()}).to_string() }
@@ -199,9 +201,25 @@ pub fn ws_read_bundle(root_dir: &str, max_files: i32, max_total_chars: i32) -> S
     json!({"ok": true, "files": map, "count": count}).to_string()
 }
 
+fn workspace_total_bytes(root_dir: &str) -> u64 {
+    // Bounded scan (list cap) so quota check itself cannot run away.
+    match list_files_vec(root_dir, "", 10_000) {
+        Ok((files, _)) => files.iter().map(|(_, s, _)| *s).sum(),
+        Err(_) => 0,
+    }
+}
 pub fn ws_write_file(root_dir: &str, rel_path: &str, content: &str) -> String {
+    if content.len() > MAX_WRITE_FILE_BYTES {
+        return err_json(format!("写入内容超过 4MB 上限 ({} bytes)", content.len()));
+    }
     let (target, norm) = match resolve_safe_path(root_dir, rel_path) { Ok(p) => p, Err(e) => return err_json(e) };
     if norm.is_empty() { return err_json("文件路径不能为空"); }
+    let old_len = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+    let projected = workspace_total_bytes(root_dir).saturating_sub(old_len)
+        .saturating_add(content.len() as u64);
+    if projected > MAX_WORKSPACE_TOTAL_BYTES {
+        return err_json("工作区总体积超过 256MB 配额，拒绝写入");
+    }
     let existed = target.exists();
     if let Err(e) = write_file_atomic(&target, content.as_bytes()) { return err_json(e); }
     json!({"ok": true, "path": norm, "created": !existed}).to_string()
@@ -229,6 +247,7 @@ pub fn ws_patch_file(root_dir: &str, rel_path: &str, search_str: &str, replace_s
         let body = if majority_crlf { updated_norm.replace('\n', "\r\n") } else { updated_norm };
         (body, if replace_all { occurrences } else { 1 })
     };
+    if updated.0.len() > MAX_WRITE_FILE_BYTES { return err_json("补丁结果超过 4MB 上限，拒绝写入"); }
     let (target, _) = match resolve_safe_path(root_dir, &norm) { Ok(p) => p, Err(e) => return err_json(e) };
     if let Err(e) = write_file_atomic(&target, updated.0.as_bytes()) { return err_json(format!("写入补丁失败: {}", e)); }
     json!({"ok": true, "path": norm, "replacedCount": updated.1}).to_string()
@@ -260,6 +279,11 @@ mod tests {
         let g: Value = serde_json::from_str(&ws_glob_files(&root, "*.ts", 10)).unwrap();
         assert_eq!(g["count"], 1);
         assert_eq!(g["files"][0]["path"], "src/app.ts");
+        // R27: oversize write rejected, nothing created
+        let big = "x".repeat(MAX_WRITE_FILE_BYTES + 1);
+        let br: Value = serde_json::from_str(&ws_write_file(&root, "big.txt", &big)).unwrap();
+        assert_eq!(br["ok"], false);
+        assert!(!dir.join("big.txt").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

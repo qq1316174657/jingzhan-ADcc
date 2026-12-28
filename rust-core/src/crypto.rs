@@ -11,7 +11,8 @@ use zeroize::Zeroize;
 
 const SCHEMA: &str = "jingzhan-encrypted-v1";
 const ALG: &str = "PBKDF2-SHA256-AES256-GCM";
-const DEFAULT_ITER: u32 = 120_000;
+const DEFAULT_ITER: u32 = 600_000; // R36 OWASP PBKDF2-HMAC-SHA256
+const LEGACY_ITER: u32 = 120_000;
 
 #[derive(Serialize, Deserialize)]
 struct BackupEnvelope {
@@ -28,7 +29,7 @@ struct BackupEnvelope {
 }
 
 fn default_iter() -> u32 {
-    DEFAULT_ITER
+    LEGACY_ITER // envelopes without iter predate the field (120k)
 }
 
 pub fn encrypt_backup_with_password(plaintext: &str, password: &str) -> Result<String, String> {
@@ -80,7 +81,7 @@ pub fn decrypt_backup_with_password(envelope_json: &str, password: &str) -> Resu
     if !env.alg.is_empty() && env.alg != ALG {
         return Err(format!("不支持的加密算法: {}", env.alg));
     }
-    if !(100_000..=500_000).contains(&env.iter) {
+    if !(100_000..=2_000_000).contains(&env.iter) {
         return Err(format!("加密迭代次数超出安全范围: {}", env.iter));
     }
     let salt = B64
@@ -127,6 +128,22 @@ pub fn decrypt_backup_with_password(envelope_json: &str, password: &str) -> Resu
 mod tests {
     use super::*;
 
+    #[test]
+    fn test_r36_new_iter_600k_and_legacy_120k_decrypts() {
+        let enc = encrypt_backup_with_password("x", "pw-123456").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&enc).unwrap();
+        assert_eq!(v["iter"], 600_000);
+        // Build a legacy 120k envelope exactly as old code did (AAD carries iter).
+        let salt = [7u8; 16]; let iv = [3u8; 12];
+        let mut key = [0u8; 32];
+        pbkdf2::<Hmac<Sha256>>(b"pw-123456", &salt, LEGACY_ITER, &mut key).unwrap();
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let aad = format!("{}|{}|{}", SCHEMA, ALG, LEGACY_ITER);
+        let ct = cipher.encrypt(Nonce::from_slice(&iv), Payload { msg: b"legacy-msg", aad: aad.as_bytes() }).unwrap();
+        let legacy = serde_json::json!({"schema":SCHEMA,"alg":ALG,"iter":LEGACY_ITER,"aad":true,
+            "salt":B64.encode(salt),"iv":B64.encode(iv),"ct":B64.encode(ct)}).to_string();
+        assert_eq!(decrypt_backup_with_password(&legacy, "pw-123456").unwrap(), "legacy-msg");
+    }
     #[test]
     fn test_encrypt_decrypt_backup_roundtrip_and_wrong_password() {
         let msg = r#"{"stations":[{"id":"s1","name":"镜站"}]}"#;

@@ -60,7 +60,17 @@ pub fn zip_extract_to_dir(zip_path: &str, target_dir: &str, max_files: i32, max_
             if let Ok(sm) = fs::symlink_metadata(&dst_path) {
                 if sm.file_type().is_symlink() { return err_json(format!("安全拦截：目标为符号链接 {}", raw_name)); }
             }
-            let mut out_f = match File::create(&dst_path) { Ok(f) => f, Err(e) => return err_json(format!("写入解压文件失败: {}", e)) };
+            let mut out_f = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    match fs::OpenOptions::new().write(true).create(true).truncate(true)
+                        .custom_flags(0o400000).open(&dst_path) {
+                        Ok(f) => f, Err(e) => return err_json(format!("写入解压文件失败: {}", e)) }
+                }
+                #[cfg(not(unix))]
+                { match File::create(&dst_path) { Ok(f) => f, Err(e) => return err_json(format!("写入解压文件失败: {}", e)) } }
+            };
             loop {
                 match entry.read(&mut buf) {
                     Ok(0) => break,
@@ -87,6 +97,29 @@ pub fn zip_pack_dir(root_dir: &str, out_zip_path: &str) -> String {
         }
     }
     let out_file = match File::create(out_zip_path) { Ok(f) => f, Err(e) => return err_json(format!("无法创建目标 ZIP 文件: {}", e)) };
+    // R26: any failure after create removes the half成品.
+    let res = zip_pack_inner(&canon_root, out_file);
+    if res.is_err() { let _ = fs::remove_file(out_zip_path); }
+    match res {
+        Ok((file_count, total_bytes)) => json!({"ok": true, "fileCount": file_count, "totalBytes": total_bytes}).to_string(),
+        Err(e) => err_json(e),
+    }
+}
+
+fn open_no_follow(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW (Linux/Android 0400000): symlink swapped in after the
+        // directory scan fails to open instead of being followed (TOCTOU).
+        return fs::OpenOptions::new().read(true).custom_flags(0o400000).open(path);
+    }
+    #[cfg(not(unix))]
+    { File::open(path) }
+}
+
+fn zip_pack_inner(canon_root: &Path, out_file: File) -> Result<(usize, u64), String> {
+    let canon_root = canon_root.to_path_buf();
     let mut writer = ZipWriter::new(out_file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut queue: VecDeque<PathBuf> = VecDeque::new();
@@ -110,20 +143,39 @@ pub fn zip_pack_dir(root_dir: &str, out_zip_path: &str) -> String {
                 if !name.eq_ignore_ascii_case(SNAPSHOT_DIR_NAME) && !name.eq_ignore_ascii_case(".git") { queue.push_back(path); }
             } else {
                 file_count += 1;
-                if file_count > MAX_PACK_FILES { return err_json(format!("打包文件数量超过上限 ({})", MAX_PACK_FILES)); }
+                if file_count > MAX_PACK_FILES { return Err(format!("打包文件数量超过上限 ({})", MAX_PACK_FILES)); }
                 let canon_f = match fs::canonicalize(&path) { Ok(c) if c.starts_with(&canon_root) => c, _ => continue };
                 let fsize = fs::metadata(&canon_f).map(|m| m.len()).unwrap_or(0);
                 total_bytes = total_bytes.saturating_add(fsize);
-                if total_bytes > MAX_PACK_TOTAL_BYTES { return err_json("打包总体积超过安全上限 (256MB)"); }
+                if total_bytes > MAX_PACK_TOTAL_BYTES { return Err("打包总体积超过安全上限 (256MB)".to_string()); }
                 let rel = match canon_f.strip_prefix(&canon_root) { Ok(r) => r.to_string_lossy().replace('\\', "/"), Err(_) => continue };
-                if let Err(e) = writer.start_file(&rel, opts) { return err_json(format!("写入 ZIP 条目头失败: {}", e)); }
-                let mut src = match File::open(&canon_f) { Ok(f) => f, Err(e) => return err_json(format!("读取源文件失败: {}", e)) };
-                if let Err(e) = io::copy(&mut src, &mut writer) { return err_json(format!("压缩文件内容失败: {}", e)); }
+                if let Err(e) = writer.start_file(&rel, opts) { return Err(format!("写入 ZIP 条目头失败: {}", e)); }
+                let mut src = match open_no_follow(&path) { Ok(f) => f, Err(e) => return Err(format!("读取源文件失败: {}", e)) };
+                let meta = match src.metadata() { Ok(m) if m.is_file() => m, _ => continue };
+                // Re-account from the opened handle; pre-stat size may be stale (file grew).
+                total_bytes = total_bytes.saturating_sub(fsize).saturating_add(meta.len());
+                if total_bytes > MAX_PACK_TOTAL_BYTES { return Err("打包总体积超过安全上限 (256MB)".to_string()); }
+                // Capped copy: hard 256MB ceiling on actual bytes copied, abort mid-stream.
+                let mut buf = [0u8; 8192];
+                let mut copied: u64 = 0;
+                loop {
+                    match src.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            copied += n as u64;
+                            if total_bytes.saturating_sub(meta.len()).saturating_add(copied) > MAX_PACK_TOTAL_BYTES {
+                                return Err("打包总体积超过安全上限 (256MB)".to_string());
+                            }
+                            if let Err(e) = writer.write_all(&buf[..n]) { return Err(format!("压缩文件内容失败: {}", e)); }
+                        }
+                        Err(e) => return Err(format!("压缩文件内容失败: {}", e)),
+                    }
+                }
             }
         }
     }
-    if let Err(e) = writer.finish() { return err_json(format!("完成 ZIP 归档失败: {}", e)); }
-    json!({"ok": true, "fileCount": file_count, "totalBytes": total_bytes}).to_string()
+    writer.finish().map_err(|e| format!("完成 ZIP 归档失败: {}", e))?;
+    Ok((file_count, total_bytes))
 }
 
 #[cfg(test)]
@@ -148,6 +200,30 @@ mod tests {
         let er: Value = serde_json::from_str(&zip_extract_to_dir(&zfile.to_string_lossy(), &dst.to_string_lossy(), 100, 1024 * 1024)).unwrap();
         assert_eq!(er["ok"], true);
         assert_eq!(fs::read_to_string(dst.join("hello.txt")).unwrap(), "mirror-rust-zip");
+        // R26: symlink inside tree is not followed into the pack
+        #[cfg(unix)]
+        {
+            let outside = base.join("outside.txt");
+            fs::write(&outside, "outside-secret").unwrap();
+            std::os::unix::fs::symlink(&outside, src.join("link.txt")).unwrap();
+            let z2 = base.join("out2.zip");
+            let pr2: Value = serde_json::from_str(&zip_pack_dir(&src.to_string_lossy(), &z2.to_string_lossy())).unwrap();
+            assert_eq!(pr2["ok"], true);
+            let dst2 = base.join("dst2");
+            let er2: Value = serde_json::from_str(&zip_extract_to_dir(&z2.to_string_lossy(), &dst2.to_string_lossy(), 100, 1024 * 1024)).unwrap();
+            assert_eq!(er2["ok"], true);
+            assert!(!dst2.join("link.txt").exists(), "symlink target must not be packed");
+        }
+        // R26: >256MB actual copy aborts and deletes half成品
+        let big_src = base.join("bigsrc");
+        fs::create_dir_all(&big_src).unwrap();
+        let bf = File::create(big_src.join("big.bin")).unwrap();
+        bf.set_len(MAX_PACK_TOTAL_BYTES + 1).unwrap();
+        drop(bf);
+        let zbig = base.join("big.zip");
+        let br: Value = serde_json::from_str(&zip_pack_dir(&big_src.to_string_lossy(), &zbig.to_string_lossy())).unwrap();
+        assert_eq!(br["ok"], false, "{}", br);
+        assert!(!zbig.exists(), "half成品 zip must be deleted");
         let _ = fs::remove_dir_all(&base);
     }
 }

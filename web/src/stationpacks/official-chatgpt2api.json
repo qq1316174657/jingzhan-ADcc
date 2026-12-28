@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "id": "official-chatgpt2api",
+  "name": "chatgpt2api 直调",
+  "version": "1.0.0",
+  "author": "镜站官方",
+  "description": "chatgpt2api 家族：/auth/status 探测、/api/user/check-in 直调签到、积分余额",
+  "bgCapable": true,
+  "bg": {
+    "api": true
+  },
+  "permissions": [
+    "checkin",
+    "balance",
+    "models"
+  ],
+  "match": {
+    "domains": [
+      "a-j.app",
+      "*.a-j.app"
+    ],
+    "origins": {
+      "site": [
+        "a-j.app",
+        "*.a-j.app"
+      ],
+      "api": [
+        "a-j.app",
+        "*.a-j.app"
+      ]
+    },
+    "priority": 50,
+    "detect": {
+      "request": {
+        "method": "GET",
+        "path": "/auth/status"
+      },
+      "expect": {
+        "statusIn": [
+          200,
+          401
+        ],
+        "jsonPath": "schema_version",
+        "exists": true
+      }
+    }
+  },
+  "auth": {
+    "vars": {
+      "webToken": {
+        "source": "session"
+      }
+    },
+    "defaultHeaders": {
+      "Authorization": "Bearer ${auth.webToken}"
+    }
+  },
+  "metrics": {
+    "balance": {
+      "request": {
+        "method": "GET",
+        "path": "/api/user/profile"
+      },
+      "paths": [
+        "data.balance_points",
+        "data.points",
+        "data.balance",
+        "balance_points"
+      ],
+      "scale": 1,
+      "currency": "POINTS"
+    },
+    "models": {
+      "request": {
+        "method": "GET",
+        "path": "/v1/models"
+      },
+      "paths": [
+        "data"
+      ],
+      "idPath": "id"
+    }
+  },
+  "checkin": {
+    "mode": "api",
+    "status": {
+      "request": {
+        "method": "GET",
+        "path": "/api/user/check-in"
+      },
+      "claimedWhen": "resp.data.checked_in == true",
+      "uncheckedWhen": "resp.data.checked_in == false && resp.data.can_claim == true",
+      "canClaimWhen": "resp.data.can_claim == true"
+    },
+    "pipeline": [
+      {
+        "id": "claim",
+        "request": {
+          "method": "POST",
+          "path": "/api/user/check-in",
+          "body": "{}"
+        },
+        "okWhen": "resp.data.checked_in == true",
+        "alreadyWhen": "resp.data.already_checked_in == true",
+        "rewardExtract": "data.reward_points"
+      }
+    ]
+  },
+  "evidence": {
+    "requireBalanceDelta": true,
+    "confirmByStatusRecheck": true,
+    "rewardHintPath": "data.reward_points"
+  }
+}

@@ -7,6 +7,7 @@ pub mod protocol;
 pub mod search;
 pub mod security;
 pub mod sse;
+pub mod stationpack;
 pub mod webdav;
 pub mod workspace;
 pub mod zip_ops;

@@ -1,0 +1,20 @@
+{
+  "exprCases": [
+    {"expr": "resp.data.checked_in == true", "resp": {"data": {"checked_in": true}}, "status": 200, "vars": {}, "expect": true},
+    {"expr": "status == 200 && resp.data.quota > 0", "resp": {"data": {"quota": 5}}, "status": 200, "vars": {}, "expect": true},
+    {"expr": "exists(resp.data.reward) && vars.note == \"hi\"", "resp": {"data": {"reward": 1}}, "status": 200, "vars": {"note": "hi"}, "expect": true},
+    {"expr": "resp.success == true || resp.data.already == true", "resp": {"success": false, "data": {"already": true}}, "status": 200, "vars": {}, "expect": true},
+    {"expr": "empty(resp.data.msg)", "resp": {"data": {}}, "status": 200, "vars": {}, "expect": true},
+    {"expr": "resp.data.checked_in == false && resp.data.can_claim == true", "resp": {"data": {"checked_in": true, "can_claim": true}}, "status": 200, "vars": {}, "expect": false}
+  ],
+  "stepCases": [
+    {"step": {"id": "claim", "okWhen": "resp.success == true", "alreadyWhen": "resp.data.already == true", "rewardExtract": "data.quota"},
+     "resp": {"success": true, "data": {"quota": 500000}}, "status": 200, "expectOutcome": "ok", "expectReward": 500000},
+    {"step": {"id": "claim", "okWhen": "resp.success == true", "alreadyWhen": "resp.data.already == true"},
+     "resp": {"success": false, "data": {"already": true}}, "status": 200, "expectOutcome": "already", "expectReward": null},
+    {"step": {"id": "claim", "okWhen": "resp.success == true"},
+     "resp": {"success": false}, "status": 404, "expectOutcome": "absent", "expectReward": null},
+    {"step": {"id": "claim", "okWhen": "resp.success == true", "expiredWhen": "status == 401"},
+     "resp": {}, "status": 401, "expectOutcome": "expired", "expectReward": null}
+  ]
+}

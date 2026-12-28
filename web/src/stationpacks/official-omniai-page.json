@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "id": "official-omniai-page",
+  "name": "omniai 页面签到",
+  "version": "1.0.0",
+  "author": "镜站官方",
+  "description": "Sub2 系页面型：/checkin/ 页自定义词点击（复用现有点击判定），delta 裁定；家族直调仍留内核",
+  "bgCapable": false,
+  "bg": {
+    "page": "offscreen-after-manual",
+    "visible": "notify"
+  },
+  "permissions": [
+    "checkin",
+    "balance",
+    "models"
+  ],
+  "match": {
+    "domains": [
+      "sub.omniai.cc"
+    ],
+    "origins": {
+      "site": [
+        "sub.omniai.cc"
+      ],
+      "api": [
+        "sub.omniai.cc"
+      ]
+    },
+    "priority": 50
+  },
+  "auth": {
+    "vars": {
+      "webToken": {
+        "source": "session"
+      }
+    },
+    "defaultHeaders": {
+      "Authorization": "Bearer ${auth.webToken}"
+    }
+  },
+  "metrics": {
+    "balance": {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/auth/me"
+      },
+      "paths": [
+        "data.balance",
+        "balance"
+      ],
+      "scale": 1,
+      "currency": "USD"
+    },
+    "models": {
+      "request": {
+        "method": "GET",
+        "path": "/v1/models"
+      },
+      "paths": [
+        "data"
+      ],
+      "idPath": "id"
+    }
+  },
+  "checkin": {
+    "mode": "page",
+    "fallback": [
+      "visible"
+    ],
+    "fallbackPageSteps": [
+      {
+        "do": "goto",
+        "path": "/checkin/"
+      },
+      {
+        "do": "waitChallenge",
+        "timeoutMs": 60000
+      },
+      {
+        "do": "click",
+        "customWord": true
+      }
+    ]
+  },
+  "evidence": {
+    "requireBalanceDelta": true,
+    "confirmByStatusRecheck": false
+  }
+}
