@@ -1,105 +1,142 @@
 <div align="center">
-  <img src="icon-plan-a-512.png" width="108" height="108" alt="MirrorStation Logo" />
+  <img src="./icon-plan-a-512.png" width="110" height="110" alt="MirrorStation Logo" />
   <h1>MirrorStation · 镜站</h1>
-  <p><strong>All-in-One Android Manager for AI API Relay Stations · Auto Check-In Ledger · Home Widgets · Mobile AI Workstation</strong></p>
-  <p><a href="README.md">简体中文</a> | <strong>English</strong></p>
+  <p><strong>An All-in-One Android Client for AI API Relay Management, Automated Check-In, and On-Device Rust Multi-Protocol Aggregation Gateway</strong></p>
+  <p><a href="./README.md">简体中文</a> | <strong>English</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v4.2.0-4338ca?style=flat-square" alt="Version" />
-    <img src="https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024--34)-10b981?style=flat-square" alt="Android" />
-    <img src="https://img.shields.io/badge/Build-Zero%20Gradle%20%7C%20Native%20aapt2%20%2B%20d8-2563eb?style=flat-square" alt="Build" />
-    <img src="https://img.shields.io/badge/Security-Android%20Keystore%20AES--256--GCM-f59e0b?style=flat-square" alt="Security" />
+    <img src="https://img.shields.io/badge/Version-v4.2.0-0071e3?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Core-Rust%20%2B%20JNI-orange?style=flat-square&logo=rust" alt="Rust Core" />
+    <img src="https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024--34)-3DDC84?style=flat-square&logo=android" alt="Android" />
+    <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20Keystore-003B57?style=flat-square&logo=sqlite" alt="SQLite" />
+    <img src="https://img.shields.io/badge/License-MIT-brightgreen?style=flat-square" alt="MIT License" />
   </p>
 </div>
 
 ---
 
-## ✨ Overview
+## Overview
 
-**MirrorStation (镜站)** is a lightweight, privacy-first Android application for managing multiple AI API relay stations alongside a built-in mobile AI workstation.
+**MirrorStation (镜站)** is a privacy-first Android client built for heavy users of AI API relay and mirror stations.
 
-Without needing a desktop or external dependencies, you can monitor balances, connectivity, and available models across New API, Veloera, Sub2API, VoAPI, and generic relay stations—complete with background automated check-ins, an interactive earnings ledger, isolated multi-account sessions, adaptive home screen widgets, and a cross-station AI assistant with isolated local workspaces.
-
----
-
-## 🚀 Key Features
-
-### 1. Multi-Station Monitoring & Multi-Account Isolation
-* **Broad Station Compatibility**: Supports standard tokens, API-key-only setups, and in-app web login compatible with Cloudflare Turnstile, GitHub / LinuxDo / Google OAuth, and Telegram authorization.
-* **Strict Per-Account Isolation**: Each sub-account on the same station maintains its own isolated Cookie and LocalStorage snapshot to prevent session clobbering.
-* **Station Notes & Quick Tags**: Add inline remarks and one-tap tags (`+赠送`, `+充值`, `+活动`, `+公益`, `+限速`) directly beneath the balance hero card and view them on the main station list.
-* **Per-Station Network & Headers**: Configure custom JSON request headers and per-station proxy routing (System / Direct / HTTP / SOCKS5).
-
-### 2. Automated Check-In & Interactive Earnings Ledger
-* **Per-Station Check-In Hard Switch**: Disable check-ins on any station that doesn't support them from the detail page, custom check-in hub, edit form, or organize mode—cleanly skipping batch check-ins, trigger diagnostics, background schedules, and widget counters.
-* **Visual Button Picker & Auto-Learning**: Tap check-in buttons directly inside the in-app WebView, record up to 4-step menu paths with spatial/semantic anchors, and automatically learn direct check-in APIs. Supports re-login check-ins, visit-to-claim stations, and challenge verification flows.
-* **Earnings Ledger & Trend Chart**: Automatically logs every check-in reward with animated 7-day and 30-day interactive SVG bar charts (tap any bar to inspect daily earnings).
-
-### 3. Batch Operations & Client Config Export
-* **One-Tap Batch Utilities**: Run batch check-ins, connectivity checks, latency benchmarks, concurrent model fetching and per-model verification, automated re-login for expired accounts, and passive/batch API key capture.
-* **Instant Client Config Export**: Generate and copy ready-to-use configurations for **Claude Code**, **Codex CLI**, **curl**, and **Generic JSON**.
-
-### 4. Native Background Scheduling & Home Screen Widgets
-* **Runs Even When Swiped Away**: Uses Android's native `JobScheduler` and `AlarmManager` for daily scheduled check-ins and 30-minute silent refreshes, with notification summaries, session-expiry alerts, and low-balance warnings.
-* **Adaptive Home Widgets**: Automatically adapts to widget height (2–6 station rows), displaying total balance, check-in progress, alerts, and one-tap Refresh / Check-In buttons.
-
-### 5. Built-In Cross-Station AI Assistant & Mobile Workstation
-* **Cross-Station Model Routing**: Aggregates models across all configured stations with smart auto-routing (Budget / Balanced / Flagship), fallback chain failover, side-by-side dual-model PK comparison, AI image generation, and a sketch/annotation canvas.
-* **Zero-Key Web Search & Universal Attachments**: Built-in web search (plus optional Tavily acceleration), webpage reader, and image search; natively handles images (with automatic tall-screenshot slicing), PDFs, Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), ZIP archives, and arbitrary binary files.
-* **Isolated Workspaces & Continuous Mode**: Create multiple isolated workspaces with scoped chat history and cross-session memory, mount device directories via SAF, import/export ZIP projects, connect to GitHub / Gitee / GitLab / Gitea, roll back file edits via automatic pre-write snapshots, run code in a built-in sandbox, keep long-running reasoning tasks alive with a foreground service, and optionally enable native Shell (with Termux PATH auto-injection) or Root tools.
-
-### 6. Security, Encrypted Backup & Customization
-* **Hardware-Backed Encryption**: API keys, credentials, and sensitive sessions are encrypted via Android Keystore (`AES-256-GCM`); includes biometric/device-credential App Lock (Launch / Sensitive Actions).
-* **Encrypted Backup & WebDAV Sync**: Export backups locally or sync automatically over WebDAV using `PBKDF2-SHA256 + AES-256-GCM` passphrase encryption.
-* **Refined UI & Diagnostics**: Light / Dark / System themes, 3-tier spring motion settings, haptic feedback, real-time DPI & font-size scaling, redacted diagnostic logs, and verified in-app GitHub Release updates.
+Designed with a **zero-Gradle, zero-AndroidX** hybrid stack — **Rust Core + Android Native + 100% Offline WebView + SQLite WAL** — it unifies multi-station balance and model monitoring, full-pipeline automated check-ins with silent re-login, an on-device local/LAN multi-protocol aggregation gateway, an exception diagnostics center, and native home screen widgets in one standalone mobile app.
 
 ---
 
-## 🛠️ Architecture
+## Key Features
 
-Built with **zero Gradle and zero heavy AndroidX dependencies** using a pure native Android SDK + WebView hybrid pipeline for minimal APK size and fast builds:
+### 1. Multi-Station Operations & Multi-Currency Ledger
+- **Broad Family Support & Multi-Account Isolation**: Native adapters for New API, Veloera, Sub2API, VoAPI, generic relays, and keyless local engines (Ollama / vLLM / LM Studio). Sub-accounts on the same origin maintain isolated Cookie and WebStorage snapshots with cross-account collision guards.
+- **Native-Currency Accounting & Spend Forecast**: Tracks USD, CNY, EUR, HKD, Points, Tokens, and Request Packs strictly in their original currencies without guessing exchange rates. Computes 7-day average daily spend, estimated runway, and net check-in vs. spend change while explicitly separating subscription cycles and key-limited quotas.
+- **Smart Alerts & Customizable Views**: Toggleable spend-spike warnings (>= 2.5x 7-day daily average) and 3-day subscription expiry alerts; station starring, custom groups/tags, cross-station search, 3 UI density levels (Compact / Standard / Detailed), and customizable overview/tool tiles.
+- **One-Tap Batch Utilities & Config Export**: Run batch connectivity probes, latency benchmarks, concurrent model discovery and per-model verification, automatic API key capture, and one-tap config export for **Claude Code**, **Codex CLI**, **curl**, and generic JSON.
 
-| Path / File | Responsibility |
-| :--- | :--- |
-| `design-final.html` | Single-file frontend (UI, state management, spring motion system, operations & AI workstation) |
-| `native-patch/src/.../MainActivity.java` | Main host activity, JS-Native bridge, per-account cookie isolation, App Lock & updater |
-| `native-patch/src/.../LoginActivity.java` | In-app login, visual button picker, automated check-in runner & key capture WebView |
-| `native-patch/src/.../MirrorNativeKit.java` | Keystore vault, WebDAV sync, proxy routing, background sync scheduler & redacted logs |
-| `native-patch/src/.../WorkspaceKit.java` | Streaming SSE, web/image search, Office/PDF parsing, workspace files/snapshots, Git connectors & Shell |
-| `native-patch/src/.../MirrorWidgetProvider.java` | Native Android home screen widget rendering & broadcast actions |
-| `native-patch/src/.../ContinuousTaskService.java` | Foreground keep-alive service for continuous autonomous reasoning tasks |
-| `build-native-apk.sh` | Zero-Gradle native CLI build script (`aapt2` + `javac` + `d8` + `zipalign` + `apksigner`) |
-| `.github/workflows/build-apk.yml` | GitHub Actions workflow for automated APK builds, signing, and Releases |
+### 2. Automated Check-In Engine, Silent Re-Login & StationPack
+- **Dual-Track Concurrent Check-In**: Origin-disjoint API track + offscreen page track running in parallel; supports built-in family APIs, custom HTTP templates, visual multi-step menu/button picking, visit/first-login rewards, and silent GitHub / Linux.do / password re-login check-ins.
+- **Anti-Double-Submit Guard & External Sync**: Station-day submit guards expire automatically across midnight, and unconfirmed submissions enforce read-only verification before any retry. Supports per-station explicit timezones (`tzOffsetMin`), cross-midnight check-in windows, and external check-in sync via a least-privilege Chrome userscript (`checkinAckKey`) or Android Share / `jingzhan://` deep links.
+- **Declarative StationPack Hot-Adapters**: Pull community check-in templates online with 3-version safe rollback. Every StationPack request passes Rust hop-by-hop domain allowlist checks and native credential injection — raw secrets never enter plugin scope.
+- **Background Silent Execution**: Combines the Rust background engine (`bg_engine`) with Android `JobScheduler` and `AlarmManager` for scheduled daily check-ins, 30-minute silent balance refreshes, adaptive widget updates, and summary notifications even when the app is swiped away.
+
+### 3. On-Device Rust Local & LAN Aggregation Gateway
+- **Multi-Protocol Passthrough & Translation**: Exposes OpenAI `/v1/chat/completions`, `/v1/responses`, Anthropic `/v1/messages`, native Gemini endpoints, Embeddings, and Image Generation/Edits (`/v1/images/generations`, `/v1/images/edits`). Supports bidirectional OpenAI <-> Anthropic translation (including SSE streaming) and optional non-streaming auto-continue on length truncation.
+- **`auto/` Smart Routing & Per-Model Policies**: Strictly excludes deleted models and isolates image models from the text `auto/` pool. Configure exact or wildcard (`claude-*`) per-model policies (**Priority / Cost with unknown-price-not-free / Latency / Stability / Expiry-first**), session affinity, pre-TTFB failover, and model-family-scoped compatibility self-healing.
+- **Per-Client Sub-Keys & Budget Controls**: Issue revocable per-client API keys with model allowlists, scoped `/v1/models` filtering, RAII concurrent request/token reservation, rollback on failure, anti-free-stream disconnect settlement, and restart-persistent usage tracking.
+- **LAN Security & Observability**: Optional self-signed LAN TLS (new certs dynamically embed current private LAN IP SANs while existing valid certs are never silently rotated to protect pinned clients), offline route candidate inspector, and redacted real-time forwarding logs (TTFT, total latency, token usage, failover trail, client name, and active policy).
+
+### 4. Exception Center, Health Archive & Performance Profiling
+- **Unified Exception Handling Center**: Classifies and deduplicates persistent incidents across 5 categories (**Login / Network / Verification / Low Balance / Check-In**). Safe batch recovery only refreshes network failures and runs read-only checks on unconfirmed check-ins — never auto-relogging or double-submitting.
+- **Measured Health Archive & Jank Recorder**: Displays 7-day availability and average latency, 30-day check-in rate, anonymized 30-day login faults, and gateway success rate from real retained samples (explicitly marking missing or low samples). Includes an opt-in 30-second performance recorder capturing Android window frame P95, main-thread long tasks, and active batch jobs with one-tap redacted export.
+
+### 5. Security Foundation, Native Polish & Community Sharing
+- **Hardware-Backed Security & Offline Storage**: 100% of app HTTP traffic routes through Rust `reqwest + rustls` with `SafeDnsResolver` (IPv4/IPv6 SSRF protection, Fake-IP proxy compatible). Credentials are encrypted via Android Keystore (`AES-256-GCM`) with biometric/device App Lock (wiping in-memory keys on lock). All 268 JS-Native bridge methods use default-deny `BridgeRegistry`. A 12-table SQLite WAL engine provides downgrade read-only protection, atomic temp-file writes, and local/WebDAV `AES-256-GCM` encrypted backups.
+- **Liquid Glass UI & Native Integration**: Liquid Glass aesthetics, OKLCH dynamic palettes, and GPU-composited `0.5x` spring motion (`transform`/`opacity` only); light/dark adaptive home screen widgets, App Shortcuts, SHA-256 + signature-verified in-app updates, and a built-in community station/activity directory.
 
 ---
 
-## 📦 Build & Installation
+## Architecture
 
-### Option 1: Prebuilt APK (Recommended)
-Download the latest `jingzhan-v<version>-full-native.apk` from **[Releases](../../releases)**. Subsequent updates can be verified (SHA-256 + signature check) and installed directly inside the app via **Tools → Check for Updates**.
+For full technical details, see [`RUST_WEB_ARCH.md`](./RUST_WEB_ARCH.md), [`PRODUCT.md`](./PRODUCT.md), and [`DESIGN.md`](./DESIGN.md).
 
-### Option 2: GitHub Actions
-1. Fork this repository.
-2. Configure your own signing secrets under `Settings → Secrets and variables → Actions`: all four of `KEYSTORE_BASE64`, `KEYSTORE_PASS`, `KEY_ALIAS`, and `KEY_PASS` are required (a partial set fails the build). Never publish builds signed with someone else's keystore.
-3. Pushing changes or triggering the workflow manually under the **Actions** tab only produces a build artifact; a Release is published only when you push a `v*` tag (e.g. `v4.0.98`, which must match the manifest versionName).
-
-### Option 3: Local Native Build (Zero Gradle)
-Requirements: JDK 17, bash, Android SDK (`platforms;android-34` & `build-tools;34.0.0`, pinned — the script errors with install hints if missing), and `zip`.
-
-```bash
-chmod +x build-native-apk.sh
-./build-native-apk.sh
-```
-
-Or pass a custom keystore and output path (passwords via environment only, never argv):
-
-```bash
-KEYSTORE_PASS=<store_pass> KEY_PASS=<key_pass> ./build-native-apk.sh <keystore_path> <key_alias> <output_apk>
+```text
+┌──────────────────────────────────────────────────────────────────┐
+│                  Offline Web UI Layer (web/)                     │
+│  Modular JS + TS Core + 8 CSS Layers (Liquid Glass & OKLCH)      │
+│  100% Offline Single-File Bundle (design-final.html, Zero CDN)   │
+├──────────────────────────────────────────────────────────────────┤
+│              Android Native Layer (native-patch/)                │
+│  Zero Gradle / Zero AndroidX · 18 Java Classes · 268 Bridge APIs │
+│  SQLite WAL (12 Tables) · Keystore AES-256-GCM · App Widget      │
+│  JobScheduler / AlarmManager · Offscreen WebView · App Updater   │
+├───────────────────────────── JNI ────────────────────────────────┤
+│                 Rust Core Layer (rust-core/)                     │
+│  14 Modules · 0 unwrap/expect in Prod · catch_unwind FFI Safety  │
+│  gateway · bg_engine · http/sse · protocol · stationpack         │
+│  webdav · crypto/security · zip_ops                              │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 🔒 Privacy & Disclaimer
+## Directory Structure
 
-* **Local-First by Design**: All station URLs, API keys, credentials, and chat logs stay encrypted on your device (or your own WebDAV server). There is no third-party telemetry or tracking.
-* **Notice**: MirrorStation is intended as a personal API management and developer productivity tool. Please comply with the terms of service of your API providers, safeguard your credentials and backup passphrases, and enable advanced Shell / Root options only when you fully understand the security implications.
+```text
+.
+├── rust-core/             # Rust core library (gateway, bg_engine, HTTP/SSE, protocol, StationPack, WebDAV, crypto, JNI)
+├── native-patch/          # Android native source & resources (host Activity, SQLite engine, offscreen runners, widgets, updater)
+├── web/                   # Modular frontend source (core modules, TS Core, Liquid Glass styles, regression test suite)
+├── station-packs/         # Declarative StationPack community index & hot-adapter configs
+├── cloudbase/             # Community sharing backend (11 CloudBase functions + full test suite)
+├── scripts/               # Web bundler, UI audit, Rust build-stamp checker, bridge registry check & 9-step prebuild gate
+├── .github/workflows/     # GitHub Actions CI for automated tests, Rust cross-compilation, and APK packaging
+├── build-rust-web-apk.sh  # Atomic Rust Core + Web full APK build script
+├── build-native-apk.sh    # Native layer APK build script
+├── RUST_WEB_ARCH.md       # Full-stack Rust + Web + SQLite architecture docs
+├── PRODUCT.md             # Product scope & engineering constraints
+└── DESIGN.md              # Visual & motion design specification
+```
+
+---
+
+## Download & Installation
+
+Download the latest `jingzhan-v<version>-rust-web-mobile.apk` from **[Releases](../../releases)**. Subsequent updates can be verified (SHA-256 + signing certificate consistency) and installed in-place via **Tools -> Check for Updates** without losing local encrypted data.
+
+---
+
+## Build & Verification
+
+### Option 1: GitHub Actions (Recommended)
+The repository includes `.github/workflows/build-rust-web-apk.yml`. Push changes or trigger `workflow_dispatch` to run the full CI gate (Rust tests, TypeScript check, UI audit, Java `aapt2`/`javac`, Web & CloudBase tests), cross-compile `libmirror_core.so`, and produce a signed APK.
+
+### Option 2: Local Build
+> Prerequisites: JDK 17, Android SDK/NDK (API 34 + NDK r26), Rust + `cargo-ndk`, Node.js 20+, and Python 3.10+.
+
+```bash
+# 1. Run Rust core unit tests
+cargo test --locked --manifest-path rust-core/Cargo.toml
+
+# 2. Run frontend typecheck, bundle assembly, and regression suite
+cd web && npm ci --no-audit --no-fund && npm run typecheck && npm test && cd ..
+python3 scripts/build-web.py
+
+# 3. Run the 9-step prebuild verification gate
+./scripts/prebuild-verify.sh --strict-version
+
+# 4. Atomically rebuild Rust .so and package a signed APK (e.g., arm64-v8a)
+RUST_ABIS="arm64-v8a" ANDROID_MIN_API="24" ./build-rust-web-apk.sh signing/release.keystore <KEY_ALIAS>
+```
+
+> **Note**: Whenever `rust-core/` changes, keep the default `SKIP_RUST_BUILD=0` so `libmirror_core.so` and `.rust-build-stamp` are rebuilt atomically.
+
+---
+
+## Documentation
+
+- [Rust + Web + SQLite Architecture (`RUST_WEB_ARCH.md`)](./RUST_WEB_ARCH.md)
+- [Product Specification (`PRODUCT.md`)](./PRODUCT.md)
+- [Design System (`DESIGN.md`)](./DESIGN.md)
+- [简体中文文档 (`README.md`)](./README.md)
+
+## License
+
+Released under the [MIT License](./LICENSE).
