@@ -1,0 +1,1192 @@
+{
+ "nav": {
+  "before": [
+   {
+    "jelly": {
+     "idle": {
+      "clickMax": 4,
+      "afterPaint": [
+       23,
+       29
+      ],
+      "framesMs": [
+       26,
+       18,
+       29,
+       18,
+       21,
+       24,
+       29,
+       23,
+       20,
+       26
+      ],
+      "gapsOver50": 0,
+      "maxGap": 34,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 1,
+      "afterPaint": [
+       21,
+       31
+      ],
+      "framesMs": [
+       16,
+       23,
+       31,
+       17,
+       19,
+       23,
+       30,
+       21,
+       20,
+       31
+      ],
+      "gapsOver50": 0,
+      "maxGap": 20,
+      "completed": 33
+     },
+     "settled": {
+      "clickMax": 2,
+      "afterPaint": [
+       26,
+       32
+      ],
+      "framesMs": [
+       27,
+       28,
+       28,
+       21,
+       32,
+       24,
+       31,
+       20,
+       19,
+       26
+      ],
+      "gapsOver50": 0,
+      "maxGap": 23,
+      "completed": 48
+     }
+    },
+    "simple": {
+     "idle": {
+      "clickMax": 1,
+      "afterPaint": [
+       24,
+       34
+      ],
+      "framesMs": [
+       23,
+       17,
+       27,
+       24,
+       18,
+       24,
+       32,
+       27,
+       34,
+       21
+      ],
+      "gapsOver50": 0,
+      "maxGap": 26,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 1,
+      "afterPaint": [
+       25,
+       47
+      ],
+      "framesMs": [
+       25,
+       25,
+       28,
+       22,
+       17,
+       30,
+       26,
+       22,
+       47,
+       26
+      ],
+      "gapsOver50": 0,
+      "maxGap": 46,
+      "completed": 35
+     },
+     "settled": {
+      "clickMax": 2,
+      "afterPaint": [
+       22,
+       39
+      ],
+      "framesMs": [
+       18,
+       27,
+       39,
+       13,
+       28,
+       18,
+       36,
+       21,
+       34,
+       22
+      ],
+      "gapsOver50": 0,
+      "maxGap": 26,
+      "completed": 48
+     }
+    }
+   },
+   {
+    "jelly": {
+     "idle": {
+      "clickMax": 3,
+      "afterPaint": [
+       25,
+       37
+      ],
+      "framesMs": [
+       37,
+       18,
+       29,
+       26,
+       30,
+       23,
+       30,
+       22,
+       21,
+       25
+      ],
+      "gapsOver50": 0,
+      "maxGap": 36,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 1,
+      "afterPaint": [
+       21,
+       31
+      ],
+      "framesMs": [
+       18,
+       23,
+       31,
+       15,
+       19,
+       23,
+       25,
+       17,
+       21,
+       25
+      ],
+      "gapsOver50": 0,
+      "maxGap": 21,
+      "completed": 33
+     },
+     "settled": {
+      "clickMax": 1,
+      "afterPaint": [
+       22,
+       36
+      ],
+      "framesMs": [
+       28,
+       22,
+       36,
+       16,
+       22,
+       22,
+       31,
+       21,
+       20,
+       25
+      ],
+      "gapsOver50": 0,
+      "maxGap": 25,
+      "completed": 48
+     }
+    },
+    "simple": {
+     "idle": {
+      "clickMax": 1,
+      "afterPaint": [
+       28,
+       34
+      ],
+      "framesMs": [
+       23,
+       28,
+       21,
+       29,
+       29,
+       34,
+       28,
+       14,
+       19,
+       33
+      ],
+      "gapsOver50": 0,
+      "maxGap": 26,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 3,
+      "afterPaint": [
+       22,
+       40
+      ],
+      "framesMs": [
+       20,
+       19,
+       31,
+       20,
+       22,
+       22,
+       40,
+       24,
+       19,
+       35
+      ],
+      "gapsOver50": 0,
+      "maxGap": 28,
+      "completed": 35
+     },
+     "settled": {
+      "clickMax": 1,
+      "afterPaint": [
+       24,
+       39
+      ],
+      "framesMs": [
+       17,
+       12,
+       31,
+       28,
+       31,
+       30,
+       23,
+       24,
+       39,
+       20
+      ],
+      "gapsOver50": 0,
+      "maxGap": 25,
+      "completed": 48
+     }
+    }
+   },
+   {
+    "jelly": {
+     "idle": {
+      "clickMax": 3,
+      "afterPaint": [
+       23,
+       32
+      ],
+      "framesMs": [
+       32,
+       19,
+       30,
+       17,
+       23,
+       29,
+       23,
+       20,
+       18,
+       29
+      ],
+      "gapsOver50": 0,
+      "maxGap": 33,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 6,
+      "afterPaint": [
+       32,
+       87
+      ],
+      "framesMs": [
+       23,
+       28,
+       87,
+       27,
+       47,
+       56,
+       86,
+       19,
+       47,
+       32
+      ],
+      "gapsOver50": 5,
+      "maxGap": 94,
+      "completed": 35
+     },
+     "settled": {
+      "clickMax": 3,
+      "afterPaint": [
+       27,
+       35
+      ],
+      "framesMs": [
+       28,
+       25,
+       32,
+       19,
+       35,
+       22,
+       35,
+       18,
+       35,
+       27
+      ],
+      "gapsOver50": 0,
+      "maxGap": 32,
+      "completed": 48
+     }
+    },
+    "simple": {
+     "idle": {
+      "clickMax": 1,
+      "afterPaint": [
+       26,
+       40
+      ],
+      "framesMs": [
+       34,
+       32,
+       34,
+       26,
+       40,
+       18,
+       33,
+       18,
+       21,
+       25
+      ],
+      "gapsOver50": 0,
+      "maxGap": 38,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 1,
+      "afterPaint": [
+       22,
+       32
+      ],
+      "framesMs": [
+       22,
+       23,
+       28,
+       20,
+       20,
+       25,
+       32,
+       20,
+       20,
+       31
+      ],
+      "gapsOver50": 0,
+      "maxGap": 19,
+      "completed": 35
+     },
+     "settled": {
+      "clickMax": 2,
+      "afterPaint": [
+       26,
+       37
+      ],
+      "framesMs": [
+       26,
+       34,
+       30,
+       24,
+       37,
+       19,
+       34,
+       21,
+       36,
+       26
+      ],
+      "gapsOver50": 0,
+      "maxGap": 31,
+      "completed": 48
+     }
+    }
+   }
+  ],
+  "packed": [
+   {
+    "jelly": {
+     "idle": {
+      "clickMax": 4,
+      "afterPaint": [
+       30,
+       73
+      ],
+      "framesMs": [
+       33,
+       53,
+       23,
+       19,
+       30,
+       30,
+       54,
+       59,
+       73,
+       26
+      ],
+      "gapsOver50": 4,
+      "maxGap": 79,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 3,
+      "afterPaint": [
+       23,
+       46
+      ],
+      "framesMs": [
+       21,
+       23,
+       46,
+       13,
+       45,
+       30,
+       25,
+       13,
+       22,
+       25
+      ],
+      "gapsOver50": 0,
+      "maxGap": 43,
+      "completed": 35
+     },
+     "settled": {
+      "clickMax": 3,
+      "afterPaint": [
+       41,
+       84
+      ],
+      "framesMs": [
+       41,
+       16,
+       83,
+       62,
+       77,
+       59,
+       84,
+       31,
+       31,
+       26
+      ],
+      "gapsOver50": 6,
+      "maxGap": 90,
+      "completed": 48
+     }
+    },
+    "simple": {
+     "idle": {
+      "clickMax": 1,
+      "afterPaint": [
+       27,
+       31
+      ],
+      "framesMs": [
+       20,
+       16,
+       28,
+       27,
+       31,
+       25,
+       30,
+       31,
+       25,
+       28
+      ],
+      "gapsOver50": 0,
+      "maxGap": 26,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 3,
+      "afterPaint": [
+       24,
+       58
+      ],
+      "framesMs": [
+       24,
+       24,
+       58,
+       19,
+       33,
+       20,
+       24,
+       22,
+       17,
+       25
+      ],
+      "gapsOver50": 0,
+      "maxGap": 50,
+      "completed": 35
+     },
+     "settled": {
+      "clickMax": 3,
+      "afterPaint": [
+       20,
+       31
+      ],
+      "framesMs": [
+       31,
+       22,
+       31,
+       28,
+       18,
+       16,
+       19,
+       15,
+       20,
+       27
+      ],
+      "gapsOver50": 0,
+      "maxGap": 35,
+      "completed": 48
+     }
+    }
+   },
+   {
+    "jelly": {
+     "idle": {
+      "clickMax": 3,
+      "afterPaint": [
+       22,
+       28
+      ],
+      "framesMs": [
+       26,
+       20,
+       28,
+       21,
+       21,
+       22,
+       28,
+       23,
+       20,
+       24
+      ],
+      "gapsOver50": 0,
+      "maxGap": 33,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 1,
+      "afterPaint": [
+       21,
+       35
+      ],
+      "framesMs": [
+       19,
+       17,
+       23,
+       20,
+       19,
+       23,
+       28,
+       25,
+       35,
+       21
+      ],
+      "gapsOver50": 0,
+      "maxGap": 31,
+      "completed": 33
+     },
+     "settled": {
+      "clickMax": 3,
+      "afterPaint": [
+       30,
+       94
+      ],
+      "framesMs": [
+       30,
+       31,
+       23,
+       23,
+       94,
+       24,
+       44,
+       26,
+       44,
+       30
+      ],
+      "gapsOver50": 2,
+      "maxGap": 88,
+      "completed": 48
+     }
+    },
+    "simple": {
+     "idle": {
+      "clickMax": 3,
+      "afterPaint": [
+       25,
+       35
+      ],
+      "framesMs": [
+       28,
+       25,
+       26,
+       24,
+       32,
+       22,
+       31,
+       19,
+       21,
+       35
+      ],
+      "gapsOver50": 0,
+      "maxGap": 35,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 8,
+      "afterPaint": [
+       29,
+       92
+      ],
+      "framesMs": [
+       59,
+       17,
+       92,
+       36,
+       37,
+       34,
+       28,
+       19,
+       29,
+       26
+      ],
+      "gapsOver50": 1,
+      "maxGap": 62,
+      "completed": 36
+     },
+     "settled": {
+      "clickMax": 1,
+      "afterPaint": [
+       22,
+       31
+      ],
+      "framesMs": [
+       18,
+       22,
+       15,
+       22,
+       18,
+       25,
+       29,
+       10,
+       31,
+       27
+      ],
+      "gapsOver50": 0,
+      "maxGap": 23,
+      "completed": 48
+     }
+    }
+   },
+   {
+    "jelly": {
+     "idle": {
+      "clickMax": 6,
+      "afterPaint": [
+       30,
+       39
+      ],
+      "framesMs": [
+       37,
+       30,
+       39,
+       30,
+       35,
+       21,
+       39,
+       27,
+       38,
+       25
+      ],
+      "gapsOver50": 0,
+      "maxGap": 41,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 1,
+      "afterPaint": [
+       26,
+       38
+      ],
+      "framesMs": [
+       28,
+       24,
+       35,
+       26,
+       36,
+       22,
+       38,
+       24,
+       36,
+       26
+      ],
+      "gapsOver50": 0,
+      "maxGap": 33,
+      "completed": 35
+     },
+     "settled": {
+      "clickMax": 2,
+      "afterPaint": [
+       28,
+       37
+      ],
+      "framesMs": [
+       32,
+       18,
+       34,
+       20,
+       35,
+       23,
+       32,
+       18,
+       37,
+       28
+      ],
+      "gapsOver50": 0,
+      "maxGap": 31,
+      "completed": 48
+     }
+    },
+    "simple": {
+     "idle": {
+      "clickMax": 1,
+      "afterPaint": [
+       22,
+       33
+      ],
+      "framesMs": [
+       33,
+       22,
+       29,
+       22,
+       25,
+       17,
+       32,
+       22,
+       20,
+       25
+      ],
+      "gapsOver50": 0,
+      "maxGap": 39,
+      "completed": 0
+     },
+     "sync": {
+      "clickMax": 1,
+      "afterPaint": [
+       23,
+       31
+      ],
+      "framesMs": [
+       21,
+       23,
+       31,
+       21,
+       20,
+       31,
+       27,
+       13,
+       25,
+       29
+      ],
+      "gapsOver50": 0,
+      "maxGap": 25,
+      "completed": 35
+     },
+     "settled": {
+      "clickMax": 2,
+      "afterPaint": [
+       30,
+       39
+      ],
+      "framesMs": [
+       30,
+       33,
+       31,
+       23,
+       36,
+       23,
+       30,
+       23,
+       39,
+       21
+      ],
+      "gapsOver50": 0,
+      "maxGap": 35,
+      "completed": 48
+     }
+    }
+   }
+  ]
+ },
+ "refresh": {
+  "manual": {
+   "firstText": 358,
+   "firstCount": 341,
+   "peakChangedAt": 16,
+   "collision": 0,
+   "scenario": "manual",
+   "final": "$21.00",
+   "motion": true,
+   "cookie": true,
+   "syncCalls": 0,
+   "asyncCalls": 48,
+   "n": 48,
+   "persisted": 48,
+   "updated": 48,
+   "ledger": 48,
+   "calls": 48,
+   "peak": 8,
+   "elapsed": 1392,
+   "frames": 144,
+   "maxFrame": 38,
+   "gapsOver50": 0,
+   "stats": {
+    "buildOverview": {
+     "calls": 1,
+     "ms": 6.9
+    },
+    "syncOverviewInPlace": {
+     "calls": 1,
+     "ms": 21.5
+    },
+    "syncOvRefreshProg": {
+     "calls": 9,
+     "ms": 1.4
+    },
+    "flushSaveStations": {
+     "calls": 1,
+     "ms": 6.3
+    },
+    "acctRefreshable": {
+     "calls": 96,
+     "ms": 3.7
+    },
+    "recomputeDailySummary": {
+     "calls": 1,
+     "ms": 0.8
+    },
+    "syncServerTodayCostToSpendLedger": {
+     "calls": 48,
+     "ms": 2.700000000000001
+    },
+    "makeAcctRunner": {
+     "calls": 48,
+     "ms": 5.699999999999999
+    }
+   },
+   "stopped": true,
+   "replaced": true,
+   "cancelDuringSwitch": true
+  },
+  "manual2": {
+   "firstText": 349,
+   "firstCount": 333,
+   "peakChangedAt": 16,
+   "collision": 0,
+   "scenario": "manual",
+   "final": "$21.00",
+   "motion": true,
+   "cookie": true,
+   "syncCalls": 0,
+   "asyncCalls": 48,
+   "n": 48,
+   "persisted": 48,
+   "updated": 48,
+   "ledger": 48,
+   "calls": 48,
+   "peak": 8,
+   "elapsed": 1382,
+   "frames": 145,
+   "maxFrame": 34,
+   "gapsOver50": 0,
+   "stats": {
+    "buildOverview": {
+     "calls": 1,
+     "ms": 5.3
+    },
+    "syncOverviewInPlace": {
+     "calls": 1,
+     "ms": 22.7
+    },
+    "syncOvRefreshProg": {
+     "calls": 10,
+     "ms": 2.0000000000000004
+    },
+    "flushSaveStations": {
+     "calls": 1,
+     "ms": 5.9
+    },
+    "acctRefreshable": {
+     "calls": 96,
+     "ms": 1.1
+    },
+    "recomputeDailySummary": {
+     "calls": 1,
+     "ms": 0.9
+    },
+    "syncServerTodayCostToSpendLedger": {
+     "calls": 48,
+     "ms": 4.5
+    },
+    "makeAcctRunner": {
+     "calls": 48,
+     "ms": 7.6999999999999975
+    }
+   },
+   "stopped": true,
+   "replaced": true,
+   "cancelDuringSwitch": true
+  },
+  "manual3": {
+   "firstText": 365,
+   "firstCount": 331,
+   "peakChangedAt": 16,
+   "collision": 0,
+   "scenario": "manual",
+   "final": "$21.00",
+   "motion": true,
+   "cookie": true,
+   "syncCalls": 0,
+   "asyncCalls": 48,
+   "n": 48,
+   "persisted": 48,
+   "updated": 48,
+   "ledger": 48,
+   "calls": 48,
+   "peak": 8,
+   "elapsed": 1396,
+   "frames": 144,
+   "maxFrame": 52,
+   "gapsOver50": 1,
+   "stats": {
+    "buildOverview": {
+     "calls": 1,
+     "ms": 8.2
+    },
+    "syncOverviewInPlace": {
+     "calls": 1,
+     "ms": 23.6
+    },
+    "syncOvRefreshProg": {
+     "calls": 12,
+     "ms": 2
+    },
+    "flushSaveStations": {
+     "calls": 1,
+     "ms": 7.7
+    },
+    "acctRefreshable": {
+     "calls": 96,
+     "ms": 1.2000000000000004
+    },
+    "recomputeDailySummary": {
+     "calls": 1,
+     "ms": 0.7
+    },
+    "syncServerTodayCostToSpendLedger": {
+     "calls": 48,
+     "ms": 3.1999999999999997
+    },
+    "makeAcctRunner": {
+     "calls": 48,
+     "ms": 4.200000000000001
+    }
+   },
+   "stopped": true,
+   "replaced": true,
+   "cancelDuringSwitch": true
+  },
+  "auto": {
+   "firstText": 2195,
+   "firstCount": 2170,
+   "peakChangedAt": 48,
+   "collision": 0,
+   "scenario": "auto",
+   "final": "$21.00",
+   "motion": true,
+   "cookie": true,
+   "syncCalls": 0,
+   "asyncCalls": 48,
+   "n": 48,
+   "persisted": 48,
+   "updated": 48,
+   "ledger": 48,
+   "calls": 48,
+   "peak": 5,
+   "elapsed": 2138,
+   "frames": 191,
+   "maxFrame": 32,
+   "gapsOver50": 0,
+   "stats": {
+    "buildOverview": {
+     "calls": 1,
+     "ms": 7.6
+    },
+    "syncOverviewInPlace": {
+     "calls": 1,
+     "ms": 22.8
+    },
+    "syncOvRefreshProg": {
+     "calls": 1,
+     "ms": 0
+    },
+    "flushSaveStations": {
+     "calls": 1,
+     "ms": 6.3
+    },
+    "acctRefreshable": {
+     "calls": 96,
+     "ms": 4.2
+    },
+    "recomputeDailySummary": {
+     "calls": 1,
+     "ms": 0.6
+    },
+    "syncServerTodayCostToSpendLedger": {
+     "calls": 48,
+     "ms": 4.899999999999998
+    },
+    "makeAcctRunner": {
+     "calls": 48,
+     "ms": 8.099999999999998
+    }
+   },
+   "stopped": true,
+   "replaced": true,
+   "cancelDuringSwitch": true
+  },
+  "same": {
+   "firstText": 359,
+   "firstCount": 328,
+   "peakChangedAt": 6,
+   "collision": 0,
+   "scenario": "same",
+   "final": "$21.00",
+   "motion": true,
+   "cookie": true,
+   "syncCalls": 0,
+   "asyncCalls": 0,
+   "n": 48,
+   "persisted": 48,
+   "updated": 48,
+   "ledger": 48,
+   "calls": 48,
+   "peak": 3,
+   "elapsed": 3416,
+   "frames": 264,
+   "maxFrame": 53,
+   "gapsOver50": 1,
+   "stats": {
+    "buildOverview": {
+     "calls": 1,
+     "ms": 18.5
+    },
+    "syncOverviewInPlace": {
+     "calls": 1,
+     "ms": 41.7
+    },
+    "syncOvRefreshProg": {
+     "calls": 25,
+     "ms": 5.1
+    },
+    "flushSaveStations": {
+     "calls": 2,
+     "ms": 17.9
+    },
+    "acctRefreshable": {
+     "calls": 96,
+     "ms": 4.200000000000001
+    },
+    "recomputeDailySummary": {
+     "calls": 1,
+     "ms": 1
+    },
+    "syncServerTodayCostToSpendLedger": {
+     "calls": 48,
+     "ms": 5.699999999999999
+    },
+    "makeAcctRunner": {
+     "calls": 48,
+     "ms": 7.699999999999997
+    }
+   },
+   "stopped": true,
+   "replaced": true,
+   "cancelDuringSwitch": true
+  },
+  "switch": {
+   "firstText": 364,
+   "firstCount": 329,
+   "peakChangedAt": 10,
+   "collision": 0,
+   "scenario": "switch",
+   "final": "$21.00",
+   "motion": true,
+   "cookie": true,
+   "syncCalls": 0,
+   "asyncCalls": 48,
+   "n": 48,
+   "persisted": 48,
+   "updated": 48,
+   "ledger": 48,
+   "calls": 48,
+   "peak": 5,
+   "elapsed": 2175,
+   "frames": 192,
+   "maxFrame": 34,
+   "gapsOver50": 0,
+   "stats": {
+    "buildOverview": {
+     "calls": 1,
+     "ms": 5.3
+    },
+    "syncOverviewInPlace": {
+     "calls": 1,
+     "ms": 21.4
+    },
+    "syncOvRefreshProg": {
+     "calls": 13,
+     "ms": 2.3000000000000003
+    },
+    "flushSaveStations": {
+     "calls": 1,
+     "ms": 5.4
+    },
+    "acctRefreshable": {
+     "calls": 96,
+     "ms": 1.8000000000000007
+    },
+    "recomputeDailySummary": {
+     "calls": 1,
+     "ms": 1.3
+    },
+    "syncServerTodayCostToSpendLedger": {
+     "calls": 48,
+     "ms": 6.299999999999997
+    },
+    "makeAcctRunner": {
+     "calls": 48,
+     "ms": 9.7
+    }
+   },
+   "stopped": true,
+   "replaced": true,
+   "cancelDuringSwitch": true
+  }
+ }
+}

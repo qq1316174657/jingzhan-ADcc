@@ -84,8 +84,15 @@ for m in re.finditer(r"<(input|textarea)\b[^>]*>", body):
     unlabeled.append(id_m.group(1) if id_m else tag[:40])
 check(len(unlabeled) == 0, f"P1 A11y: {len(unlabeled)} form inputs missing aria-label: {unlabeled[:8]}")
 
-# 6. MirrorMotion engine, zero forced reflow in FLIP/stagger & 3-tab edgeDrag geometry integrity
-check("var MirrorMotion" in script, "P1 Motion: MirrorMotion physics spring engine missing")
+# 6. Only folding and list reorder may use WAAPI. Retain drag geometry and layout checks.
+check("var MirrorSpringFold" in script and "target.animate(frames" in script and "old.cancel()" in script,
+      "P1 Motion: cancellable fold spring missing")
+check("--ui-spring" in css and "mirrorPop" in css and "prefers-reduced-motion" in css,
+      "P1 Motion: missing spring or accessibility policy")
+check("bubblePauseAdd('batch')" in script and "scheduleBubbleWake" in script and "window.JZSpringBurst = spawnBurst" in script,
+      "P1 Motion: missing gated background effects")
+check(not any(x in script for x in ("runRollLoop(", "MirrorMotion.flipY", "function queueRoll(")),
+      "P1 Motion: duplicate number or FLIP engine restored")
 check("activeTab === 'tools' ? -50 : 0" not in script, "P0 Gesture Bug: legacy 2-tab edgeDrag formula (-50%) detected")
 check(".md-tbl-wrap" in script, "P1 Gesture Bug: bindTabSwipe must guard .md-tbl-wrap horizontal scrolling")
 check("void targetRow.offsetHeight" not in script and "void settledRow.offsetHeight" not in script,
@@ -97,6 +104,43 @@ check("cubic-bezier(.4, 0, 1, 1)" not in css_nocomment and not re.search(r"\beas
       "P1 Motion (emilkowalski/skills): ease-in easing forbidden for UI transitions")
 check(not re.search(r"transition\s*:[^;]*(?:\bwidth\b|\bfilter\b|\bbox-shadow\b)", css_nocomment),
       "P1 Motion GPU: non-GPU property (width/filter/box-shadow) animated in CSS transition")
+# 6b. Layout-property transitions (height/grid-template-rows/padding*/margin*):
+# existing stock is an explicit exception list reported as WARNING every run
+# (not silently green); any occurrence beyond the baseline counts FAILS.
+_LAYOUT_TRANSITION_BASELINE = {
+    (".live-prog-bar", "grid-template-rows"): 2,
+    (".live-prog-bar.show", "grid-template-rows"): 2,
+    (".chat-composer-wrap", "padding-bottom"): 1,
+    ("html:not(.fx-simple) .cm-share-drawer", "grid-template-rows"): 1,
+    ("html:not(.fx-simple) .cm-share-drawer.open", "grid-template-rows"): 1,
+    (".cm-share-fields", "grid-template-rows"): 1,
+    ("#communityHost .cm-mine-row.cm-mine-leaving", "height"): 1,
+    ("#communityHost .cm-mine-row.cm-mine-leaving", "padding-top"): 1,
+    ("#communityHost .cm-mine-row.cm-mine-leaving", "padding-bottom"): 1,
+    (".morph-leaving", "height"): 1,
+    (".morph-leaving", "padding-top"): 1,
+    (".morph-leaving", "padding-bottom"): 1,
+    (".morph-leaving", "margin-top"): 1,
+    (".morph-leaving", "margin-bottom"): 1,
+}
+_layout_props = r"(?:height|grid-template-rows|padding(?:-(?:top|bottom|left|right))?|margin(?:-(?:top|bottom|left|right))?)"
+_layout_found = {}
+for _rm in re.finditer(r"([^{}]+)\{([^{}]*)\}", css_nocomment):
+    _sel = " ".join(_rm.group(1).split()).split(";")[-1].strip()
+    for _dm in re.finditer(r"transition(?:-property)?\s*:\s*([^;]+);", _rm.group(2)):
+        for _pm in re.finditer(r"(?<![\w-])(" + _layout_props + r")(?![\w-])", _dm.group(1)):
+            _k = (_sel, _pm.group(1))
+            _layout_found[_k] = _layout_found.get(_k, 0) + 1
+for _k in sorted(_layout_found):
+    _base = _LAYOUT_TRANSITION_BASELINE.get(_k, 0)
+    if _layout_found[_k] > _base:
+        check(False, f"P1 Motion Layout: transition animates layout property {_k[1]} in '{_k[0]}' "
+                     f"({_layout_found[_k]}x, baseline {_base}x) — use transform/opacity or extend the audited exception list")
+    else:
+        warnings.append(f"Layout transition stock (audited exception, not GPU): '{_k[0]}' animates {_k[1]} x{_layout_found[_k]}")
+for _k in sorted(_LAYOUT_TRANSITION_BASELINE):
+    if _k not in _layout_found:
+        warnings.append(f"Layout transition baseline stale (prune exception): '{_k[0]}' {_k[1]} no longer present")
 check(not re.search(r"@keyframes[^{]*\{[^}]*filter\s*:", css_nocomment, re.S),
       "P1 Motion GPU: filter animated inside @keyframes")
 check(len(re.findall(r"@supports\s*\(transition-timing-function:\s*linear\(0,\s*1\)\)", css_nocomment)) <= 1,
@@ -169,7 +213,7 @@ if vname_m and vcode_m:
     check(f'o.put("versionCode", {vcode})' in mk_java, f"P1 Version Sync: MirrorNativeKit fallback versionCode != {vcode}")
     cargo_txt = open(os.path.join(ROOT, "rust-core/Cargo.toml"), "r", encoding="utf-8").read()
     check(f'version = "{vname}"' in cargo_txt, f"P1 Version Sync: rust-core/Cargo.toml version != {vname}")
-check("public void oauthCookieClear(" in ma_java and "MuseBridge.oauthCookieClear" in script,
+check(bool(re.search(r"public (?:void|boolean) oauthCookieClear\(", ma_java)) and "MuseBridge.oauthCookieClear" in script,
       "P0 OAuth Gate: MainActivity MUST expose oauthCookieClear and clearOAuthCookies() MUST call it")
 check("webActPromoted[slot]" in ma_java and "dispatchTouchEvent(" in ma_java,
       "P0 Turnstile Touch Gate: promoted offscreen webAct WebView MUST pass through touches via dispatchTouchEvent")

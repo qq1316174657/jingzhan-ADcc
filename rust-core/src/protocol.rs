@@ -291,8 +291,11 @@ pub fn parse_station_snapshot_json(family: &str, raw_body: &str, quota_per_unit:
          pick_f64(obj, &["used_quota"]).map(|u| u / unit).filter(|v| v.is_finite()),
          pick_f64(obj, &["request_count"]).map(|r| r.round() as i64))
     };
-    let checked_in = ["checked_in", "checked_in_today", "checkin_today", "is_checked_in"]
-        .iter().any(|&k| obj.get(k).and_then(|v| v.as_bool()) == Some(true));
+    // R42: bare checked_in/is_checked_in is not structured today-evidence.
+    let today_keys = ["checked_in_today", "checkin_today", "today_checked", "claimed_today", "signed_today"];
+    let stats_obj = obj.get("stats").and_then(|v| v.as_object());
+    let checked_in = today_keys.iter().any(|&k| obj.get(k).and_then(|v| v.as_bool()) == Some(true)
+        || stats_obj.map(|s| s.get(k).and_then(|v| v.as_bool()) == Some(true)).unwrap_or(false));
     let mut out = json!({
         "ok": balance.is_some() || total_cost.is_some() || requests.is_some(),
         "family": fam, "balance": balance, "totalCost": total_cost, "requests": requests, "checkedIn": checked_in
@@ -339,13 +342,19 @@ pub fn parse_checkin_response_json(family: &str, http_status: i32, raw_body: &st
     let msg = val_opt.as_ref().and_then(|v| {
         v.get("message").and_then(|s| s.as_str())
             .or_else(|| v.get("msg").and_then(|s| s.as_str()))
+            .or_else(|| v.get("detail").and_then(|s| s.as_str()))
             .or_else(|| v.get("error").and_then(|e| e.as_str().or_else(|| e.get("message").and_then(|s| s.as_str()))))
     }).unwrap_or("").to_string();
 
     if http_status == 403 {
-        let low = format!("{} {}", msg, trimmed.chars().take(200).collect::<String>()).to_ascii_lowercase();
-        let is_auth_fail = low.contains("unauth") || low.contains("login") || low.contains("token")
-            || low.contains("expired") || msg.contains("登录") || msg.contains("失效") || msg.contains("无权");
+        // R47/R48: only structured message wording, never body substrings.
+        // Aligned with bg_engine::is_auth_dead_403 (unauthorized_client is a
+        // client rejection, not a dead session).
+        let low = msg.to_ascii_lowercase();
+        let is_auth_fail = low.contains("unauthenticated") || low.contains("not logged in") || low.contains("login required")
+            || low.contains("invalid token") || low.contains("token expired") || low.contains("session expired")
+            || (low.contains("unauthorized") && !low.contains("client"))
+            || msg.contains("未登录") || msg.contains("登录失效") || msg.contains("重新登录");
         let kind = if is_auth_fail { "expired" } else { "fail" };
         return json!({"kind": kind, "status": http_status, "message": if msg.is_empty() { "HTTP 403".to_string() } else { msg }}).to_string();
     }
@@ -354,8 +363,11 @@ pub fn parse_checkin_response_json(family: &str, http_status: i32, raw_body: &st
     if let Some(ref v) = val_opt {
         let data_opt = v.get("data").and_then(|d| d.as_object());
         let extract_obj = data_opt.or_else(|| v.as_object());
-        let amount = extract_obj.and_then(|d| pick_f64(d, &["amount", "reward", "bonus", "granted", "added", "claimed_amount", "credit", "reward_points"]));
-        let quota = extract_obj.and_then(|d| pick_f64(d, &["quota_awarded", "quota"]));
+        let stats_opt = extract_obj.and_then(|d| d.get("stats")).and_then(|s| s.as_object());
+        let amount = extract_obj.and_then(|d| pick_f64(d, &["amount", "reward", "bonus", "granted", "added", "claimed_amount", "credit", "reward_points"]))
+            .or_else(|| stats_opt.and_then(|s| pick_f64(s, &["amount", "reward", "bonus", "granted", "added", "claimed_amount", "credit", "reward_points"])));
+        let quota = extract_obj.and_then(|d| pick_f64(d, &["quota_awarded"]))
+            .or_else(|| stats_opt.and_then(|s| pick_f64(s, &["quota_awarded"])));
         if fam == "voapi" {
             let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
             if code == 2 { return json!({"kind": "expired", "status": http_status, "message": msg}).to_string(); }
@@ -363,16 +375,19 @@ pub fn parse_checkin_response_json(family: &str, http_status: i32, raw_body: &st
             // second-hand semantics); require explicit already evidence.
             if is_already { return json!({"kind": "already", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
             if code == 1 { return json!({"kind": "unconfirmed", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
-            if code == 0 && (200..300).contains(&http_status) { return json!({"kind": "done", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
+            // code:200 is a success envelope too (is_envelope_error parity).
+            if (code == 0 || code == 200) && (200..300).contains(&http_status) { return json!({"kind": "done", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
             return json!({"kind": "fail", "status": http_status, "message": msg}).to_string();
         }
         // Explicit not-checked fields override amount/data/already text:
         // checked_in=false with an amount is not a completed check-in.
-        let explicit_not_checked = extract_obj.map(|d| {
+        let not_checked_in = |d: &Map<String, Value>| {
             ["checked_in", "claimed_today", "checked_in_today", "signed_today",
              "today_signed", "has_checked_in", "claimed"]
                 .iter().any(|k| d.get(*k).and_then(|b| b.as_bool()) == Some(false))
-        }).unwrap_or(false);
+        };
+        let explicit_not_checked = extract_obj.map(|d| not_checked_in(d)).unwrap_or(false)
+            || stats_opt.map(|d| not_checked_in(d)).unwrap_or(false);
         if explicit_not_checked {
             return json!({"kind": "unconfirmed", "status": http_status, "message": msg}).to_string();
         }
@@ -471,12 +486,62 @@ mod tests {
         let bad: Value = serde_json::from_str(&parse_station_snapshot_json("sub2", r#"{"code":401,"data":{"balance":0}}"#, 500000.0)).unwrap();
         assert_eq!(bad["ok"], false);
 
-        let na: Value = serde_json::from_str(&parse_station_snapshot_json("newapi", r#"{"success":true,"data":{"quota":1000000,"used_quota":500000,"request_count":5,"checked_in":true}}"#, 500000.0)).unwrap();
+        let na: Value = serde_json::from_str(&parse_station_snapshot_json("newapi", r#"{"success":true,"data":{"quota":1000000,"used_quota":500000,"request_count":5,"checked_in_today":true}}"#, 500000.0)).unwrap();
         assert_eq!(na["balance"], 2.0);
         assert_eq!(na["checkedIn"], true);
 
         let vo: Value = serde_json::from_str(&parse_station_snapshot_json("voapi", r#"{"code":0,"data":{"basicBalance":3.5,"bindBalance":1.5,"currency":"CNY"}}"#, 500000.0)).unwrap();
         assert_eq!(vo["balance"], 5.0);
         assert_eq!(vo["voCurrency"], "CNY");
+    }
+
+    #[test]
+    fn test_r42_bare_checked_in_not_snapshot_checked() {
+        let bare: Value = serde_json::from_str(&parse_station_snapshot_json("newapi",
+            r#"{"success":true,"data":{"quota":500000,"checked_in":true,"is_checked_in":true}}"#, 500000.0)).unwrap();
+        assert_eq!(bare["checkedIn"], false);
+        let today: Value = serde_json::from_str(&parse_station_snapshot_json("newapi",
+            r#"{"success":true,"data":{"quota":500000,"stats":{"checked_in_today":true}}}"#, 500000.0)).unwrap();
+        assert_eq!(today["checkedIn"], true);
+        let r: Value = serde_json::from_str(&parse_checkin_response_json("newapi", 403,
+            "<html>login expired</html>")).unwrap();
+        assert_ne!(r["kind"], "expired");
+    }
+    #[test]
+    fn test_checkin_response_nested_stats_reward_string_done() {
+        let r: Value = serde_json::from_str(&parse_checkin_response_json(
+            "newapi", 200, r#"{"data":{"stats":{"reward":"2.5"}}}"#
+        )).unwrap();
+        assert_eq!(r["kind"], "done");
+        assert_eq!(r["amount"], 2.5);
+        let r2: Value = serde_json::from_str(&parse_checkin_response_json(
+            "newapi", 200, r#"{"data":{"stats":{"quota_awarded":"500000"}}}"#
+        )).unwrap();
+        assert_eq!(r2["kind"], "done");
+        assert_eq!(r2["quota"], 500000.0);
+        // Negative guard: stats reward must not override explicit not-checked.
+        let r3: Value = serde_json::from_str(&parse_checkin_response_json(
+            "newapi", 200, r#"{"data":{"stats":{"checked_in_today":false,"reward":"2.5"}}}"#
+        )).unwrap();
+        assert_eq!(r3["kind"], "unconfirmed");
+    }
+
+    #[test]
+    fn resid_code200_envelope_proto_parity() {
+        // code:200 is a success envelope everywhere (is_envelope_error parity),
+        // including the voapi branch.
+        let v: Value = serde_json::from_str(&parse_checkin_response_json(
+            "voapi", 200, r#"{"code":200,"data":{"amount":1.5}}"#)).unwrap();
+        assert_eq!(v["kind"], "done", "{}", v);
+        let n: Value = serde_json::from_str(&parse_checkin_response_json(
+            "newapi", 200, r#"{"code":200,"data":{"amount":2}}"#)).unwrap();
+        assert_eq!(n["kind"], "done", "{}", n);
+        // Structured 403 auth semantics align with bg is_auth_dead_403.
+        let a: Value = serde_json::from_str(&parse_checkin_response_json(
+            "newapi", 403, r#"{"message":"unauthorized"}"#)).unwrap();
+        assert_eq!(a["kind"], "expired", "{}", a);
+        let b: Value = serde_json::from_str(&parse_checkin_response_json(
+            "newapi", 403, "forbidden unauth token expired")).unwrap();
+        assert_ne!(b["kind"], "expired", "{}", b);
     }
 }

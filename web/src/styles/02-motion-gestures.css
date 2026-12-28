@@ -1,19 +1,19 @@
   /* ================= v3.9.28 全量漏洞修复 × 动画稳定性加固 × 节点测速全局跟随 ================= */
   :root {
-    --spring-jelly: cubic-bezier(.22, 1.14, .36, 1);
-    --spring-jelly-pop: cubic-bezier(.22, 1.08, .36, 1);
-    --spring-jelly-bar: cubic-bezier(.22, 1.06, .36, 1);
-    --spring-jelly-soft: cubic-bezier(.22, 1.03, .36, 1);
-    --spring-tab-pill: cubic-bezier(.22, 1.12, .36, 1);
-    --spring-toast: cubic-bezier(.22, 1.08, .36, 1);
+    --spring-jelly: cubic-bezier(.22, 1, .36, 1);
+    --spring-jelly-pop: cubic-bezier(.22, 1, .36, 1);
+    --spring-jelly-bar: cubic-bezier(.22, 1, .36, 1);
+    --spring-jelly-soft: cubic-bezier(.22, 1, .36, 1);
+    --spring-tab-pill: cubic-bezier(.22, 1, .36, 1);
+    --spring-toast: cubic-bezier(.22, 1, .36, 1);
     --spring-tab-track: cubic-bezier(.22, 1, .36, 1);
-    --dur-jelly: 240ms;
-    --dur-pop: 260ms;
-    --dur-bar: 240ms;
-    --dur-soft: 210ms;
-    --dur-pill: 250ms;
-    --dur-toast: 240ms;
-    --dur-track: 270ms;
+    --dur-jelly: 480ms;
+    --dur-pop: 520ms;
+    --dur-bar: 480ms;
+    --dur-soft: 420ms;
+    --dur-pill: 500ms;
+    --dur-toast: 480ms;
+    --dur-track: 540ms;
     --card-glass: rgba(255, 255, 255, .94);
     --card-glass-sub: rgba(245, 245, 247, .88);
     --card-spec: rgba(255, 255, 255, 1);
@@ -30,20 +30,21 @@
 
   @supports (transition-timing-function: linear(0, 1)) {
     :root {
-      --spring-jelly: linear(0, 0.0272, 0.0958, 0.1897, 0.2962, 0.4061, 0.5127, 0.6115, 0.6999, 0.7766, 0.8412, 0.8941, 0.9362, 0.9686, 0.9927, 1.0098, 1.0211, 1.0279, 1.0312, 1.0319, 1.0307, 1.0283, 1.0252, 1.0218, 1.0183, 1.0149, 1.0118, 1.0091, 1.0067, 1.0047, 1.0031, 1.0018, 1.0008, 1.0001, 0.9996, 0.9993, 0.9991, 0.999, 0.999, 0.999, 0.9991, 0.9992, 0.9993, 0.9994, 1);
-      --spring-jelly-pop: linear(0, 0.0263, 0.0919, 0.1803, 0.2798, 0.3816, 0.48, 0.5712, 0.6532, 0.725, 0.7864, 0.8379, 0.8803, 0.9144, 0.9414, 0.9623, 0.9781, 0.9897, 0.998, 1.0036, 1.0071, 1.0092, 1.0101, 1.0102, 1.0097, 1.009, 1.008, 1.007, 1.0059, 1.005, 1.0041, 1.0033, 1.0026, 1.002, 1.0015, 1.0011, 1.0008, 1.0005, 1.0003, 1.0002, 1.0001, 1, 0.9999, 0.9999, 1);
-      --spring-jelly-bar: linear(0, 0.0255, 0.0888, 0.1745, 0.2708, 0.3696, 0.4655, 0.5547, 0.6354, 0.7064, 0.7677, 0.8195, 0.8626, 0.8978, 0.9262, 0.9485, 0.9659, 0.979, 0.9888, 0.9958, 1.0007, 1.0039, 1.0059, 1.0069, 1.0072, 1.0071, 1.0067, 1.0061, 1.0054, 1.0047, 1.004, 1.0033, 1.0028, 1.0022, 1.0018, 1.0014, 1.0011, 1.0008, 1.0006, 1.0004, 1.0003, 1.0002, 1.0001, 1, 1);
+      --spring-control: linear(0, .12 5%, .36 10%, .61 16%, .83 23%, .954 30%, 1.023 42%, 1.015 55%, .999 78%, 1);
+      --spring-jelly: linear(0, 0.0156, 0.0469, 0.0889, 0.1378, 0.1906, 0.2453, 0.3002, 0.3541, 0.4063, 0.456, 0.5031, 0.5472, 0.5884, 0.6265, 0.6616, 0.694, 0.7236, 0.7506, 0.7752, 0.7976, 0.8179, 0.8363, 0.8529, 0.8679, 0.8815, 0.8937, 0.9047, 0.9146, 0.9235, 0.9315, 0.9386, 0.9451, 0.9508, 0.956, 0.9606, 0.9648, 0.9685, 0.9719, 0.9748, 0.9775, 0.9799, 0.982, 0.9839, 1);
+      --spring-jelly-pop: linear(0, 0.0156, 0.0469, 0.0889, 0.1378, 0.1906, 0.2453, 0.3002, 0.3541, 0.4063, 0.456, 0.5031, 0.5472, 0.5884, 0.6265, 0.6616, 0.694, 0.7236, 0.7506, 0.7752, 0.7976, 0.8179, 0.8363, 0.8529, 0.8679, 0.8815, 0.8937, 0.9047, 0.9146, 0.9235, 0.9315, 0.9386, 0.9451, 0.9508, 0.956, 0.9606, 0.9648, 0.9685, 0.9719, 0.9748, 0.9775, 0.9799, 0.982, 0.9839, 1);
+      --spring-jelly-bar: linear(0, 0.0156, 0.0469, 0.0889, 0.1378, 0.1906, 0.2453, 0.3002, 0.3541, 0.4063, 0.456, 0.5031, 0.5472, 0.5884, 0.6265, 0.6616, 0.694, 0.7236, 0.7506, 0.7752, 0.7976, 0.8179, 0.8363, 0.8529, 0.8679, 0.8815, 0.8937, 0.9047, 0.9146, 0.9235, 0.9315, 0.9386, 0.9451, 0.9508, 0.956, 0.9606, 0.9648, 0.9685, 0.9719, 0.9748, 0.9775, 0.9799, 0.982, 0.9839, 1);
       --spring-jelly-soft: linear(0, 0.023, 0.0801, 0.1571, 0.2436, 0.3327, 0.4196, 0.5014, 0.5763, 0.6435, 0.7028, 0.7543, 0.7985, 0.8361, 0.8677, 0.894, 0.9158, 0.9337, 0.9482, 0.9599, 0.9693, 0.9768, 0.9826, 0.9872, 0.9908, 0.9935, 0.9955, 0.9971, 0.9982, 0.999, 0.9996, 1, 1.0002, 1.0004, 1.0005, 1.0005, 1.0005, 1.0005, 1.0005, 1.0004, 1.0004, 1.0003, 1.0003, 1.0002, 1);
-      --spring-tab-pill: linear(0, 0.0259, 0.0912, 0.1805, 0.282, 0.3869, 0.4891, 0.5845, 0.6704, 0.7457, 0.81, 0.8636, 0.9072, 0.9417, 0.9684, 0.9883, 1.0026, 1.0123, 1.0184, 1.0217, 1.0229, 1.0226, 1.0214, 1.0194, 1.0171, 1.0147, 1.0124, 1.0101, 1.0081, 1.0063, 1.0047, 1.0034, 1.0024, 1.0015, 1.0009, 1.0004, 1, 0.9998, 0.9996, 0.9995, 0.9995, 0.9995, 0.9995, 0.9995, 1);
-      --spring-toast: linear(0, 0.0245, 0.086, 0.1698, 0.2647, 0.3628, 0.4586, 0.5484, 0.63, 0.7022, 0.7649, 0.8181, 0.8625, 0.8989, 0.9283, 0.9514, 0.9693, 0.9828, 0.9928, 0.9999, 1.0047, 1.0077, 1.0094, 1.0101, 1.0101, 1.0097, 1.0089, 1.008, 1.007, 1.006, 1.0051, 1.0042, 1.0034, 1.0027, 1.0021, 1.0016, 1.0012, 1.0009, 1.0006, 1.0004, 1.0002, 1.0001, 1, 1, 1);
+      --spring-tab-pill: linear(0, 0.0156, 0.0469, 0.0889, 0.1378, 0.1906, 0.2453, 0.3002, 0.3541, 0.4063, 0.456, 0.5031, 0.5472, 0.5884, 0.6265, 0.6616, 0.694, 0.7236, 0.7506, 0.7752, 0.7976, 0.8179, 0.8363, 0.8529, 0.8679, 0.8815, 0.8937, 0.9047, 0.9146, 0.9235, 0.9315, 0.9386, 0.9451, 0.9508, 0.956, 0.9606, 0.9648, 0.9685, 0.9719, 0.9748, 0.9775, 0.9799, 0.982, 0.9839, 1);
+      --spring-toast: linear(0, 0.0156, 0.0469, 0.0889, 0.1378, 0.1906, 0.2453, 0.3002, 0.3541, 0.4063, 0.456, 0.5031, 0.5472, 0.5884, 0.6265, 0.6616, 0.694, 0.7236, 0.7506, 0.7752, 0.7976, 0.8179, 0.8363, 0.8529, 0.8679, 0.8815, 0.8937, 0.9047, 0.9146, 0.9235, 0.9315, 0.9386, 0.9451, 0.9508, 0.956, 0.9606, 0.9648, 0.9685, 0.9719, 0.9748, 0.9775, 0.9799, 0.982, 0.9839, 1);
       --spring-tab-track: linear(0, 0.0254, 0.0872, 0.1692, 0.2601, 0.3522, 0.4407, 0.5229, 0.5972, 0.663, 0.7203, 0.7696, 0.8116, 0.8469, 0.8764, 0.9008, 0.9208, 0.9372, 0.9505, 0.9612, 0.9698, 0.9766, 0.982, 0.9863, 0.9896, 0.9922, 0.9942, 0.9957, 0.9969, 0.9978, 0.9984, 0.9989, 0.9993, 0.9995, 0.9997, 0.9999, 0.9999, 1, 1, 1.0001, 1.0001, 1.0001, 1.0001, 1.0001, 1);
-      --dur-jelly: 260ms;
-      --dur-pop: 280ms;
-      --dur-bar: 260ms;
-      --dur-soft: 220ms;
-      --dur-pill: 270ms;
-      --dur-toast: 260ms;
-      --dur-track: 280ms;
+      --dur-jelly: 520ms;
+      --dur-pop: 560ms;
+      --dur-bar: 520ms;
+      --dur-soft: 440ms;
+      --dur-pill: 540ms;
+      --dur-toast: 520ms;
+      --dur-track: 560ms;
     }
     html.fx-soft {
       --spring-jelly: linear(0, 0.0218, 0.0755, 0.1477, 0.2289, 0.3126, 0.3945, 0.472, 0.5434, 0.6081, 0.6658, 0.7165, 0.7608, 0.7991, 0.832, 0.8601, 0.8839, 0.9039, 0.9208, 0.9349, 0.9466, 0.9564, 0.9645, 0.9711, 0.9766, 0.9811, 0.9847, 0.9877, 0.9901, 0.9921, 0.9937, 0.995, 0.996, 0.9968, 0.9975, 0.998, 0.9984, 0.9988, 0.9991, 0.9993, 0.9994, 0.9996, 0.9997, 0.9997, 1);
@@ -53,18 +54,18 @@
       --spring-tab-pill: linear(0, 0.0218, 0.0755, 0.1477, 0.2289, 0.3126, 0.3945, 0.472, 0.5434, 0.6081, 0.6658, 0.7165, 0.7608, 0.7991, 0.832, 0.8601, 0.8839, 0.9039, 0.9208, 0.9349, 0.9466, 0.9564, 0.9645, 0.9711, 0.9766, 0.9811, 0.9847, 0.9877, 0.9901, 0.9921, 0.9937, 0.995, 0.996, 0.9968, 0.9975, 0.998, 0.9984, 0.9988, 0.9991, 0.9993, 0.9994, 0.9996, 0.9997, 0.9997, 1);
       --spring-toast: linear(0, 0.0218, 0.0755, 0.1477, 0.2289, 0.3126, 0.3945, 0.472, 0.5434, 0.6081, 0.6658, 0.7165, 0.7608, 0.7991, 0.832, 0.8601, 0.8839, 0.9039, 0.9208, 0.9349, 0.9466, 0.9564, 0.9645, 0.9711, 0.9766, 0.9811, 0.9847, 0.9877, 0.9901, 0.9921, 0.9937, 0.995, 0.996, 0.9968, 0.9975, 0.998, 0.9984, 0.9988, 0.9991, 0.9993, 0.9994, 0.9996, 0.9997, 0.9997, 1);
       --spring-tab-track: cubic-bezier(.22, 1, .36, 1);
-      --dur-jelly: 210ms;
-      --dur-pop: 220ms;
-      --dur-bar: 210ms;
-      --dur-soft: 185ms;
-      --dur-pill: 220ms;
-      --dur-toast: 220ms;
-      --dur-track: 240ms;
+      --dur-jelly: 420ms;
+      --dur-pop: 440ms;
+      --dur-bar: 420ms;
+      --dur-soft: 370ms;
+      --dur-pill: 440ms;
+      --dur-toast: 440ms;
+      --dur-track: 480ms;
     }
   }
   html.fx-soft {
     --spring-tab-track: cubic-bezier(.22, 1, .36, 1);
-    --dur-track: 240ms;
+    --dur-track: 480ms;
   }
   html.fx-simple {
     --spring-jelly: var(--ease-out);
@@ -150,7 +151,7 @@
     height: calc(3.625rem + var(--safe-t));
     pointer-events: none; z-index: -1;
     background: linear-gradient(180deg, rgba(var(--fade-rgb), .96) 0%, rgba(var(--fade-rgb), .88) 38%, rgba(var(--fade-rgb), .64) 64%, rgba(var(--fade-rgb), .26) 84%, rgba(var(--fade-rgb), 0) 100%);
-    -webkit-backdrop-filter: none; backdrop-filter: none;
+ backdrop-filter: none;
     opacity: .85;
     transition: opacity .2s ease;
   }
@@ -161,7 +162,7 @@
   .topbar.scrolled,
   #detailHost.settled .detail-topbar.scrolled {
     background: transparent;
-    -webkit-backdrop-filter: none; backdrop-filter: none;
+ backdrop-filter: none;
     border-bottom-color: var(--hair2);
   }
   .wrap, #toolsBody { padding-top: calc(3.625rem + var(--safe-t)); }
@@ -173,7 +174,7 @@
     height: calc(5.125rem + var(--safe-b));
     pointer-events: none; z-index: 20;
     background: linear-gradient(0deg, rgba(var(--fade-rgb), .88) 0%, rgba(var(--fade-rgb), .64) 28%, rgba(var(--fade-rgb), .32) 56%, rgba(var(--fade-rgb), .10) 80%, rgba(var(--fade-rgb), 0) 100%);
-    -webkit-backdrop-filter: none; backdrop-filter: none;
+ backdrop-filter: none;
     transition: opacity .2s ease;
   }
   body.detail-open .bottom-glass-fade { opacity: 0; visibility: hidden; }
@@ -192,7 +193,6 @@
       rgba(245, 245, 247, .40) 44%,
       rgba(255, 255, 255, .24) 74%,
       rgba(240, 240, 245, .52) 100%);
-    -webkit-backdrop-filter: saturate(135%) brightness(1.03);
     backdrop-filter: saturate(135%) brightness(1.03);
     border: 1px solid rgba(255, 255, 255, .94);
     box-shadow:
@@ -211,7 +211,6 @@
       rgba(38, 38, 42, .46) 44%,
       rgba(24, 24, 28, .40) 76%,
       rgba(10, 132, 255, .16) 100%);
-    -webkit-backdrop-filter: saturate(140%) brightness(1.05);
     backdrop-filter: saturate(140%) brightness(1.05);
     border: 1px solid rgba(255, 255, 255, .26);
     box-shadow:
@@ -244,7 +243,6 @@
       rgba(255, 255, 255, .74) 0%,
       rgba(245, 245, 247, .58) 52%,
       rgba(255, 255, 255, .66) 100%);
-    -webkit-backdrop-filter: saturate(135%) brightness(1.03);
     backdrop-filter: saturate(135%) brightness(1.03);
     border: 1px solid rgba(255, 255, 255, .94);
     box-shadow:
@@ -265,7 +263,6 @@
       0 14px 36px rgba(0, 0, 0, .58);
   }
   #detailHost.settled .detail-dock {
-    -webkit-backdrop-filter: saturate(135%) brightness(1.03);
     backdrop-filter: saturate(135%) brightness(1.03);
   }
   .dock-btn:not(.primary):not(.done):not(.warn) {
@@ -287,7 +284,6 @@
   /* iOS 18 统一原生毛玻璃底栏（移除 SVG feDisplacementMap 避免滚动启停瞬间质感闪烁） */
   html:not(.fx-simple) .liquid-tabbar,
   html:not(.fx-simple) .detail-dock {
-    -webkit-backdrop-filter: blur(var(--bf10)) saturate(165%);
     backdrop-filter: blur(var(--bf10)) saturate(165%);
   }
 
@@ -295,7 +291,7 @@
   html:not(.fx-simple) #renameSheet,
   html:not(.fx-simple) .pop-card {
     background: var(--card);
-    -webkit-backdrop-filter: none; backdrop-filter: none;
+ backdrop-filter: none;
     border: 1px solid rgba(0, 0, 0, .075);
     box-shadow: var(--modal-shadow);
   }
@@ -303,13 +299,13 @@
   html.dark:not(.fx-simple) #renameSheet,
   html.dark:not(.fx-simple) .pop-card {
     background: var(--card);
-    -webkit-backdrop-filter: none; backdrop-filter: none;
+ backdrop-filter: none;
     border: 1px solid rgba(255, 255, 255, .12);
     box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, .12), var(--modal-shadow);
   }
   #detailSwipeHint {
     background: rgba(255, 255, 255, .92);
-    -webkit-backdrop-filter: none; backdrop-filter: none;
+ backdrop-filter: none;
   }
   html.dark #detailSwipeHint { background: rgba(28, 28, 30, .92); }
 
@@ -318,7 +314,7 @@
   html.fx-simple .sheet2,
   html.fx-simple #renameSheet,
   html.fx-simple .pop-card {
-    -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+ backdrop-filter: none !important;
     background: var(--card) !important;
     box-shadow: 0 8px 24px rgba(0, 0, 0, .10) !important;
   }
@@ -769,7 +765,7 @@
   }
   .ledger-box.on .lk { color: var(--blue); }
   .ledger-box.on.is-today .lk { color: var(--green); }
-  .ledger-box .lcnt { font-family: var(--mono); font-size: calc(0.625rem * var(--font-scale, 1)); opacity: .82; }
+  .ledger-box .lcnt { font-family: var(--mono); font-size: calc(0.6875rem * var(--font-scale, 1)); opacity: .82; }
   .ledger-box .lv {
     font-family: var(--mono); font-variant-numeric: tabular-nums;
     font-size: calc(0.875rem * var(--font-scale, 1)); font-weight: 700; color: var(--ink); width: 100%;
@@ -818,7 +814,7 @@
   .bk-opt-title { font-size: calc(0.8438rem * var(--font-scale, 1)); font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 0.375rem; }
   .bk-opt-sub { font-size: calc(0.6875rem * var(--font-scale, 1)); color: var(--sub); line-height: 1.35; }
   .bk-sens-tag {
-    font-size: calc(0.625rem * var(--font-scale, 1)); font-weight: 700; padding: 1px 0.375rem; border-radius: 0.3125rem;
+    font-size: calc(0.6875rem * var(--font-scale, 1)); font-weight: 700; padding: 1px 0.375rem; border-radius: 0.3125rem;
     background: var(--amber-bg); color: var(--amber); flex: none;
   }
   .bk-file-note {
@@ -985,7 +981,7 @@
   html.fx-soft .tool-chev-btn.pressing { transform: scale3d(1.02, .93, 1); }
   .lat-fast-tag {
     display: inline-block; margin-left: 0.3125rem; padding: 1px 0.375rem; border-radius: 0.3125rem;
-    font-size: calc(0.625rem * var(--font-scale, 1)); font-weight: 700; background: var(--livebg); color: var(--green);
+    font-size: calc(0.6875rem * var(--font-scale, 1)); font-weight: 700; background: var(--livebg); color: var(--green);
     vertical-align: middle;
   }
 
@@ -1126,8 +1122,8 @@
   #overviewWrap, #toolsBody { scrollbar-width: none; padding-bottom: calc(6.5rem + var(--safe-b)); }
   #overviewWrap::-webkit-scrollbar, #toolsBody::-webkit-scrollbar { display: none; }
   .topbar.scrolled::before { opacity: 0; }
-  #ovTopbar.scrolled, #toolsTopbar.scrolled { background: var(--glass-bar-bg) !important; -webkit-backdrop-filter: blur(var(--bf9)) saturate(155%) !important; backdrop-filter: blur(var(--bf9)) saturate(155%) !important; border-bottom-color: var(--hair) !important; }
-  html.fx-simple #ovTopbar.scrolled, html.fx-simple #toolsTopbar.scrolled { background: var(--bg) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+  #ovTopbar.scrolled, #toolsTopbar.scrolled { background: var(--glass-bar-bg) !important; backdrop-filter: blur(var(--bf9)) saturate(155%) !important; border-bottom-color: var(--hair) !important; }
+  html.fx-simple #ovTopbar.scrolled, html.fx-simple #toolsTopbar.scrolled { background: var(--bg) !important; backdrop-filter: none !important; }
   .ov-head-row, .tools-head-row { display: flex; align-items: center; justify-content: space-between; gap: 0.625rem; padding: 2px 0 0.625rem; min-height: 2.5rem; }
   .ov-head-left { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; flex: 1; }
   .ov-title { font-size: calc(1.4375rem * var(--font-scale, 1)); font-weight: 700; letter-spacing: -.02em; color: var(--ink); line-height: 1.2; flex-shrink: 0; }
@@ -1167,15 +1163,6 @@
   .ov-lh-bar.ok > i { background: var(--green-dot); }
   .ov-lh-bar.warn > i { background: var(--amber); }
   .ov-lh-bar.err > i { background: var(--red); }
-  .ov-ticker { width: 100%; border: 1px solid var(--hair); background: var(--card); border-radius: 0.75rem; padding: 0.5rem 0.6875rem; margin: 0 0 0.625rem; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; cursor: pointer; font-family: inherit; text-align: left; transition: transform .14s ease, background-color .15s ease; }
-  .ov-ticker:active { transform: scale(.985); }
-  .ov-ticker-left { display: flex; align-items: center; gap: 0.4375rem; min-width: 0; flex: 1; }
-  .ov-ticker-badge { font-size: calc(0.6875rem * var(--font-scale, 1)); font-weight: 700; padding: 2px 0.375rem; border-radius: 0.375rem; flex-shrink: 0; background: var(--blue-soft); color: var(--blue); }
-  .ov-ticker-badge.ok { background: var(--livebg); color: var(--green); }
-  .ov-ticker-badge.warn { background: var(--amber-bg); color: var(--amber); }
-  .ov-ticker-badge.err { background: var(--red-bg); color: var(--red); }
-  .ov-ticker-tx { font-size: calc(0.75rem * var(--font-scale, 1)); font-weight: 550; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ov-ticker-act { font-size: calc(0.7188rem * var(--font-scale, 1)); font-weight: 650; color: var(--blue); white-space: nowrap; flex-shrink: 0; }
   .st-bal-tag.inc { color: var(--green); }
   .st-bal-tag.cost { color: var(--dim); }
   .tools-ver-pill { border: 1px solid var(--hair); background: var(--card); color: var(--sub); border-radius: 999px; padding: 0.25rem 0.625rem; font-size: calc(0.7188rem * var(--font-scale, 1)); font-weight: 600; cursor: pointer; font-family: inherit; display: inline-flex; align-items: center; gap: 0.25rem; }
@@ -1192,8 +1179,18 @@
   .tool-tile .tool-txt { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
   .tool-tile .tool-name { font-size: calc(0.8438rem * var(--font-scale, 1)); font-weight: 650; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tool-tile .tool-desc { font-size: calc(0.75rem * var(--font-scale, 1)); color: var(--dim); white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.38; }
-  .tool-tile .tool-badge { position: absolute; top: 0.375rem; right: 1.5rem; font-size: calc(0.625rem * var(--font-scale, 1)); padding: 1px 0.3125rem; min-width: 1rem; text-align: center; }
+  .tool-tile .tool-badge { position: absolute; top: 0.375rem; right: 1.5rem; font-size: calc(0.6875rem * var(--font-scale, 1)); padding: 1px 0.3125rem; min-width: 1rem; text-align: center; }
   .tool-tile .tool-chev-btn { position: absolute; top: 50%; transform: translateY(-50%); right: 0.25rem; width: 1.375rem; height: 1.625rem; font-size: calc(1rem * var(--font-scale, 1)); border-radius: 0.5rem; color: var(--dim); }
+  .tool-tile.tile-lg{min-height:5.625rem;align-items:flex-start}
+  .tool-tile.tile-sm{min-height:3.625rem}
+  .tool-tile.tile-md{min-height:4.375rem}
+  .tool-tile .tool-desc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .tools-fold-head{display:flex;align-items:center;gap:.5rem}
+  .tools-fold-status{flex:1;min-width:0;font-size:calc(.75rem*var(--font-scale,1));color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tools-fold-btn{flex:none;display:inline-flex;align-items:center;gap:.25rem;min-height:2.75rem;padding:.3125rem .875rem;border-radius:999px;border:1px solid var(--hair);background:var(--card);color:var(--blue);font-family:inherit;font-size:calc(.8125rem*var(--font-scale,1));font-weight:650;cursor:pointer}
+  .tools-fold-arrow{font-size:1rem;line-height:1}
+  .tools-fold-body.closed{display:none}
+  .gw-fold-btn{margin-left:.375rem}
   .tool-pair-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin: 0.5625rem 0 0.5rem; }
   .tool-pair-card { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.625rem 0.75rem; border-radius: 0.875rem; background: var(--card); border: 1px solid var(--hair); box-shadow: 0 2px 10px rgba(24, 26, 42, .04); cursor: pointer; text-align: left; transition: transform .14s ease; }
   html.dark .tool-pair-card { box-shadow: 0 4px 14px rgba(0, 0, 0, .28); }
@@ -1224,7 +1221,7 @@
   }
   /* 窄屏单行胶囊与高频顶底栏文字设安全上限，字号拉到 125% 时正文充分放大且胶囊不换行、不溢出 */
   .topbar-right-compact, .seg-wrap, .theme-seg, .ov-manage-bar,
-  .ov-lh-pulse, .ov-ticker-badge, .mini-pill, .liquid-tabbar,
+  .ov-lh-pulse, .mini-pill, .liquid-tabbar,
   .mg-edit-btn, .mg-edit-foot, .auto-mode-bar, .disp-presets {
     --font-scale: var(--chrome-font-scale, 1);
   }
@@ -1330,7 +1327,7 @@
   /* ================= v4.0.27：手机端 44dp+ 舒适触控热区 & 零阻塞 60/120fps 流畅度加固（动效 100% 保留） ================= */
   button, [role="button"], input, select, textarea, label,
   .mini, .mg-row, .tool-tile, .tool-pair-card, .tool-ver-row,
-  .ov-lh-cell, .ov-ticker, .acct-pill, .tab-item, .chip, .link-row, .action-item {
+  .ov-lh-cell, .acct-pill, .tab-item, .chip, .link-row, .action-item {
     touch-action: manipulation;
   }
   .drag-handle { touch-action: none !important; }
@@ -1344,7 +1341,6 @@
   .ov-lh-pulse { position: relative; min-height: 1.875rem; }
   .ov-lh-pulse::after { content: ""; position: absolute; inset: -0.4375rem -0.3125rem; }
   .ov-lh-cell { min-height: 4.25rem; }
-  .ov-ticker { min-height: 2.75rem; }
   .ov-fold-row { min-height: 2.75rem; }
   .ov-manage-bar .sort-pill { position: relative; min-height: 2.5rem; }
   .ov-manage-bar .sort-pill::after { content: ""; position: absolute; inset: -0.25rem 0; }
@@ -1382,18 +1378,17 @@
   .theme-btn::after { inset: -0.375rem -0.125rem; }
   .disp-preset-btn.pressing, .disp-reset-btn.pressing,
   .mg-edit-btn.pressing, .mg-chip-btn.pressing, .mg-act-cancel.pressing, .mg-act-save.pressing,
-  .ov-lh-cell.pressing, .ov-lh-pulse.pressing, .ov-ticker.pressing,
+  .ov-lh-cell.pressing, .ov-lh-pulse.pressing,
   .tool-tile.pressing, .tool-pair-card.pressing, .tool-ver-row.pressing {
     transform: scale3d(.965, .965, 1);
   }
 
   /* 关闭态隐藏弹窗零 GPU 离屏模糊负担（打开时完整保留毛玻璃与弹簧动效） */
   .sheet2:not(.open), .backdrop2:not(.open), .overlay:not(.open) {
-    -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
   /* 独立卡片布局隔离，局部状态/余额/进度条更新不触发全页重排 */
-  .ov-live-hero, .ov-ticker, .tool-tile, .tool-pair-card,
+  .ov-live-hero, .tool-tile, .tool-pair-card,
   .tool-ver-row, .mg-row-wrap, .disp-preview-card {
     contain: layout style;
   }

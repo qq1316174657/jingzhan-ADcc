@@ -1,6 +1,6 @@
 use crate::security::{
     is_disallowed_host_literal, is_disallowed_ip, is_http_or_https_url, is_https_downgrade,
-    is_sensitive_header_name, origin_of_url,
+    is_sensitive_header_name, origin_of_url, stationpack_host_allowed,
 };
 use dashmap::DashMap;
 use futures_util::StreamExt;
@@ -68,13 +68,24 @@ fn filter_resolved_addrs(addrs: Vec<SocketAddr>, allow_private: bool) -> (Vec<So
     (kept, blocked)
 }
 
+static DNS_SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+const DNS_DEADLINE: Duration = Duration::from_secs(8); // R34
+
 impl Resolve for SafeDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_string();
         let allow_private = self.allow_private
             || self.proxy_host.as_deref().map(|ph| ph.eq_ignore_ascii_case(&host)).unwrap_or(false);
         Box::pin(async move {
-            let addrs = tokio::task::spawn_blocking(move || -> Result<Vec<SocketAddr>, std::io::Error> {
+            // R34: bound concurrent blocking DNS (8 of 16 blocking threads)
+            // and deadline the whole resolve; a hung resolver releases its
+            // async waiter + semaphore slot instead of starving spawn_blocking.
+            let sem = DNS_SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(8))).clone();
+            let permit = tokio::time::timeout(DNS_DEADLINE, sem.acquire_owned()).await
+                .map_err(|_| Box::new(std::io::Error::new(std::io::ErrorKind::TimedOut,
+                    "DNS_FAIL: resolve deadline exceeded (queue)")) as Box<dyn std::error::Error + Send + Sync>)?
+                .map_err(|e| Box::new(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())) as Box<dyn std::error::Error + Send + Sync>)?;
+            let join = tokio::task::spawn_blocking(move || -> Result<Vec<SocketAddr>, std::io::Error> {
                 if !allow_private && is_disallowed_host_literal(&host) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
@@ -96,10 +107,15 @@ impl Resolve for SafeDnsResolver {
                     ));
                 }
                 Ok(out)
-            })
-            .await
-            .map_err(|e| Box::new(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())) as Box<dyn std::error::Error + Send + Sync>)?
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+            });
+            let addrs = match tokio::time::timeout(DNS_DEADLINE, join).await {
+                Ok(joined) => joined
+                    .map_err(|e| Box::new(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())) as Box<dyn std::error::Error + Send + Sync>)?
+                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?,
+                Err(_) => return Err(Box::new(std::io::Error::new(std::io::ErrorKind::TimedOut,
+                    "DNS_FAIL: resolve deadline exceeded")) as Box<dyn std::error::Error + Send + Sync>),
+            };
+            drop(permit);
             Ok(Box::new(addrs.into_iter()) as Addrs)
         })
     }
@@ -137,6 +153,12 @@ pub struct HttpFetchRequest {
     pub batch_id: String,
     #[serde(default)]
     pub default_ua: String,
+    /// Phase2 站型包规格（JS 发占位符+规格，真值 stationpack_auth 由
+    /// Java 按 acctKey 读 vault 注入，永不经 JS）。
+    #[serde(default)]
+    pub stationpack: Option<crate::stationpack::StationpackSpec>,
+    #[serde(default)]
+    pub stationpack_auth: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -170,6 +192,12 @@ pub struct HttpFetchResponse {
 fn is_false(v: &bool) -> bool { !*v }
 
 impl HttpFetchResponse {
+    fn err_cookies(msg: impl Into<String>, dns_fail: bool, is_network_err: bool, set_cookies: Vec<String>) -> Self {
+        // R01: Set-Cookie already received must survive error/timeout paths.
+        let mut r = Self::err(msg, dns_fail, is_network_err, false);
+        r.set_cookies = set_cookies;
+        r
+    }
     fn err(msg: impl Into<String>, dns_fail: bool, is_network_err: bool, cancelled: bool) -> Self {
         Self {
             status: 0, text: String::new(), url: String::new(), content_type: String::new(),
@@ -193,7 +221,10 @@ pub fn get_or_build_client(proxy_spec: &str, allow_private: bool) -> Result<Clie
 pub fn get_or_build_client_with_timeout(proxy_spec: &str, allow_private: bool, connect_timeout_sec: u64) -> Result<Client, String> {
     let clean_proxy = proxy_spec.trim();
     let eff_ct = if connect_timeout_sec == 0 { 8 } else { connect_timeout_sec.clamp(2, 120) };
-    let cache_key = format!("{}|priv={}|ct={}", clean_proxy, if allow_private { 1 } else { 0 }, eff_ct);
+    let cache_key = {
+        let mut h = Sha256::new(); h.update(clean_proxy.as_bytes());
+        format!("{:x}|priv={}|ct={}", h.finalize(), if allow_private { 1 } else { 0 }, eff_ct)
+    };
     if let Some(existing) = CLIENT_POOL.get(&cache_key) {
         return Ok(existing.clone());
     }
@@ -215,7 +246,7 @@ pub fn get_or_build_client_with_timeout(proxy_spec: &str, allow_private: bool, c
     if clean_proxy.eq_ignore_ascii_case("direct") || clean_proxy.is_empty() {
         builder = builder.no_proxy();
     } else {
-        let proxy = Proxy::all(clean_proxy).map_err(|e| format!("代理配置无效 ({}): {}", clean_proxy, e))?;
+        let proxy = Proxy::all(clean_proxy).map_err(|_| "代理配置无效（规格已脱敏）".to_string())?;
         builder = builder.proxy(proxy);
     }
     let client = builder.build().map_err(|e| format!("Rust HTTP 客户端初始化失败: {}", e))?;
@@ -269,10 +300,37 @@ fn make_download_temp_path(dest_path: &str, token: u64) -> PathBuf {
     }
 }
 
+/// 原子替换：rename 前 sync_all 刷盘，只 rename 不 copy 回退——copy 会
+/// 先截断 dest 再慢慢写，崩溃/断电留半成品且非原子；rename 失败如实
+/// 报错、tmp 保留，dest 原文件不动。tmp 与 dest 同目录（make_download_
+/// temp_path 保证），rename 不跨文件系统。
 fn atomic_replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
-    if std::fs::rename(tmp, dest).is_ok() { return Ok(()); }
-    std::fs::copy(tmp, dest)?;
-    let _ = std::fs::remove_file(tmp);
+    {
+        let f = std::fs::OpenOptions::new().write(true).open(tmp)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(tmp, dest)?;
+    // 目录项落盘（best-effort：部分平台/文件系统不支持目录 sync）
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// content_length 与实收字节核对。无 content_length（chunked）不核；
+/// 带 content-encoding（gzip 等）时 header 是压缩后长度、实收为解压后，
+/// 不可比，跳过。identity/无编码时不一致 = 截断/多收，报错不落盘。
+fn verify_content_length(expected: Option<u64>, content_encoding: Option<&str>, actual: u64) -> Result<(), String> {
+    let Some(exp) = expected else { return Ok(()) };
+    if let Some(enc) = content_encoding {
+        let enc = enc.trim().to_ascii_lowercase();
+        if !enc.is_empty() && enc != "identity" { return Ok(()); }
+    }
+    if exp != actual {
+        return Err(format!("下载字节数与 Content-Length 不符（声明 {}，实收 {}），疑似截断", exp, actual));
+    }
     Ok(())
 }
 
@@ -337,21 +395,33 @@ pub async fn execute_http_fetch(req: HttpFetchRequest) -> HttpFetchResponse {
         remove_active_http_if_token(&reg_key, token);
         return HttpFetchResponse::err("cancelled", false, false, true);
     }
-    let fut = execute_http_fetch_inner(&req);
+    // R01: shared cookie sink so cancel path also returns received Set-Cookie.
+    let cookie_sink = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let fut = execute_http_fetch_inner(&req, cookie_sink.clone());
     let out = tokio::select! {
-        _ = &mut cancel_rx => HttpFetchResponse::err("cancelled", false, false, true),
+        _ = &mut cancel_rx => {
+            let sc = cookie_sink.lock().map(|g| g.clone()).unwrap_or_default();
+            let mut r = HttpFetchResponse::err_cookies("cancelled", false, false, sc);
+            r.cancelled = true;
+            r
+        },
         res = fut => res,
     };
     remove_active_http_if_token(&reg_key, token);
+    let mut out = out;
+    if req.stationpack.is_some() && !req.stationpack_auth.is_empty() {
+        out.text = crate::stationpack::redact_text(&out.text, &req.stationpack_auth);
+        out.error = crate::stationpack::redact_text(&out.error, &req.stationpack_auth);
+    }
     out
 }
 
-async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
+async fn execute_http_fetch_inner(req: &HttpFetchRequest, cookie_sink: Arc<std::sync::Mutex<Vec<String>>>) -> HttpFetchResponse {
     let mut cur_url = req.url.trim().to_string();
     let orig_origin = origin_of_url(&cur_url);
     let mut cur_method = if req.method.trim().is_empty() { "GET".to_string() } else { req.method.trim().to_ascii_uppercase() };
     let mut cur_body = req.body.clone();
-    let eff_timeout = if req.timeout_ms == 0 { 15000 } else { req.timeout_ms.clamp(2000, 300000) };
+    let eff_timeout = if req.timeout_ms == 0 { 15000 } else { req.timeout_ms.clamp(1, 300000) };
     /* 批一真机形状: timeout 是全程预算, 不是每跳预算。此前每跳
        builder.timeout(eff_timeout) 重置, 4 跳重定向最长 5 倍超时,
        JS 守卫先超时报失败、原生还在跑, 重试与原请求并发双扣。
@@ -359,8 +429,36 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
     let deadline = Instant::now() + Duration::from_millis(eff_timeout);
     let max_body_bytes = if req.max_bytes == 0 { DEFAULT_MAX_HTTP_BODY_BYTES } else { req.max_bytes.min(HARD_CAP_HTTP_BODY_BYTES) };
     let max_redirects = match req.max_redirects { Some(v) => (v as usize).min(6), None => 4 };
+    // 站型包白名单（铁律 1）：JS 经合成头 X-Mirror-Stationpack-Allow 声明
+    // match.domains，Rust 逐跳（含重定向）强制，越界报错留信号不静默；
+    // 合成头本身剥离，绝不发往站点。
+    let stationpack_allow: Vec<String> = if let Some(spec) = &req.stationpack {
+        spec.allow.clone()
+    } else {
+        req.headers.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-mirror-stationpack-allow"))
+            .map(|(_, v)| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+            .unwrap_or_default()
+    };
+    // Phase2 Rust 代注：占位符在此替换，缺值/CRLF/带凭据非本站源 fail-closed。
+    let (eff_headers, sp_injected, sp_carries_auth) = if let Some(spec) = &req.stationpack {
+        match crate::stationpack::prepare_request(spec, &cur_url, &req.headers, &req.body, &req.stationpack_auth) {
+            Ok(prep) => {
+                cur_body = prep.body.clone();
+                (prep.headers, prep.injected_headers, prep.carries_auth)
+            }
+            Err(e) => return HttpFetchResponse::err(
+                crate::stationpack::redact_text(&e, &req.stationpack_auth), false, false, false),
+        }
+    } else {
+        (req.headers.clone(), Vec::new(), false)
+    };
 
+    // detect 真匿名：关 cookie jar 合并/收集，不回存 Set-Cookie。
+    let sp_anonymous = req.stationpack.as_ref().map(|sp| sp.anonymous).unwrap_or(false);
     let mut all_set_cookies: Vec<String> = Vec::new();
+    // R01: redirect intermediate-hop Set-Cookie jar, fed into next hop.
+    let mut cookie_jar: BTreeMap<String, String> = BTreeMap::new();
     let mut last_resp: Option<reqwest::Response> = None;
 
     for hop in 0..=max_redirects {
@@ -372,6 +470,17 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
             return HttpFetchResponse::err("安全拦截：URL 禁止包含凭据片段", false, false, false);
         }
         let host = parsed.host_str().unwrap_or("");
+        if stationpack_allow.len() > 8
+            || stationpack_allow.iter().any(|p| !crate::security::stationpack_pattern_ok(p)) {
+            return HttpFetchResponse::err(
+                "SP_WHITELIST_BLOCKED: 站型包白名单声明非法".to_string(),
+                false, false, false);
+        }
+        if !stationpack_allow.is_empty() && !stationpack_host_allowed(&stationpack_allow, host) {
+            return HttpFetchResponse::err(
+                format!("SP_WHITELIST_BLOCKED: 站型包请求越出域名白名单 ({})", host),
+                false, false, false);
+        }
         /* 用户配置的 LAN 站同源重定向与首跳同信任级; 跨源跳私网仍拦。 */
         let same_origin_hop = !orig_origin.is_empty() && orig_origin == origin_of_url(&cur_url);
         let allow_lan = req.allow_private_first_hop && (hop == 0 || same_origin_hop);
@@ -387,16 +496,32 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
         let mut has_ua = false;
         let mut has_origin = false;
         let mut has_referer = false;
-        for (k, v) in &req.headers {
+        for (k, v) in &eff_headers {
             let kl = k.to_ascii_lowercase();
-            if kl == "x-muse-batch-id" { continue; }
+            if kl == "x-muse-batch-id" || kl == "x-mirror-stationpack-allow" { continue; }
             if !same_origin_hop && is_sensitive_header_name(&kl) { continue; }
+            // Phase2 跨源剥代注头（代注头名不限于敏感头表）
+            if !same_origin_hop && sp_injected.contains(&kl) { continue; }
             if kl == "user-agent" { has_ua = true; }
             else if kl == "origin" { has_origin = true; }
             else if kl == "referer" { has_referer = true; }
             if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
                 hmap.insert(hn, hv);
             }
+        }
+        if req.with_session && !sp_anonymous && same_origin_hop && !cookie_jar.is_empty() {
+            // Merge jar over any caller Cookie (rotated values win).
+            let mut merged: BTreeMap<String, String> = BTreeMap::new();
+            if let Some(existing) = hmap.get(reqwest::header::COOKIE).and_then(|v| v.to_str().ok()) {
+                for pair in existing.split(';') {
+                    if let Some((k, v)) = pair.trim().split_once('=') {
+                        if !k.trim().is_empty() { merged.insert(k.trim().to_string(), v.trim().to_string()); }
+                    }
+                }
+            }
+            for (k, v) in &cookie_jar { merged.insert(k.clone(), v.clone()); }
+            let joined = merged.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("; ");
+            if let Ok(hv) = HeaderValue::from_str(&joined) { hmap.insert(reqwest::header::COOKIE, hv); }
         }
         if req.with_session && same_origin_hop && cur_method != "GET" && cur_method != "HEAD" {
             if !has_origin { if let Ok(hv) = HeaderValue::from_str(&orig_origin) { hmap.insert(HeaderName::from_static("origin"), hv); } }
@@ -407,7 +532,7 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return HttpFetchResponse::err("timeout", false, true, false);
+            return HttpFetchResponse::err_cookies("timeout", false, true, all_set_cookies);
         }
         let mut builder = client.request(method, &cur_url).headers(hmap).timeout(remaining);
         if cur_method != "GET" && cur_method != "HEAD" {
@@ -426,12 +551,22 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
             Err(e) => {
                 let msg = e.to_string();
                 let is_net = e.is_connect() || e.is_timeout() || e.is_request();
-                return HttpFetchResponse::err(msg.clone(), is_dns_error_message(&msg), is_net, false);
+                return HttpFetchResponse::err_cookies(msg.clone(), is_dns_error_message(&msg), is_net, all_set_cookies);
             }
         };
-        if req.with_session && same_origin_hop {
+        if req.with_session && !sp_anonymous && same_origin_hop {
             for sc in resp.headers().get_all(reqwest::header::SET_COOKIE) {
-                if let Ok(s) = sc.to_str() { all_set_cookies.push(s.to_string()); }
+                if let Ok(s) = sc.to_str() {
+                    all_set_cookies.push(s.to_string());
+                    if let Ok(mut g) = cookie_sink.lock() { g.push(s.to_string()); }
+                    if let Some((k, v)) = s.split(';').next().unwrap_or("").trim().split_once('=') {
+                        let (k, v) = (k.trim(), v.trim());
+                        if !k.is_empty() {
+                            if v.is_empty() || s.to_ascii_lowercase().contains("max-age=0") { cookie_jar.remove(k); }
+                            else { cookie_jar.insert(k.to_string(), v.to_string()); }
+                        }
+                    }
+                }
             }
         }
         let st = resp.status().as_u16();
@@ -440,16 +575,23 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
                 if !loc_str.is_empty() {
                     let next_url = match parsed.join(&loc_str) {
                         Ok(u) => u.to_string(),
-                        Err(e) => return HttpFetchResponse::err(format!("重定向地址无效: {}", e), false, false, false),
+                        Err(e) => return HttpFetchResponse::err_cookies(format!("重定向地址无效: {}", e), false, false, all_set_cookies),
                     };
-                    if !is_http_or_https_url(&next_url) { return HttpFetchResponse::err("已拦截非法重定向协议", false, false, false); }
-                    if is_https_downgrade(&cur_url, &next_url) { return HttpFetchResponse::err("安全拦截：禁止 HTTPS 降级重定向至 HTTP", false, false, false); }
+                    if !is_http_or_https_url(&next_url) { return HttpFetchResponse::err_cookies("已拦截非法重定向协议", false, false, all_set_cookies); }
+                    if is_https_downgrade(&cur_url, &next_url) { return HttpFetchResponse::err_cookies("安全拦截：禁止 HTTPS 降级重定向至 HTTP", false, false, all_set_cookies); }
                     let next_same = !orig_origin.is_empty() && orig_origin == origin_of_url(&next_url);
                     if (req.with_session || req.strict_same_origin_redirect) && !next_same {
-                        return HttpFetchResponse::err(format!("已拦截跨源重定向 ({})", origin_of_url(&next_url)), false, false, false);
+                        return HttpFetchResponse::err_cookies(format!("已拦截跨源重定向 ({})", origin_of_url(&next_url)), false, false, all_set_cookies);
+                    }
+                    if req.stationpack.is_some() && sp_carries_auth && !next_same
+                        && matches!(st, 307 | 308)
+                        && cur_body.as_ref().map(|b| !b.is_empty()).unwrap_or(false) {
+                        return HttpFetchResponse::err_cookies(
+                            "SP_CRED_REDIRECT: 站型包禁止跨源 307/308 转发带凭据请求体".to_string(),
+                            false, false, all_set_cookies);
                     }
                     if req.forbid_cross_origin_307_308 && !next_same && matches!(st, 307 | 308) {
-                        return HttpFetchResponse::err("安全拦截：禁止跨源 307/308 转发请求体", false, false, false);
+                        return HttpFetchResponse::err_cookies("安全拦截：禁止跨源 307/308 转发请求体", false, false, all_set_cookies);
                     }
                     cur_url = next_url;
                     if st == 303 || ((st == 301 || st == 302) && cur_method == "POST") { cur_method = "GET".to_string(); cur_body = None; }
@@ -482,14 +624,14 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             if is_sse && !buf.is_empty() { sse_incomplete = "timeout".to_string(); break; }
-            return HttpFetchResponse::err("timeout", false, true, false);
+            return HttpFetchResponse::err_cookies("timeout", false, true, all_set_cookies);
         }
         let chunk_res = match tokio::time::timeout(remaining, stream.next()).await {
             Ok(Some(c)) => c,
             Ok(None) => break,
             Err(_) => {
                 if is_sse && !buf.is_empty() { sse_incomplete = "timeout".to_string(); break; }
-                return HttpFetchResponse::err("timeout", false, true, false);
+                return HttpFetchResponse::err_cookies("timeout", false, true, all_set_cookies);
             }
         };
         match chunk_res {
@@ -523,7 +665,7 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest) -> HttpFetchResponse {
                 }
                 let msg = e.to_string();
                 let is_net = e.is_timeout() || e.is_connect() || e.is_body();
-                return HttpFetchResponse::err(msg.clone(), is_dns_error_message(&msg), is_net, false);
+                return HttpFetchResponse::err_cookies(msg.clone(), is_dns_error_message(&msg), is_net, all_set_cookies);
             }
         }
     }
@@ -610,7 +752,7 @@ async fn execute_download_to_file_inner(req: &DownloadToFileRequest, tmp_path: &
         Err(e) => return serde_json::json!({"ok": false, "httpStatus": 0, "error": e}).to_string(),
     };
     let max_bytes = if req.max_bytes == 0 { 32 * 1024 * 1024 } else { req.max_bytes.min(128 * 1024 * 1024) };
-    let idle_timeout = Duration::from_millis(if req.timeout_ms == 0 { 30000 } else { req.timeout_ms.clamp(5000, 300000) });
+    let idle_timeout = Duration::from_millis(if req.timeout_ms == 0 { 30000 } else { req.timeout_ms.clamp(1, 300000) });
     let mut cur_url = req.url.trim().to_string();
     let init_orig = origin_of_url(&cur_url);
     let mut final_resp: Option<reqwest::Response> = None;
@@ -658,6 +800,9 @@ async fn execute_download_to_file_inner(req: &DownloadToFileRequest, tmp_path: &
 
     let resp = match final_resp { Some(r) => r, None => return serde_json::json!({"ok": false, "httpStatus": 0, "error": "重定向次数过多"}).to_string() };
     let status = resp.status().as_u16();
+    let expected_len = resp.content_length();
+    let content_encoding = resp.headers().get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok()).map(|v| v.to_string());
     let mime = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim().to_string();
     let mut out_f = match File::create(tmp_path) {
         Ok(f) => f,
@@ -682,7 +827,11 @@ async fn execute_download_to_file_inner(req: &DownloadToFileRequest, tmp_path: &
             None => break,
         }
     }
-    if let Err(e) = out_f.flush() { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": format!("刷盘失败: {}", e)}).to_string(); }
+    if let Err(e) = verify_content_length(expected_len, content_encoding.as_deref(), total) {
+        drop(out_f); let _ = std::fs::remove_file(tmp_path);
+        return serde_json::json!({"ok": false, "httpStatus": status, "error": e}).to_string();
+    }
+    if let Err(e) = out_f.flush().and_then(|_| out_f.sync_all()) { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "httpStatus": status, "error": format!("刷盘失败: {}", e)}).to_string(); }
     drop(out_f);
     let actual_sha = hex_lower(&hasher.finalize());
     let exp = req.expected_sha256.trim().to_ascii_lowercase();
@@ -803,7 +952,10 @@ where
     }
 
     let resp = match final_resp { Some(r) => r, None => return serde_json::json!({"ok": false, "error": "下载重定向次数过多"}).to_string() };
-    let total_len = resp.content_length().unwrap_or(0);
+    let expected_len = resp.content_length();
+    let content_encoding = resp.headers().get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok()).map(|v| v.to_string());
+    let total_len = expected_len.unwrap_or(0);
     if total_len > max_bytes { return serde_json::json!({"ok": false, "error": "安装包体积超过安全上限 (64MB)"}).to_string(); }
     let mut out_f = match File::create(tmp_path) {
         Ok(f) => f,
@@ -839,7 +991,11 @@ where
             None => break,
         }
     }
-    if let Err(e) = out_f.flush() { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "error": format!("安装包刷盘失败: {}", e)}).to_string(); }
+    if let Err(e) = verify_content_length(expected_len, content_encoding.as_deref(), loaded) {
+        drop(out_f); let _ = std::fs::remove_file(tmp_path);
+        return serde_json::json!({"ok": false, "error": e}).to_string();
+    }
+    if let Err(e) = out_f.flush().and_then(|_| out_f.sync_all()) { drop(out_f); let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "error": format!("安装包刷盘失败: {}", e)}).to_string(); }
     drop(out_f);
     if let Err(e) = atomic_replace_file(tmp_path, Path::new(&req.dest_path)) { let _ = std::fs::remove_file(tmp_path); return serde_json::json!({"ok": false, "error": format!("安装包落盘失败: {}", e)}).to_string(); }
     let actual_sha = hex_lower(&hasher.finalize());
@@ -870,6 +1026,8 @@ mod tests {
             max_bytes: 1024, max_redirects: Some(0), with_session: false, strict_same_origin_redirect: false,
             forbid_cross_origin_307_308: false, allow_private_first_hop: false, proxy_spec: "direct".to_string(),
             batch_id: String::new(), default_ua: String::new(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
         }));
         assert!(r1.error.contains("安全拦截"));
     }
@@ -883,6 +1041,8 @@ mod tests {
             max_bytes: 1024, max_redirects: Some(0), with_session: false, strict_same_origin_redirect: false,
             forbid_cross_origin_307_308: false, allow_private_first_hop: false, proxy_spec: "direct".to_string(),
             batch_id: String::new(), default_ua: String::new(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
         }));
         assert!(r2.error.contains("凭据"));
         cancel_apk_download("nonexistent-apk-dl");
@@ -934,6 +1094,8 @@ mod tests {
                 strict_same_origin_redirect: false, forbid_cross_origin_307_308: false,
                 allow_private_first_hop: false, proxy_spec: proxy.clone(),
                 batch_id: String::new(), default_ua: "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36".into(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
             }));
             println!("{} status={} err={:?} text={}", label, r.status, r.error, &r.text[..r.text.len().min(200)]);
             assert_eq!(r.status, 200, "{} err={}", label, r.error);
@@ -975,6 +1137,8 @@ mod tests {
             max_bytes: 1024, max_redirects: Some(4), with_session: false, strict_same_origin_redirect: false,
             forbid_cross_origin_307_308: false, allow_private_first_hop: true, proxy_spec: "direct".to_string(),
             batch_id: String::new(), default_ua: String::new(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
         }));
         assert!(started.elapsed() < Duration::from_millis(2900), "elapsed {:?}", started.elapsed());
         assert_eq!(r.status, 0, "must time out on shared deadline, got {} {}", r.status, r.text);
@@ -998,4 +1162,92 @@ mod tests {
         assert_eq!(kept3.len(), 1);
         assert_eq!(blocked3, 0);
     }
+
+    #[test]
+    fn test_r01_redirect_cookie_into_next_hop_and_error_preserves() {
+        use std::io::{Read as IoRead, Write as IoWrite};
+        use std::sync::{Arc, Mutex};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let mut stream = match stream { Ok(s) => s, Err(_) => continue };
+                let seen = seen2.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    seen.lock().unwrap().push(req.clone());
+                    let resp = if req.starts_with("GET /a ") {
+                        "HTTP/1.1 302 Found\r\nLocation: /b\r\nSet-Cookie: hop=rotated1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    } else if req.starts_with("GET /b ") {
+                        let body = "{\"ok\":true}";
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: final=2; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body)
+                    } else if req.starts_with("GET /err ") {
+                        "HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1:9/x\r\nSet-Cookie: keepme=1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    } else { "HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string() };
+                    let _ = stream.write_all(resp.as_bytes());
+                });
+            }
+        });
+        let rt = crate::try_runtime().unwrap();
+        let mk = |path: &str| HttpFetchRequest {
+            req_id: String::new(), url: format!("http://127.0.0.1:{}{}", port, path),
+            method: "GET".to_string(), headers: BTreeMap::new(), body: None, timeout_ms: 5000,
+            max_bytes: 65536, max_redirects: Some(4), with_session: true, strict_same_origin_redirect: true,
+            forbid_cross_origin_307_308: false, allow_private_first_hop: true, proxy_spec: "direct".to_string(),
+            batch_id: String::new(), default_ua: String::new(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
+        };
+        let r = rt.block_on(execute_http_fetch(mk("/a")));
+        assert_eq!(r.status, 200, "{}", r.error);
+        assert!(r.set_cookies.iter().any(|c| c.contains("hop=rotated1")), "{:?}", r.set_cookies);
+        assert!(r.set_cookies.iter().any(|c| c.contains("final=2")), "{:?}", r.set_cookies);
+        let reqs = seen.lock().unwrap().clone();
+        let b_req = reqs.iter().find(|q| q.starts_with("GET /b ")).expect("second hop");
+        assert!(b_req.to_ascii_lowercase().contains("cookie: hop=rotated1"),
+            "intermediate cookie must enter next hop: {}", b_req);
+        // error path (cross-origin redirect blocked) keeps received cookie
+        let r2 = rt.block_on(execute_http_fetch(mk("/err")));
+        assert!(!r2.error.is_empty());
+        assert!(r2.set_cookies.iter().any(|c| c.contains("keepme=1")),
+            "error path must not drop Set-Cookie: {:?} err={}", r2.set_cookies, r2.error);
+    }
+
+    #[test]
+    fn test_group_a_atomic_replace_no_copy_fallback_and_content_length() {
+        let dir = std::env::temp_dir().join(format!("jz-atomic-{}-{}", std::process::id(), next_req_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join(".dest.jzdl-1.tmp");
+        let dest = dir.join("dest.bin");
+        std::fs::write(&dest, b"old").unwrap();
+        std::fs::write(&tmp, b"new-content").unwrap();
+        atomic_replace_file(&tmp, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new-content");
+        assert!(!tmp.exists());
+        // rename 失败（dest 是非空目录）：不 copy 回退截断、tmp 保留
+        let tmp2 = dir.join(".dest2.jzdl-2.tmp");
+        std::fs::write(&tmp2, b"payload").unwrap();
+        let dest_dir = dir.join("destdir");
+        std::fs::create_dir_all(&dest_dir).unwrap();
+        std::fs::write(dest_dir.join("keep"), b"k").unwrap();
+        assert!(atomic_replace_file(&tmp2, &dest_dir).is_err());
+        assert_eq!(std::fs::read(&tmp2).unwrap(), b"payload");
+        assert_eq!(std::fs::read(dest_dir.join("keep")).unwrap(), b"k");
+        // tmp 不存在如实报错，不造 dest
+        let missing_dest = dir.join("never.bin");
+        assert!(atomic_replace_file(&dir.join("nope.tmp"), &missing_dest).is_err());
+        assert!(!missing_dest.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(verify_content_length(Some(10), None, 10).is_ok());
+        assert!(verify_content_length(Some(10), Some("identity"), 9).is_err());
+        assert!(verify_content_length(Some(10), None, 11).is_err());
+        assert!(verify_content_length(None, None, 123).is_ok());
+        assert!(verify_content_length(Some(10), Some("gzip"), 999).is_ok());
+    }
+
 }

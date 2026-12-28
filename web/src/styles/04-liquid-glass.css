@@ -5,10 +5,9 @@
 
     /* 真实阻尼弹簧曲线（Android WebView 113+ 原生合成层加速） */
     --spring-snappy: linear(
-      0, 0.0727, 0.2386, 0.4363, 0.6262, 0.7861, 0.9075, 0.9902, 1.0395, 1.0628,
-      1.068, 1.0619, 1.0501, 1.0366, 1.0239, 1.0133, 1.0054, 1.0001, 0.997,
-      0.9956, 0.9954, 0.9959, 0.9967, 0.9976, 0.9985, 0.9992, 0.9997, 1,
-      1.0002, 1.0003, 1.0003
+      0, 0.0974, 0.2816, 0.4656, 0.6189, 0.7361, 0.821, 0.8806, 0.9213, 0.9487,
+      0.9668, 0.9787, 0.9864, 0.9914, 0.9945, 0.9966, 0.9978, 0.9987, 0.9992,
+      0.9995, 0.9997, 0.9998, 0.9999, 0.9999, 1
     );
     --spring-bouncy: linear(
       0, 0.0492, 0.1748, 0.3455, 0.5335, 0.7169, 0.8796, 1.0117, 1.1087, 1.1706,
@@ -68,6 +67,7 @@
   html[data-palette="viridian"] {
     --blue: oklch(0.48 0.12 168);
     --blue-soft: oklch(0.945 0.024 168);
+    --blue-bg: oklch(0.945 0.024 168);
     --accent: var(--blue);
     --accent-soft: var(--blue-soft);
     --accent2: oklch(0.45 0.11 168);
@@ -84,6 +84,7 @@
     --hair2: oklch(0.915 0.006 75);
     --blue: oklch(0.53 0.18 24);
     --blue-soft: oklch(0.950 0.024 24);
+    --blue-bg: oklch(0.950 0.024 24);
     --accent: var(--blue);
     --accent-soft: var(--blue-soft);
     --accent2: oklch(0.48 0.17 24);
@@ -108,7 +109,7 @@
     --blue-soft: oklch(0.25 0.045 252);
     --accent: var(--blue);
     --accent-soft: var(--blue-soft);
-    --on-accent: oklch(0.150 0.011 268);
+    --on-accent: #ffffff;
     --accent2: oklch(0.74 0.13 252);
     --accent2-soft: oklch(0.25 0.045 252);
     --prog-grad: linear-gradient(90deg, oklch(0.64 0.17 252), oklch(0.74 0.13 245));
@@ -131,13 +132,14 @@
   }
 
   html.dark[data-palette="viridian"] {
-    --blue: oklch(0.71 0.14 168);
+    --blue: oklch(0.62 0.13 168);
     --blue-soft: oklch(0.24 0.040 168);
+    --blue-bg: oklch(0.24 0.040 168);
     --accent: var(--blue);
     --accent-soft: var(--blue-soft);
-    --on-accent: oklch(0.14 0.010 175);
-    --accent2: oklch(0.78 0.13 168);
-    --prog-grad: linear-gradient(90deg, oklch(0.71 0.14 168), oklch(0.78 0.12 162));
+    --on-accent: #ffffff;
+    --accent2: oklch(0.74 0.13 168);
+    --prog-grad: linear-gradient(90deg, oklch(0.56 0.13 168), oklch(0.68 0.12 162));
     --glass-pill-bg: oklch(0.24 0.040 168);
   }
 
@@ -148,13 +150,14 @@
     --card2: oklch(0.236 0.010 55);
     --hair: oklch(0.300 0.010 55);
     --hair2: oklch(0.248 0.009 55);
-    --blue: oklch(0.65 0.18 25);
+    --blue: oklch(0.60 0.18 25);
     --blue-soft: oklch(0.25 0.048 25);
+    --blue-bg: oklch(0.25 0.048 25);
     --accent: var(--blue);
     --accent-soft: var(--blue-soft);
-    --on-accent: oklch(0.14 0.007 55);
+    --on-accent: #ffffff;
     --accent2: oklch(0.75 0.14 25);
-    --prog-grad: linear-gradient(90deg, oklch(0.65 0.18 25), oklch(0.75 0.14 35));
+    --prog-grad: linear-gradient(90deg, oklch(0.58 0.18 25), oklch(0.70 0.14 35));
     --glass-pill-bg: oklch(0.25 0.048 25);
   }
 
@@ -194,7 +197,6 @@
   html:not(.fx-simple) #renameSheet {
     background: var(--glass-liquid-bg) !important;
     border: 1px solid var(--glass-liquid-border) !important;
-    -webkit-backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
     backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
@@ -206,7 +208,6 @@
   html.dark:not(.fx-simple) .pop-card,
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet {
-    -webkit-backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
     backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
   }
   /* 液态玻璃内嵌高亮胶囊 */
@@ -225,14 +226,12 @@
       inset 0 1px 0 rgba(255, 255, 255, .20) !important;
   }
   /* 推页/拖动瞬间临时关闭大面积 blur 保 120Hz 满帧，停稳自动恢复液态玻璃 */
-  body.detail-sliding .liquid-tabbar,
   body.detail-sliding .detail-dock,
   body.tab-sliding .liquid-tabbar {
-    -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
   .tab-liquid-pill {
-    transition: transform 310ms var(--spring-snappy) !important;
+    transition: transform 620ms var(--spring-smooth) !important;
   }
   .tab-item.active, html.dark .tab-item.active {
     color: var(--accent2) !important;
@@ -368,7 +367,7 @@
   .dock-btn, .chat-send-btn, .md-code-copy, .tb-pill,
   .chat-pill-btn, .chat-mode-pill, .chat-more-btn, .chat-op-btn,
   .tool-tile, .tool-pair-card, .det-remark-chip, .ck-act, .auto-mini-btn, .sort-pill {
-    transition: transform 280ms var(--spring-snappy), background-color 140ms var(--ease-out), opacity 140ms var(--ease-out) !important;
+    transition: transform 560ms var(--spring-smooth), background-color 280ms var(--ease-out), opacity 280ms var(--ease-out) !important;
   }
   .dock-btn:active, .chat-send-btn:active, .md-code-copy:active, .tb-pill:active,
   .chat-pill-btn:active, .chat-mode-pill:active, .chat-more-btn:active, .chat-op-btn:active,
@@ -391,7 +390,7 @@
     transition: transform 420ms var(--spring-bouncy), opacity 220ms var(--ease-out) !important;
   }
   .dock-btn, .chat-send-btn, .md-code-copy {
-    transition: transform 280ms var(--spring-snappy), background-color 140ms var(--ease-out), opacity 140ms var(--ease-out) !important;
+    transition: transform 560ms var(--spring-smooth), background-color 280ms var(--ease-out), opacity 280ms var(--ease-out) !important;
   }
   .dock-btn:active, .chat-send-btn:active, .md-code-copy:active {
     transform: scale(0.95);
@@ -592,7 +591,6 @@
     background: var(--mirror-glass-float) !important;
     border: 1px solid var(--mirror-rim) !important;
     box-shadow: var(--mirror-shadow-float) !important;
-    -webkit-backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
     backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
@@ -608,7 +606,6 @@
   html.dark:not(.fx-simple) .sheet2,
   html.dark:not(.fx-simple) #renameSheet,
   html.dark:not(.fx-simple) #toast {
-    -webkit-backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
     backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
   }
   /* 顶栏贴边去掉多余左右/顶边框，只留底部镜面折射分界线 */
@@ -716,29 +713,18 @@
   }
 
   /* 4. 120Hz 防掉帧护航：手势横滑/推页瞬间无感降载大面积 blur，停稳即刻恢复真折射 */
-  body.detail-sliding .liquid-tabbar,
   body.detail-sliding .detail-dock,
   body.detail-sliding .detail-topbar,
-  body.detail-sliding #ovTopbar.scrolled,
-  body.detail-sliding #toolsTopbar.scrolled,
-  body.detail-sliding .chat-topbar,
-  body.detail-sliding .chat-composer-card,
   body.tab-sliding .liquid-tabbar,
   body.tab-sliding #ovTopbar.scrolled,
   body.tab-sliding #toolsTopbar.scrolled,
   body.tab-sliding .chat-topbar,
   body.tab-sliding .chat-composer-card {
-    -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
     background: rgba(255, 255, 255, .92) !important;
   }
-  html.dark body.detail-sliding .liquid-tabbar,
   html.dark body.detail-sliding .detail-dock,
   html.dark body.detail-sliding .detail-topbar,
-  html.dark body.detail-sliding #ovTopbar.scrolled,
-  html.dark body.detail-sliding #toolsTopbar.scrolled,
-  html.dark body.detail-sliding .chat-topbar,
-  html.dark body.detail-sliding .chat-composer-card,
   html.dark body.tab-sliding .liquid-tabbar,
   html.dark body.tab-sliding #ovTopbar.scrolled,
   html.dark body.tab-sliding #toolsTopbar.scrolled,
@@ -1174,20 +1160,20 @@
   }
   /* 清理卡片上不必要的重属性过渡，严格只过渡合成层 transform/opacity/background-color */
   .tool-tile, .tool-pair-card {
-    transition: transform 220ms var(--spring-snappy), background-color 140ms ease, opacity 140ms ease !important;
+    transition: transform 440ms var(--spring-smooth), background-color 280ms ease, opacity 280ms ease !important;
   }
 
   /* ================= v4.3.3 逐页零闪烁 × 从容苹果动效节奏 × 全站字体防遮挡/防折行精修 ================= */
 
   /* 1. 逐页校准动画时长：告别急促闪切，统一为 360~420ms 从容优雅的苹果减速曲线 */
   :root {
-    --dur-jelly: 380ms;
-    --dur-pop: 400ms;
-    --dur-bar: 380ms;
-    --dur-soft: 320ms;
-    --dur-pill: 380ms;
-    --dur-toast: 360ms;
-    --dur-track: 400ms;
+    --dur-jelly: 640ms;
+    --dur-pop: 680ms;
+    --dur-bar: 640ms;
+    --dur-soft: 560ms;
+    --dur-pill: 640ms;
+    --dur-toast: 600ms;
+    --dur-track: 680ms;
     --page-ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
   /* 站点详情页推入/退出与总览退让 100% 同步 400ms */

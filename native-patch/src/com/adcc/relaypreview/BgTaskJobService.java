@@ -49,6 +49,7 @@ public class BgTaskJobService extends JobService {
     private ScheduledExecutorService watchdog;
     private final ConcurrentHashMap<Integer, Future<?>> runningTasks = new ConcurrentHashMap<Integer, Future<?>>();
     private final ConcurrentHashMap<Integer, AtomicBoolean> stoppedFlags = new ConcurrentHashMap<Integer, AtomicBoolean>();
+    private final ConcurrentHashMap<Integer, String> activeRunIds = new ConcurrentHashMap<Integer, String>();
 
     private static ExecutorService newBgPool() {
         ThreadPoolExecutor exec = new ThreadPoolExecutor(
@@ -90,6 +91,10 @@ public class BgTaskJobService extends JobService {
         }
         AtomicBoolean prevStop = stoppedFlags.remove(jobId);
         if (prevStop != null) prevStop.set(true);
+        String prevRunId = activeRunIds.remove(jobId);
+        if (prevRunId != null && prevRunId.length() > 0) {
+            RustCoreBridge.bgCancelRun(prevRunId);
+        }
         Future<?> prev = runningTasks.remove(jobId);
         if (prev != null) {
             try { prev.cancel(true); } catch (Exception ignored) {}
@@ -97,6 +102,11 @@ public class BgTaskJobService extends JobService {
 
         final AtomicBoolean myStopped = new AtomicBoolean(false);
         stoppedFlags.put(jobId, myStopped);
+        final String runId = "job-" + jobId + "-" + System.currentTimeMillis() + "-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        // deadline/watchdog 不在此刻启动：任务可能在 bgPool 队列里
+        // 等待（单核+队列），排队时间不该吃掉执行预算。两者都在
+        // task 真正开始 run() 时才计时（见下）。
+        activeRunIds.put(jobId, runId);
         final FutureTask<?>[] taskRef = new FutureTask<?>[1];
         final ScheduledFuture<?>[] wdHolder = new ScheduledFuture<?>[1];
         FutureTask<Void> task = new FutureTask<Void>(new Runnable() {
@@ -107,9 +117,32 @@ public class BgTaskJobService extends JobService {
                 boolean threw = false;
                 try {
                     if (myStopped.get()) return;
+                    // 任务真正开始才启动预算：deadline 与 watchdog
+                    // 同源于这一刻，排队等待不计入 RUN_BUDGET_MS。
+                    final long deadlineMs = System.currentTimeMillis()
+                            + Math.max(30000L, RUN_BUDGET_MS - 5000L);
+                    try {
+                        ScheduledExecutorService wd = watchdog;
+                        if (wd != null && !wd.isShutdown()) {
+                            final FutureTask<?> t = taskRef[0];
+                            wdHolder[0] = wd.schedule(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (t != null && !t.isDone()) {
+                                        MirrorNativeKit.appendDiagLogEx(BgTaskJobService.this, "WARN", "bg-job",
+                                                "budget-exceeded", 0, "jobId=" + jobId + " interrupting after "
+                                                        + (RUN_BUDGET_MS / 60000L) + "min", false);
+                                        myStopped.set(true);
+                                        RustCoreBridge.bgCancelRun(runId);
+                                        try { t.cancel(true); } catch (Exception ignored) {}
+                                    }
+                                }
+                            }, RUN_BUDGET_MS, TimeUnit.MILLISECONDS);
+                        }
+                    } catch (Exception ignored) {}
                     MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, doCheckin ? "签到中…" : "刷新中…");
                     summary = MirrorNativeKit.runBackgroundSyncAndCheckin(
-                            BgTaskJobService.this, doCheckin, doRefresh, notify);
+                            BgTaskJobService.this, doCheckin, doRefresh, notify, deadlineMs, runId);
                 } catch (Throwable ex) {
                     threw = true;
                     MirrorNativeKit.appendDiagLogEx(BgTaskJobService.this, "ERR", "bg-job", "onStartJob:" + jobId, 0,
@@ -122,6 +155,7 @@ public class BgTaskJobService extends JobService {
                     }
                     if (taskRef[0] != null) runningTasks.remove(jobId, taskRef[0]);
                     stoppedFlags.remove(jobId, myStopped);
+                    activeRunIds.remove(jobId, runId);
                     boolean wantRetry = false;
                     boolean retryScheduled = false;
                     boolean retryExhausted = false;
@@ -139,6 +173,7 @@ public class BgTaskJobService extends JobService {
                     } else {
                         MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, null);
                         MirrorNativeKit.requestWidgetRefreshUI(BgTaskJobService.this);
+                        jobFinished(params, true);
                     }
                 }
             }
@@ -150,24 +185,13 @@ public class BgTaskJobService extends JobService {
         } catch (Throwable rejected) {
             runningTasks.remove(jobId, task);
             stoppedFlags.remove(jobId, myStopped);
+            activeRunIds.remove(jobId, runId);
             MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, null);
             jobFinished(params, true);
             return false;
         }
-        try {
-            final FutureTask<Void> t = task;
-            wdHolder[0] = watchdog.schedule(new Runnable() {
-                @Override
-                public void run() {
-                    if (!t.isDone()) {
-                        MirrorNativeKit.appendDiagLogEx(BgTaskJobService.this, "WARN", "bg-job",
-                                "budget-exceeded", 0, "jobId=" + jobId + " interrupting after "
-                                        + (RUN_BUDGET_MS / 60000L) + "min", false);
-                        try { t.cancel(true); } catch (Exception ignored) {}
-                    }
-                }
-            }, RUN_BUDGET_MS, TimeUnit.MILLISECONDS);
-        } catch (Exception ignored) {}
+        // watchdog 已移入 task.run() 起点调度（见上），此处不再启动，
+        // 避免排队时间被计入执行预算。
         return true;
     }
 
@@ -184,14 +208,42 @@ public class BgTaskJobService extends JobService {
             boolean ok = !threw && summary != null && summary.optBoolean("ok", false);
             int manualCk = summary != null ? summary.optInt("manualCk", 0) : 0;
             int retryableCk = summary != null ? summary.optInt("retryableCk", 0) : 0;
-            // manual remainder (precheck unknown / ambiguous / page-only)
-            // also gets bounded catch-up; do not mark the day done.
-            boolean retryable = !ok || retryableCk > 0 || manualCk > 0;
-            if (!retryable) {
-                sp.edit()
-                        .putString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, today)
-                        .putInt(KEY_RETRY_COUNT, 0)
-                        .apply();
+            boolean metaEmpty = summary != null && summary.optBoolean("metaEmpty", false);
+            int pageModePending = summary != null ? summary.optInt("pageModePending", 0) : 0;
+            boolean noEligible = summary != null && summary.optBoolean("noEligible", false);
+            int expiredTotal = summary != null ? summary.optInt("expiredTotal", summary.optInt("expiredN", 0)) : 0;
+            int skippedManual = summary != null ? summary.optInt("skippedManual", 0) : 0;
+            int reloginCk = summary != null ? summary.optInt("reloginCk", 0) : 0;
+            // J-39: totalElig==0 (noEligible) must NOT mark today done; the
+            // bounded catch-up may re-run later today (e.g. station added)
+            // or tomorrow. It is not a retry-storm error either.
+            if (noEligible && !threw) {
+                sp.edit().putInt(KEY_RETRY_COUNT, 0).commit();
+                MirrorNativeKit.appendDiagLogEx(this, "INFO", "bg-job", "no-eligible", 0,
+                        "今日无可签账号，未标完成，后续新增站点/次日可再跑", false);
+                return false;
+            }
+            // summary.ok is now false on manual/expired/retryable (J-40).
+            // 判定走纯逻辑：expired/skippedManual/reloginCk 后台终局
+            // （重试修不好、不空转）但不标 done，前台处理后 catch-up
+            // 仍可跑；reloginCk 已不计 manualCk。
+            int pageModeTerminal = summary != null ? summary.optInt("pageModeTerminal", 0) : 0;
+            int decision = ResidualFixLogic.checkinOutcomeDecision(
+                    threw || summary == null, false, manualCk, pageModeTerminal,
+                    retryableCk, expiredTotal, reloginCk, skippedManual,
+                    pageModePending, metaEmpty);
+            if (decision != 1) {
+                if (decision == 0) {
+                    sp.edit()
+                            .putString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, today)
+                            .putInt(KEY_RETRY_COUNT, 0)
+                            .commit();
+                } else {
+                    sp.edit().putInt(KEY_RETRY_COUNT, 0).commit();
+                    // expired 等终局退还本次 catch-up 次数（有上限）：
+                    // 用户当天稍后重登后补签不只剩零次机会。
+                    BgAlarmReceiver.refundCatchupAttempt(this);
+                }
                 return false;
             }
             MirrorNativeKit.appendDiagLogEx(this, "WARN", "bg-job", "checkin-retryable", 0,
@@ -325,6 +377,8 @@ public class BgTaskJobService extends JobService {
             int jid = params.getJobId();
             AtomicBoolean sf = stoppedFlags.remove(jid);
             if (sf != null) sf.set(true);
+            String rid = activeRunIds.remove(jid);
+            if (rid != null && rid.length() > 0) RustCoreBridge.bgCancelRun(rid);
             Future<?> f = runningTasks.remove(jid);
             if (f != null) {
                 stillRunning = !f.isDone();
@@ -343,6 +397,10 @@ public class BgTaskJobService extends JobService {
             if (sf != null) sf.set(true);
         }
         stoppedFlags.clear();
+        for (String rid : activeRunIds.values()) {
+            if (rid != null && rid.length() > 0) RustCoreBridge.bgCancelRun(rid);
+        }
+        activeRunIds.clear();
         for (Future<?> f : runningTasks.values()) {
             if (f != null) {
                 try { f.cancel(true); } catch (Exception ignored) {}

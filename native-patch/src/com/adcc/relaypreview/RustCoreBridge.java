@@ -23,6 +23,10 @@ public final class RustCoreBridge {
         void onProgress(String progressJson);
     }
 
+    public interface TokenPersistCallback {
+        boolean onPersist(String patchJson);
+    }
+
     private static final boolean AVAILABLE;
     private static final String LOAD_ERROR;
 
@@ -60,12 +64,12 @@ public final class RustCoreBridge {
             JSONObject o = new JSONObject();
             o.put("engine", "java-fallback");
             o.put("phase", 8);
-            o.put("version", "4.1.15");
+            o.put("version", "4.2.0");
             o.put("available", false);
             if (LOAD_ERROR.length() > 0) o.put("reason", LOAD_ERROR);
             return o.toString();
         } catch (Exception e) {
-            return "{\"engine\":\"java-fallback\",\"version\":\"4.1.15\"}";
+            return "{\"engine\":\"java-fallback\",\"version\":\"4.2.0\"}";
         }
     }
 
@@ -88,9 +92,11 @@ public final class RustCoreBridge {
                 } else if ("http".equals(mode) || "socks".equals(mode)) {
                     String host = cfg.optString("host", "").trim();
                     int port = cfg.optInt("port", 0);
-                    if (host.length() > 0 && port > 0 && port <= 65535) {
+                    if (host.length() > 0 && !host.matches(".*[\\s/@].*") && port > 0 && port <= 65535) {
                         return ("socks".equals(mode) ? "socks5h://" : "http://") + formatProxyHost(host) + ":" + port;
                     }
+                    // Fail-closed: configured http/socks proxy with invalid host/port must never silently fall through to direct/system.
+                    return "invalid://proxy-config";
                 }
             }
             if (Build.VERSION.SDK_INT >= 23) {
@@ -118,7 +124,42 @@ public final class RustCoreBridge {
 
     private static JSONObject safeJsonObj(String raw, String fallback) throws Exception {
         if (raw == null || raw.length() < 2) return new JSONObject(fallback);
-        return new JSONObject(raw);
+        return sanitizeRustError(new JSONObject(raw));
+    }
+
+    /** J-48/R33: Rust panic payloads must not reach JS verbatim. Any
+     *  error/message field containing panic markers is replaced with the
+     *  generic code "rust_panic" (aligned with the Rust-side generic code). */
+    static JSONObject sanitizeRustError(JSONObject o) {
+        if (o == null) return o;
+        try {
+            String[] fields = new String[]{"error", "message", "reason"};
+            for (String f : fields) {
+                String v = o.optString(f, "");
+                String low = v.toLowerCase(java.util.Locale.US);
+                if (low.contains("panic") || low.contains("thread '") && low.contains("panicked")
+                        || low.contains("rust_backtrace") || low.contains("stack backtrace")) {
+                    o.put(f, "rust_panic");
+                    o.put("errorCode", "rust_panic");
+                }
+            }
+        } catch (Exception ignored) {}
+        return o;
+    }
+
+    static String sanitizeRustErrorJson(String raw) {
+        if (raw == null || raw.length() < 2) return raw;
+        String low = raw.toLowerCase(java.util.Locale.US);
+        if (!low.contains("panic") && !low.contains("stack backtrace")) return raw;
+        try { return sanitizeRustError(new JSONObject(raw)).toString(); }
+        catch (Exception e) { return "{\"ok\":false,\"error\":\"rust_panic\",\"errorCode\":\"rust_panic\"}"; }
+    }
+
+    /** R51/J-03: propagate app-lock state into the Rust gateway guard.
+     *  JNI symbol provided by the Rust side; old .so without it is a no-op. */
+    public static void setAppLocked(boolean locked) {
+        if (!AVAILABLE) return;
+        try { nativeSetAppLocked(locked); } catch (Throwable ignored) {}
     }
 
     public static JSONObject httpFetch(Context ctx, String reqId, String url, String method,
@@ -154,6 +195,36 @@ public final class RustCoreBridge {
         req.put("defaultUa", defaultUa == null ? "" : defaultUa);
         String respStr = nativeHttpFetch(req.toString());
         return new JSONObject(respStr != null ? respStr : "{\"status\":0,\"error\":\"empty rust response\"}");
+    }
+
+    /** Phase2 站型包代注：spec + 原生取值只进 Rust，响应由 Rust 脱敏。 */
+    public static JSONObject httpFetchSp(Context ctx, String reqId, String url, String method,
+                                         JSONObject headers, String body, int timeoutMs,
+                                         boolean withSession, boolean allowPrivateFirstHop,
+                                         String batchId, String defaultUa,
+                                         JSONObject stationpack, JSONObject stationpackAuth)
+            throws Exception {
+        JSONObject req = new JSONObject();
+        req.put("reqId", reqId == null ? "" : reqId);
+        req.put("url", url == null ? "" : url);
+        req.put("method", method == null ? "GET" : method);
+        req.put("headers", headers != null ? headers : new JSONObject());
+        if (body != null) req.put("body", body);
+        req.put("timeoutMs", timeoutMs);
+        req.put("maxBytes", 4 * 1024 * 1024);
+        req.put("maxRedirects", 4);
+        req.put("withSession", withSession);
+        req.put("strictSameOriginRedirect", false);
+        req.put("forbidCrossOrigin307308", true);
+        req.put("allowPrivateFirstHop", allowPrivateFirstHop);
+        req.put("proxySpec", resolveProxySpec(ctx, url));
+        req.put("batchId", batchId == null ? "" : batchId);
+        req.put("defaultUa", defaultUa == null ? "" : defaultUa);
+        if (stationpack != null) req.put("stationpack", stationpack);
+        if (stationpackAuth != null) req.put("stationpackAuth", stationpackAuth);
+        String respStr = nativeHttpFetch(req.toString());
+        return new JSONObject(respStr != null ? respStr
+                : "{\"status\":0,\"error\":\"empty rust response\"}");
     }
 
     public static void httpCancelAll() {
@@ -237,17 +308,22 @@ public final class RustCoreBridge {
     }
 
     public static JSONObject webdavTest(Context ctx, String url, String user, String pass) throws Exception {
+        return webdavTest(ctx, url, user, pass, false);
+    }
+
+    public static JSONObject webdavTest(Context ctx, String url, String user, String pass, boolean allowPrivateHost) throws Exception {
         JSONObject req = new JSONObject();
         req.put("url", url == null ? "" : url);
         req.put("user", user == null ? "" : user);
         req.put("pass", pass == null ? "" : pass);
         req.put("proxySpec", resolveProxySpec(ctx, url));
-        req.put("allowPrivateHost", true);
+        req.put("allowPrivateHost", allowPrivateHost);
         return safeJsonObj(nativeWebDavTest(req.toString()), "{\"ok\":false,\"status\":0,\"message\":\"empty rust response\"}");
     }
 
     public static JSONObject webdavUpload(Context ctx, String baseUrl, String remoteFile,
-                                          String user, String pass, String encPass, String content) throws Exception {
+                                          String user, String pass, String encPass, String content,
+                                          boolean allowPrivateHost) throws Exception {
         JSONObject req = new JSONObject();
         req.put("url", baseUrl == null ? "" : baseUrl);
         req.put("remoteFile", remoteFile == null ? "" : remoteFile);
@@ -256,12 +332,14 @@ public final class RustCoreBridge {
         req.put("encPass", encPass == null ? "" : encPass);
         req.put("content", content == null ? "" : content);
         req.put("proxySpec", resolveProxySpec(ctx, baseUrl));
-        req.put("allowPrivateHost", true);
+        // J-18: never hardcode; caller passes the native opt-in gate result.
+        req.put("allowPrivateHost", allowPrivateHost);
         return safeJsonObj(nativeWebDavUpload(req.toString()), "{\"ok\":false,\"status\":0,\"message\":\"empty rust response\"}");
     }
 
     public static JSONObject webdavDownload(Context ctx, String baseUrl, String remoteFile,
-                                            String user, String pass, String encPass) throws Exception {
+                                            String user, String pass, String encPass,
+                                            boolean allowPrivateHost) throws Exception {
         JSONObject req = new JSONObject();
         req.put("url", baseUrl == null ? "" : baseUrl);
         req.put("remoteFile", remoteFile == null ? "" : remoteFile);
@@ -269,7 +347,8 @@ public final class RustCoreBridge {
         req.put("pass", pass == null ? "" : pass);
         req.put("encPass", encPass == null ? "" : encPass);
         req.put("proxySpec", resolveProxySpec(ctx, baseUrl));
-        req.put("allowPrivateHost", true);
+        // J-18: never hardcode; caller passes the native opt-in gate result.
+        req.put("allowPrivateHost", allowPrivateHost);
         return safeJsonObj(nativeWebDavDownload(req.toString()), "{\"ok\":false,\"status\":0,\"message\":\"empty rust response\"}");
     }
 
@@ -334,7 +413,7 @@ public final class RustCoreBridge {
     public static String invoke(String cmd, String payloadJson) {
         if (!AVAILABLE) return "{\"ok\":false,\"error\":\"rust_unavailable\"}";
         try {
-            return nativeInvoke(cmd == null ? "" : cmd, payloadJson == null ? "{}" : payloadJson);
+            return sanitizeRustErrorJson(nativeInvoke(cmd == null ? "" : cmd, payloadJson == null ? "{}" : payloadJson));
         } catch (Throwable t) {
             return "{\"ok\":false,\"error\":\"rust_invoke_failed\"}";
         }
@@ -350,9 +429,29 @@ public final class RustCoreBridge {
     }
 
     public static JSONObject bgSyncAccount(JSONObject req) throws Exception {
+        return bgSyncAccount(req, null);
+    }
+
+    public static JSONObject bgSyncAccount(JSONObject req, TokenPersistCallback persistCb) throws Exception {
         if (!AVAILABLE) return new JSONObject("{\"ok\":false,\"error\":\"rust_unavailable\"}");
-        return safeJsonObj(nativeBgSyncAccount(req == null ? "{}" : req.toString()),
+        String payload = req == null ? "{}" : req.toString();
+        if (persistCb != null) {
+            try {
+                return safeJsonObj(nativeBgSyncAccountEx(payload, persistCb),
+                        "{\"ok\":false,\"error\":\"empty rust response\"}");
+            } catch (UnsatisfiedLinkError ignoredOldSo) {
+                // Backward compatibility if an older libmirror_core.so is packaged
+            }
+        }
+        return safeJsonObj(nativeBgSyncAccount(payload),
                 "{\"ok\":false,\"error\":\"empty rust response\"}");
+    }
+
+    public static void bgCancelRun(String runId) {
+        if (!AVAILABLE || runId == null || runId.length() == 0) return;
+        try {
+            nativeBgCancelRun(runId);
+        } catch (Throwable ignored) {}
     }
 
     public static JSONObject bgBuildWidgetSnapshot(JSONObject req) throws Exception {
@@ -432,6 +531,7 @@ public final class RustCoreBridge {
     }
 
     private static native String nativeInvoke(String cmd, String payloadJson);
+    private static native void nativeSetAppLocked(boolean locked);
     private static native String nativeEngineInfo();
     private static native String nativeHttpFetch(String reqJson);
     private static native void nativeHttpCancelAll();
@@ -452,6 +552,8 @@ public final class RustCoreBridge {
     private static native String nativeParseModelsCatalog(String rawBody);
     private static native String nativeParseStationSnapshot(String family, String rawBody, double quotaPerUnit);
     private static native String nativeBgSyncAccount(String reqJson);
+    private static native String nativeBgSyncAccountEx(String reqJson, TokenPersistCallback persistCb);
+    private static native void nativeBgCancelRun(String runId);
     private static native String nativeBgBuildWidgetSnapshot(String reqJson);
     private static native String nativeParseCheckinResponse(String family, int httpStatus, String rawBody);
     private static native String nativeWsListFiles(String rootDir, String subPath, int maxEntries);

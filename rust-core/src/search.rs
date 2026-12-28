@@ -128,18 +128,37 @@ pub fn strip_tags_clean(html: &str, single_line: bool) -> String {
     }
 }
 
-fn extract_main_text(html: &str) -> String {
-    let cleaned_base = re_replace_all(&RE_NOISE, html, " ");
-    if let Some(cap) = RE_ARTICLE.as_ref().and_then(|r| r.captures(&cleaned_base)) {
-        let t = strip_tags_clean(&cap[1], false);
-        if t.chars().count() >= 160 {
-            return t;
+fn balanced_tag_text(html: &str, tag: &str) -> Option<String> {
+    let low = html.to_lowercase();
+    let open_pat = format!("<{}", tag);
+    let close_pat = format!("</{}>", tag);
+    let start = low.find(&open_pat)?;
+    let content_start = low[start..].find('>')? + start + 1;
+    let mut depth = 1usize;
+    let mut pos = content_start;
+    loop {
+        let next_open = low[pos..].find(&open_pat).map(|i| i + pos);
+        let next_close = low[pos..].find(&close_pat).map(|i| i + pos);
+        match (next_open, next_close) {
+            (_, None) => return None,
+            (Some(o), Some(c)) if o < c => { depth += 1; pos = o + open_pat.len(); }
+            (_, Some(c)) => {
+                depth -= 1;
+                if depth == 0 { return Some(html[content_start..c].to_string()); }
+                pos = c + close_pat.len();
+            }
         }
     }
-    if let Some(cap) = RE_MAIN.as_ref().and_then(|r| r.captures(&cleaned_base)) {
-        let t = strip_tags_clean(&cap[1], false);
-        if t.chars().count() >= 160 {
-            return t;
+}
+
+fn extract_main_text(html: &str) -> String {
+    let cleaned_base = re_replace_all(&RE_NOISE, html, " ");
+    for tag in ["article", "main"] {
+        if let Some(inner) = balanced_tag_text(&cleaned_base, tag) {
+            let t = strip_tags_clean(&inner, false);
+            if t.chars().count() >= 160 {
+                return t;
+            }
         }
     }
     let no_chrome = re_replace_all(&RE_CHROME, &cleaned_base, " ");
@@ -152,11 +171,7 @@ fn extract_main_text(html: &str) -> String {
 }
 
 pub async fn fetch_web_page(req: FetchPageRequest) -> String {
-    let cap = if req.max_chars == 0 || req.max_chars > 24000 {
-        10000
-    } else {
-        req.max_chars
-    };
+    let cap = if req.max_chars == 0 { 10000 } else { req.max_chars.min(24000) };
     let target_url = req.url.trim().to_string();
     if !is_http_or_https_url(&target_url) {
         return json!({"ok": false, "url": target_url, "error": "无效的网页地址"}).to_string();
@@ -193,6 +208,8 @@ pub async fn fetch_web_page(req: FetchPageRequest) -> String {
         proxy_spec: req.proxy_spec,
         batch_id: String::new(),
         default_ua: DESKTOP_UA.to_string(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
     })
     .await;
 
@@ -203,6 +220,7 @@ pub async fn fetch_web_page(req: FetchPageRequest) -> String {
         return json!({"ok": false, "url": target_url, "error": format!("HTTP {}", resp.status)}).to_string();
     }
 
+    let final_url = if resp.url.is_empty() { target_url.clone() } else { resp.url.clone() };
     let html = resp.text;
     let title = RE_TITLE
         .as_ref()
@@ -219,9 +237,15 @@ pub async fn fetch_web_page(req: FetchPageRequest) -> String {
         full_text
     };
 
+    if text.trim().chars().count() < 20 {
+        return json!({"ok": false, "url": target_url, "final_url": final_url,
+            "title": title, "error": "no_readable_body: 页面无可读正文"}).to_string();
+    }
     json!({
         "ok": true,
         "url": target_url,
+        "final_url": final_url,
+        "redirected": final_url != target_url,
         "title": title,
         "text": text,
         "truncated": truncated
@@ -403,6 +427,8 @@ pub async fn search_images(req: SearchImagesRequest) -> String {
         proxy_spec: req.proxy_spec.clone(),
         batch_id: String::new(),
         default_ua: DESKTOP_UA.to_string(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
     })
     .await;
 
@@ -475,6 +501,8 @@ pub async fn search_images(req: SearchImagesRequest) -> String {
             proxy_spec: req.proxy_spec,
             batch_id: String::new(),
             default_ua: DESKTOP_UA.to_string(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
         })
         .await;
 
@@ -628,6 +656,8 @@ pub async fn tavily_search(req: TavilySearchRequest) -> String {
         proxy_spec: req.proxy_spec,
         batch_id: String::new(),
         default_ua: DESKTOP_UA.to_string(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
     })
     .await;
 

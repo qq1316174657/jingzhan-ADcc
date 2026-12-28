@@ -35,7 +35,7 @@
       if (typeof syncConnFromModelProbe === 'function') {
         syncConnFromModelProbe(st, acct, model, { ok: true, ms: ms || 1, stream: true, respModel: model, at: now }, { noUi: true });
       }
-    } catch (eVm) {}
+    } catch (eVm) { typeof diagSwallow === 'function' && diagSwallow('13:38', eVm); }
     saveChatHealthStore();
   }
   function markModelAndStationFailure(st, acct, model, status, retryAfter, errText, isNetErr) {
@@ -79,7 +79,7 @@
         if (!st._modelVerifyMap) st._modelVerifyMap = {};
         if (!st._modelVerifyMap[ak]) st._modelVerifyMap[ak] = {};
         st._modelVerifyMap[ak][model] = { ok: false, ms: 0, text: mReason + (code ? (' (' + code + ')') : ''), at: now };
-      } catch (eVm2) {}
+      } catch (eVm2) { typeof diagSwallow === 'function' && diagSwallow('13:82', eVm2); }
     }
 
     var isClientPolicyErr = /unauthorized[_\s-]*client|client[_\s-]*not[_\s-]*allowed|invalid[_\s-]*client|unsupported[_\s-]*client|user-agent/.test(eLow);
@@ -158,7 +158,7 @@
       ensureAccounts(st).forEach(function (a) {
         if (st.id === curSt.id && a.id === curAcctId) return;
         if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
-        var ms = (Array.isArray(a.models) && a.models.length) ? a.models : (Array.isArray(st.models) ? st.models : []);
+        var ms = stationModelsOf(st, a);
         for (var i = 0; i < ms.length; i++) {
           if (isSameTierModelMatch(curModel, ms[i])) { pushCand(st, a, ms[i], 'same', 30); break; }
         }
@@ -450,7 +450,7 @@
       }
       consecPollNetErr = 0;
       var j = null;
-      try { j = JSON.parse(pr.body || '{}'); } catch (e) {}
+      try { j = JSON.parse(pr.body || '{}'); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('13:453', e); }
       if (!j || typeof j !== 'object') {
         var _fb2Cancelled = cancelRemoteBackgroundResponse(runCtx);
         return { fallbackLocal: true, reason: '轮询返回非标准 JSON，已回退本地持续模式' + (_fb2Cancelled ? '（已发送远端 /cancel 停止云端任务）' : '（远端任务可能仍在运行，请留意站方计费）') };
@@ -559,7 +559,7 @@
 
         var code = Number(createRes.status || 0);
         var j = null;
-        try { j = JSON.parse(createRes.body || '{}'); } catch (e) {}
+        try { j = JSON.parse(createRes.body || '{}'); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('13:562', e); }
 
         if ((!createRes.ok || code >= 400) && !initialPrevRespId && step === (startStep || 1)) {
           if (isPersistentIncompatibleError(code, createRes.body, createRes.error)) {
@@ -866,7 +866,7 @@
       } else {
         if (typeof MuseBridge.continuousServiceStop === 'function') MuseBridge.continuousServiceStop();
       }
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('13:869', e); }
   }
 
   /* P0-3 PK 分发标记：sendChatPrompt 分发 PK 前调用。准备阶段(14)停止后
@@ -877,6 +877,17 @@
     runCtx._pkDispatchGen = beginChatRunGen(runCtx);
     runCtx._pkStopTombstone = null;
     return runCtx._pkDispatchGen;
+  }
+  function restorePendingInterjections(rc, sess, tid) {
+    var pending = (rc && Array.isArray(rc.pendingInterjections)) ? rc.pendingInterjections.slice() : [];
+    if (rc) rc.pendingInterjections = [];
+    if (!pending.length) return;
+    var text = pending.join('\n');
+    if (tid === activeChatId) {
+      var inp = document.getElementById('chatInput');
+      if (inp) { inp.value = inp.value ? (inp.value + '\n' + text) : text; return; }
+    }
+    if (sess) sess._draft = sess._draft ? (sess._draft + '\n' + text) : text;
   }
   function stopChatRun(targetSessId) {
     var tid = targetSessId || activeChatId;
@@ -917,7 +928,7 @@
       saveChatSessions(_stopSess.wsId);
     }
     if (tid === activeChatId) { syncChatTopbar(); if (!_didStopRollback) renderChatMessages(true); }
-    rc.pendingInterjections = [];
+    restorePendingInterjections(rc, _stopSess, tid);
     if (rc.pauseResolver) { var f1 = rc.pauseResolver; rc.pauseResolver = null; f1(); }
     if (rc.approvalMap) { Object.keys(rc.approvalMap).forEach(function (ak) { var af = rc.approvalMap[ak]; delete rc.approvalMap[ak]; if (af) af(false); }); }
     if (rc.approvalResolver) { var f2 = rc.approvalResolver; rc.approvalResolver = null; rc.approvalCardId = null; f2(false); }
@@ -934,12 +945,12 @@
       delete _builtinRunResolvers[rk];
       if (rh.kind === 'py') stoppedAnyPy = true;
       if (rh.timer) clearTimeout(rh.timer);
-      if (rh.cleanup) { try { rh.cleanup(); } catch (e) {} }
+      if (rh.cleanup) { try { rh.cleanup(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('13:937', e); } }
       if (rh.resolve) rh.resolve({ ok: false, aborted: true, exitCode: 130, stdout: '', stderr: '用户已手动停止运行', changedFiles: {}, deletedFiles: [] });
     });
     if (stoppedAnyPy && !otherPyActive) {
-      if (_pyIframeEl) { try { _pyIframeEl.remove(); } catch (e) {} _pyIframeEl = null; _pyIframeReady = false; }
-      if (_pyInitQueue.length) { var pq = _pyInitQueue.slice(); _pyInitQueue = []; pq.forEach(function (fn) { try { fn(); } catch (e) {} }); }
+      if (_pyIframeEl) { try { _pyIframeEl.remove(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('13:941', e); } _pyIframeEl = null; _pyIframeReady = false; }
+      if (_pyInitQueue.length) { var pq = _pyInitQueue.slice(); _pyInitQueue = []; pq.forEach(function (fn) { try { fn(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('13:942', e); } }); }
     }
     /* P1-15：按会话取消本会话在途（PK 子运行/流/Shell/工具/http
        回调），多会话时也执行，不误伤其他会话 */
@@ -971,7 +982,7 @@
       syncContinuousNativeService(false);
       /* 画图等普通 httpFetch 无 streamId 可取消：无其他会话/批量任务时
          整池取消（fire-and-forget，不等回执） */
-      try { cancelNativeActiveOps({ http: true, webAct: false }); } catch (e) {}
+      try { cancelNativeActiveOps({ http: true, webAct: false }); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('13:974', e); }
     }
     rc.running = false; rc.isDrawRun = false; rc.statusText = '';
     if (tid === activeChatId) { syncChatTopbar(); renderChatMessages(true); }
@@ -1159,7 +1170,7 @@
     var isActiveView = function () { return !!(s && s.id === activeChatId); };
     var isContinuous = (toolMode === 'continuous');
     var hasTools = (toolMode !== 'none');
-    /* P1-14 宽松硬帽：任务/codex 默认 200 步（自设最高 999），持续按阀分段、总帽 1000 步；不再有无限步 */
+    /* 宽松硬帽：任务/codex 默认 500 步（自设最高 999），持续按阀分段、总帽 2000 步；不再有无限步 */
     var effStepLimit = stepLimit;
     if (toolMode === 'task' || toolMode === 'codex') effStepLimit = (!stepLimit || stepLimit <= 0) ? CHAT_LOOP_CAPS.taskSteps : Math.min(999, stepLimit);
     else if (isContinuous) effStepLimit = CHAT_LOOP_CAPS.contTotalSteps;
@@ -1380,7 +1391,11 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
         var isStagnant = watchdogHistory.length >= 3 && watchdogHistory[watchdogHistory.length - 1] === watchdogHistory[watchdogHistory.length - 2] && watchdogHistory[watchdogHistory.length - 2] === watchdogHistory[watchdogHistory.length - 3];
 
         if (isPingPong || isStagnant) {
-          apiMessages = compactApiMessages(apiMessages, true, runCtx, curTarget && curTarget.model);
+          var _wdCompacted = false;
+          if (chatCfg.autoCompact !== false) {
+            apiMessages = compactApiMessages(apiMessages, true, runCtx, curTarget && curTarget.model);
+            _wdCompacted = true;
+          } /* 自动压缩开关关闭时看门狗不强行压缩,只提醒换思路 */
           var upgradedTxt = '';
           if (chatCfg.autoSwitch !== false && Array.isArray(chatCfg.backupModels) && chatCfg.backupModels.length) {
             var bk = chatCfg.backupModels[0], bSt = byId(bk.stId);
@@ -1392,7 +1407,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
               }
             }
           }
-          apiMessages.push({ role: 'user', content: '【看门狗提醒】检测到' + (isPingPong ? '来回反复修改（A→B→A 乒乓循环）' : '连续 3 轮无实质进展') + '。已自动压缩上下文' + upgradedTxt + '，请换全新思路定位根因，切勿重复旧尝试！' });
+          apiMessages.push({ role: 'user', content: '【看门狗提醒】检测到' + (isPingPong ? '来回反复修改（A→B→A 乒乓循环）' : '连续 3 轮无实质进展') + '。' + (_wdCompacted ? '已自动压缩上下文' : '自动压缩开关已关闭，未压缩上下文') + upgradedTxt + '，请换全新思路定位根因，切勿重复旧尝试！' });
           watchdogHistory = [];
           watchdogHits++;
           if (watchdogHits >= 3) {
@@ -1456,8 +1471,8 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
             for (var ui = (s.messages || []).length - 1; ui >= 0; ui--) {
               if (s.messages[ui] && s.messages[ui].role === 'user') { lastUForMem = s.messages[ui].content || ''; break; }
             }
-            extractAndSaveWorkspaceMemories(s.wsId || 'ws_workstation', s.id, lastUForMem, assistantMsg.content || '', { untrustedSeen: !!(runCtx._sawUntrustedData || runCtx._hadAttachments) });
-          } catch (eMem) {}
+            extractAndSaveWorkspaceMemories(s.wsId || 'ws_workstation', s.id, lastUForMem, assistantMsg.content || '', { untrustedSeen: !!(runCtx._sawExternalData || runCtx._hadAttachments) });
+          } catch (eMem) { typeof diagSwallow === 'function' && diagSwallow('13:1460', eMem); }
         }
         saveChatSessions(s ? s.wsId : '');
         syncChatTopbar();
@@ -1521,8 +1536,8 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
       if (_directImgSelected && !sessDrawMode()) {
         _drawOpts.drawTarget = { stId: _selStId, acctId: _selAcctId, model: _selModel };
       } else if (!(chatCfg.drawModel && chatCfg.drawModel.model)) {
-        /* 不改会话状态、不吞输入：自动意图不擅自开画图模式，输入回填 */
-        if (!sessDrawMode()) refillChatInputIfEmpty((overrideTarget && overrideTarget.restoreInputText) || userText);
+        /* 不改会话状态、不吞输入：自动意图与手动画图未选模型均回填输入 */
+        refillChatInputIfEmpty((overrideTarget && overrideTarget.restoreInputText) || userText);
         tipMsg('请先点选模型指定画图模型（输入已保留）');
         openChatModelOverlay('draw');
         return;
@@ -1532,7 +1547,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
     }
     if (sessPkMode(sess) && !(overrideTarget && overrideTarget.skipPkRoute)) {
       markPkDispatch(runCtx); /* P0-3: 分发即标记，准备阶段停止可被发送门识别 */
-      await sendChatPkPrompt(userText, pinnedSnap, attachSnap, imgSnap);
+      await sendChatPkPrompt(userText, pinnedSnap, attachSnap, imgSnap, (overrideTarget && overrideTarget.restoreInputText) || userText);
       return;
     }
     var sendGen = beginChatRunGen(runCtx);
@@ -1540,7 +1555,8 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
     runCtx.running = true; runCtx.aborted = false; runCtx.paused = false;
     runCtx._restoreInputText = (overrideTarget && overrideTarget.restoreInputText) || '';
     runCtx._longInputConfirmed = false;
-    runCtx._sawUntrustedData = false; runCtx._hadAttachments = false;
+    runCtx._sawUntrustedData = false; runCtx._sawExternalData = false; runCtx._sawWorkspaceData = false; runCtx._sawWorkspaceInjection = false; runCtx._hadAttachments = false;
+    runCtx.phoneControlApproved = false; /* 每轮重新授权,跨轮不自动截屏 */
     runCtx.statusText = chatCfg.autoSelectModel ? '✨ 智能匹配最佳模型…' : '准备发送…';
     syncChatTopbar();
     var rollbackCtx = (overrideTarget && Array.isArray(overrideTarget.origMessagesSnap)) ? {
@@ -1695,7 +1711,19 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
     /* 安全修复(P1-2)：附件/挂载文件内容用随机分隔符不可信边界包裹（不用裸
        ``` 围栏，内容里的 ``` 无法越界），并标记本轮接触不可信数据。
        P1-21：截断范围随附件头明示模型（buildAttachmentContext）。 */
-    if (attachSnap.length || pinnedSnap.length || imgSnap.some(function (im) { return !!pdfTruncLabel(im); })) runCtx._hadAttachments = true;
+    if (attachSnap.length || pinnedSnap.length || imgSnap.length) runCtx._hadAttachments = true;
+    /* historyProvenanceTaint: 历史里的图片/附件/外部工具结果同样是
+       不可信来源,跨轮不洗白。 */
+    var historyProvenanceTaint = (sess.messages || []).slice(-16).some(function (hm) {
+      if (!hm) return false;
+      if (Array.isArray(hm.images) && hm.images.length) return true;
+      if (hm._attachSnap) return true;
+      if (Array.isArray(hm.files) && hm.files.length) return true;
+      return Array.isArray(hm.cards) && hm.cards.some(function (c) {
+        return c && /^(web_search|fetch_url|image_search|connector_request|community_query|phone_capture_screen|run_shell|run_code)$/.test(String(c.tool || ''));
+      });
+    });
+    if (historyProvenanceTaint) { runCtx._sawExternalData = true; runCtx._sawUntrustedData = true; }
     var pinnedCtx = await buildAttachmentContext(attachSnap, pinnedSnap, sess, imgSnap);
     var apiMessages = [];
     var hist = sess.messages.slice(0, -1).slice(-16);
@@ -1719,7 +1747,7 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
     var baseSys = chatCfg.sysPrompt || (runCtx._needStationTools ? '你是镜站内置站内助手。' : '你是一个严谨、准确、直击要点的 AI 助手。');
     baseSys += buildNowContextPrompt();
     baseSys += buildTruthfulnessPrompt();
-    if (runCtx._needStationTools) {
+    if (runCtx._needStationTools || chatCfg.shareFullStationsCtx) {
       baseSys += buildLiveStationsContextPrompt(false);
     } else if (!runCtx._needCommunityTools) {
       baseSys += '\n\n【环境说明】当前对话为通用/联网问答，与中转站运维无关；严禁在搜索词或回答中混入中转站名称或站点无关上下文。本轮未下发站内工具，不能承诺调用；用户问站点/余额/签到时，如实说明需在任务模式或带站点关键词提问才会下发站内工具。';

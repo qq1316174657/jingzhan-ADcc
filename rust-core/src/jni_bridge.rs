@@ -1,7 +1,8 @@
-use crate::bg_engine::{build_widget_snapshot_json, run_bg_account_sync_json};
+use crate::bg_engine::{build_widget_snapshot_json, run_bg_account_sync_json, run_bg_account_sync_json_with_cb, cancel_bg_run};
 use crate::crypto::{decrypt_backup_with_password, encrypt_backup_with_password};
 use crate::gateway::{
-    gateway_clear_logs_json, gateway_self_test_json, gateway_start_json, gateway_status_json,
+    gateway_clear_logs_json, gateway_self_test_cancel_json, gateway_self_test_json,
+    gateway_self_test_progress_json, gateway_start_json, gateway_status_json,
     gateway_stop_json, gateway_sync_routes_json,
 };
 use crate::http::{
@@ -46,33 +47,27 @@ fn to_jstring(env: &JNIEnv, s: &str) -> jstring {
         .unwrap_or(std::ptr::null_mut())
 }
 
-fn panic_payload_msg(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        s.to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown rust panic".to_string()
-    }
+// R33: panic payloads never reach JS; only a generic code + diag id.
+static PANIC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+fn panic_error_json() -> String {
+    let id = PANIC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    json!({"ok": false, "status": 0, "error": "rust_internal_error",
+           "code": "rust_internal_error", "diagId": format!("panic-{}", id)}).to_string()
+}
+fn clear_pending_exception(env: &mut JNIEnv) {
+    if env.exception_check().unwrap_or(false) { let _ = env.exception_clear(); }
 }
 
 fn jni_guard_str<F>(env: &mut JNIEnv, f: F) -> jstring
 where
     F: FnOnce(&mut JNIEnv) -> String,
 {
+    clear_pending_exception(env);
     let out = match catch_unwind(AssertUnwindSafe(|| f(env))) {
         Ok(s) => s,
-        Err(p) => {
-            let msg = format!("Rust JNI panic intercepted: {}", panic_payload_msg(p));
-            json!({
-                "ok": false,
-                "status": 0,
-                "message": msg,
-                "error": msg
-            })
-            .to_string()
-        }
+        Err(_) => panic_error_json(),
     };
+    clear_pending_exception(env);
     to_jstring(env, &out)
 }
 
@@ -104,8 +99,20 @@ where
 }
 
 pub fn dispatch_invoke_cmd(cmd: &str, payload_json: &str) -> String {
+    // R33 unified guard; R51 locked app rejects sensitive invokes.
+    match catch_unwind(AssertUnwindSafe(|| dispatch_invoke_inner(cmd, payload_json))) {
+        Ok(s) => s,
+        Err(_) => panic_error_json(),
+    }
+}
+
+fn dispatch_invoke_inner(cmd: &str, payload_json: &str) -> String {
     let val: Value = serde_json::from_str(payload_json).unwrap_or_else(|_| json!({}));
-    match cmd.trim() {
+    let cmd = cmd.trim();
+    if crate::gateway::is_app_locked() && !matches!(cmd, "engine_info" | "gateway_status") {
+        return json!({"ok": false, "error": "app_locked", "reasonCode": "app_locked"}).to_string();
+    }
+    match cmd {
         "engine_info" => crate::engine_info_json(),
         "build_client_headers" => build_client_headers_json(payload_json),
         "parse_models_catalog" => {
@@ -141,12 +148,20 @@ pub fn dispatch_invoke_cmd(cmd: &str, payload_json: &str) -> String {
                 Err(e) => json!({"ok": false, "error": e}).to_string(),
             }
         }
+        // R24: foreground manual checkin enters the same per-account lock
+        // as background sync (single Rust entry point).
+        "bg_sync_account" => run_async_json(run_bg_account_sync_json(payload_json)),
+        // Phase2 站型包：官方信封验签（Rust ring Ed25519）+ TierB api pipeline
+        "stationpack_verify" => crate::stationpack::verify_pack_envelope_json(payload_json),
+        "stationpack_run_api" => run_async_json(crate::stationpack::run_api_pipeline_json(payload_json)),
         "gateway_start" => gateway_start_json(payload_json),
         "gateway_stop" => gateway_stop_json(),
         "gateway_sync_routes" => gateway_sync_routes_json(payload_json),
         "gateway_status" => gateway_status_json(),
         "gateway_clear_logs" => gateway_clear_logs_json(),
         "gateway_self_test" => gateway_self_test_json(),
+        "gateway_self_test_cancel" => gateway_self_test_cancel_json(),
+        "gateway_self_test_progress" => gateway_self_test_progress_json(),
         "http_reset_pool" => {
             let cleared = reset_http_client_pool();
             json!({"ok": true, "cleared": cleared}).to_string()
@@ -167,6 +182,15 @@ pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_nativeInvoke(
         let p = get_str(e, payload_json);
         dispatch_invoke_cmd(&c, &p)
     })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_nativeSetAppLocked(
+    _env: JNIEnv,
+    _cls: JClass,
+    locked: jboolean,
+) {
+    jni_guard_void(|| crate::gateway::set_app_locked(locked != JNI_FALSE));
 }
 
 #[no_mangle]
@@ -504,6 +528,65 @@ pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_nativeBgSyncAcc
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_nativeBgSyncAccountEx(
+    mut env: JNIEnv,
+    _cls: JClass,
+    req_json: JString,
+    persist_cb: JObject,
+) -> jstring {
+    jni_guard_str(&mut env, |e| {
+        let raw = get_str(e, req_json);
+        let jvm = e.get_java_vm().ok();
+        let global_cb = if persist_cb.is_null() {
+            None
+        } else {
+            e.new_global_ref(persist_cb).ok()
+        };
+        let cb_opt: Option<crate::bg_engine::TokenPersistCb> = match (jvm, global_cb) {
+            (Some(vm), Some(gcb)) => Some(Box::new(move |patch_json: &str| -> bool {
+                if let Ok(mut guard) = vm.attach_current_thread() {
+                    let res = guard.with_local_frame(8, |env| -> jni::errors::Result<bool> {
+                        if let Ok(jstr) = env.new_string(patch_json) {
+                            let obj: &JObject = &jstr;
+                            let call_res = env.call_method(
+                                gcb.as_obj(),
+                                "onPersist",
+                                "(Ljava/lang/String;)Z",
+                                &[JValue::Object(obj)],
+                            );
+                            if env.exception_check().unwrap_or(false) {
+                                let _ = env.exception_clear();
+                                return Ok(false);
+                            }
+                            if let Ok(val) = call_res {
+                                return Ok(val.z().unwrap_or(false));
+                            }
+                        }
+                        Ok(false)
+                    });
+                    return res.unwrap_or(false);
+                }
+                false
+            })),
+            _ => None,
+        };
+        run_async_json(run_bg_account_sync_json_with_cb(&raw, cb_opt))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_nativeBgCancelRun(
+    mut env: JNIEnv,
+    _cls: JClass,
+    run_id: JString,
+) {
+    jni_guard_void(|| {
+        let rid = get_str(&mut env, run_id);
+        cancel_bg_run(&rid);
+    });
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_nativeBgBuildWidgetSnapshot(
     mut env: JNIEnv,
     _cls: JClass,
@@ -744,6 +827,12 @@ mod tests {
         let info: Value = serde_json::from_str(&dispatch_invoke_cmd("engine_info", "{}")).unwrap();
         assert_eq!(info["engine"], "rust+web");
         assert_eq!(info["panicGuard"], "catch_unwind");
+        // R33: panic json carries no payload text
+        let pj: Value = serde_json::from_str(&panic_error_json()).unwrap();
+        assert_eq!(pj["code"], "rust_internal_error");
+        assert!(pj["diagId"].as_str().unwrap().starts_with("panic-"));
+        // R51 locked-dispatch covered in gateway tests (serialized there
+        // to avoid racing the process-global lock flag).
 
         let unk: Value = serde_json::from_str(&dispatch_invoke_cmd("nope", "{}")).unwrap();
         assert_eq!(unk["ok"], false);

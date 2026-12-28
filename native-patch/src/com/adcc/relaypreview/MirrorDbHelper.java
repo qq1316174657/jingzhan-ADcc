@@ -15,9 +15,12 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * MirrorStation (镜站) Native SQLite Engine (v2 Revised Schema, Step 1 + Step 2).
@@ -34,7 +37,16 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
     private static final String GUARD_PREFS = "mirror_db_guard";
     private static final String GUARD_FUTURE_VER = "downgrade_future_version";
-    private static final Object DB_FILE_LOCK = new Object();
+    /* 文件级互斥闸门（最小正确方案）: 普通 DB 使用（dispatch 写/读、
+       applyBackgroundUpdates、直读入口）持共享锁，彼此仍可并发（WAL 语义
+       不变）；整库导出/恢复的文件拷贝与换文件持独占锁，与一切 DB 使用
+       互斥，防换文件窗口内写入落到旧 inode、读打开新建空库掩盖 .bak。
+       导出/恢复的解密与临时库校验在锁外，只锁文件段。共享锁不可升级
+       为独占锁，故 dispatch 对 export/restore 命令不取共享锁，由 handler
+       的文件段自取独占锁。fair=true 防独占段被连续读饿死。锁序:
+       RW 锁 -> MirrorDbHelper.class -> this(openDbForRead)，无逆序路径。 */
+    private static final ReentrantReadWriteLock DB_FILE_RW_LOCK =
+            new ReentrantReadWriteLock(true);
 
     private static final class DowngradeBlockedException extends RuntimeException {
         final int futureVersion;
@@ -48,12 +60,17 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
     private static volatile boolean readOnlyDowngrade = false;
     private static volatile int detectedFutureVersion = 0;
     private SQLiteDatabase downgradeRoDb = null;
+    private volatile long cachedGuardMtime = -1L;
+    private volatile long cachedGuardLen = -1L;
+    private volatile int cachedGuardDiskVer = -1;
+    private volatile boolean preexistingScrubbed = false;
 
     private final Context appCtx;
 
     private MirrorDbHelper(Context ctx) {
         super(ctx.getApplicationContext(), DB_NAME, null, DB_VERSION);
         this.appCtx = ctx.getApplicationContext();
+        recoverMissingMainDbFromBak();
         refreshDowngradeGuardState();
     }
 
@@ -93,7 +110,15 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
     private void refreshDowngradeGuardState() {
         File dbFile = appCtx.getDatabasePath(DB_NAME);
+        long mtime = (dbFile != null && dbFile.exists()) ? dbFile.lastModified() : -1L;
+        long flen = (dbFile != null && dbFile.exists()) ? dbFile.length() : -1L;
+        if (mtime == cachedGuardMtime && flen == cachedGuardLen && cachedGuardDiskVer >= 0) {
+            return;
+        }
         int diskVer = readDiskUserVersion(dbFile);
+        cachedGuardMtime = mtime;
+        cachedGuardLen = flen;
+        cachedGuardDiskVer = diskVer;
         if (diskVer > DB_VERSION) { persistDowngradeGuard(diskVer); return; }
         int savedFuture = 0;
         try { savedFuture = appCtx.getSharedPreferences(GUARD_PREFS, Context.MODE_PRIVATE).getInt(GUARD_FUTURE_VER, 0); } catch (Throwable ignored) {}
@@ -339,6 +364,91 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         throw new DowngradeBlockedException(oldVersion);
     }
 
+    /* 恢复换文件崩溃窗口: 主库已改名 .bak.<stamp>、新库未就位时进程被杀，
+       下次启动主库缺失。若直接打开会新建空库掩盖 .bak（原数据看似全丢），
+       故构造期（实例发布前、单进程无并发恢复）先把最新有效 .bak 还原。
+       WAL/SHM 先搬（主侧已有=原库 WAL 未搬走，保留主侧；bak 侧有而主侧
+       无才搬），再搬主库；中途再崩下次启动仍可续还原。rename 失败走
+       拷贝到临时名再改名，.bak 保留到主库就位。 */
+    private void recoverMissingMainDbFromBak() {
+        try {
+            File dbFile = appCtx.getDatabasePath(DB_NAME);
+            if (dbFile == null || dbFile.exists()) return;
+            File parent = dbFile.getParentFile();
+            if (parent == null || !parent.isDirectory()) return;
+            File[] files = parent.listFiles();
+            if (files == null) return;
+            String prefix = DB_NAME + ".bak.";
+            File best = null;
+            for (File f : files) {
+                String n = f.getName();
+                if (!n.startsWith(prefix) || n.endsWith("-wal") || n.endsWith("-shm")) continue;
+                if (!f.isFile() || f.length() < 100 || readDiskUserVersion(f) <= 0) continue;
+                if (best == null || f.lastModified() > best.lastModified()) best = f;
+            }
+            if (best == null) return;
+            restoreDbSidecar(best, dbFile, "-wal");
+            restoreDbSidecar(best, dbFile, "-shm");
+            if (best.renameTo(dbFile)) return;
+            File tmp = new File(parent, DB_NAME + ".recover.tmp");
+            FileInputStream fis = new FileInputStream(best);
+            try {
+                FileOutputStream fos = new FileOutputStream(tmp);
+                try {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = fis.read(buf)) != -1) fos.write(buf, 0, n);
+                    fos.flush();
+                    try { fos.getFD().sync(); } catch (Throwable ignoredSync) {}
+                } finally {
+                    try { fos.close(); } catch (Exception ignoredClose) {}
+                }
+            } finally {
+                try { fis.close(); } catch (Exception ignoredClose) {}
+            }
+            if (tmp.renameTo(dbFile)) best.delete();
+            else tmp.delete();
+        } catch (Throwable ignored) {}
+    }
+
+    private void restoreDbSidecar(File bak, File dbFile, String suffix) {
+        try {
+            File src = new File(bak.getPath() + suffix);
+            File dst = new File(dbFile.getPath() + suffix);
+            if (src.isFile() && !dst.exists()) src.renameTo(dst);
+        } catch (Throwable ignored) {}
+    }
+
+    /* 统一 upsert: UPDATE 命中只改入参列（未入参列保留旧值，不整行
+       REPLACE 冲掉关联字段/触发级联删除）；未命中 insertOrThrow。
+       insertOnlyCols 只在新建行写入（如 created_at、breaker-only 的
+       latency/extra_json 占位），更新时不覆盖旧值。 */
+    private static void upsertRow(SQLiteDatabase db, String table, ContentValues cv,
+                                  String where, String[] whereArgs,
+                                  String... insertOnlyCols) {
+        ContentValues upd = cv;
+        if (insertOnlyCols != null && insertOnlyCols.length > 0) {
+            upd = new ContentValues(cv);
+            for (String col : insertOnlyCols) upd.remove(col);
+        }
+        if (db.update(table, upd, where, whereArgs) <= 0) {
+            db.insertOrThrow(table, null, cv);
+        }
+    }
+
+    /** 只读读入口（降级只读 guard 内）: 外部调用方禁止直接
+        getReadableDatabase() 绕 guard、或在恢复换文件窗口新建空库。
+        共享锁只罩打开动作（打开会被恢复独占段挡住）；返回后恢复可能
+        close 该库，调用方查询须自带异常兜底（现有调用方已兜）。 */
+    public SQLiteDatabase openReadableDbGuarded() {
+        DB_FILE_RW_LOCK.readLock().lock();
+        try {
+            return openDbForRead();
+        } finally {
+            DB_FILE_RW_LOCK.readLock().unlock();
+        }
+    }
+
     private SQLiteDatabase openDbForWrite() throws Exception {
         refreshDowngradeGuardState();
         if (readOnlyDowngrade) {
@@ -374,6 +484,18 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
     public String dispatch(String cmd, String payloadJson) {
         String c = cmd == null ? "" : cmd.trim();
+        // export/restore 的文件段自取独占锁；共享锁不可升级，故此处不罩。
+        boolean fileCmd = "db.exportEncryptedDb".equals(c)
+                || "db.restoreEncryptedDb".equals(c);
+        if (!fileCmd) DB_FILE_RW_LOCK.readLock().lock();
+        try {
+            return dispatchInternal(c, payloadJson);
+        } finally {
+            if (!fileCmd) DB_FILE_RW_LOCK.readLock().unlock();
+        }
+    }
+
+    private String dispatchInternal(String c, String payloadJson) {
         try {
             JSONObject p = (payloadJson != null && payloadJson.trim().startsWith("{"))
                     ? new JSONObject(payloadJson) : new JSONObject();
@@ -499,7 +621,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         ContentValues cv = new ContentValues();
         cv.put("key", key);
         cv.put("value", value == null ? "" : value);
-        db.insertWithOnConflict("migration_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        upsertRow(db, "migration_meta", cv, "key = ?", new String[]{key});
     }
 
     private JSONObject handleStatus() throws Exception {
@@ -978,7 +1100,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             putMetaValue(db, "migrated_from_ls_at", nowStr);
             putMetaValue(db, "storage_mode", "sqlite_only");
-            putMetaValue(db, "source_version", p.optString("appVersion", "v4.1.15"));
+            putMetaValue(db, "source_version", p.optString("appVersion", "v4.2.0"));
             putMetaValue(db, "verify_counts", verifyObj.toString());
             putMetaValue(db, "verify_checksums", sumObj.toString());
 
@@ -1007,7 +1129,43 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         }
     }
 
+    /** Soft-delete keeps only a tombstone (id + deleted_at): plaintext
+     *  titles/drafts/extra_json and chat messages are scrubbed so a
+     *  deleted row cannot leak content via DB file inspection. */
+    private void scrubSoftDeleted(SQLiteDatabase db, String table, String id, long now) {
+        ContentValues dcv = new ContentValues();
+        dcv.put("deleted_at", now);
+        dcv.put("updated_at", now);
+        if ("chat_sessions".equals(table)) {
+            dcv.putNull("title"); dcv.putNull("draft"); dcv.putNull("extra_json");
+            dcv.putNull("station_id"); dcv.putNull("acct_id"); dcv.putNull("model_id");
+            db.delete("chat_messages", "session_id = ?", new String[]{id});
+        } else if ("stations".equals(table)) {
+            dcv.putNull("name"); dcv.putNull("base_url"); dcv.putNull("note"); dcv.putNull("extra_json");
+            db.delete("models_cache", "station_id = ?", new String[]{id});
+        } else if ("accounts".equals(table)) {
+            dcv.putNull("label"); dcv.putNull("vault_ref"); dcv.putNull("extra_json");
+            dcv.putNull("balance"); dcv.putNull("checkin_status");
+        }
+        db.update(table, dcv, "id = ?", new String[]{id});
+    }
+    private void scrubPreexistingSoftDeleted(SQLiteDatabase db) {
+        if (preexistingScrubbed) return;
+        preexistingScrubbed = true;
+        long now = System.currentTimeMillis();
+        for (String table : new String[]{"chat_sessions", "stations", "accounts"}) {
+            Cursor c = null;
+            try {
+                c = db.rawQuery("SELECT id FROM " + table
+                        + " WHERE deleted_at IS NOT NULL AND extra_json IS NOT NULL", null);
+                while (c != null && c.moveToNext()) scrubSoftDeleted(db, table, c.getString(0), now);
+            } catch (Throwable ignored) {
+            } finally { if (c != null) try { c.close(); } catch (Exception ignored) {} }
+        }
+    }
+
     private int[] upsertStationsInTx(SQLiteDatabase db, JSONArray stations, boolean softDeleteMissing) throws Exception {
+        scrubPreexistingSoftDeleted(db);
         long now = System.currentTimeMillis();
         Set<String> seenStIds = new HashSet<String>();
         Set<String> seenAcctRowIds = new HashSet<String>();
@@ -1086,28 +1244,73 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 acv.put("created_at", a.optLong("addedAt", now));
                 acv.put("updated_at", now);
                 acv.putNull("deleted_at");
-                db.insertWithOnConflict("accounts", null, acv, SQLiteDatabase.CONFLICT_REPLACE);
+                // created_at 只在新建行写入，更新不覆盖原创建时间。
+                upsertRow(db, "accounts", acv, "id = ?", new String[]{rowId}, "created_at");
 
                 // Sync per-account models_cache
                 JSONArray models = a.optJSONArray("models");
                 if (models != null) {
+                    // kind 保留: 入参（对象条目 kind/type 或账号 modelKinds
+                    // 映射）优先，其次沿用旧行 kind，都没有留空——不恒写
+                    // chat 冒充已知类型。删行前先读旧值。
+                    Map<String, String> oldKinds = new HashMap<String, String>();
+                    Cursor ck = null;
+                    try {
+                        ck = db.rawQuery("SELECT model_id, kind FROM models_cache WHERE account_id = ?",
+                                new String[]{rowId});
+                        while (ck != null && ck.moveToNext()) {
+                            String omid = ck.getString(0);
+                            String okind = ck.getString(1);
+                            if (omid != null && okind != null && okind.length() > 0) {
+                                oldKinds.put(omid, okind);
+                            }
+                        }
+                    } catch (Throwable ignoredKind) {
+                    } finally {
+                        if (ck != null) try { ck.close(); } catch (Exception ignored) {}
+                    }
+                    JSONObject kindMap = a.optJSONObject("modelKinds");
                     db.delete("models_cache", "account_id = ?", new String[]{rowId});
                     Set<String> delSet = new HashSet<String>();
                     JSONArray dm = a.optJSONArray("deletedModels");
                     if (dm != null) {
                         for (int di = 0; di < dm.length(); di++) delSet.add(dm.optString(di, ""));
                     }
+                    android.database.sqlite.SQLiteStatement mStmt = db.compileStatement(
+                            "INSERT INTO models_cache (account_id, station_id, model_id, kind, blacklisted, fetched_at) VALUES (?, ?, ?, ?, ?, ?)");
+                    Set<String> insertedModels = new HashSet<String>();
+                    try {
                     for (int mi = 0; mi < models.length(); mi++) {
-                        String mid = models.optString(mi, "").trim();
-                        if (mid.length() == 0) continue;
-                        ContentValues mcv = new ContentValues();
-                        mcv.put("account_id", rowId);
-                        mcv.put("station_id", stId);
-                        mcv.put("model_id", mid);
-                        mcv.put("kind", "chat");
-                        mcv.put("blacklisted", delSet.contains(mid) ? 1 : 0);
-                        mcv.put("fetched_at", now);
-                        db.insertWithOnConflict("models_cache", null, mcv, SQLiteDatabase.CONFLICT_REPLACE);
+                        // 入参兼容字符串 id 与对象 {id/model/model_id, kind/type}。
+                        String mid;
+                        String mkind = null;
+                        JSONObject mObj = models.optJSONObject(mi);
+                        if (mObj != null) {
+                            mid = mObj.optString("id",
+                                    mObj.optString("model", mObj.optString("model_id", ""))).trim();
+                            mkind = mObj.optString("kind", mObj.optString("type", "")).trim();
+                            if (mkind.length() == 0) mkind = null;
+                        } else {
+                            mid = models.optString(mi, "").trim();
+                        }
+                        if (mid.length() == 0 || !insertedModels.add(mid)) continue;
+                        if (mkind == null && kindMap != null) {
+                            String km = kindMap.optString(mid, "").trim();
+                            if (km.length() > 0) mkind = km;
+                        }
+                        if (mkind == null) mkind = oldKinds.get(mid);
+                        mStmt.clearBindings();
+                        mStmt.bindString(1, rowId);
+                        mStmt.bindString(2, stId);
+                        mStmt.bindString(3, mid);
+                        if (mkind != null && mkind.length() > 0) mStmt.bindString(4, mkind);
+                        else mStmt.bindNull(4);
+                        mStmt.bindLong(5, delSet.contains(mid) ? 1L : 0L);
+                        mStmt.bindLong(6, now);
+                        mStmt.executeInsert();
+                    }
+                    } finally {
+                        try { mStmt.close(); } catch (Exception ignoredCloseStmt) {}
                     }
                 }
             }
@@ -1119,12 +1322,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             try {
                 while (cs != null && cs.moveToNext()) {
                     String oldId = cs.getString(0);
-                    if (!seenStIds.contains(oldId)) {
-                        ContentValues dcv = new ContentValues();
-                        dcv.put("deleted_at", now);
-                        dcv.put("updated_at", now);
-                        db.update("stations", dcv, "id = ?", new String[]{oldId});
-                    }
+                    if (!seenStIds.contains(oldId)) scrubSoftDeleted(db, "stations", oldId, now);
                 }
             } finally { if (cs != null) try { cs.close(); } catch (Exception ignored) {} }
 
@@ -1132,15 +1330,11 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             try {
                 while (ca != null && ca.moveToNext()) {
                     String oldAid = ca.getString(0);
-                    if (!seenAcctRowIds.contains(oldAid)) {
-                        ContentValues dcv = new ContentValues();
-                        dcv.put("deleted_at", now);
-                        dcv.put("updated_at", now);
-                        db.update("accounts", dcv, "id = ?", new String[]{oldAid});
-                    }
+                    if (!seenAcctRowIds.contains(oldAid)) scrubSoftDeleted(db, "accounts", oldAid, now);
                 }
             } finally { if (ca != null) try { ca.close(); } catch (Exception ignored) {} }
         }
+        MirrorNativeKit.invalidateStationOriginCache();
         return new int[]{stCnt, acctCnt};
     }
 
@@ -1171,7 +1365,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             cv.put("source", e.optString("src", "checkin"));
             cv.put("extra_json", e.toString());
             cv.put("created_at", e.optLong("at", System.currentTimeMillis()));
-            db.insertWithOnConflict("checkin_ledger", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+            upsertRow(db, "checkin_ledger", cv, "id = ?", new String[]{id});
             cnt++;
         }
         return cnt;
@@ -1185,6 +1379,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
     }
 
     private int[] upsertChatSessionsInTx(SQLiteDatabase db, JSONArray sessions, boolean softDeleteMissing) throws Exception {
+        scrubPreexistingSoftDeleted(db);
         long now = System.currentTimeMillis();
         Set<String> seenSess = new HashSet<String>();
         int sCnt = 0;
@@ -1263,12 +1458,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             try {
                 while (cs != null && cs.moveToNext()) {
                     String oldSid = cs.getString(0);
-                    if (!seenSess.contains(oldSid)) {
-                        ContentValues dcv = new ContentValues();
-                        dcv.put("deleted_at", now);
-                        dcv.put("updated_at", now);
-                        db.update("chat_sessions", dcv, "id = ?", new String[]{oldSid});
-                    }
+                    if (!seenSess.contains(oldSid)) scrubSoftDeleted(db, "chat_sessions", oldSid, now);
                 }
             } finally { if (cs != null) try { cs.close(); } catch (Exception ignored) {} }
         }
@@ -1286,7 +1476,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             cv.put("ws_id", wid);
             cv.put("payload_json", String.valueOf(v));
             cv.put("updated_at", now);
-            db.insertWithOnConflict("workspace_memories", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+            upsertRow(db, "workspace_memories", cv, "ws_id = ?", new String[]{wid});
         }
     }
 
@@ -1303,7 +1493,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 cv.put("key", k);
                 cv.put("value", kv.optString(k, ""));
                 cv.put("updated_at", now);
-                db.insertWithOnConflict("kv_settings", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                upsertRow(db, "kv_settings", cv, "key = ?", new String[]{k});
             }
         }
     }
@@ -1327,7 +1517,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 cv.put("extra_json", v.toString());
                 cv.put("verified_at", v.optLong("at", now));
                 cv.put("expires_at", v.optLong("exp", now + 86400000L));
-                db.insertWithOnConflict("route_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                upsertRow(db, "route_cache", cv, "cache_key = ?", new String[]{ck});
             }
         }
         JSONObject pricing = tel.optJSONObject("modelPricing");
@@ -1351,7 +1541,8 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                     cv.put("currency", pObj != null ? pObj.optString("cur", "USD") : "USD");
                     cv.put("extra_json", String.valueOf(pv));
                     cv.put("fetched_at", now);
-                    db.insertWithOnConflict("model_pricing", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                    upsertRow(db, "model_pricing", cv,
+                            "station_id = ? AND model_id = ?", new String[]{stId, mid});
                 }
             }
         }
@@ -1385,7 +1576,8 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                     cv.put("checked_at", hv.optLong("at", now));
                     cv.put("fail_reason", hv.optString("err", mb != null ? mb.optString("reason", "") : ""));
                     cv.put("extra_json", hv.toString());
-                    db.insertWithOnConflict("model_health", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                    upsertRow(db, "model_health", cv,
+                            "station_id = ? AND model_id = ?", new String[]{stId, mid});
                 }
             }
             if (mBreaker != null) {
@@ -1408,7 +1600,11 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                     cv.put("checked_at", now);
                     cv.put("fail_reason", bv.optString("reason", ""));
                     cv.put("extra_json", bv.toString());
-                    db.insertWithOnConflict("model_health", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                    // breaker-only 行只更新熔断字段，不冲已有 latency/
+                    // speed/extra_json（占位值只在新建行写入）。
+                    upsertRow(db, "model_health", cv,
+                            "station_id = ? AND model_id = ?", new String[]{stId, mid},
+                            "latency_ms", "speed_tps", "extra_json");
                 }
             }
         }
@@ -1552,6 +1748,15 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
     public String getKvRaw(String key) {
         if (key == null || key.length() == 0) return null;
+        DB_FILE_RW_LOCK.readLock().lock();
+        try {
+            return getKvRawInternal(key);
+        } finally {
+            DB_FILE_RW_LOCK.readLock().unlock();
+        }
+    }
+
+    private String getKvRawInternal(String key) {
         Cursor c = null;
         try {
             SQLiteDatabase db = openDbForRead();
@@ -1599,6 +1804,16 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
     /** Called directly by MirrorNativeKit.runBackgroundSyncAndCheckin so background updates persist in SQLite immediately. */
     public void applyBackgroundUpdates(JSONArray updates) {
+        // 与导出/恢复独占段互斥（共享锁），防后台写落到换文件前的旧库。
+        DB_FILE_RW_LOCK.readLock().lock();
+        try {
+            applyBackgroundUpdatesInternal(updates);
+        } finally {
+            DB_FILE_RW_LOCK.readLock().unlock();
+        }
+    }
+
+    private void applyBackgroundUpdatesInternal(JSONArray updates) {
         if (updates == null || updates.length() == 0 || readOnlyDowngrade) return;
         try {
             SQLiteDatabase db = openDbForWrite();
@@ -1700,7 +1915,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         lcv.put("source", "bg");
                         lcv.put("extra_json", lObj.toString());
                         lcv.put("created_at", ckAt);
-                        db.insertWithOnConflict("checkin_ledger", null, lcv, SQLiteDatabase.CONFLICT_REPLACE);
+                        upsertRow(db, "checkin_ledger", lcv, "id = ?", new String[]{lid});
                     }
                 }
                 pruneLedgerInTx(db);
@@ -1716,6 +1931,15 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
     /** Direct SQLite read for native background sync & desktop widget when KEY_BG_META is empty. */
     public JSONArray loadStationsMetaForBg() {
+        DB_FILE_RW_LOCK.readLock().lock();
+        try {
+            return loadStationsMetaForBgInternal();
+        } finally {
+            DB_FILE_RW_LOCK.readLock().unlock();
+        }
+    }
+
+    private JSONArray loadStationsMetaForBgInternal() {
         JSONArray out = new JSONArray();
         try {
             SQLiteDatabase db = openDbForRead();
@@ -1732,14 +1956,40 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 meta.put("name", st.optString("name", ""));
                 meta.put("siteUrl", st.optString("siteUrl", ""));
                 meta.put("url", st.optString("siteUrl", ""));
-                meta.put("apiBase", st.optString("apiBase", ""));
-                meta.put("apiHost", st.optString("apiHost", ""));
+                // J-36: align with JS effApiBase (empty apiBase falls back to siteUrl)
+                meta.put("apiBase", st.optString("apiBase", "").length() > 0
+                        ? st.optString("apiBase", "") : st.optString("siteUrl", ""));
+                if (st.optJSONArray("privateHostOptInOrigins") != null) {
+                    meta.put("privateHostOptInOrigins", st.optJSONArray("privateHostOptInOrigins"));
+                } else if (st.optBoolean("allowPrivateHost", false)) {
+                    // CR-3: DB-fallback meta derives opt-in origins from the
+                    // explicit allowPrivateHost toggle, same as JS bgMeta.
+                    JSONArray optIns = new JSONArray();
+                    String[] candUrls = new String[]{
+                            st.optString("siteUrl", ""), st.optString("apiHost", ""),
+                            st.optString("apiBase", "")};
+                    for (String cu : candUrls) {
+                        String co = MirrorNativeKit.originOfUrl(cu);
+                        boolean dup = false;
+                        for (int oi = 0; oi < optIns.length(); oi++) {
+                            if (co.equals(optIns.optString(oi, ""))) { dup = true; break; }
+                        }
+                        if (co.length() > 0 && !dup) optIns.put(co);
+                    }
+                    meta.put("privateHostOptInOrigins", optIns);
+                    meta.put("privateHostOptIn", true);
+                }
+                meta.put("apiHost", st.optString("apiHost", "").length() > 0 ? st.optString("apiHost", "") : st.optString("siteUrl", ""));
                 meta.put("type", st.optString("type", "newapi"));
                 meta.put("adapterResolved", st.optString("adapterResolved", ""));
                 meta.put("quotaPerUnit", st.optDouble("quotaPerUnit", 500000.0));
                 meta.put("veloera", st.optBoolean("veloera", false));
                 meta.put("visitCk", st.optBoolean("visitCk", false));
                 meta.put("reloginCk", st.optBoolean("reloginCk", false));
+                meta.put("webLogin", st.optBoolean("webLogin", false));
+                meta.put("loginUrl", st.optString("loginUrl", ""));
+                meta.put("reloginMode", st.optString("reloginMode", ""));
+                meta.put("hasPw", st.optBoolean("hasPw", false));
                 meta.put("checkinDisabled", st.optBoolean("checkinDisabled", false));
                 meta.put("activeAcctId", st.optString("activeAcctId", "default"));
                 String natCur = st.optString("nativeCurrency", st.optString("voCurrency", "")).trim().toUpperCase(java.util.Locale.US);
@@ -1762,8 +2012,32 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 meta.put("requestsUnit", isReq);
                 meta.put("genStyle", st.optString("genStyle", ""));
                 meta.put("probeUa", st.optString("probeUa", ""));
+                if (st.optJSONObject("customHeaders") != null) meta.put("customHeaders", st.optJSONObject("customHeaders"));
                 meta.put("ckPage", st.optString("ckPage", ""));
+                meta.put("checkinPath", st.optString("checkinPath", ""));
+                meta.put("webUrl", st.optString("webUrl", ""));
+                JSONObject ckFoundDb = st.optJSONObject("ckFound");
+                if (ckFoundDb != null && "page".equals(ckFoundDb.optString("kind", ""))
+                        && ckFoundDb.optString("url", "").length() > 0) {
+                    JSONObject ckFoundMeta = new JSONObject();
+                    ckFoundMeta.put("kind", "page");
+                    ckFoundMeta.put("url", ckFoundDb.optString("url", ""));
+                    meta.put("ckFound", ckFoundMeta);
+                }
+                if (st.optJSONObject("ckApi") != null) meta.put("ckApi", st.optJSONObject("ckApi"));
+                if (st.optJSONArray("ckSteps") != null) meta.put("ckSteps", st.optJSONArray("ckSteps"));
+                meta.put("ckBtnSelector", st.optString("ckBtnSelector", ""));
+                meta.put("ckBtnText", st.optString("ckBtnText", ""));
+                meta.put("ckBtnTextSrc", st.optString("ckBtnTextSrc", ""));
+                meta.put("ckAnchorKwSrc", st.optString("ckAnchorKwSrc", ""));
+                if (st.optJSONObject("ckBtnRegion") != null) meta.put("ckBtnRegion", st.optJSONObject("ckBtnRegion"));
+                if (st.optJSONObject("ckBtnAnchor") != null) meta.put("ckBtnAnchor", st.optJSONObject("ckBtnAnchor"));
+                meta.put("ckNeedVisible", st.optBoolean("ckNeedVisible", false));
+                meta.put("ckApiFirst", st.optBoolean("ckApiFirst", false));
+                double ckDelDb = st.optDouble("ckDelaySec", 0.0);
+                if (!Double.isNaN(ckDelDb) && !Double.isInfinite(ckDelDb) && ckDelDb > 0.0) meta.put("ckDelaySec", ckDelDb);
                 meta.put("sub2NoRefresh", st.optBoolean("sub2NoRefresh", false));
+                meta.put("sub2NoRefreshAt", st.optLong("sub2NoRefreshAt", 0L));
                 String sym = "$";
                 if ("CNY".equals(natCur) || (!natCur.equals("USD") && "CNY".equalsIgnoreCase(dispType))) sym = "¥";
                 else if ("EUR".equals(natCur) || "EUR".equalsIgnoreCase(dispType)) sym = "€";
@@ -1779,7 +2053,25 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 meta.put("rate", rate);
                 long stSrvMs = st.optLong("_srvMs", 0L);
                 long stRecvMs = st.optLong("_srvRecvMs", 0L);
-                if (stSrvMs > 0L && stRecvMs > 0L) meta.put("srvClockOffsetMs", stSrvMs - stRecvMs);
+                if (stSrvMs > 0L && stRecvMs > 0L) {
+                    long offDb = stSrvMs - stRecvMs;
+                    if (offDb > 86400000L) offDb = 86400000L;
+                    if (offDb < -86400000L) offDb = -86400000L;
+                    meta.put("srvClockOffsetMs", offDb);
+                }
+                if (subExp.length() >= 10) {
+                    try {
+                        java.text.SimpleDateFormat sdfDb = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+                        sdfDb.setLenient(false);
+                        java.text.ParsePosition ppDb = new java.text.ParsePosition(0);
+                        java.util.Date expDateDb = sdfDb.parse(subExp.substring(0, 10), ppDb);
+                        if (ppDb.getIndex() != 10) expDateDb = null;
+                        if (expDateDb != null) {
+                            long daysDb = (long) Math.ceil((expDateDb.getTime() - System.currentTimeMillis()) / 86400000.0);
+                            meta.put("subDaysLeft", daysDb);
+                        }
+                    } catch (Exception ignoredSubDb) {}
+                }
                 String stIdStr = st.optString("id", "");
                 JSONArray rawAccts = st.optJSONArray("accounts");
                 JSONArray mAccts = new JSONArray();
@@ -1790,19 +2082,52 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         String aid = ra.optString("id", "default");
                         JSONObject ma = new JSONObject();
                         ma.put("id", aid);
-                        ma.put("label", ra.optString("label", "主号"));
+                        String aLbl = ra.optString("label", "主号");
+                        String stNameStr = st.optString("name", "");
+                        boolean aBannedDb = ra.optBoolean("banned", false) || "banned".equals(ra.optString("state", ""));
+                        ma.put("label", aLbl);
+                        ma.put("banned", aBannedDb);
+                        ma.put("dispName", (rawAccts.length() > 1 && aLbl.length() > 0) ? (stNameStr + " · " + aLbl) : stNameStr);
                         ma.put("usageDisabled", ra.optBoolean("usageDisabled", false));
                         ma.put("credKey", "default".equals(aid) ? ("cred_" + stIdStr) : ("cred_" + stIdStr + "__" + aid));
                         ma.put("acctKey", "default".equals(aid) ? stIdStr : (stIdStr + "__" + aid));
                         ma.put("state", ra.optString("state", "idle"));
-                        ma.put("checkin", ra.optString("checkin", "pending"));
+                        ma.put("connState", ra.optString("connState", ""));
+                        ma.put("checkin", (aBannedDb || st.optBoolean("checkinDisabled", false) || ra.optBoolean("checkinDisabled", false)) ? "none" : ra.optString("checkin", "pending"));
                         ma.put("checkinDay", ra.optString("checkinDay", ""));
+                        // J-36: always present, same as JS main-path meta.
+                        ma.put("checkinPendingDay", ra.optString("checkinPendingDay", ""));
+                        ma.put("ckSubmittedAt", ra.optLong("ckSubmittedAt", 0L));
+                        ma.put("credGen", ra.optLong("credGen", 0L));
+                        // CR-4b: DB-fallback accounts carry the same bg
+                        // eligibility signal as JS bgMeta.
+                        ma.put("reloginMode", ra.optString("reloginMode", st.optString("reloginMode", "")));
+                        ma.put("hasPw", ra.optBoolean("hasPw", st.optBoolean("hasPw", false)));
+                        boolean raManual = ra.optBoolean("manualReloginRequired", false);
+                        boolean raHasAuto = ma.optBoolean("hasPw", false)
+                                || "github".equals(ma.optString("reloginMode", ""))
+                                || "linuxdo".equals(ma.optString("reloginMode", ""))
+                                || "password".equals(ma.optString("reloginMode", ""));
+                        boolean raBgElig = raHasAuto || !(raManual
+                                || ra.optString("reloginBlock", "").length() > 0);
+                        ma.put("bgEligible", raBgElig);
+                        ma.put("bgSkipReason", raBgElig ? "" : "manual_relogin_required");
+                        ma.put("manualReloginRequired", raManual);
+                        ma.put("quarantineAction", ra.optString("quarantineAction", ""));
+                        ma.put("manual", ra.optBoolean("manual", false));
                         long aSrvMs = ra.optLong("_srvMs", 0L);
                         long aRecvMs = ra.optLong("_srvRecvMs", 0L);
-                        if (aSrvMs > 0L && aRecvMs > 0L) ma.put("srvClockOffsetMs", aSrvMs - aRecvMs);
+                        if (aSrvMs > 0L && aRecvMs > 0L) {
+                            long aOff = aSrvMs - aRecvMs;
+                            if (aOff > 86400000L) aOff = 86400000L;
+                            if (aOff < -86400000L) aOff = -86400000L;
+                            ma.put("srvClockOffsetMs", aOff);
+                        }
                         JSONObject lv = ra.optJSONObject("live");
                         if (lv != null && lv.has("balance") && !lv.isNull("balance")) {
                             ma.put("balance", lv.optDouble("balance", 0.0));
+                        } else if (ra.has("balance") && !ra.isNull("balance")) {
+                            ma.put("balance", ra.optDouble("balance", 0.0));
                         }
                         mAccts.put(ma);
                     }
@@ -1840,7 +2165,9 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         if (password.length() == 0) return new JSONObject().put("ok", false).put("error", "整库导出必须提供加密口令");
         byte[] rawBytes;
         int exportVer;
-        synchronized (DB_FILE_LOCK) {
+        // 独占段: checkpoint+读文件期间挡住一切 DB 使用，拷贝才一致。
+        DB_FILE_RW_LOCK.writeLock().lock();
+        try {
             refreshDowngradeGuardState();
             if (!readOnlyDowngrade) {
                 JSONObject ckpt = null;
@@ -1868,6 +2195,8 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 try { fis.close(); } catch (Exception ignored) {}
             }
             rawBytes = bos.toByteArray();
+        } finally {
+            DB_FILE_RW_LOCK.writeLock().unlock();
         }
         byte[] magic = "SQLite format 3\0".getBytes("US-ASCII");
         if (rawBytes.length < 100) return new JSONObject().put("ok", false).put("error", "导出失败：数据库文件异常过小");
@@ -1931,7 +2260,10 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 if (tmpDb != null) try { tmpDb.close(); } catch (Throwable ignored) {}
             }
             long stCnt;
-            synchronized (DB_FILE_LOCK) {
+            // 独占段: 关库+换文件+复检期间挡住一切 DB 使用；解密与临时
+            // 库校验已在锁外完成，不长时间挡写。
+            DB_FILE_RW_LOCK.writeLock().lock();
+            try {
                 synchronized (MirrorDbHelper.class) {
                     closeDowngradeRoDb();
                     try { close(); } catch (Throwable ignored) {}
@@ -1961,13 +2293,22 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         if (hadMain) bakFile.renameTo(dbFile);
                         if (hadWal) bakWal.renameTo(wal);
                         if (hadShm) bakShm.renameTo(shm);
+                        cachedGuardMtime = -1L;
+                        cachedGuardDiskVer = -1;
                         refreshDowngradeGuardState();
+                        MirrorNativeKit.invalidateStationOriginCache();
                         throw new IllegalStateException("恢复后复检失败，已自动回滚原数据库: " + verifyErr.getMessage(), verifyErr);
                     }
+                    cachedGuardMtime = -1L;
+                    cachedGuardDiskVer = -1;
+                    preexistingScrubbed = false;
+                    MirrorNativeKit.invalidateStationOriginCache();
                     if (bakFile.exists()) bakFile.delete();
                     if (bakWal.exists()) bakWal.delete();
                     if (bakShm.exists()) bakShm.delete();
                 }
+            } finally {
+                DB_FILE_RW_LOCK.writeLock().unlock();
             }
             return new JSONObject().put("ok", true).put("stations", stCnt).put("dbBytes", dbBytes.length);
         } finally {

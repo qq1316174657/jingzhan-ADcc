@@ -12,7 +12,7 @@
 <main id="tabViewport" role="main">
   <div id="tabTrack">
     <div id="pagesRoot"></div>
-    <section id="chatView" aria-label="镜站全能工作台">
+    <section id="chatView" aria-label="镜站全能工作台" aria-hidden="true" inert>
       <header class="chat-topbar" id="chatTopbar">
         <div class="chat-tb-row">
           <button type="button" class="chat-pill-btn icon-only" onclick="openChatSessOverlay()" aria-label="会话历史">
@@ -41,9 +41,6 @@
           </button>
           <button type="button" class="chat-pill-btn mem-on" id="chatMemBtn" onclick="openChatMemOverlay()" aria-label="工作区跨会话记忆">
             <span class="chat-pill-tx" id="chatMemBtnLabel">🧠 记忆</span>
-          </button>
-          <button type="button" class="chat-pill-btn" id="chatFilesBtn" onclick="openChatFilesOverlay()">
-            <span class="chat-pill-tx">文件</span>
           </button>
         </div>
       </header>
@@ -117,7 +114,7 @@
         </div>
       </div>
     </section>
-    <section id="toolsView">
+    <section id="toolsView" aria-hidden="true" inert>
       <header class="topbar" id="toolsTopbar">
         <div class="topbar-left"><div class="topbar-brand">运维工具</div></div>
       </header>
@@ -126,10 +123,10 @@
   </div>
 </main>
 <div id="pageScrim" aria-hidden="true"></div>
-<section id="detailHost" class="page detail-page" aria-hidden="true"></section>
+<section id="detailHost" class="page detail-page" aria-hidden="true" inert></section>
 <div id="detailSwipeHint" aria-hidden="true"></div>
-<section id="manageHost" class="page" aria-hidden="true"></section>
-<section id="communityHost" aria-hidden="true" aria-label="分享"></section>
+<section id="manageHost" class="page" aria-hidden="true" inert></section>
+<section id="communityHost" aria-hidden="true" aria-label="分享" inert></section>
 <div class="glass-dock-wrap">
   <nav class="liquid-tabbar" id="liquidTabbar" aria-label="主导航">
     <div class="tab-liquid-pill"></div>
@@ -157,6 +154,7 @@
 <div id="menuSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="更多操作">
   <div class="pop-head"><div class="rename-title">站点操作</div><button class="mo-close" onclick="closeDetailMenu()" aria-label="关闭">✕</button></div>
   <div class="sheet-body sheet-body-menu">
+    <button class="action-item" id="menuStarBtn" onclick="menuToggleStar()">☆ 收藏站点</button>
     <button class="action-item" onclick="menuAccounts()">管理站点账号</button>
     <button class="action-item" onclick="menuRename()">修改站点名称</button>
     <button class="action-item" onclick="menuEdit()">编辑站点配置</button>
@@ -260,6 +258,10 @@
     <label class="f-check" id="fNoKeyRow" style="margin-top:8px">
       <input id="fNoKeyReq" type="checkbox">
       <span>允许免 API 密钥直连（适用于本地 Ollama / vLLM / LM Studio）</span>
+    </label>
+    <label class="f-check" id="fAllowPrivateRow" style="margin-top:8px">
+      <input id="fAllowPrivateHost" type="checkbox">
+      <span>允许内网地址（本站在局域网/本机时开启，默认关）</span>
     </label>
   </div>
   <div class="f-row">
@@ -451,6 +453,9 @@
       <button type="button" class="btn btn-soft btn-block" id="ckCfgTestBtn" onclick="testCkCfgTrigger()">检测能否正常触发签到</button>
       <div class="ck-trig-box" id="ckCfgTestMsg"></div>
     </div>
+    <div class="f-cred-hint" id="ckCfgPackInfo" style="margin:2px 0 4px"></div>
+    <div class="f-cred-hint" id="ckCfgModeHint" style="margin:2px 0 4px"></div>
+    <div class="f-cred-hint" style="margin:2px 0 8px">生效优先级：重登型 &gt; 页面按钮/自定义直调接口（配置了页面时页面优先，明确未触发才降级直调接口）&gt; 首登即领（无页面/接口配置时）&gt; 家族默认；首次手动签到后后台静默签到自动开启（设置里明确关闭则尊重），支持家族接口、直调接口、首登即领、页面按钮离屏真执行与重登型后台静默重登；人机/两步验证真过不了才通知打开 App，未签到会明示不假报。</div>
     <details class="adv-details" id="ckCfgAdvDetails">
       <summary class="adv-summary">
         <span>高级选项</span>
@@ -484,29 +489,55 @@
             <input id="ckCfgApi" class="f-input" style="flex:1;min-width:0" type="url" placeholder="如 /api/user/checkin 或完整外部福利 URL" autocomplete="off" aria-label="直调签到接口地址">
           </div>
           <textarea id="ckCfgApiHeaders" class="f-input mono" rows="2" style="margin-top:6px;font-size:12px" placeholder='可选请求头 JSON，如 {"Authorization":"Bearer ${access_token}"}' aria-label="自定义签到请求头 JSON"></textarea>
-          <textarea id="ckCfgApiBody" class="f-input mono" rows="2" style="margin-top:6px;font-size:12px" placeholder='可选请求体，如 {"user_id":"${user_id}"}' aria-label="自定义签到请求体"></textarea>
+          <textarea id="ckCfgApiBody" class="f-input mono" rows="2" style="margin-top:6px;font-size:12px" placeholder='可选请求体，如 {"user_id":"${user_id}"} 或 a=1&b=2（form 自动识别）' aria-label="自定义签到请求体"></textarea>
           <input id="ckCfgApiOk" class="f-input" style="margin-top:6px" type="text" maxlength="160" placeholder="可选成功判定：如 code=0 或 success|已签到" autocomplete="off" aria-label="自定义签到成功判定规则">
-          <div class="f-cred-hint" id="ckCfgApiHint">支持变量 ${access_token} / ${user_id} / ${api_key} / ${origin}；同源自动带站内会话，跨站仅发送上方显式配置的请求头，失败自动降级回页面签到</div>
+          <div class="f-cred-hint" id="ckCfgApiHint">支持变量 ${access_token} / ${user_id} / ${api_key} / ${origin}（仅同源生效）；同源自动带站内会话，跨站仅发送上方显式配置的请求头，配置了页面按钮时页面优先、明确未触发才降级到本接口；纯接口站明确未受理时降级回页面（超时/5xx 防重不重提）；请求体为 a=1&amp;b=2 形式时自动按 form 发送，JSON 形式按 JSON 发送</div>
         </div>
         <div class="f-row">
           <div class="f-label lab">重登型签到</div>
           <label class="switch-row"><input type="checkbox" id="ckCfgRelogin"><span class="sw-tx">自动退出并重新登录 GitHub 完成签到</span></label>
-          <div class="f-cred-hint">适用于 AgentRouter 等需要重新登录 GitHub 才发放每日额度的中转站</div>
+          <div class="f-cred-hint">适用于 AgentRouter 等需要重新登录 GitHub 才发放每日额度的中转站；前台自动重登；首次手动后后台静默重登签到，人机/两步验证过不了才通知打开 App</div>
         </div>
         <div class="f-row">
           <div class="f-label lab">首登 / 访问即领型签到</div>
           <label class="switch-row"><input type="checkbox" id="ckCfgVisit"><span class="sw-tx">每日首次登录或打开控制台即自动发放额度</span></label>
-          <div class="f-cred-hint">适用于 freegg 等登录/首访即自动到账的站点；检测到当日余额上涨或完成首访后自动记为已签，不再误报未进账</div>
+          <div class="f-cred-hint">适用于 freegg 等登录/首访即自动到账的站点；检测到当日余额上涨或查到今日到账流水即记为已签，未见进账时再自动重登核验</div>
         </div>
         <div class="f-row">
           <div class="f-label lab">安全验证型签到</div>
           <label class="switch-row"><input type="checkbox" id="ckCfgVisible"><span class="sw-tx">签到时打开页面等待安全验证自动通过</span></label>
-          <div class="f-cred-hint">适用于需要展开安全验证框、等几秒自动通过的站点（自动识别后也会记住）</div>
+          <div class="f-cred-hint">适用于需要展开安全验证框、等几秒自动通过的站点（自动识别后也会记住）；前台打开可见页等待；后台离屏静默尝试、验证真过不了才通知打开</div>
+        </div>
+        <div class="f-row">
+          <div class="f-label lab">页+接口顺序</div>
+          <label class="switch-row"><input type="checkbox" id="ckCfgApiFirst"><span class="sw-tx">接口优先（默认页面优先，勾选后前后台都先直调接口、明确未受理才回页面）</span></label>
+          <div class="f-cred-hint">默认与后台一致：配置了页面按钮时页面优先，明确未触发才降级接口；只有确认本站接口比页面更稳时才勾接口优先</div>
         </div>
         <div class="f-row">
           <div class="f-label lab">点击签到前等待时间（秒，防秒点跳过人机验证）</div>
-          <input id="ckCfgDelaySec" class="f-input" type="number" min="0" max="30" step="1" placeholder="0 = 智能默认（tokenrouter.cv 自动等 5 秒）" autocomplete="off" aria-label="点击签到前等待秒数">
-          <div class="f-cred-hint">跳转到签到页后先等待指定秒数并等人机验证通过再自动点击签到按钮（填 5 表示等待 5 秒）</div>
+          <input id="ckCfgDelaySec" class="f-input" type="number" min="0" max="30" step="1" placeholder="0 = 智能默认（安全验证型自动等验证信号）" autocomplete="off" aria-label="点击签到前等待秒数">
+          <div class="f-cred-hint">签到前先等待指定秒数再执行（页面点击、接口直签、首登即领与重登型均生效，前后台一致，填 5 表示等待 5 秒，上限 30 秒）</div>
+        </div>
+        <div class="f-row">
+          <div class="f-label lab">分站时区（跨日判定与时间窗基准）</div>
+          <select id="ckCfgTzOffset" class="f-input" aria-label="分站时区">
+            <option value="">自动（优先服务器时钟，缺省用本机）</option>
+            <option value="480">UTC+8（北京时间 / 新加坡）</option>
+            <option value="0">UTC+0（协调世界时）</option>
+            <option value="540">UTC+9（东京 / 首尔）</option>
+            <option value="-300">UTC-5（美东标准）</option>
+            <option value="-480">UTC-8（美西标准）</option>
+            <option value="60">UTC+1（中欧）</option>
+          </select>
+        </div>
+        <div class="f-row">
+          <div class="f-label lab">允许签到时间窗（留空为全天，支持跨午夜如 22:00 到 02:00）</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="ckCfgWinStart" class="f-input" type="time" aria-label="签到时间窗开始" style="flex:1;min-width:0">
+            <span>至</span>
+            <input id="ckCfgWinEnd" class="f-input" type="time" aria-label="签到时间窗结束" style="flex:1;min-width:0">
+          </div>
+          <div class="f-cred-hint">非强制批量签到在时间窗外将安全跳过；手动强制重签不受限制</div>
         </div>
         <div class="f-row f-row-tight" id="ckCfgResetRow">
           <button type="button" class="btn btn-ghost btn-block" onclick="resetCkCfg()">清除自定义 · 恢复自动发现</button>
@@ -530,7 +561,7 @@
   <div class="pop-head"><div class="rename-title" id="pwTitle">自动重登方式</div><button class="mo-close" onclick="closePwEdit()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
   <div class="f-row" style="margin-bottom:12px">
-    <div class="seg" id="pwModeSeg" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.12))">
+    <div class="seg" id="pwModeSeg" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--bg-sub)">
       <button type="button" class="btn btn-ghost" id="pwModeGhBtn" onclick="setPwMode('github')" style="min-height:36px;font-size:12.5px;border-radius:9px">GitHub</button>
       <button type="button" class="btn btn-ghost" id="pwModeLdBtn" onclick="setPwMode('linuxdo')" style="min-height:36px;font-size:12.5px;border-radius:9px">L站 (Linux.do)</button>
       <button type="button" class="btn btn-ghost" id="pwModePwBtn" onclick="setPwMode('password')" style="min-height:36px;font-size:12.5px;border-radius:9px">账号密码</button>
@@ -539,7 +570,7 @@
   <div id="pwGhPane" style="display:none">
     <div class="f-row">
       <div class="f-label lab">GitHub 登录态快照</div>
-      <div id="pwGhStatusBox" style="padding:12px 14px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.08));font-size:13px;line-height:1.55"></div>
+      <div id="pwGhStatusBox" style="padding:12px 14px;border-radius:12px;background:var(--bg-sub);font-size:13px;line-height:1.55"></div>
     </div>
     <div class="f-row" style="display:flex;gap:8px">
       <button type="button" class="btn btn-primary" style="flex:1" id="pwGhLoginBtn" onclick="refreshGithubOAuthSession()">登录 / 刷新 GitHub</button>
@@ -550,7 +581,7 @@
   <div id="pwLdPane" style="display:none">
     <div class="f-row">
       <div class="f-label lab">Linux.do (L站) 登录态快照</div>
-      <div id="pwLdStatusBox" style="padding:12px 14px;border-radius:12px;background:var(--surface-2,rgba(128,128,128,.08));font-size:13px;line-height:1.55"></div>
+      <div id="pwLdStatusBox" style="padding:12px 14px;border-radius:12px;background:var(--bg-sub);font-size:13px;line-height:1.55"></div>
     </div>
     <div class="f-row" style="display:flex;gap:8px">
       <button type="button" class="btn btn-primary" style="flex:1" id="pwLdLoginBtn" onclick="refreshLinuxDoOAuthSession()">登录 / 刷新 L站</button>
@@ -602,7 +633,7 @@
   <div class="pop-head"><div class="rename-title" id="appConfirmTitle">确认</div></div>
   <div class="pop-body">
     <div class="f-note center" id="appConfirmText" style="white-space:pre-line;text-align:center"></div>
-    <input id="appConfirmInput" class="f-input" type="text" style="display:none;margin-top:.75rem;width:100%;box-sizing:border-box" autocomplete="off">
+    <input id="appConfirmInput" class="f-input" type="text" aria-label="输入内容" style="display:none;margin-top:.75rem;width:100%;box-sizing:border-box" autocomplete="off">
   </div>
   <div class="pop-foot">
     <div class="rename-actions">
@@ -630,7 +661,7 @@
   <div class="pop-head"><div class="rename-title" id="appDateTimeTitle">选择日期</div></div>
   <div class="pop-body" id="appDateTimeBody"></div>
   <div class="pop-foot">
-    <button type="button" class="btn btn-ghost" id="appDateTimeClear" onclick="appDateTimeClear()">清除</button>
+    <button type="button" class="btn btn-ghost" id="appDateTimeClearBtn" onclick="appDateTimeClear()">清除</button>
     <button type="button" class="btn btn-ghost" onclick="appDateTimeResolve(false)">取消</button>
     <button type="button" class="btn btn-primary" onclick="appDateTimeResolve(true)">确定</button>
   </div>
@@ -829,6 +860,30 @@
   </div>
 </div>
 
+<!-- ===== 拉取站型包：二级窗口进度（逐站适配，不显示镜像通道） ===== -->
+<div id="spFetchOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="拉取站型包" onclick="if(event.target===this)closeSpFetchOverlay()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div>
+        <div class="mo-title">拉取站型包</div>
+        <div class="mo-sub lab">GitHub 社区签到适配 · 社区包前台适配，后台定时走内置引擎</div>
+      </div>
+      <button type="button" class="mo-close" onclick="closeSpFetchOverlay()" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-prog-box">
+      <div class="prog-meta"><span class="prog-label" id="spFetchProgLabel">准备就绪</span><b id="spFetchProgPct">0%</b></div>
+      <div class="prog-track"><div class="prog-fill" id="spFetchProgFill"></div></div>
+    </div>
+    <div class="sp-guide-box" id="spFetchGuideBox"></div>
+    <div class="mo-list" id="spFetchList"></div>
+    <div class="ck-foot show">
+      <button type="button" class="btn btn-soft" onclick="spGuideOpenPackMgr()">管理已装包</button>
+      <button type="button" class="btn btn-soft" onclick="spFetchCommunityPacksUi()">重新拉取</button>
+      <button type="button" class="btn btn-primary" onclick="closeSpFetchOverlay()">完成</button>
+    </div>
+  </div>
+</div>
+
 <!-- ===== v3.9.36：节点延迟测速明细弹窗（支持秒停 + 重新测速） ===== -->
 <div id="latOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="节点延迟明细" onclick="if(event.target===this)closeLatOverlay()">
   <div class="pop-card">
@@ -975,7 +1030,7 @@
     <div class="f-row">
       <div class="f-label lab">文本预览 / 粘贴导入</div>
       <textarea id="backupJsonInput" class="f-textarea" placeholder="点「备份到下载目录」自动生成文件；也可粘贴 JSON 文本后点下方导入…" aria-label="备份 JSON 文本预览与导入"></textarea>
-      <div class="f-cred-hint" id="backupStatusHint">支持导入加密备份、新版完整备份（含网关/聊天/工作区元数据，工作区文件另用 ZIP）及旧版纯配置备份</div>
+      <div class="f-cred-hint" id="backupStatusHint">支持导入加密备份、新版完整备份（含网关/聊天/工作区元数据，工作区文件另用 ZIP）及旧版纯配置备份。明文备份恢复后局域网（LAN）开放与网关密钥不会自动恢复，需到本地聚合网关手动重新配置（勾选敏感项的加密备份才随备份恢复）</div>
     </div>
   </div>
   <div class="pop-foot">
@@ -1041,7 +1096,7 @@
         <input type="checkbox" id="bgOptCheckin">
         <span class="bk-opt-txt">
           <span class="bk-opt-title">每日后台定时自动签到</span>
-          <span class="bk-opt-sub">划掉后台也可按时静默签到并汇总进账</span>
+          <span class="bk-opt-sub">默认关；开启后划掉后台也可按时静默签到并汇总进账</span>
         </span>
       </label>
       <label class="bk-opt-row">
@@ -1097,14 +1152,22 @@
           <div class="gw-row-title">启用本地聚合网关</div>
           <div class="gw-row-sub" id="gwRunHint">开启后由前台服务保活，统一对外提供 OpenAI / Responses / Messages 接口</div>
         </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptEnabled" onchange="onGwToggleEnabled(this.checked)"></label>
+        <label class="ar-sw"><input type="checkbox" id="gwOptEnabled" onchange="onGwToggleEnabled(this.checked)" aria-label="启用本地聚合网关"></label>
       </div>
       <div class="gw-row">
         <div class="gw-row-main">
           <div class="gw-row-title">允许局域网设备连接（0.0.0.0）</div>
-          <div class="gw-row-sub">同 Wi-Fi 下电脑或其他设备可直连，所有请求强制校验下方密钥</div>
+          <div class="gw-row-sub">同 Wi-Fi 下电脑或其他设备可直连；模型与转发接口校验下方密钥，健康检查仅返回 ok，不暴露配置</div>
         </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptLan" onchange="onGwToggleLan(this.checked)"></label>
+        <label class="ar-sw"><input type="checkbox" id="gwOptLan" onchange="onGwToggleLan(this.checked)" aria-label="允许局域网设备连接"></label>
+      </div>
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">局域网 TLS 加密（自签证书）</div>
+          <div class="gw-row-sub">默认关，现有连接不变。开启后局域网只接受 https、明文拒绝；新建自签证书 SAN 包含当前私网局域网 IP，已有有效证书不会静默换证（避免破坏已 pinning 客户端），客户端须按下方指纹 pinning/手动信任；本机回环仍走 http 不受影响</div>
+          <div class="gw-row-sub mono" id="gwTlsFingerprint">证书指纹：开启并启动网关后显示</div>
+        </div>
+        <label class="ar-sw"><input type="checkbox" id="gwOptLanTls" onchange="onGwToggleLanTls(this.checked)" aria-label="开启局域网 TLS 加密"></label>
       </div>
       <div class="gw-row">
         <div class="gw-row-main">
@@ -1143,16 +1206,19 @@
         <button type="button" class="btn btn-soft gw-act-btn" onclick="copyGwClientConfig()">复制连接配置</button>
         <button type="button" class="btn btn-primary gw-act-btn" id="gwSelfTestBtn" onclick="runGwSelfTest()">发起连通测试</button>
       </div>
+      <div class="gw-btn-pair" style="margin-top:8px">
+        <button type="button" class="btn btn-soft gw-act-btn" onclick="copyGwBrowserSyncScript()">复制 Chrome 签到同步脚本</button>
+      </div>
       <div class="gw-test-echo" id="gwSelfTestEcho" style="display:none"></div>
     </div>
 
     <div class="gw-sec-label">auto/ 智能路由策略</div>
     <div class="gw-sec-card">
-      <div class="gw-seg gw-seg-4" id="gwStrategySeg" role="tablist" aria-label="路由策略">
-        <button type="button" class="gw-seg-btn on" data-st="smart" onclick="setGwStrategy('smart')">智能</button>
-        <button type="button" class="gw-seg-btn" data-st="cost" onclick="setGwStrategy('cost')">省钱</button>
-        <button type="button" class="gw-seg-btn" data-st="order" onclick="setGwStrategy('order')">顺延</button>
-        <button type="button" class="gw-seg-btn" data-st="rotate" onclick="setGwStrategy('rotate')">轮询</button>
+      <div class="gw-seg gw-seg-4" id="gwStrategySeg" role="group" aria-label="路由策略">
+        <button type="button" class="gw-seg-btn on" aria-pressed="true" data-st="smart" onclick="setGwStrategy('smart')">智能</button>
+        <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="cost" onclick="setGwStrategy('cost')">省钱</button>
+        <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="order" onclick="setGwStrategy('order')">顺延</button>
+        <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="rotate" onclick="setGwStrategy('rotate')">轮询</button>
       </div>
       <div class="gw-strategy-hint" id="gwStrategyHint">按健康度与历史延迟自动择优，优先命中低延迟畅通节点</div>
       <div class="gw-row">
@@ -1160,14 +1226,14 @@
           <div class="gw-row-title">跨协议自动互译（OpenAI ↔ Anthropic）</div>
           <div class="gw-row-sub">客户端发 /v1/messages 或 /v1/chat/completions 时自动适配异构上游（含 SSE 流式）</div>
         </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptCrossProto" checked onchange="onGwToggleCrossProto(this.checked)"></label>
+        <label class="ar-sw"><input type="checkbox" id="gwOptCrossProto" checked onchange="onGwToggleCrossProto(this.checked)" aria-label="开启跨协议自动互译"></label>
       </div>
       <div class="gw-row">
         <div class="gw-row-main">
           <div class="gw-row-title">仅导出已测畅通模型（推荐）</div>
           <div class="gw-row-sub">避免把未验证或失效模型暴露给外部客户端</div>
         </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptOnlyOk" checked onchange="onGwToggleOnlyOk(this.checked)"></label>
+        <label class="ar-sw"><input type="checkbox" id="gwOptOnlyOk" checked onchange="onGwToggleOnlyOk(this.checked)" aria-label="仅导出已测畅通模型"></label>
       </div>
       <div class="gw-row">
         <div class="gw-row-main">
@@ -1221,13 +1287,50 @@
         <button type="button" class="gw-tab-btn" data-mv="provider" onclick="setGwModelView('provider')">按站点</button>
       </div>
     </div>
+    <details class="mirror-panel" id="routeDesk">
+      <summary>按模型检查路由</summary>
+      <p>检查本机候选、匹配策略、价格与到期排除原因，不发起真实调用。运行时仍会根据实时熔断与健康度选择上游。</p>
+      <input id="routeName" type="text" class="mirror-query" autocomplete="off" aria-label="完整模型名称" placeholder="输入完整模型名，可含 auto/ 前缀" oninput="document.getElementById('routeResult').textContent=''">
+      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="mirrorDesk.inspectRoute()">检查候选</button></div>
+      <div id="routeResult" class="mirror-note" aria-live="polite"></div>
+    </details>
+    <details class="mirror-panel" id="gwPolicyDesk">
+      <summary>模型独立策略（优先级 / 成本 / 延迟 / 稳定性 / 到期）</summary>
+      <p>按完整模型名或前缀通配（如 claude-*）覆盖全局策略。成本策略下未填写价格的站点不会默认为免费。</p>
+      <input id="gwPolPattern" type="text" class="mirror-query" autocomplete="off" aria-label="模型名称或前缀" placeholder="模型名或前缀通配，如 claude-*">
+      <select id="gwPolStrategy" class="mirror-query mirror-cat-sel" aria-label="独立路由策略">
+        <option value="priority">指定优先级</option>
+        <option value="cost">成本优先（无价格不默认免费）</option>
+        <option value="latency">低延迟优先</option>
+        <option value="stability">稳定性优先</option>
+        <option value="expiry">近期到期优先</option>
+        <option value="smart">智能择优</option>
+        <option value="order">固定顺序</option>
+        <option value="rotate">轮询均衡</option>
+      </select>
+      <input id="gwPolPreferred" type="text" class="mirror-query mirror-cat-sel" autocomplete="off" aria-label="优先站点标识" placeholder="可选：优先站点 slug 或 ID，多个用逗号分隔">
+      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="addGwModelPolicy()">保存模型策略</button></div>
+      <div id="gwPolicyList"></div>
+    </details>
+    <details class="mirror-panel" id="gwClientDesk">
+      <summary>客户端独立密钥与预算控制</summary>
+      <p>为不同外部工具签发可撤销、限模型范围与限额度的独立密钥。密钥加密保存于本机凭据库，并发预扣失败自动回滚。</p>
+      <input id="gwCliName" type="text" class="mirror-query" autocomplete="off" aria-label="客户端名称" placeholder="客户端名称，如 Cursor / Claude Code">
+      <input id="gwCliModels" type="text" class="mirror-query mirror-cat-sel" autocomplete="off" aria-label="允许模型范围" placeholder="可选：允许模型（逗号分隔，支持 gpt-4o*，留空不限）">
+      <div class="perf-ops">
+        <input id="gwCliBudgetReq" type="number" min="0" class="mirror-query" style="flex:1 1 6em" aria-label="请求次数限额" placeholder="请求次数限额（0不限）">
+        <input id="gwCliBudgetTok" type="number" min="0" class="mirror-query" style="flex:1 1 6em" aria-label="Token 限额" placeholder="Token 限额（0不限）">
+      </div>
+      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="addGwClient()">签发独立密钥</button></div>
+      <div id="gwClientList"></div>
+    </details>
     <div class="gw-sec-card gw-mdl-card" id="gwModelsPreviewList"></div>
 
     <div class="gw-sec-head-row">
       <span class="gw-sec-label" style="margin:0">实时转发日志</span>
       <div class="gw-log-ops">
         <span class="gw-stat-mini" id="gwStatSummary">0 请求</span>
-        <button type="button" class="gw-text-btn" onclick="refreshGwRuntimeStatus(true)">刷新</button>
+        <button type="button" class="gw-text-btn" onclick="refreshGwRuntimeStatusAsync(true)">刷新</button>
         <button type="button" class="gw-text-btn warn" onclick="clearGwRuntimeLogs()">清空</button>
       </div>
     </div>
@@ -1285,7 +1388,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.1.15</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.2.0</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -1356,17 +1459,17 @@
         </div></div>
       <div id="fxRow" class="auto-row"><div class="ar-main">
         <div class="ar-tx">动效与玻璃</div>
-        <div class="ar-state" id="fxRowState">超Q弹 · 物理弹簧与玻璃</div></div>
+        <div class="ar-state" id="fxRowState">0.5× 弹簧 · 轻回弹</div></div>
         <div class="theme-seg" id="fxSeg">
           <div class="pill-seg-thumb"></div>
-          <button type="button" class="theme-btn" data-val="jelly" onclick="setFxMode('jelly')">超Q弹</button>
-          <button type="button" class="theme-btn" data-val="soft" onclick="setFxMode('soft')">Q弹</button>
+          <button type="button" class="theme-btn" data-val="jelly" onclick="setFxMode('jelly')">弹簧</button>
+          <button type="button" class="theme-btn" data-val="soft" onclick="setFxMode('soft')">干脆</button>
           <button type="button" class="theme-btn" data-val="simple" onclick="setFxMode('simple')">关闭</button>
         </div></div>
       <div id="hapticRow" class="auto-row"><div class="ar-main">
         <div class="ar-tx">触感震动反馈</div>
         <div class="ar-state" id="hapticRowState">已开启 · 按压/切换/到账细微震动</div></div>
-        <label class="ar-sw"><input type="checkbox" id="hapticToggle" onchange="toggleHaptics(this.checked)"></label></div>
+        <label class="ar-sw"><input type="checkbox" id="hapticToggle" onchange="toggleHaptics(this.checked)" aria-label="开启触感震动反馈"></label></div>
       <div id="lockRow" class="auto-row"><div class="ar-main">
         <div class="ar-tx">应用锁</div>
         <div class="ar-state" id="lockRowState">指纹/面容 · 未开启</div></div>
@@ -1376,7 +1479,46 @@
           <button type="button" class="theme-btn" data-val="sensitive" onclick="setAppLockMode('sensitive')">敏感</button>
           <button type="button" class="theme-btn" data-val="launch" onclick="setAppLockMode('launch')">启动</button>
         </div></div>
+      <div id="vaultSecRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">凭据加密</div>
+        <div class="ar-state" id="vaultSecState">凭据加密状态未确认（应用锁定或桥不可用）</div></div></div>
+      <details class="switch-stats" ontoggle="if(this.open) switchTiming.show()">
+        <summary>切换耗时</summary>
+        <p>最近 12 次，最新在前。单位为毫秒。</p>
+        <p>点击等待 / 切换处理 / 首帧估算 / 后续更新</p>
+        <div id="switchStats"></div>
+        <p>首帧估算从切换开始算起，包含切换处理。横线表示无记录。仅本次运行可见。</p>
+      </details>
+      <details class="mirror-panel" id="perfPanel">
+        <summary>卡顿录制</summary>
+        <p>只记录耗时和页面类别，不记录账号、网址或请求内容。</p>
+        <div class="perf-ops">
+          <button type="button" class="btn btn-primary" id="perfToggle" onclick="mirrorPerf.toggle()">录制 30 秒</button>
+          <button type="button" class="btn btn-ghost" id="perfCopy" onclick="mirrorPerf.copy()" disabled>复制报告</button>
+          <button type="button" class="btn btn-ghost" id="perfClear" onclick="mirrorPerf.clear()" disabled>清除</button>
+        </div>
+        <div id="perfReport" aria-live="polite">手动开始，随后复现切页或刷新卡顿。只保留本次运行的最近一份记录。</div>
+      </details>
+      <details class="mirror-panel" id="uiCustomPanel" ontoggle="if(this.open && typeof syncUiCustomPanel==='function') syncUiCustomPanel()">
+        <summary>首页与工具自定义 · 预警开关</summary>
+        <p>调整列表密度、首页模块、工具快捷入口置顶/隐藏，以及异常消耗与套餐到期预警。</p>
+        <select id="uiDensitySel" class="mirror-query mirror-cat-sel" aria-label="列表密度" onchange="setUiDensity(this.value)">
+          <option value="compact">紧凑密度（同屏更多站点）</option>
+          <option value="standard" selected>标准密度（默认）</option>
+          <option value="detailed">详细密度（更大留白）</option>
+        </select>
+        <label class="switch-row" style="margin-top:8px"><input type="checkbox" id="uiShowHeroCb" checked onchange="toggleUiModule('liveHero',this.checked)"><span class="sw-tx">显示首页顶部实时总览卡</span></label>
+        <label class="switch-row"><input type="checkbox" id="uiShowSearchCb" checked onchange="toggleUiModule('searchBar',this.checked)"><span class="sw-tx">显示首页搜索栏</span></label>
+        <label class="switch-row"><input type="checkbox" id="uiAlertSpikeCb" checked onchange="mirrorDesk.setAlertPref('spikeWarn',this.checked)"><span class="sw-tx">开启异常消耗预警（超 7 日均 2.5×）</span></label>
+        <label class="switch-row"><input type="checkbox" id="uiAlertExpireCb" checked onchange="mirrorDesk.setAlertPref('expireWarn',this.checked)"><span class="sw-tx">开启套餐到期损失预警（到期前 3 天）</span></label>
+        <div id="uiToolsCustomList" style="margin-top:8px"></div>
+        <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="resetMirrorUiCustom()">恢复首页与工具默认</button></div>
+      </details>
+      <div id="tradeoffFeatRow" class="auto-row"><div class="ar-main">
+        <div class="ar-tx">取舍特性（有优势保留）</div>
+        <div class="ar-state">未知字段兼容：良性只告警、敏感形状拒绝；重登冷却分级：GitHub/LinuxDo 首撞 30 分钟、复撞 2 小时，可点「立即重试」手动绕过；复制统一兜底：原生优先、剪贴板兜底；危险命令强制确认：shell 黑名单命中须人工确认、不硬禁；动画数值保持：详情/scrim 800ms 不动；自动续写明示：网关汇总 usage 并回 X-Mirror-Auto-Continue 头</div></div></div>
     </div>
+    <div id="stationPackSettings"></div>
     <div class="disp-sec-head">
       <span class="disp-sec-title">屏幕 DPI 与字号</span>
       <button type="button" class="disp-reset-btn" onclick="resetDisplayScale()">恢复默认</button>
@@ -1445,6 +1587,35 @@
   <div class="pop-head"><div class="rename-title">数据与高级</div><button class="mo-close" onclick="closeDataAdvSheet()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
     <div class="tool-group">
+      <details class="mirror-panel" id="accountDesk" ontoggle="mirrorDesk.toggle(this.open)">
+        <summary>账号状态与异常处理</summary>
+        <p>基于本地已留存记录按分类展示异常与健康档案，不主动轮询全站。批量安全恢复仅刷新网络异常项与只读查账待核实签到，绝不自动重登或重复签到。</p>
+        <input class="mirror-query" type="search" id="deskSearch" placeholder="搜索站点、账号或异常类型" aria-label="搜索站点或账号" autocomplete="off" oninput="mirrorDesk.filter()">
+        <select class="mirror-query mirror-cat-sel" id="deskCat" aria-label="按异常类别筛选" onchange="mirrorDesk.setCat(this.value)">
+          <option value="all">全部类别</option>
+          <option value="login">登录异常（失效 / 封禁）</option>
+          <option value="net">网络异常（超时 / 拥堵 / 同步失败）</option>
+          <option value="verify">验证异常（人机验证）</option>
+          <option value="lowbal">低余额预警</option>
+          <option value="checkin">签到异常（待核实 / 失败）</option>
+        </select>
+        <div class="perf-ops">
+          <button type="button" class="btn btn-ghost" id="deskScope" onclick="mirrorDesk.scope()">查看全部</button>
+          <button type="button" class="btn btn-ghost" onclick="mirrorDesk.toggle(true)">重新读取</button>
+          <button type="button" class="btn btn-ghost" id="deskBatchBtn" onclick="mirrorDesk.batchRecover()">安全批量恢复</button>
+        </div>
+        <div id="deskCount" class="mirror-note" aria-live="polite"></div>
+        <div id="deskDigest" class="mirror-note" aria-live="polite"></div>
+        <div id="deskRows"></div>
+        <button id="deskMore" type="button" class="btn btn-ghost" onclick="mirrorDesk.more()" hidden>显示更多</button>
+        <details class="mirror-subpanel" id="deskHistoryBox">
+          <summary>异常合并与处理历史</summary>
+          <div id="deskHistory" class="mirror-note">暂无处理记录</div>
+          <div class="perf-ops">
+            <button type="button" class="btn btn-ghost" onclick="mirrorDesk.clearHistory()">清空历史</button>
+          </div>
+        </details>
+      </details>
       <div class="tool-row" role="button" tabindex="0" id="customCkHubBtn" onclick="closeDataAdvSheet();openCkHub()">
         <span class="tool-txt"><span class="tool-name">自定义签到页与按钮</span>
         <span class="tool-desc" id="dataAdvCkDesc">手动指定签到位置与微识字关键词</span></span>
@@ -1514,7 +1685,7 @@
       </div>
       <div class="chat-backup-chips" id="chatBackupChainWrap"></div>
     </div>
-    <div class="mo-search" style="display:flex;align-items:center;gap:0.4375rem"><input id="chatModelSearch" class="f-input" style="flex:1;min-width:0" type="search" placeholder="搜索模型名或站点名…" autocomplete="off" oninput="renderChatModelPicker()" aria-label="搜索全站模型名或站点名"><button type="button" class="mini-act" id="chatModelOnlyOkBtn" style="flex:none;height:2.75rem;padding:0 0.6875rem" onclick="toggleChatModelOnlyOk()">仅看畅通</button></div>
+    <div class="mo-search" style="display:flex;align-items:center;gap:0.4375rem"><input id="chatModelSearch" class="f-input" style="flex:1;min-width:0" type="search" placeholder="搜索模型名或站点名…" autocomplete="off" oninput="onChatModelSearchInput()" aria-label="搜索全站模型名或站点名"><button type="button" class="mini-act" id="chatModelOnlyOkBtn" style="flex:none;height:2.75rem;padding:0 0.6875rem" onclick="toggleChatModelOnlyOk()">仅看畅通</button></div>
     <div class="mo-list" id="chatModelList"></div>
   </div>
 </div>
@@ -1531,7 +1702,7 @@
         <button type="button" class="conn-tab" data-prov="gitea" onclick="selectConnectorTab('gitea')">Gitea</button>
         <button type="button" class="conn-tab" data-prov="custom" onclick="selectConnectorTab('custom')">自定义API</button>
       </div>
-      <div id="connGitPane">
+      <div id="connGitPane" style="display:none">
         <div class="f-row" id="connBaseWrap" style="display:none"><div class="f-label lab" id="connBaseLabel">平台实例地址</div><input id="connBaseInput" class="f-input" type="url" placeholder="https://gitlab.com" autocomplete="off" aria-label="代码托管平台实例地址"></div>
         <div class="f-row">
           <div class="f-label lab" id="connTokLabel">访问令牌（Keystore 硬件加密）</div>
@@ -1541,7 +1712,7 @@
         <div id="connReposWrap" style="display:none;margin-bottom:8px">
           <div class="f-row-flex" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">
             <span class="f-label lab" style="margin:0">我的仓库（点选挂载）</span>
-            <input id="connRepoFilter" class="f-input" type="search" aria-label="筛选仓库" placeholder="筛选仓库…" oninput="renderConnectorRepos()">
+            <input id="connRepoFilter" class="f-input" type="search" aria-label="筛选仓库" placeholder="筛选仓库…" oninput="onConnRepoFilterInput()">
           </div>
           <div id="connReposList" style="max-height:11.5rem;overflow-y:auto;border:1px solid var(--hair2);border-radius:10px;padding:0 8px"></div>
         </div>
@@ -1563,7 +1734,7 @@
         <div class="f-row"><div class="f-label lab">Bearer 令牌（可选，存 Keystore）</div><input id="customConnTok" class="f-input" type="password" placeholder="留空表示免鉴权或保持原令牌" aria-label="自定义连接器 Bearer 令牌"></div>
         <div class="f-row f-row-flex"><button type="button" class="btn btn-primary" onclick="saveCustomConnector()">保存并启用连接器</button></div>
       </div>
-      <div id="connLocalPane" style="display:none">
+      <div id="connLocalPane">
         <div class="ws-iso-banner ok"><span>🔒 每个工作区拥有独立的会话历史、文件与跨会话记忆，互不污染</span></div>
         <div class="ws-create-row">
           <input id="chatNewWsNameInput" class="f-input" type="text" maxlength="28" placeholder="新工作区名称，如：写作 / 编程 / 财务…" autocomplete="off" aria-label="新建工作区名称">
@@ -1587,7 +1758,7 @@
 <div id="chatSessOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="会话历史" onclick="if(event.target===this)closeChatSessOverlay()">
   <div class="pop-card">
     <div class="mo-head"><div><div class="mo-title" id="chatSessTitle">当前工作区会话</div><div class="mo-sub lab" id="chatSessSub">仅显示本工作区会话 · 隔离防污染</div></div><div class="mo-head-ops"><button type="button" class="mini-act" onclick="closeChatSessOverlay();openChatWsOverlay('local')">切工作区</button><button type="button" class="mini-act on" onclick="createNewChatSession(true);closeChatSessOverlay()">新建</button><button class="mo-close" onclick="closeChatSessOverlay()" aria-label="关闭">✕</button></div></div>
-    <div class="mo-search"><input id="chatSessSearch" class="f-input" type="search" placeholder="搜索本工作区会话标题或内容…" autocomplete="off" oninput="renderChatSessList()" aria-label="搜索当前工作区会话"></div>
+    <div class="mo-search"><input id="chatSessSearch" class="f-input" type="search" placeholder="搜索本工作区会话标题或内容…" autocomplete="off" oninput="onChatSessSearchInput()" aria-label="搜索当前工作区会话"></div>
     <div class="mo-list" id="chatSessList"></div>
   </div>
 </div>
@@ -1644,7 +1815,7 @@
         <button type="button" class="btn btn-soft" style="flex:1;min-height:34px" onclick="confirmPasteSnippetFile(true)">写入工作区并附加</button>
       </div>
     </div>
-    <div class="mo-search" id="chatFilesSearchWrap"><input id="chatFilesSearch" class="f-input" type="search" placeholder="搜索当前工作区文件…" autocomplete="off" oninput="renderChatFilesList()" aria-label="搜索当前工作区文件"></div>
+    <div class="mo-search" id="chatFilesSearchWrap"><input id="chatFilesSearch" class="f-input" type="search" placeholder="搜索当前工作区文件…" autocomplete="off" oninput="onChatFilesSearchInput()" aria-label="搜索当前工作区文件"></div>
     <div class="mo-list" id="chatFilesList"></div>
   </div>
 </div>
@@ -1656,7 +1827,7 @@
     <div class="f-row"><div class="f-label lab">系统提示词（System Prompt）</div><textarea id="chatSysPromptInput" class="f-textarea" style="min-height:3.8rem" placeholder="留空使用内置工作台工程师提示词…" aria-label="工作台系统提示词"></textarea></div>
     <div class="f-row f-row-flex">
       <div><div class="f-label lab">温度(0~1.5)</div><input id="chatTempInput" class="f-input" type="number" step="0.1" min="0" max="1.5" value="0.2" aria-label="模型采样温度"></div>
-      <div><div class="f-label lab">步数上限(0=200)</div><input id="chatMaxStepsInput" class="f-input" type="number" step="1" min="0" max="999" value="0" aria-label="最大自主执行步数上限"></div>
+      <div><div class="f-label lab">步数上限(0=500)</div><input id="chatMaxStepsInput" class="f-input" type="number" step="1" min="0" max="999" value="0" aria-label="最大自主执行步数上限"></div>
       <div><div class="f-label lab">持续阀(步)</div><input id="chatContValveInput" class="f-input" type="number" step="1" min="1" max="200" value="15" aria-label="持续模式确认阈值步数"></div>
     </div>
     <div class="f-row">
@@ -1666,17 +1837,16 @@
     </div>
     <div class="bk-opt-box">
       <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoSelectModel" checked><span class="bk-opt-txt"><span class="bk-opt-title">✨ 智能自动选模（按提问类型自动路由）</span><span class="bk-opt-sub">发问时自动识别代码、识图、深度推理、长文本或日常快问，综合连通延迟挑选最佳模型；手动指定模型后自动暂停</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptNativePersistent" checked><span class="bk-opt-txt"><span class="bk-opt-title">优先 OpenAI 官方原生持续推理（gpt-6.3-astra）</span><span class="bk-opt-sub">持续模式下自动注入 persistent deadline(24h)、clock 托管工具与 background 异步轮询；不兼容中转站自动回退本地持续模式</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoCompact" checked><span class="bk-opt-txt"><span class="bk-opt-title">工作站滚动上下文压缩</span><span class="bk-opt-sub">保活任务目标、计划与近期操作，自动压缩早期工具日志，支持无限步长任务</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptToolAutoApprove"><span class="bk-opt-txt"><span class="bk-opt-title">⚡ 工具免确认自动执行</span><span class="bk-opt-sub">默认关闭：高权限工具（Shell、沙盒代码、文件编辑/删除、站点配置与密钥、连接器写入）默认逐次确认，低风险的刷新/签到/诊断自动执行。开启后上述工具免逐次弹窗；删除站点与 rm -rf / 等破坏性命令始终强制确认</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoApply"><span class="bk-opt-txt"><span class="bk-opt-title">自动应用文件修改（仍保留一键撤回快照）</span><span class="bk-opt-sub">关闭全局免确认时，可单独控制改文件是否弹出红绿 Diff 卡确认后再写盘</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoCompact" checked><span class="bk-opt-txt"><span class="bk-opt-title">工作站滚动上下文压缩</span><span class="bk-opt-sub">保活任务目标、计划与近期操作，自动压缩早期工具日志，支撑长任务（步数仍受步数上限/硬帽约束）；关闭后看门狗也不强行压缩</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptToolAutoApprove" onchange="cycleToolAutoApproveCheckbox(this)"><span class="bk-opt-txt"><span class="bk-opt-title">⚡ 工具免确认自动执行</span><span class="bk-opt-sub">三态点击循环：半选＝默认策略 null（高权限工具逐次确认，含画图（可能产生站方费用）与写长期记忆；低风险刷新/签到/诊断自动）→勾选＝全部免确认连续执行（含控屏低/中风险）→不勾＝全部逐次确认→再点回半选默认。专项开关（控屏/Shell/文件自动应用）已开启时优先于本开关不勾，本开关不覆盖专项。删站、破坏性命令/代码、密钥移除、网址变更、控屏删除/支付/发送/回车确认类高风险动作始终强制确认，不受此开关影响</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoApply"><span class="bk-opt-txt"><span class="bk-opt-title">自动应用文件修改含删除文件（仍保留一键撤回快照）</span><span class="bk-opt-sub">单独控制改文件/删文件是否免 Diff 卡直接写盘；批量删除共用聚合快照可一键撤回（部分失败也可撤回已删除部分）。本轮接触外部联网/附件数据时免确认暂停并在卡面说明；仅读自有工作区文件时文件修改免确认不暂停——已知缺口：文件内指令注入仍可能驱动改文件，命中注入特征时文件修改免确认也会暂停并明示</span></span></label>
       <label class="bk-opt-row"><input type="checkbox" id="chatOptShellEnable"><span class="bk-opt-txt"><span class="bk-opt-title">允许原生 Shell 终端工具<span class="bk-sens-tag">进阶</span></span><span class="bk-opt-sub">Python/JS 已默认内置免外部软件运行；此项仅在需执行系统/Termux 命令时开启</span></span></label>
       <label class="bk-opt-row"><input type="checkbox" id="chatOptShellRoot"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 使用 Root（su）权限<span class="bk-sens-tag">高危</span></span><span class="bk-opt-sub">仅在已 Root 设备需要高权限调试时开启</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptShellAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 免确认自动执行</span><span class="bk-opt-sub">建议保持关闭</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptShellAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 免确认自动执行（含 Root）</span><span class="bk-opt-sub">开启后普通 Shell/Root 命令免逐次确认连续执行；rm -rf 等破坏性命令始终强制确认。破坏性判定靠关键词黑名单，存在漏判局限（变量拼接/编码/别名等可能绕过），不能替代你的判断。关闭 Shell 总开关会立即中止在途 Shell 任务</span></span></label>
       <label class="bk-opt-row"><input type="checkbox" id="chatOptCrossSessMemory"><span class="bk-opt-txt"><span class="bk-opt-title">跨会话记忆（总开关）<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭。开启后，同工作区长期记忆与近期其他会话问答要点会随请求发往所选站点（含故障转移站）；关闭时不注入任何跨会话原文。各工作区仍可在记忆弹窗单独开关</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptShareStationsCtx"><span class="bk-opt-txt"><span class="bk-opt-title">向模型发送全站实时余额/网址/账本明细<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭（仅发最小站点摘要）；开启后每轮对话附带完整站点清单与余额</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptShareStationsCtx"><span class="bk-opt-txt"><span class="bk-opt-title">向模型发送全站实时余额/网址/账本明细<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭：每轮仅发站点名称，station_get_overview 也只返回名称，不发总余额/账本/网址；开启后每轮对话附带完整站点清单、余额与账本，station_get_overview 返回全量明细</span></span></label>
       <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneEnable" onchange="onPhoneControlToggleImmediate(this.checked)"><span class="bk-opt-txt"><span class="bk-opt-title">允许 Root 视觉控屏<span class="bk-sens-tag">Root</span></span><span class="bk-opt-sub">开启后可实时看图操控 aicode 等应用；关闭后立即强制中止所有正在进行的控屏任务</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Root 控屏免首次确认</span><span class="bk-opt-sub">关闭时每次新会话首次控屏会弹确认卡片；执行期间通知栏随时可一键暂停或急停</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Root 控屏免确认自动执行</span><span class="bk-opt-sub">开启后打开应用/点击/滑动/输入/按键/批量等低中风险动作连续自动执行不逐步弹窗（工具免确认或本会话仅控屏免确认任一成立同样生效，会话授权按类别不扩散 Shell/删文件）；删除/支付/发送/卸载类目标、疑似密钥输入、电源键、回车/确认激活键与不确定目标始终逐次强制确认。目标判定合并模型自报标签与控件树文本，自报标签与控件文本不一致时强制确认重新验证（标签只能升风险不能降）；关键词黑名单存在漏判局限，归一化（去空白标点/全半角等）也不能消除同音字、拆字等变体绕过，不能替代你的判断。执行期间通知栏随时可暂停或急停，暂停后停止不会继续执行剩余子步</span></span></label>
     </div>
   </div>
   <div class="pop-foot"><div class="rename-actions"><button class="btn btn-ghost" onclick="closeChatCfgSheet()">取消</button><button class="btn btn-primary" onclick="saveChatCfgForm()">保存</button></div></div>

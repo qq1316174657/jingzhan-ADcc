@@ -4,6 +4,22 @@
     if (!raw || typeof raw !== 'string') return null;
     try { return JSON.parse(raw); } catch (e) { return null; }
   }
+  /* W31：空 catch 统一 diag 通道。同 tag+消息 60s 内只记一次防刷屏；
+     pushLocalDiag 未就绪（09 未跑）时只做节流计数不抛。绝不回抛。 */
+  function diagSwallow(tag, err) {
+    var _diagSwallowSeen = diagSwallow._seen || (diagSwallow._seen = {});
+    try {
+      var msg = String((err && err.message) || err || '').slice(0, 160);
+      var sig = String(tag || '?') + '|' + msg;
+      var now = Date.now();
+      if (now - (_diagSwallowSeen[sig] || 0) < 60000) return;
+      _diagSwallowSeen[sig] = now;
+      var keys = Object.keys(_diagSwallowSeen);
+      if (keys.length > 300) keys.slice(0, keys.length - 300).forEach(function (k) { delete _diagSwallowSeen[k]; });
+      if (typeof pushLocalDiag === 'function') pushLocalDiag('swallow', String(tag || '?'), 0, msg || '已忽略异常', 'WARN');
+    } catch (eDiag) { /* diag 本身失败只能静默，避免递归 */ }
+  }
+  global.diagSwallow = diagSwallow;
   function invokeRust(cmd, payload) {
     if (typeof window === 'undefined' || !window.MuseBridge || typeof MuseBridge.invokeRust !== 'function') return null;
     try {
@@ -19,14 +35,14 @@
       var direct = parseSafe(MuseBridge.getEngineInfo());
       if (direct && typeof direct === 'object') return direct;
     }
-    return { engine: 'java-fallback', phase: 8, version: '4.1.15' };
+    return { engine: 'java-fallback', phase: 8, version: '4.2.0' };
   }
   function parseCheckinResponse(family, httpStatus, rawBody) {
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
       try {
         var r = parseSafe(MuseBridge.rustParseCheckinResponse(String(family || 'newapi'), Number(httpStatus) || 0, String(rawBody || '')));
         if (r && typeof r === 'object' && r.kind) return r;
-      } catch (e) {}
+      } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:45', e); }
     }
     return invokeRust('parse_checkin_response', {
       family: String(family || 'newapi'),
@@ -42,7 +58,7 @@
           !!stripBeta, String(uid || ''), !!veloera
         ));
         if (r && r.ok && r.headers && typeof r.headers === 'object') return r.headers;
-      } catch (e) {}
+      } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:61', e); }
     }
     return null;
   }
@@ -50,7 +66,7 @@
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseModelsCatalog === 'function') {
       try {
         return parseSafe(MuseBridge.rustParseModelsCatalog(String(rawBody || '')));
-      } catch (e) {}
+      } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:69', e); }
     }
     return invokeRust('parse_models_catalog', { rawBody: String(rawBody || '') });
   }
@@ -58,7 +74,7 @@
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseStationSnapshot === 'function') {
       try {
         return parseSafe(MuseBridge.rustParseStationSnapshot(String(family || 'newapi'), String(rawBody || ''), Number(quotaPerUnit) || 500000));
-      } catch (e) {}
+      } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:77', e); }
     }
     return invokeRust('parse_station_snapshot', {
       family: String(family || 'newapi'),
@@ -81,6 +97,7 @@
   var _dbTelSyncTimer = null;
   var _dbTelPending = null;
   var _dbChatPending = null;
+  var _dbStSyncTimer = null, _dbStPending = null, _dbLedSyncTimer = null, _dbLedPending = null;
 
   var KV_KEYS = [
     'relayTheme', 'relay_filter', 'relayHaptics', 'relayDisplayScale', 'relayLockMode',
@@ -103,8 +120,8 @@
   var _prevDbRes = typeof global.__museDbResult === 'function' ? global.__museDbResult : null;
   global.__museDbResult = function (cbId, payload) {
     var fn = _dbCbs[cbId];
-    if (fn) { delete _dbCbs[cbId]; try { fn(payload); } catch (e) {} return; }
-    if (_prevDbRes) { try { _prevDbRes(cbId, payload); } catch (e2) {} }
+    if (fn) { delete _dbCbs[cbId]; try { fn(payload); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:122', e); } return; }
+    if (_prevDbRes) { try { _prevDbRes(cbId, payload); } catch (e2) { typeof diagSwallow === 'function' && diagSwallow('00:123', e2); } }
   };
 
   function hasDbBridge() {
@@ -116,7 +133,9 @@
   function dbSync(cmd, payload) {
     if (!hasDbBridge()) return null;
     try {
-      return parseSafe(MuseBridge.dbInvokeSync(String(cmd), JSON.stringify(payload || {})));
+      var started = window.mirrorPerf ? mirrorPerf.begin() : null;
+      try { return parseSafe(MuseBridge.dbInvokeSync(String(cmd), JSON.stringify(payload || {}))); }
+      finally { if (started !== null) mirrorPerf.part('数据库同步调用', started); }
     } catch (e) {
       return null;
     }
@@ -142,17 +161,48 @@
     else if (payload && payload.sessionId) sub = String(payload.sessionId);
     return cmd + '|' + sub;
   }
+  var _dbJournalKnownEmpty = null; /* null=未查 true=确认为空 false=可能有条目 */
   function dbJournalLoad() {
     try {
       var raw = localStorage.getItem('__jzDbJournal');
       var o = raw ? JSON.parse(raw) : null;
-      return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
-    } catch (e) { return {}; }
+      var j = (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+      _dbJournalKnownEmpty = !Object.keys(j).length;
+      return j;
+    } catch (e) { _dbJournalKnownEmpty = false; return {}; }
+  }
+  function scrubJournalSecrets(j) {
+    /* 网关密钥等秘密不进 journal/KV 明文:relayLocalGwCfgV1 值剥 apiKey */
+    try {
+      Object.keys(j || {}).forEach(function (k) {
+        var ent = j[k];
+        var scrubVal = function (v) {
+          if (typeof v !== 'string' || v.indexOf('apiKey') < 0) return v;
+          try {
+            var o = JSON.parse(v);
+            if (o && typeof o === 'object' && 'apiKey' in o) { delete o.apiKey; return JSON.stringify(o); }
+          } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:empty', e); }
+          return v;
+        };
+        if (ent && ent.payload) {
+          if (ent.payload.key === 'relayLocalGwCfgV1') ent.payload.value = scrubVal(ent.payload.value);
+          if (ent.payload.kv && ent.payload.kv.relayLocalGwCfgV1) {
+            ent.payload.kv.relayLocalGwCfgV1 = scrubVal(ent.payload.kv.relayLocalGwCfgV1);
+          }
+          if (ent.payload.map && ent.payload.map.relayLocalGwCfgV1) {
+            ent.payload.map.relayLocalGwCfgV1 = scrubVal(ent.payload.map.relayLocalGwCfgV1);
+          }
+        }
+      });
+    } catch (eSc) { typeof diagSwallow === 'function' && diagSwallow('00:empty', eSc); }
+    return j;
   }
   function dbJournalSave(j) {
+    scrubJournalSecrets(j);
     try {
       if (!Object.keys(j).length) localStorage.removeItem('__jzDbJournal');
       else localStorage.setItem('__jzDbJournal', JSON.stringify(j));
+      _dbJournalKnownEmpty = !Object.keys(j).length;
       return true;
     } catch (e) { return false; }
   }
@@ -171,7 +221,7 @@
               ? '本地数据库保存失败，已记入应急日志，下次打开自动恢复 · 请尽快导出备份'
               : '本地数据库保存失败且应急日志写不下（存储空间不足？）· 请尽快导出备份', 4200);
           }
-        } catch (eTip) {}
+        } catch (eTip) { typeof diagSwallow === 'function' && diagSwallow('00:190', eTip); }
       }, 300);
     }
   }
@@ -207,8 +257,10 @@
       }
       if (isWrite && okRes) {
         _dbLastWriteError = '';
-        var j2 = dbJournalLoad();
-        if (j2[wKey]) { delete j2[wKey]; dbJournalSave(j2); }
+        if (_dbJournalKnownEmpty !== true) {
+          var j2 = dbJournalLoad();
+          if (j2[wKey]) { delete j2[wKey]; dbJournalSave(j2); }
+        }
       }
       if (typeof cb === 'function') cb(res || { ok: false, error: 'empty' });
     };
@@ -241,42 +293,47 @@
       var k = KV_KEYS[i];
       try {
         var v = localStorage.getItem(k);
-        if (v !== null) kv[k] = v;
-      } catch (eKv) {}
+        if (v !== null) {
+          if (k === 'relayLocalGwCfgV1' && v.indexOf('apiKey') >= 0) {
+            try { var _o = JSON.parse(v); if (_o && typeof _o === 'object') { delete _o.apiKey; v = JSON.stringify(_o); } } catch (eSc2) { typeof diagSwallow === 'function' && diagSwallow('00:empty', eSc2); }
+          }
+          kv[k] = v;
+        }
+      } catch (eKv) { typeof diagSwallow === 'function' && diagSwallow('00:261', eKv); }
     }
     return kv;
   }
 
   function collectLocalStorageSnapshot() {
-    var snap = { appVersion: 'v4.1.15', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    var snap = { appVersion: 'v4.2.0', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
     try {
       var stRaw = localStorage.getItem('relayStations');
       if (stRaw) {
         var stArr = parseSafe(stRaw);
         if (Array.isArray(stArr)) snap.stations = stArr;
       }
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:274', e); }
     try {
       var lgRaw = localStorage.getItem('relayCkLedger');
       if (lgRaw) {
         var lgArr = parseSafe(lgRaw);
         if (Array.isArray(lgArr)) snap.ckLedger = lgArr;
       }
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:281', e); }
     try {
       var csRaw = localStorage.getItem('relayChatSessions_v1');
       if (csRaw) {
         var csArr = parseSafe(csRaw);
         if (Array.isArray(csArr)) snap.chatSessions = csArr;
       }
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:288', e); }
     try {
       var wmRaw = localStorage.getItem('relayChatWsMem_v1');
       if (wmRaw) {
         var wmObj = parseSafe(wmRaw);
         if (wmObj && typeof wmObj === 'object') snap.wsMemories = wmObj;
       }
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:295', e); }
     try {
       var rcObj = parseSafe(localStorage.getItem('relayChatRouteCache_v1') || '');
       if (rcObj && typeof rcObj === 'object') snap.telemetry.routeCache = rcObj;
@@ -284,7 +341,7 @@
       if (mhObj && typeof mhObj === 'object') snap.telemetry.modelHealth = mhObj;
       var mpObj = parseSafe(localStorage.getItem('relayModelPricing_v1') || '');
       if (mpObj && typeof mpObj === 'object') snap.telemetry.modelPricing = mpObj;
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('00:303', e); }
     try {
       for (var di = 0; di < localStorage.length; di++) {
         var dk = localStorage.key(di);
@@ -294,10 +351,29 @@
           if (sid && dv) snap.drafts[sid] = dv;
         }
       }
-    } catch (eDr) {}
+    } catch (eDr) { typeof diagSwallow === 'function' && diagSwallow('00:313', eDr); }
     return snap;
   }
 
+  var _kvBatchPending = {};
+  var _kvBatchTimer = null;
+  function flushKvBatch() {
+    if (_kvBatchTimer) { clearTimeout(_kvBatchTimer); _kvBatchTimer = null; }
+    var keys = Object.keys(_kvBatchPending);
+    if (!keys.length) return;
+    var kv = {};
+    keys.forEach(function (k) { kv[k] = _kvBatchPending[k]; });
+    _kvBatchPending = {};
+    dbAsync('db.putKvBatch', { kv: kv });
+  }
+  function queueKvWrite(k, v) {
+    _kvBatchPending[k] = v;
+    if (!_kvBatchTimer) _kvBatchTimer = setTimeout(flushKvBatch, 350);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', function () { if (document.hidden) flushKvBatch(); });
+    window.addEventListener('pagehide', flushKvBatch);
+  }
   function installKvAutoWriteThrough() {
     if (typeof window === 'undefined' || !window.Storage || !Storage.prototype || window.__jzKvHooked) return;
     window.__jzKvHooked = true;
@@ -310,9 +386,9 @@
           var ks = String(k);
           if (v == null) delete _dbKvCache[ks];
           else _dbKvCache[ks] = String(v);
-          dbAsync('db.putKv', { key: ks, value: v == null ? null : String(v) });
+          queueKvWrite(ks, v == null ? null : String(v));
         }
-      } catch (eHook) {}
+      } catch (eHook) { typeof diagSwallow === 'function' && diagSwallow('00:331', eHook); }
     };
     Storage.prototype.removeItem = function (k) {
       origRemove.call(this, k);
@@ -320,9 +396,9 @@
         if (this === window.localStorage && !_dbHydratingKv && _dbReady && KV_SET[String(k)]) {
           var ks2 = String(k);
           delete _dbKvCache[ks2];
-          dbAsync('db.putKv', { key: ks2, value: null });
+          queueKvWrite(ks2, null);
         }
-      } catch (eHook2) {}
+      } catch (eHook2) { typeof diagSwallow === 'function' && diagSwallow('00:341', eHook2); }
     };
   }
 
@@ -359,10 +435,10 @@
       try {
         var oldSt = localStorage.getItem('relayStations');
         if (oldSt && oldSt.length > 4) hadOldStations = true;
-      } catch (eOld) {}
+      } catch (eOld) { typeof diagSwallow === 'function' && diagSwallow('00:378', eOld); }
       if (hadOldStations && (!Array.isArray(bootObj.stations) || !bootObj.stations.length)) return;
       purgeShadowKeysNow();
-    } catch (ePurge) {}
+    } catch (ePurge) { typeof diagSwallow === 'function' && diagSwallow('00:381', ePurge); }
   }
 
   function ensureInitialized() {
@@ -380,18 +456,24 @@
       if (boot.kv && typeof boot.kv === 'object') {
         _dbHydratingKv = true;
         try {
-          var sqliteAuthoritative = (_dbStorageMode === 'sqlite_only');
           Object.keys(boot.kv).forEach(function (k) {
             try {
               if (boot.kv[k] != null) {
                 var sval = String(boot.kv[k]);
-                _dbKvCache[k] = sval;
-                var forceFromDb = sqliteAuthoritative || k === 'relayDailyCk' || k === 'relayAutoCkCatchup';
-                if (forceFromDb || localStorage.getItem(k) === null) {
-                  localStorage.setItem(k, sval);
+                var forceFromDb = k === 'relayDailyCk' || k === 'relayAutoCkCatchup';
+                var localVal = localStorage.getItem(k);
+                if (!forceFromDb && localVal !== null && localVal !== sval) {
+                  /* KV 批量写穿窗口内杀进程:localStorage 同步写为最新,
+                     DB 镜像可能旧一拍。本地优先并回写 DB 自愈,
+                     不让旧镜像覆盖新值(Q P0)。 */
+                  _dbKvCache[k] = localVal;
+                  queueKvWrite(k, localVal);
+                } else {
+                  _dbKvCache[k] = sval;
+                  if (forceFromDb || localVal === null) localStorage.setItem(k, sval);
                 }
               }
-            } catch (eR) {}
+            } catch (eR) { typeof diagSwallow === 'function' && diagSwallow('00:410', eR); }
           });
         } finally {
           _dbHydratingKv = false;
@@ -496,14 +578,25 @@
     },
     syncStationsAsync: function (stationsArr) {
       if (!_dbReady || !Array.isArray(stationsArr)) return;
-      dbAsync('db.syncStations', { stations: stationsArr, prune: true });
+      /* 全局流畅 P0:全量 SQLite upsert 1.2s latest-wins 合并,
+         旧快照不排队;pagehide flushPending 立即刷 */
+      _dbStPending = stationsArr;
+      if (_dbStSyncTimer) clearTimeout(_dbStSyncTimer);
+      _dbStSyncTimer = setTimeout(function () {
+        _dbStSyncTimer = null;
+        var pending = _dbStPending; _dbStPending = null;
+        if (pending) dbAsync('db.syncStations', { stations: pending, prune: true });
+      }, 1200);
     },
     syncLedgerAsync: function (ledgerArr, aggObj) {
       if (!_dbReady || !Array.isArray(ledgerArr)) return;
-      dbAsync('db.syncLedger', {
-        ledger: ledgerArr,
-        aggJson: aggObj ? JSON.stringify(aggObj) : null
-      });
+      _dbLedPending = { ledger: ledgerArr, aggJson: aggObj ? JSON.stringify(aggObj) : null };
+      if (_dbLedSyncTimer) clearTimeout(_dbLedSyncTimer);
+      _dbLedSyncTimer = setTimeout(function () {
+        _dbLedSyncTimer = null;
+        var pending = _dbLedPending; _dbLedPending = null;
+        if (pending) dbAsync('db.syncLedger', pending);
+      }, 800);
     },
     syncChatSessionsAsync: function (sessionsArr, prune) {
       if (!_dbReady || !Array.isArray(sessionsArr)) return;
@@ -514,6 +607,21 @@
         var pending = _dbChatPending; _dbChatPending = null;
         if (pending) dbAsync('db.syncChatSessions', pending);
       }, 180);
+    },
+    syncChatSessionsNow: function (sessionsArr, prune) {
+      if (!_dbReady || !Array.isArray(sessionsArr)) return false;
+      if (_dbChatSyncTimer) { clearTimeout(_dbChatSyncTimer); _dbChatSyncTimer = null; }
+      _dbChatPending = null;
+      var res = dbSync('db.syncChatSessions', { sessions: sessionsArr, prune: !!prune });
+      return !!(res && res.ok);
+    },
+    syncTelemetryNow: function (partial) {
+      if (!_dbReady || !partial || typeof partial !== 'object') return false;
+      if (_dbTelSyncTimer) { clearTimeout(_dbTelSyncTimer); _dbTelSyncTimer = null; }
+      var payload = Object.assign(_dbTelPending || {}, partial);
+      _dbTelPending = null;
+      var res = dbSync('db.syncTelemetry', payload);
+      return !!(res && res.ok);
     },
     syncTelemetryAsync: function (partial) {
       if (!_dbReady || !partial || typeof partial !== 'object') return;
@@ -545,7 +653,7 @@
             _dbKvCache[k] = direct;
             return direct;
           }
-        } catch (eDirect) {}
+        } catch (eDirect) { typeof diagSwallow === 'function' && diagSwallow('00:564', eDirect); }
       }
       var res = dbSync('db.getKv', { key: k });
       if (res && res.ok && res.found && res.value != null) {
@@ -592,6 +700,17 @@
     getPendingWrites: function () { return _dbPendingWrites; },
     getLastWriteError: function () { return _dbLastWriteError; },
     flushPending: function () {
+      flushKvBatch();
+      if (_dbStSyncTimer) {
+        clearTimeout(_dbStSyncTimer); _dbStSyncTimer = null;
+        var stPending = _dbStPending; _dbStPending = null;
+        if (stPending) dbAsync('db.syncStations', { stations: stPending, prune: true });
+      }
+      if (_dbLedSyncTimer) {
+        clearTimeout(_dbLedSyncTimer); _dbLedSyncTimer = null;
+        var ledPending = _dbLedPending; _dbLedPending = null;
+        if (ledPending) dbAsync('db.syncLedger', ledPending);
+      }
       if (_dbChatSyncTimer) {
         clearTimeout(_dbChatSyncTimer); _dbChatSyncTimer = null;
         var chatPending = _dbChatPending; _dbChatPending = null;
@@ -619,19 +738,19 @@
       dbAsync('db.putKvBatch', { kv: mergedKv });
       dbAsync('db.checkpoint', {});
       if (global.__dailyCk && typeof global.__dailyCk.reload === 'function') {
-        try { global.__dailyCk.reload(); } catch (eRel) {}
+        try { global.__dailyCk.reload(); } catch (eRel) { typeof diagSwallow === 'function' && diagSwallow('00:638', eRel); }
       }
     }
   };
 
   try {
-    global.addEventListener('pagehide', function () { try { MirrorDb.flushPending(); } catch (eF) {} });
+    global.addEventListener('pagehide', function () { try { MirrorDb.flushPending(); } catch (eF) { typeof diagSwallow === 'function' && diagSwallow('00:644', eF); } });
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', function () {
-        if (document.hidden) { try { MirrorDb.flushPending(); } catch (eF2) {} }
+        if (document.hidden) { try { MirrorDb.flushPending(); } catch (eF2) { typeof diagSwallow === 'function' && diagSwallow('00:647', eF2); } }
       });
     }
-  } catch (eFlushHook) {}
+  } catch (eFlushHook) { typeof diagSwallow === 'function' && diagSwallow('00:650', eFlushHook); }
   global.MirrorDb = MirrorDb;
   global.MirrorRustCore = {
     invokeRust: invokeRust,

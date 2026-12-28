@@ -126,6 +126,9 @@ public class ContinuousTaskService extends Service {
     }
 
     private PowerManager.WakeLock wakeLock = null;
+    // J-09: WakeLock renewal is bounded: one activation holds at most 6h.
+    private static final long WAKELOCK_MAX_TOTAL_MS = 6L * 60L * 60L * 1000L;
+    private long wakeLockFirstAcquireAt = 0L;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable wakeLockRenewRunnable = new Runnable() {
         @Override
@@ -275,7 +278,11 @@ public class ContinuousTaskService extends Service {
                     chatTaskActive = false;
                 }
                 if (hadGw) {
-                    try { RustCoreBridge.invoke("gateway_stop", "{}"); } catch (Throwable ignoredGwStop) {}
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            try { RustCoreBridge.invoke("gateway_stop", "{}"); } catch (Throwable ignoredGwStop) {}
+                        }
+                    }, "gw-stop-notif").start();
                 }
                 dispatchAction("stop");
                 stopSelfSafely();
@@ -352,25 +359,45 @@ public class ContinuousTaskService extends Service {
     private void acquireOrRenewWakeLock() {
         synchronized (STATE_LOCK) {
             try {
+                long now = System.currentTimeMillis();
+                if (wakeLockFirstAcquireAt == 0L) wakeLockFirstAcquireAt = now;
+                long heldMs = now - wakeLockFirstAcquireAt;
+                if (heldMs >= WAKELOCK_MAX_TOTAL_MS) {
+                    // Bounded renewal: release, tell the user, stop renewing.
+                    releaseWakeLockLocked();
+                    mainHandler.removeCallbacks(wakeLockRenewRunnable);
+                    MirrorNativeKit.appendDiagLogEx(this, "WARN", "cont-svc", "wakelock-cap", 0,
+                            "WakeLock 已达单次 6 小时上限，已释放", false);
+                    try {
+                        MirrorNativeKit.postNotification(this, MirrorNativeKit.CHANNEL_ALERT, 5203,
+                                "镜站 · 保活已达时限",
+                                "持续任务 WakeLock 已达 6 小时上限并释放，回到镜站可重新启动保活");
+                    } catch (Throwable ignoredN) {}
+                    return;
+                }
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
                 if (pm == null) return;
                 if (wakeLock == null) {
                     wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MirrorStation:ContinuousTask");
                     wakeLock.setReferenceCounted(false);
                 }
-                wakeLock.acquire(30L * 60L * 1000L);
+                long remainMs = WAKELOCK_MAX_TOTAL_MS - heldMs;
+                wakeLock.acquire(Math.min(30L * 60L * 1000L, remainMs));
             } catch (Throwable ignored) {}
         }
     }
 
+    private void releaseWakeLockLocked() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Throwable ignored) {}
+        wakeLock = null;
+        wakeLockFirstAcquireAt = 0L;
+    }
+
     private void releaseWakeLock() {
         synchronized (STATE_LOCK) {
-            try {
-                if (wakeLock != null && wakeLock.isHeld()) {
-                    wakeLock.release();
-                }
-            } catch (Throwable ignored) {}
-            wakeLock = null;
+            releaseWakeLockLocked();
         }
     }
 
@@ -418,8 +445,16 @@ public class ContinuousTaskService extends Service {
         return nb.build();
     }
 
+    // ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE (API 34), literal so
+    // compilation does not depend on a newer bootclasspath.
+    private static final int FGS_TYPE_SPECIAL_USE = 1 << 30;
+
     private void startForegroundCompat(Notification n) {
-        if (Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            // J-09: specialUse avoids the Android 15 dataSync daily cap and
+            // boot-start ban that target 35 would enforce.
+            startForeground(NOTIF_ID, n, FGS_TYPE_SPECIAL_USE);
+        } else if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         } else {
             startForeground(NOTIF_ID, n);
@@ -543,7 +578,11 @@ public class ContinuousTaskService extends Service {
             chatTaskActive = false;
         }
         if (hadGw) {
-            try { RustCoreBridge.invoke("gateway_stop", "{}"); } catch (Throwable ignoredGwTo) {}
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try { RustCoreBridge.invoke("gateway_stop", "{}"); } catch (Throwable ignoredGwTo) {}
+                }
+            }, "gw-stop-timeout").start();
         }
         generation.incrementAndGet();
         pendingStop = true;

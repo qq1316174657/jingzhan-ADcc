@@ -40,11 +40,11 @@
         var arr = JSON.parse(raw);
         if (Array.isArray(arr) && arr.length) { chatCustomPrompts = arr; return; }
       }
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:43', e); }
     chatCustomPrompts = DEFAULT_CHAT_PROMPTS.map(function (x) { return Object.assign({}, x); });
   }
   function saveChatPrompts() {
-    try { localStorage.setItem(CHAT_PROMPTS_LS, JSON.stringify(chatCustomPrompts)); } catch (e) {}
+    try { localStorage.setItem(CHAT_PROMPTS_LS, JSON.stringify(chatCustomPrompts)); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:47', e); }
   }
   loadChatPrompts();
 
@@ -167,15 +167,15 @@
   try {
     var _mpDb = (window.MirrorDb && typeof window.MirrorDb.hydrateModelPricing === 'function') ? window.MirrorDb.hydrateModelPricing() : null;
     modelPricingCache = _mpDb || JSON.parse(localStorage.getItem(MODEL_PRICING_LS) || '{}') || {};
-  } catch (e) {}
-  try { modelSpeedStats = JSON.parse(localStorage.getItem(MODEL_SPEED_LS) || '{}') || {}; } catch (e) {}
+  } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:170', e); }
+  try { modelSpeedStats = JSON.parse(localStorage.getItem(MODEL_SPEED_LS) || '{}') || {}; } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:171', e); }
   function saveModelPricingCache() {
     if (window.MirrorDb) window.MirrorDb.syncTelemetryAsync({ modelPricing: modelPricingCache });
     if (!(window.MirrorDb && typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly())) {
-      try { localStorage.setItem(MODEL_PRICING_LS, JSON.stringify(modelPricingCache)); } catch (e) {}
+      try { localStorage.setItem(MODEL_PRICING_LS, JSON.stringify(modelPricingCache)); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:175', e); }
     }
   }
-  function saveModelSpeedStats() { try { localStorage.setItem(MODEL_SPEED_LS, JSON.stringify(modelSpeedStats)); } catch (e) {} if (window.MirrorDb) window.MirrorDb.putKvAsync(MODEL_SPEED_LS, JSON.stringify(modelSpeedStats)); }
+  function saveModelSpeedStats() { try { localStorage.setItem(MODEL_SPEED_LS, JSON.stringify(modelSpeedStats)); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:178', e); } if (window.MirrorDb) window.MirrorDb.putKvAsync(MODEL_SPEED_LS, JSON.stringify(modelSpeedStats)); }
 
   /* P1-22: 倍率缓存带时间戳，超 24h 视为过期：标签标「旧」、选模降权、
      并静默自动刷新（10 分钟节流，失败不打扰）。旧格式缓存无时间戳按过期处理。 */
@@ -197,7 +197,7 @@
     if (_pricingPulling) return;
     if (Date.now() - _pricingAutoPullAt < 10 * 60 * 1000) return;
     _pricingAutoPullAt = Date.now();
-    setTimeout(function () { try { pullAllStationsPricing({ silent: true }); } catch (e) {} }, 0);
+    setTimeout(function () { try { pullAllStationsPricing({ silent: true }); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:200', e); } }, 0);
   }
   function getModelPriceInfo(stId, model) {
     var e = pricingCacheEntry(stId);
@@ -351,11 +351,11 @@
           var uid = c.userId || c.webUserId || '';
           if (uid) attachNewApiUser(headers, st, uid);
           var rawBody = '';
-          if ((c.sessionOk || c.webHasCookie) && typeof stationFetcher === 'function') {
+          if (hasAnyAuth(st, c) && typeof stationFetcher === 'function') {
             try {
               var sr = await stationFetcher(st)(org + '/api/pricing', { headers: headers, timeoutMs: 14000 });
               if (sr && sr.ok && sr.text) rawBody = sr.text;
-            } catch (eSp) {}
+            } catch (eSp) { typeof diagSwallow === 'function' && diagSwallow('14:358', eSp); }
           }
           if (!rawBody) {
             var r = await httpJsonCallFull(org + '/api/pricing', 'GET', headers, '', 14000);
@@ -401,7 +401,7 @@
             modelPricingCache[st.id] = { __at: Date.now(), __models: map }; /* P1-22 带戳过期刷新 */
             okSites++;
           }
-        } catch (e) {}
+        } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:404', e); }
       }));
       saveModelPricingCache();
       renderChatModelPicker();
@@ -588,6 +588,15 @@
     drb.textContent = (effH.autoReason && effH.autoReason !== '自动匹配') ? ('自动·' + effH.ratio) : '比例:自动';
   }
 
+  function actualSizeNote(ratio, modelName) {
+    var size = ratioToSizeForModel(ratio, modelName);
+    var parts = String(size).split('x').map(Number);
+    if (!parts[0] || !parts[1] || !ratio || ratio === 'auto') return '';
+    var rp = String(ratio).split(':').map(Number);
+    if (!rp[0] || !rp[1]) return '';
+    if (Math.abs(parts[0] / parts[1] - rp[0] / rp[1]) < 0.02) return '';
+    return '（所选比例 ' + ratio + '，该模型实际请求尺寸 ' + size + '，比例以实际尺寸为准）';
+  }
   function ratioToSizeForModel(ratio, modelName) {
     var m = String(modelName || '').toLowerCase();
     var isGptImg = /gpt-image/.test(m);
@@ -647,7 +656,7 @@
         ensureAccounts(st).forEach(function (ac) {
           if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, ac)) return;
           if (typeof isAcctBanned === 'function' && isAcctBanned(st, ac)) return;
-          var acModels = (Array.isArray(ac.models) && ac.models.length) ? ac.models : (Array.isArray(st.models) ? st.models : []);
+          var acModels = stationModelsOf(st, ac);
           var matchedM = null;
           for (var mi = 0; mi < acModels.length; mi++) {
             if (String(acModels[mi] || '').toLowerCase() === tLow) { matchedM = acModels[mi]; break; }
@@ -682,23 +691,44 @@
       if (head.slice(0, 2) === 'BM') return true;
       if (head.slice(4, 8) === 'ftyp' && /^(avif|avis|heic|heix|mif1)/.test(head.slice(8, 12))) return true;
       return false;
-    } catch (e) { return b.length >= 4000; }
+    } catch (e) { return false; }
+  }
+  function isValidImageB64Tail(b64) {
+    var b = String(b64 || '').replace(/\s+/g, '');
+    if (!isValidImageB64(b)) return false;
+    try {
+      var tail = atob(b.slice(-32));
+      var head = atob(b.slice(0, 32));
+      if (head.charCodeAt(0) === 0x89) return tail.indexOf('IEND') >= 0; /* PNG 截断无 IEND */
+      if ((head.charCodeAt(0) & 0xff) === 0xff) return tail.indexOf('\xff\xd9') >= 0; /* JPEG EOI */
+      return true;
+    } catch (e) { return false; }
+  }
+  function drawErrorEnvelope(j) {
+    if (!j || typeof j !== 'object') return false;
+    if (j.error || j.success === false) return true;
+    var st = typeof j.status === 'string' ? j.status.toLowerCase() : '';
+    return st === 'error' || st === 'failed' || st === 'incomplete';
   }
   function extractImagesFromDrawResponse(bodyStr, promptTitle) {
     var imgs = [];
     var raw = String(bodyStr || '').trim();
     if (!raw) return imgs;
+    try { var _ej = JSON.parse(raw); if (drawErrorEnvelope(_ej)) return imgs; } catch (eEj) { typeof diagSwallow === 'function' && diagSwallow('14:empty', eEj); }
     var seenU = {};
     function pushImg(title, url, srcUrl) {
       if (!url || seenU[url]) return;
       var uStr = String(url).trim();
       if (uStr.indexOf('data:') === 0) {
         var dm = uStr.match(/^data:image\/(?:png|jpeg|jpg|webp|gif|bmp|avif);base64,([A-Za-z0-9+/=\s]+)$/i);
-        if (!dm || !isValidImageB64(dm[1])) return;
+        if (!dm || !isValidImageB64Tail(dm[1])) return;
         if (uStr.length > 20 * 1024 * 1024) return;
       } else if (/^https?:\/\//i.test(uStr)) {
         if (/\s/.test(uStr)) return;
-        try { var pu = new URL(uStr); if (!pu.hostname || (pu.hostname.indexOf('.') < 0 && pu.hostname !== 'localhost')) return; } catch (eU) { return; }
+        try { var pu = new URL(uStr); if (!pu.hostname || (pu.hostname.indexOf('.') < 0 && pu.hostname !== 'localhost')) return;
+          if (/(?:^|\.)(?:example\.(?:com|org|net)|placeholder\.|placehold\.co|via\.placeholder)/i.test(pu.hostname)) return;
+          if (/\.(?:html?|php|aspx?)(?:\?|$)/i.test(uStr)) return;
+        } catch (eU) { return; }
       } else {
         return;
       }
@@ -769,12 +799,12 @@
               pushImg(promptTitle, 'data:image/png;base64,' + sj.partial_image_b64, '');
             }
           }
-        } catch (eSse) {}
+        } catch (eSse) { typeof diagSwallow === 'function' && diagSwallow('14:772', eSse); }
       });
       if (assembled) parseText = assembled;
     }
     var j = null;
-    try { j = JSON.parse(raw); } catch (e) {}
+    try { j = JSON.parse(raw); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:777', e); }
     if (j && Array.isArray(j.data)) {
       j.data.forEach(function (d, i) {
         if (!d) return;
@@ -869,7 +899,8 @@
       });
     }
     if (!imgs.length && parseText) {
-      var mdRe = /!\[([^\]]*)\]\((data:image\/[^)\s]+|https?:\/\/[^)\s]+)\)/gi, m1;
+      var mdProseBad = /(抱歉|无法|不能生成|拒绝|sorry|cannot|can't|example|示例)/i.test(parseText.replace(/!\[[^\]]*\]\([^)]+\)/g, ''));
+      var mdRe = mdProseBad ? /(?!)/g : /!\[([^\]]*)\]\((data:image\/[^)\s]+|https?:\/\/[^)\s]+)\)/gi, m1;
       while ((m1 = mdRe.exec(parseText)) !== null) {
         var u1 = m1[2];
         pushImg(m1[1] || promptTitle, u1, /^https?:\/\//i.test(u1) ? u1 : '');
@@ -1062,7 +1093,7 @@
       var j = JSON.parse(b);
       var msg = (j && j.error && (j.error.message || j.error)) || j.message || j.msg || '';
       if (msg) return 'HTTP ' + (r.status || 0) + ' ' + String(msg).slice(0, 320);
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:1065', e); }
     return 'HTTP ' + (r.status || 0) + (b ? (' ' + b.slice(0, 320)) : '');
   }
 
@@ -1111,16 +1142,31 @@
     if (drawProtocolUnsupportedInfo(r).unsupported) return false; /* 生成前确定性拒绝，未扣费 */
     var st = Number(r.status) || 0;
     return st === 0 || st === 408 || st >= 500 ||
-      st === 429 || st === 403 || st === 400 || st === 422;
+      st === 429 || st === 403 || st === 400 || st === 422 ||
+      st === 402 || st === 409; /* 402/409/403 扣费状态不确定，不换候选双扣 */
   }
   /* 批二·截断透传：响应被截断/SSE 未完整时 b64 头可能合法但图已
      损坏, 不提取当成功; 按 ambiguous 处理(可能已扣费, 不自动重试) */
   function drawRespTruncated(r) {
     return !!(r && (r.truncated || (r.sseIncomplete && r.sseIncomplete !== '')));
   }
+  /* W28：401/403=auth 终局（停该站同账号全部候选），普通 404=停该候选换下一个，
+     protocolUnsupported 的 404 仍换协议不终局。 */
+  function drawTerminalKind(status, msg) {
+    var st = Number(status) || 0;
+    if (st === 401 || st === 403) return 'auth'; /* 403 同时 ambiguous,调用方先判 ambiguous 停全部候选防双扣 */
+    if (st === 404) {
+      var t = String(msg || '').toLowerCase();
+      if (/(not supported|unsupported|disabled|not available|not allowed|不支持|已停用|停用|不可用|未开放|responses[-\s]?only)/.test(t) &&
+          /(endpoint|protocol|接口|端点|协议|chat|images|responses)/.test(t)) return null;
+      return 'notfound';
+    }
+    return null;
+  }
   function drawFailureFlags(r) {
     var pu = drawProtocolUnsupportedInfo(r);
-    return { ambiguous: drawAmbiguousFailure(r), protocolUnsupported: pu.unsupported, respOnlyHint: pu.respOnly };
+    var terminal = pu.unsupported ? null : drawTerminalKind(r && r.status, String((r && r.error) || '') + ' ' + String((r && r.body) || ''));
+    return { ambiguous: drawAmbiguousFailure(r), protocolUnsupported: pu.unsupported, respOnlyHint: pu.respOnly, terminal: terminal };
   }
   async function drawPostWithHeaderHeal(st, cred, url, shape, authHeaders, bodyStr, timeoutMs, runCtx) {
     var h0 = buildDrawHeadersForStation(st, cred, shape, authHeaders, '');
@@ -1240,8 +1286,10 @@
     var candCap = 8, candTruncated = Math.max(0, cands.length - candCap), skippedNoKey = 0;
 
     var errs = [];
+    var authDeadAccts = {};
     for (var i = 0; i < cands.length && i < candCap && !imgDead(); i++) {
       var cand = cands[i];
+      if (authDeadAccts[cand.st.id + '::' + cand.acct.id]) continue;
       var key = pickPrimaryKey(cand.cred);
       if (!key) { skippedNoKey++; continue; }
       if (imgDead()) return { ok: false, cancelled: true, error: '已取消画图' };
@@ -1250,11 +1298,11 @@
       var attempts = [];
       if (drawModelHealth[drawSig] && drawModelHealth[drawSig].respOnly) {
         /* 已知 responses-only：直走 Responses，不先撞 images/chat */
-        attempts = ['responses', 'images'];
+        attempts = ['responses']; /* respOnly 名实一致 */
       } else if (isGeminiNativeDrawModel(cand.model)) {
-        attempts = ['chat-stream', 'gemini', 'chat', 'images'];
+        attempts = ['chat-stream', 'chat', 'gemini', 'responses', 'images']; /* chat-stream→chat→responses→images，gemini 原生插在 chat 后、images 垫底 */
       } else if (isChatWrappedDrawModel(cand.model) || refPayloads.length > 0) {
-        attempts = ['chat-stream', 'chat', 'images', 'responses'];
+        attempts = ['chat-stream', 'chat', 'responses', 'images'];
       } else {
         attempts = ['images', 'responses', 'chat-stream', 'chat'];
       }
@@ -1281,7 +1329,7 @@
           saveChatHealthStore();
           var persisted = await persistDrawImagesForStorage(res.images, rc);
           var persistNote = persisted.persistFailed ? ('⚠ ' + persisted.persistFailed + ' 张图片落盘失败' + (persisted.persistError ? ('（' + persisted.persistError + '）') : '') + '，当前可查看，重启后可能丢失，请立即保存到下载目录') : '';
-          return { ok: true, model: cand.model, stName: stLabel, via: res.via, images: persisted, refNote: refNote, persistNote: persistNote };
+          return { ok: true, model: cand.model, stName: stLabel, via: res.via, images: persisted, refNote: refNote, persistNote: persistNote, actualSizeNote: actualSizeNote(ratio, cand.model) };
         }
         if (res && res.error) { candErr = res.error; candMode = mode; candErrs.push(modeLbl + ': ' + res.error); }
         else if (res && !res.ok) { candErr = '未返回图像（无错误信息）'; candErrs.push(modeLbl + ': ' + candErr); }
@@ -1292,9 +1340,13 @@
              ambiguous 停止之前，否则 respOnly 永远是死代码。 */
           var wantResp = mode !== 'responses' && (!!res.respOnlyHint || mode === 'chat' || mode === 'chat-stream');
           if (wantResp) {
-            var prevDh = drawModelHealth[drawSig] || {};
-            drawModelHealth[drawSig] = { ok: prevDh.ok, at: Date.now(), respOnly: true };
-            saveChatHealthStore();
+            /* respOnly 只在报错明示 respOnlyHint 时落盘，泛化协议
+               不支持只本轮换路，不误落盘 */
+            if (res.respOnlyHint) {
+              var prevDh = drawModelHealth[drawSig] || {};
+              drawModelHealth[drawSig] = { ok: prevDh.ok, at: Date.now(), respOnly: true };
+              saveChatHealthStore();
+            }
             attempts = attempts.filter(function (m, mi) { return mi <= ai || (m !== 'chat' && m !== 'chat-stream'); });
             var rIdx = attempts.indexOf('responses');
             if (rIdx > ai + 1) { attempts.splice(rIdx, 1); attempts.splice(ai + 1, 0, 'responses'); }
@@ -1306,6 +1358,15 @@
           /* P1 防双扣：结果不确定（200无图/超时/5xx/泛化400/403/429）停止一切协议与候选重试 */
           errs.push(cand.model + '(' + stLabel + ') ' + candErrs.join('；') + '（结果不确定，未自动重试防重复扣费）');
           return { ok: false, refNote: refNote, ambiguous: true, error: errs.join(' | ') + (candTruncated ? ('（候选共 ' + cands.length + ' 个，其余 ' + candTruncated + ' 个未尝试）') : '') };
+        }
+        if (res && res.terminal === 'auth') {
+          /* W28：401/403 停该站同账号全部协议与候选，不同站候选可继续 */
+          authDeadAccts[cand.st.id + '::' + cand.acct.id] = true;
+          break;
+        }
+        if (res && res.terminal === 'notfound') {
+          /* W28：普通 404 停该候选协议，换下一候选，不空转 */
+          break;
         }
       }
       if (!imgDead()) {
@@ -1440,7 +1501,7 @@
         card.status = 'ok';
         card.images = res.images;
         card.title = aMsg.model + ' · ' + ratioBadge + (res.via ? (' · ' + res.via) : '');
-        aMsg.content = '已生成图片（比例 **' + finalRatio + '**' + (eff.autoReason ? (' · ' + eff.autoReason) : '') + '），点击图片可高清查看或一键保存到手机下载目录。' + (res.refNote ? ('\n' + res.refNote + '。') : '') + (res.persistNote ? ('\n' + res.persistNote + '。') : '') + (refMissingNote ? ('\n' + refMissingNote + '。') : '');
+        aMsg.content = '已生成图片（比例 **' + finalRatio + '**' + (eff.autoReason ? (' · ' + eff.autoReason) : '') + '）' + (res.actualSizeNote || '') + '，点击图片可高清查看或一键保存到手机下载目录。' + (res.refNote ? ('\n' + res.refNote + '。') : '') + (res.persistNote ? ('\n' + res.persistNote + '。') : '') + (refMissingNote ? ('\n' + refMissingNote + '。') : '');
         card.summary = [refMissingNote, res.persistNote || ''].filter(Boolean).join('\n');
       } else {
         card.status = 'err'; card.kind = 'info';
@@ -1625,7 +1686,7 @@
       if (r && r.ok && Array.isArray(r.images) && r.images[0]) {
         var im0 = r.images[0];
         var b64 = im0.id && typeof MuseBridge.chatReadAttachBase64 === 'function' ? MuseBridge.chatReadAttachBase64(im0.id) : '';
-        if (im0.id && typeof MuseBridge.chatDeleteAttach === 'function') { try { MuseBridge.chatDeleteAttach(im0.id); } catch (e) {} }
+        if (im0.id && typeof MuseBridge.chatDeleteAttach === 'function') { try { MuseBridge.chatDeleteAttach(im0.id); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:1653', e); } }
         if (b64) { drawDataUrlOntoSketch('data:image/jpeg;base64,' + b64); return; }
         if (im0.thumb) { drawDataUrlOntoSketch(im0.thumb); return; }
       }
@@ -1672,7 +1733,7 @@
           chatAttachedImages.push(res.item);
           pushed = true;
         }
-      } catch (e) {}
+      } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:1700', e); }
     }
     if (!pushed) {
       var b64 = dataUrl.split(',')[1] || '';
@@ -1823,16 +1884,21 @@
       if (isActiveView()) scheduleChatRender(true);
     }
   }
-  async function sendChatPkPrompt(userText, pinnedSnap, attachSnap, imgSnap) {
+  async function sendChatPkPrompt(userText, pinnedSnap, attachSnap, imgSnap, restoreInputText) {
     var sess = activeChatSess();
     var pair = pickTwoPkTargets(userText, { mode: 'chat', hasImages: imgSnap.length > 0 });
     if (!pair.tA || !pair.tB) {
-      tipMsg('需要至少 2 个可用模型才能开启 PK 对比 · 请先拉取模型目录');
+      if (typeof refillChatInputIfEmpty === 'function') refillChatInputIfEmpty(restoreInputText || userText);
+      tipMsg('需要至少 2 个可用模型才能开启 PK 对比 · 请先拉取模型目录（输入已保留）');
       openChatModelOverlay('pkB');
       return;
     }
     var _pkEarlyCtx = getSessionRunState(sess.id);
-    if (_pkEarlyCtx.running) { tipMsg('正在运行中，请先停止再发送'); return; }
+    if (_pkEarlyCtx.running) {
+      if (typeof refillChatInputIfEmpty === 'function') refillChatInputIfEmpty(restoreInputText || userText);
+      tipMsg('正在运行中，请先停止再发送');
+      return;
+    }
     _pkEarlyCtx.running = true; _pkEarlyCtx.aborted = false; _pkEarlyCtx.statusText = '⚔️ 准备 PK…';
     if (!sess.messages.length) sess.title = ('⚔️ ' + (userText || '模型对比')).slice(0, 22);
     var dispTags = attachDispTags(attachSnap, pinnedSnap, imgSnap);
@@ -1909,13 +1975,28 @@
     var side = m.pk[sideKey];
     var target = pkTargetOfSide(side);
     if (!target) { tipMsg('该侧站点/密钥已不可用，无法单侧重试'); return; }
-    var userText = '';
+    var userText = '', lastUserMsg = null;
     var apiMessages = [];
     sess.messages.slice(0, msgIdx).slice(-10).forEach(function (hm) {
       var hc = chatHistoryContentOf(hm);
-      if (hm && hm.role === 'user') userText = hc;
+      if (hm && hm.role === 'user') { userText = hc; lastUserMsg = hm; }
       if (hm && (hm.role === 'user' || hm.role === 'assistant') && hc) apiMessages.push({ role: hm.role, content: hc, images: hm.images });
     });
+    if (lastUserMsg && lastUserMsg._attachSnap && typeof buildAttachmentContext === 'function') {
+      var rAtt = Array.isArray(lastUserMsg._attachSnap.attach) ? lastUserMsg._attachSnap.attach : [];
+      var rPin = Array.isArray(lastUserMsg._attachSnap.pinned) ? lastUserMsg._attachSnap.pinned : [];
+      if (rAtt.length || rPin.length) {
+        var retryAttachCtx = await buildAttachmentContext(rAtt, rPin, sess, lastUserMsg.images || []);
+        if (retryAttachCtx) {
+          for (var rai = apiMessages.length - 1; rai >= 0; rai--) {
+            if (apiMessages[rai].role === 'user') {
+              apiMessages[rai] = Object.assign({}, apiMessages[rai], { content: String(apiMessages[rai].content || '') + retryAttachCtx });
+              break;
+            }
+          }
+        }
+      }
+    }
     var cont = (mode === 'continue' && !!(side.content || '').trim());
     if (!cont) { side.content = ''; side.reasoning = ''; side.ttftMs = 0; side.totalMs = 0; side.tokPerSec = 0; }
     side.error = ''; side.truncated = false; side.interrupted = false; side.streaming = true;
@@ -2062,8 +2143,8 @@
   function toggleSpeakChatMsg(idx) {
     if (_chatSpeakingMsgIdx === idx && _chatSpeakingSessId === activeChatId) {
       resetTtsState();
-      if (window.MuseBridge && typeof MuseBridge.ttsStop === 'function') { try { MuseBridge.ttsStop(); } catch (e) {} }
-      else if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) {} }
+      if (window.MuseBridge && typeof MuseBridge.ttsStop === 'function') { try { MuseBridge.ttsStop(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:2090', e); } }
+      else if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('14:2091', e); } }
       renderChatMessages(false);
       return;
     }
@@ -2073,8 +2154,8 @@
     var plain = stripMarkdownToPlain(sp.body || m.content || '');
     if (!plain) { tipMsg('暂无可朗读的文本'); return; }
     if (_chatSpeakingMsgIdx >= 0) {
-      if (window.MuseBridge && typeof MuseBridge.ttsStop === 'function') { try { MuseBridge.ttsStop(); } catch (eStop) {} }
-      else if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (eStop2) {} }
+      if (window.MuseBridge && typeof MuseBridge.ttsStop === 'function') { try { MuseBridge.ttsStop(); } catch (eStop) { typeof diagSwallow === 'function' && diagSwallow('14:2101', eStop); } }
+      else if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (eStop2) { typeof diagSwallow === 'function' && diagSwallow('14:2102', eStop2); } }
     }
     resetTtsState();
     _chatSpeakingMsgIdx = idx;
@@ -2390,11 +2471,7 @@
     if (sessChatMode() === next) return;
     var s = activeChatSess();
     if (next === 'continuous') {
-      if (s && isNativePersistentModel(s.model) && chatCfg.nativePersistent !== false) {
-        tipMsg('已切换「持续模式」：优先走官方 24h 原生持续推理');
-      } else {
-        tipMsg('已切换「持续模式」：验收闭环 · 前台保活');
-      }
+      tipMsg('已切换「持续模式」：验收闭环 · 前台保活');
     } else if (next === 'task') {
       tipMsg('已切换「任务模式」：自主读写工作区 · 内置运行');
     } else {
@@ -2604,6 +2681,7 @@
       closeChatUpBar();
       return;
     }
+    if (ev.defaultPrevented) return;
     if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.getAttribute && ev.target.getAttribute('role') === 'button') {
       var tag = (ev.target.tagName || '').toUpperCase();
       if (tag !== 'BUTTON' && tag !== 'A' && tag !== 'INPUT' && tag !== 'TEXTAREA') {
