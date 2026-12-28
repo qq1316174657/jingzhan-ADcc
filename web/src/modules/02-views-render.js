@@ -99,7 +99,14 @@ function onOvTickerTap(act) {
   else if (act === 'income') openCkLedger('today');
   else if (act === 'refresh') refreshAll();
 }
-function buildOverview() {
+function buildOverview(mountedIds) {
+  var started = typeof window !== "undefined" && window.mirrorPerf ? mirrorPerf.begin() : null;
+  var previous = overviewAccountPass;
+  overviewAccountPass = new WeakMap();
+  try { return buildOverviewHtml(mountedIds); }
+  finally { overviewAccountPass = previous; if (started !== null) mirrorPerf.end('overview',started); }
+}
+function buildOverviewHtml(mountedIds) {
   ensureCredCacheWarm();
   var conn = connectedCount();
   var totalN = stations.length;
@@ -110,14 +117,27 @@ function buildOverview() {
   var cm = aggregateConnMetrics();
   var lastUpd = ov.lastUpd;
 
+  /* 第三项随签到开关变成直连或待签，不让已消失的筛选继续隐藏站点。 */
+  var ckAllDisabled = totalN > 0 && !agg.enabledStN;
+  if ((ckAllDisabled && stationFilter === 'todo') || (!ckAllDisabled && stationFilter === 'direct')) {
+    stationFilter = 'all';
+    try { localStorage.setItem('relay_filter', 'all'); } catch (e) { diagSwallow('02:resetFilter', e); }
+  }
   var matched = [];
   stations.forEach(function (st, i) {
-    if (stationFilterTest(st)) matched.push({ st: st, pageIdx: i + 1 });
+    if (stationFilterTest(st)) matched.push({ st: st, pageIdx: i + 1, _ord: i });
+  });
+  matched.sort(function (a, b) {
+    var sa = a.st && a.st.starred ? 1 : 0;
+    var sb = b.st && b.st.starred ? 1 : 0;
+    return (sb - sa) || (a._ord - b._ord);
   });
   var hasSearchQ = !!String(ovSearchQuery || '').trim();
   var isGroupedView = (!manageMode && ovViewMode === 'group');
-  var needFold = !isGroupedView && !hasSearchQ && !ovExpanded && matched.length > VISIBLE_CAP;
-  var shown = needFold ? matched.slice(0, VISIBLE_CAP) : matched;
+  /* R7：总览前五折叠恢复为可选（平铺视图、非搜索、>5 家时出折叠按钮）；
+     ovExpanded 默认 true 全展开，不改用户现有观感，用户点「收起列表」才折叠 */
+  var needFold = !manageMode && !isGroupedView && !hasSearchQ && matched.length > VISIBLE_CAP;
+  var shown = needFold && !ovExpanded ? matched.slice(0, VISIBLE_CAP) : matched;
   var hiddenN = matched.length - shown.length;
 
   var minisHtml = '';
@@ -127,7 +147,7 @@ function buildOverview() {
   var _ovVirtOn = !manageMode && matched.length > OV_VIRT_MIN;
   function ovMiniHtml(it) {
     _ovSeq++;
-    if (_ovVirtOn && _ovSeq > OV_VIRT_KEEP) return ovVirtPlaceholderHtml(it.st, it.pageIdx);
+    if (_ovVirtOn && _ovSeq > OV_VIRT_KEEP && !(mountedIds && mountedIds.has(it.st.id))) return ovVirtPlaceholderHtml(it.st, it.pageIdx);
     return buildMini(it.st, it.pageIdx);
   }
   var ovGroupsAllOpen = true;
@@ -214,10 +234,10 @@ function buildOverview() {
       ? shown.map(ovMiniHtml).join('')
       : '<div class="doc-empty">' + (hasSearchQ ? ('未找到包含「' + esc(ovSearchQuery.trim()) + '」的站点或模型') : '当前筛选下没有站点') + '</div>';
 
-    foldBtnHtml = (!hasSearchQ && matched.length > VISIBLE_CAP)
-      ? '<button type="button" class="ov-fold-row" onclick="toggleOvFold()">' +
-        '<span>' + (ovExpanded ? '收起列表' : ('展开其余 ' + hiddenN + ' 家')) + '</span>' +
-        '<span class="ov-fold-ar' + (ovExpanded ? ' up' : '') + '">›</span></button>'
+    foldBtnHtml = needFold
+      ? ('<button type="button" class="ov-fold-row" onclick="toggleOvFold()"><span>' +
+          (ovExpanded ? '收起列表' : ('展开其余 ' + hiddenN + ' 家')) +
+          '</span><span class="ov-fold-ar' + (ovExpanded ? ' up' : '') + '">›</span></button>')
       : '';
   }
 
@@ -261,7 +281,7 @@ function buildOverview() {
   }
 
   var pulseCls = '', pulseTxt = '', pulseAct = 'refresh';
-  if (refreshing || ovRefreshProg.active) {
+  if (refreshing) {
     pulseCls = ' sync'; pulseTxt = '同步中'; pulseAct = 'refresh';
   } else if (ov.expiredAccts > 0) {
     pulseCls = ' err'; pulseTxt = '掉线 ' + ov.expiredAccts; pulseAct = 'relogin';
@@ -282,9 +302,7 @@ function buildOverview() {
   }
 
   var connRatio = totalN ? Math.min(1, conn / totalN) : 0;
-  var ckEnabledStN = agg.enabledStN || 0;
-  var ckAllDisabled = totalN > 0 && ckEnabledStN === 0;
-  var ckDen = ckEligibleN || ckEnabledStN;
+  var ckDen = ckEligibleN; /* R1：分母只认 eligible，不回落 enabled 站数 */
   var ckRatio = (!ckAllDisabled && ckDen) ? Math.min(1, doneCkN / ckDen) : 0;
   var spendAggOv = (typeof aggregateSpendMetrics === 'function') ? aggregateSpendMetrics() : null;
   var todaySpendVal = Math.max(Number(ov.todayCost) || 0, Number(spendAggOv && spendAggOv.todayUsd) || 0);
@@ -298,7 +316,7 @@ function buildOverview() {
   var thirdClick = 'openSpendLedger(\'today\')';
 
   var tkBadge = '动态', tkBadgeCls = '', tkText = '', tkActTxt = '', tkAct = 'refresh';
-  if (refreshing || ovRefreshProg.active) {
+  if (refreshing) {
     tkBadge = '同步'; tkBadgeCls = ''; tkText = ovRefreshProg.label || '正在并发同步各站实时余额与状态…'; tkActTxt = '进行中'; tkAct = 'refresh';
   } else if (ov.expiredAccts > 0) {
     tkBadge = '提醒'; tkBadgeCls = ' err'; tkText = ov.expiredAccts + ' 个账号登录态已失效，自动重登可一键恢复'; tkActTxt = '检测重登 ›'; tkAct = 'relogin';
@@ -390,7 +408,7 @@ function buildOverview() {
             '<span class="ov-manage-tip">共 ' + stations.length + ' 站</span>' +
           '</div>'
         : '<div class="filter-bar">' +
-            '<div class="seg-wrap" id="segWrap"><div class="seg-thumb" id="segThumb"></div>' +
+            '<div class="seg-wrap" id="segWrap"><div class="seg-thumb" id="segThumb" data-slot="' + (_FILTER_ORDER[stationFilter] || 0) + '"></div>' +
               '<button class="seg-btn' + (stationFilter === 'all' ? ' on' : '') + '" data-f="all" onclick="setFilter(\'all\')">全部 ' + stations.length + '</button>' +
               '<button class="seg-btn' + (stationFilter === 'ok' ? ' on' : '') + '" data-f="ok" onclick="setFilter(\'ok\')">正常 ' + stations.filter(stationIsOk).length + '</button>' +
               (ckAllDisabled
@@ -403,17 +421,17 @@ function buildOverview() {
         ? '<div class="ov-search-row' + (hasSearchQ ? ' focused' : '') + '" id="ovSearchRow">' +
             '<div class="ov-search-bar" id="ovSearchBar">' +
               '<svg class="ov-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
-              '<input id="ovSearchInp" class="ov-search-inp" type="search" autocomplete="off" value="' + esc(ovSearchQuery || '') + '" placeholder="搜站名、网址或模型…" aria-label="快速搜索站点或模型" onfocus="onOvSearchFocus(true)" onblur="onOvSearchFocus(false)" oninput="onOvSearchInput(this.value)">' +
-              '<button type="button" class="ov-search-clr' + (hasSearchQ ? ' show' : '') + '" id="ovSearchClr" aria-label="清空搜索" onclick="clearOvSearch()">✕</button>' +
+              '<input id="ovSearchInp" class="ov-search-inp" type="search" autocomplete="off" value="' + esc(ovSearchQuery || '') + '" placeholder="搜站名、账号或模型…" aria-label="搜索站点、账号、网址或模型" onfocus="onOvSearchFocus(true)" onblur="onOvSearchFocus(false)" oninput="onOvSearchInput(this.value)">' +
+              '<button type="button" class="ov-search-clr' + (hasSearchQ ? ' show' : '') + '" id="ovSearchClr" tabindex="' + (hasSearchQ ? '0' : '-1') + '" aria-label="清空搜索" onclick="clearOvSearch()">✕</button>' +
             '</div>' +
-            '<button type="button" class="ov-search-cancel" id="ovSearchCancel" onmousedown="event.preventDefault()" onclick="cancelOvSearch()">取消</button>' +
+            '<button type="button" class="ov-search-cancel" id="ovSearchCancel" tabindex="' + (hasSearchQ ? '0' : '-1') + '" onmousedown="event.preventDefault()" onclick="cancelOvSearch()">取消</button>' +
           '</div>'
         : '') +
       (!manageMode
         ? '<div class="ov-mode-bar" id="ovModeBar">' +
-            '<div class="ov-mode-seg" role="tablist" aria-label="站点显示方式">' +
-              '<button type="button" class="ov-mode-btn' + (isGroupedView ? ' on' : '') + '" onclick="setOvViewMode(\'group\')">分组</button>' +
-              '<button type="button" class="ov-mode-btn' + (!isGroupedView ? ' on' : '') + '" onclick="setOvViewMode(\'flat\')">平铺</button>' +
+            '<div class="ov-mode-seg" role="group" aria-label="站点显示方式">' +
+              '<button type="button" class="ov-mode-btn' + (isGroupedView ? ' on' : '') + '" aria-pressed="' + (isGroupedView ? 'true' : 'false') + '" onclick="setOvViewMode(\'group\')">分组</button>' +
+              '<button type="button" class="ov-mode-btn' + (!isGroupedView ? ' on' : '') + '" aria-pressed="' + (!isGroupedView ? 'true' : 'false') + '" onclick="setOvViewMode(\'flat\')">平铺</button>' +
             '</div>' +
             '<div class="ov-mode-ops">' +
               (isGroupedView && anyStationHasCustomGroup()
@@ -534,14 +552,28 @@ function sanitizeSpendLedger() {
         if (sanitizeSpendLedger()) saveSpendLedger();
       }
     }
-  } catch (eSl) {}
+  } catch (eSl) { typeof diagSwallow === 'function' && diagSwallow('02:537', eSl); }
 })();
-function saveSpendLedger() {
+var spendLedgerTimer = null;
+function flushSpendLedger() {
+  clearTimeout(spendLedgerTimer);
+  spendLedgerTimer = null;
   try {
-    if (spendLedger.entries.length > 600) spendLedger.entries = spendLedger.entries.slice(-600);
     localStorage.setItem(SPEND_LEDGER_LS, JSON.stringify(spendLedger));
-  } catch (eSs) {}
+  } catch (eSs) { typeof diagSwallow === 'function' && diagSwallow('02:543', eSs); }
 }
+function saveSpendLedger() {
+  if (spendLedger.entries.length > 600) spendLedger.entries = spendLedger.entries.slice(-600);
+  if (!refreshing || document.hidden || !spendLedger.entries.length) return flushSpendLedger();
+  if (!spendLedgerTimer) spendLedgerTimer = setTimeout(flushSpendLedger, 300);
+}
+function finishSpendLedgerSave() {
+  if (spendLedgerTimer) flushSpendLedger();
+}
+window.addEventListener('pagehide', finishSpendLedgerSave);
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) finishSpendLedgerSave();
+});
 function fmtSpendAmt(sym, val) {
   var n = Number(val) || 0;
   var dec = (n > 0 && n < 0.01) ? (n < 0.001 ? 4 : 3) : 2;
@@ -634,7 +666,6 @@ function updateSpendLedgerChartStatsDisplay() {
     var valStr = pick.val > 0.0001 ? ('$' + fmtNum(pick.val, 2, '', '')) : '$0.00';
     statsEl.innerHTML = '<span>' + esc(pick.day) + ' · 当日消耗 <b>' + esc(valStr) + '</b></span>' +
       '<span style="color:var(--dim);font-weight:500">（再点柱体恢复总览）</span>';
-    if (typeof popUpdatedNum === 'function') popUpdatedNum(statsEl);
     return;
   }
   statsEl.innerHTML = '<span>区间合计 <b>$' + esc(fmtNum(c.sumWin, 2, '', '')) + '</b></span>' +
@@ -745,8 +776,6 @@ function renderSpendLedgerTrendChart(animateBars, spOpt) {
   if (_spendLedgerChartActiveIdx >= days.length) _spendLedgerChartActiveIdx = -1;
   if (titleEl) titleEl.textContent = '近 ' + n + ' 天消耗趋势';
   updateSpendLedgerChartStatsDisplay();
-  var statsEl0 = document.getElementById('spendLedgerChartStats');
-  if (animateBars && statsEl0 && typeof popUpdatedNum === 'function') popUpdatedNum(statsEl0);
 
   renderLedgerBarChartSvg(svgWrap, days, maxV, animateBars, {
     todayFill: 'var(--amber)', todayCls: ' is-today is-spend-today',
@@ -794,9 +823,10 @@ function renderSpendLedger(opts) {
   if (!sumEl || !listEl) return;
   var sp = aggregateSpendMetrics();
   function fmtSpAmt(usd, cny) {
-    if (usd > 0.0001) return '$' + fmtNum(usd, 2, '', '');
-    if (cny > 0.0001) return '¥' + fmtNum(cny, 2, '', '');
-    return '$0.00';
+    var parts = [];
+    if (usd > 0.0001) parts.push('$' + fmtNum(usd, 2, '', ''));
+    if (cny > 0.0001) parts.push('¥' + fmtNum(cny, 2, '', ''));
+    return parts.length ? parts.join(' + ') : '$0.00';
   }
   sumEl.innerHTML =
     '<button type="button" class="ledger-box is-spend-today' + (spendLedgerBranch === 'today' ? ' on' : '') + '" onclick="setSpendLedgerBranch(\'today\')" aria-pressed="' + (spendLedgerBranch === 'today' ? 'true' : 'false') + '">' +
@@ -879,10 +909,6 @@ function openSpendLedger(branch) {
   var ov = document.getElementById('spendLedgerOverlay');
   if (ov) {
     ov.classList.add('open');
-    var sumBoxes = ov.querySelectorAll('#spendLedgerSummary .ledger-box .lv');
-    if (typeof popUpdatedNum === 'function') {
-      for (var si = 0; si < sumBoxes.length; si++) popUpdatedNum(sumBoxes[si]);
-    }
   }
 }
 function closeSpendLedger() {
@@ -905,7 +931,7 @@ var toolsLeftCard = 'conn';
 try {
   var _savedCard = localStorage.getItem(TOOLS_CARD_LS);
   if (TOOLS_CARD_MODES.indexOf(_savedCard) >= 0) toolsLeftCard = _savedCard;
-} catch (e) {}
+} catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:908', e); }
 
 var CK_LEDGER_LS = 'relayCkLedger';
 var ckLedger = [];
@@ -914,7 +940,7 @@ var ckLedger = [];
     try {
       var dbLg = window.MirrorDb.hydrateLedger();
       if (Array.isArray(dbLg) && dbLg.length) { ckLedger = dbLg; return; }
-    } catch (eDbLg) {}
+    } catch (eDbLg) { typeof diagSwallow === 'function' && diagSwallow('02:917', eDbLg); }
   }
   try {
     var raw = localStorage.getItem(CK_LEDGER_LS);
@@ -922,24 +948,114 @@ var ckLedger = [];
       var arr = JSON.parse(raw);
       if (Array.isArray(arr)) ckLedger = arr;
     }
-  } catch (e) {}
+  } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:925', e); }
 })();
+/* 全局流畅:今日账本条目索引(acctKey|day),免每行倒扫全表(上限2000) */
+var _ckLedIdx = null, _ckLedIdxSig = '';
+function ckLedgerTodayEntry(acctKey, day) {
+  if (typeof ckLedger === 'undefined' || !Array.isArray(ckLedger)) return null;
+  var last = ckLedger.length ? ckLedger[ckLedger.length - 1] : null;
+  var sig = ckLedger.length + '|' + (last ? (last.acctKey + '|' + last.day + '|' + (last.at || '')) : '');
+  if (!_ckLedIdx || sig !== _ckLedIdxSig) {
+    _ckLedIdx = {}; _ckLedIdxSig = sig;
+    for (var i = 0; i < ckLedger.length; i++) {
+      var it = ckLedger[i];
+      if (it && it.acctKey && it.day) _ckLedIdx[it.acctKey + '|' + it.day] = it;
+    }
+  }
+  return _ckLedIdx[acctKey + '|' + day] || null;
+}
+function computeStationCheckinStats(st, acct) {
+  var out = { streak: 0, days30: 0, income30: {}, incomeAll: {} };
+  if (!st) return out;
+  var root = st._parentSt || st;
+  var a = acct || st._acctRef || (typeof activeAcctOf === 'function' ? activeAcctOf(root) : null);
+  var ak = acctKeyOf(root, a);
+  var today = stationTodayStr(root, a);
+  var todayUtc = Date.parse(today + 'T00:00:00Z');
+  var daySet = Object.create(null);
+  if (a && a.checkin === 'done' && a.checkinDay && /^\d{4}-\d{2}-\d{2}$/.test(a.checkinDay)) {
+    daySet[a.checkinDay] = true;
+  } else if (!a && root.checkin === 'done' && root.checkinDay && /^\d{4}-\d{2}-\d{2}$/.test(root.checkinDay)) {
+    daySet[root.checkinDay] = true;
+  }
+  if (typeof getAcctCheckinDays30d === 'function') {
+    getAcctCheckinDays30d(root, a).forEach(function (d0) { if (d0) daySet[d0] = true; });
+  }
+  var list = Array.isArray(ckLedger) ? ckLedger : [];
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i];
+    if (!it || it.acctKey !== ak || !it.day) continue;
+    daySet[it.day] = true;
+    var cur = it.currency || (it.points ? 'PTS' : (it.tokens ? 'TOK' : 'USD'));
+    var amt = Number(it.origAmt != null ? it.origAmt : it.usd);
+    if (!isFinite(amt) || amt <= 0) continue;
+    out.incomeAll[cur] = Number(((out.incomeAll[cur] || 0) + amt).toFixed(6));
+    if (isFinite(todayUtc)) {
+      var itUtc = Date.parse(it.day + 'T00:00:00Z');
+      if (isFinite(itUtc) && itUtc <= todayUtc && (todayUtc - itUtc) < 30 * 86400000) {
+        out.income30[cur] = Number(((out.income30[cur] || 0) + amt).toFixed(6));
+      }
+    }
+  }
+  if (isFinite(todayUtc)) {
+    for (var d = 0; d < 30; d++) {
+      var dStr = new Date(todayUtc - d * 86400000).toISOString().slice(0, 10);
+      if (daySet[dStr]) out.days30++;
+    }
+    var anchor = daySet[today] ? 0 : 1;
+    for (var s = anchor; s < 365; s++) {
+      var sStr = new Date(todayUtc - s * 86400000).toISOString().slice(0, 10);
+      if (daySet[sStr]) out.streak++;
+      else break;
+    }
+  }
+  return out;
+}
 var CK_LEDGER_AGG_LS = 'relayCkLedgerAggV1';
-var ckLedgerAgg = { days: {}, seen: {} };
+/* run52085835580: seen 键曾混用 acct|day 与 acct|day|USD，重启重建账本
+   时判重失效，今日收益 352.50→705→1058 翻倍。统一 acct|day 并迁移旧键。 */
+function ckLedgerSeenKey(acctKey, day) { return String(acctKey || 'u') + '|' + String(day || ''); }
+function ckLedgerNormalizeSeen(agg) {
+  var seen = {}, changed = false;
+  Object.keys((agg && agg.seen) || {}).forEach(function (k) {
+    var e = agg.seen[k]; if (!e || !e.day) { changed = true; return; }
+    var parts = k.split('|');
+    var acct = (parts.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(parts[parts.length - 2]))
+      ? parts.slice(0, -2).join('|')
+      : (parts.length >= 2 ? parts.slice(0, -1).join('|') : (parts[0] || 'u'));
+    var nk = ckLedgerSeenKey(acct, e.day);
+    if (nk !== k) changed = true;
+    if (!seen[nk] || (Number(e.usd) || 0) > (Number(seen[nk].usd) || 0)) seen[nk] = e;
+  });
+  if (changed) {
+    agg.seen = seen; agg.days = {};
+    Object.keys(seen).forEach(function (k) {
+      var e = seen[k], b = agg.days[e.day] || (agg.days[e.day] = { usd: 0, cnt: 0, allCnt: 0 });
+      b.allCnt += 1;
+      if (!e.nonUsd && Number(e.usd) > 0) { b.usd = Number((b.usd + Number(e.usd)).toFixed(6)); b.cnt += 1; }
+    });
+    agg._normalized = true;
+  }
+  return agg;
+}
+var ckLedgerAgg = ckLedgerNormalizeSeen({ days: {}, seen: {} });
 (function () {
+  var _aggMigDirty = false;
   try {
     var rawA = localStorage.getItem(CK_LEDGER_AGG_LS);
     if (rawA) {
       var pa = JSON.parse(rawA);
       if (pa && typeof pa === 'object') {
-        ckLedgerAgg = { days: (pa.days && typeof pa.days === 'object') ? pa.days : {}, seen: (pa.seen && typeof pa.seen === 'object') ? pa.seen : {} };
+        ckLedgerAgg = ckLedgerNormalizeSeen({ days: (pa.days && typeof pa.days === 'object') ? pa.days : {}, seen: (pa.seen && typeof pa.seen === 'object') ? pa.seen : {} });
+        if (ckLedgerAgg._normalized) { delete ckLedgerAgg._normalized; _aggMigDirty = true; }
       }
     }
-  } catch (e) {}
+  } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:938', e); }
   if (Array.isArray(ckLedger) && ckLedger.length) {
     ckLedger.forEach(function (it) {
       if (!it || !it.day || !(it.usd > 0)) return;
-      var dk = (it.acctKey || it.stId || it.stName || 'u') + '|' + it.day + '|' + (it.currency || 'USD');
+      var dk = ckLedgerSeenKey(it.acctKey || it.stId || it.stName || 'u', it.day);
       if (ckLedgerAgg.seen[dk]) return;
       var isNonUsd = !!(it.tokens || it.points || it.currency === 'CNY');
       var b = ckLedgerAgg.days[it.day];
@@ -947,7 +1063,14 @@ var ckLedgerAgg = { days: {}, seen: {} };
       b.allCnt = (b.allCnt || 0) + 1;
       if (!isNonUsd) { b.usd = Number(((b.usd || 0) + Number(it.usd)).toFixed(6)); b.cnt = (b.cnt || 0) + 1; }
       ckLedgerAgg.seen[dk] = { day: it.day, usd: isNonUsd ? 0 : Number(it.usd), nonUsd: isNonUsd };
+      _aggMigDirty = true;
     });
+  }
+  if (_aggMigDirty) {
+    saveCkLedgerAgg();
+    if (window.MirrorDb && typeof window.MirrorDb.syncLedgerAsync === 'function') {
+      try { window.MirrorDb.syncLedgerAsync(ckLedger, ckLedgerAgg); } catch (eDbMig) { typeof diagSwallow === 'function' && diagSwallow('02:aggMigDb', eDbMig); }
+    }
   }
 })();
 function saveCkLedgerAgg() {
@@ -956,7 +1079,7 @@ function saveCkLedgerAgg() {
 }
 function upsertCkLedgerAggEntry(entry) {
   if (!entry || !entry.day || !((entry.usd > 0) || (entry.origAmt > 0))) return;
-  var dk = (entry.acctKey || entry.stId || entry.stName || 'u') + '|' + entry.day + '|' + (entry.currency || 'USD');
+  var dk = ckLedgerSeenKey(entry.acctKey || entry.stId || entry.stName || 'u', entry.day);
   var isNonUsd = !!(entry.tokens || entry.points || entry.currency === 'CNY');
   var newUsd = isNonUsd ? 0 : Number(entry.usd);
   var prev = ckLedgerAgg.seen[dk];
@@ -983,9 +1106,10 @@ function upsertCkLedgerAggEntry(entry) {
   });
 }
 function saveCkLedger() {
+  _ckLedIdx = null; _ckLedIdxSig = '';
   saveCkLedgerAgg();
   if (window.MirrorDb && typeof window.MirrorDb.syncLedgerAsync === 'function') {
-    try { window.MirrorDb.syncLedgerAsync(ckLedger, ckLedgerAgg); } catch (eDbLgW) {}
+    try { window.MirrorDb.syncLedgerAsync(ckLedger, ckLedgerAgg); } catch (eDbLgW) { typeof diagSwallow === 'function' && diagSwallow('02:988', eDbLgW); }
     if (typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly()) return true;
   }
   try { localStorage.setItem(CK_LEDGER_LS, JSON.stringify(ckLedger.slice(-2000))); return true; }
@@ -1070,6 +1194,7 @@ function aggregateConnMetrics() {
       if (typeof isAcctUsageDisabled === 'function' && isAcctUsageDisabled(st, a)) return;
       total++;
       var cs = connSummaryFor(st, a);
+      if (cs && cs.at && Date.now() - Number(cs.at) > 86400000) cs = null;
       if (cs) {
         if (cs.noKey) { noKey++; return; }
         if (cs.staleModel || cs.skipped) return;
@@ -1149,10 +1274,10 @@ var latBatch = {
       var obj = JSON.parse(raw);
       if (obj && typeof obj === 'object') latBatch.map = obj;
     }
-  } catch (e) {}
+  } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:1152', e); }
 })();
 function saveNodeLatCache() {
-  try { localStorage.setItem(NODE_LAT_LS, JSON.stringify(latBatch.map)); } catch (e) {}
+  try { localStorage.setItem(NODE_LAT_LS, JSON.stringify(latBatch.map)); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:1155', e); }
 }
 function pruneNodeLatCache() {
   var alive = {};
@@ -1160,7 +1285,8 @@ function pruneNodeLatCache() {
   var dirty = false;
   Object.keys(latBatch.map).forEach(function (id) {
     var rec = latBatch.map[id];
-    if (!alive[id] || (rec && rec.origin && rec.origin !== alive[id])) {
+    if (!alive[id] || (rec && rec.origin && rec.origin !== alive[id])
+        || (rec && rec.at && Date.now() - Number(rec.at) > 24 * 3600 * 1000)) {
       delete latBatch.map[id];
       dirty = true;
     }
@@ -1176,11 +1302,16 @@ function clearNodeLatencyFor(id) {
   if (activeTab === 'tools') scheduleLatInline();
   else _toolsDirty = true;
 }
-var _latRaf = null;
+var _latRaf = null, _latLastAt = 0, _latTrailT = null;
 function scheduleLatInline() {
+  var _waitLat = 250 - (Date.now() - _latLastAt);
+  if (_waitLat > 0) {
+    if (!_latTrailT) _latTrailT = setTimeout(function () { _latTrailT = null; scheduleLatInline(); }, _waitLat);
+    return;
+  }
   if (_latRaf) return;
   _latRaf = requestAnimationFrame(function () {
-    _latRaf = null;
+    _latRaf = null; _latLastAt = Date.now();
     if (activeTab === 'tools') syncToolsLeftCardInPlace(false);
     else _toolsDirty = true;
     var lo = document.getElementById('latOverlay');
@@ -1232,7 +1363,7 @@ async function probeNodeLatencyOne(st) {
       var ms2 = Math.max(1, Math.round(nowFn() - t1));
       if (r2 && r2.status > 0 && r2.status < 500) return { ok: true, ms: ms2 };
     }
-  } catch (e) {}
+  } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:1235', e); }
   return { ok: false, ms: 0 };
 }
 function stopLatBatch() {
@@ -1438,7 +1569,7 @@ function computeToolsLeftCardModel() {
   }
   var inc = aggregateCkIncome();
   var aggCk = aggregateCheckinMetrics();
-  var denom = Math.max(1, aggCk.elig || aggCk.enabledAcctTotal || 1);
+  var denom = Math.max(1, aggCk.elig || 1); /* R1：同上 */
   var ratioI = inc.todayUsd > 0
     ? Math.max(0.18, Math.min(1, inc.todayCnt / denom))
     : (inc.monthUsd > 0 ? Math.max(0.14, Math.min(1, inc.monthCnt / (denom * 10))) : 0);
@@ -1460,7 +1591,8 @@ function computeToolsLeftCardModel() {
     aria: '签到收益 · 点击查看签到收益账本与趋势'
   };
 }
-function syncToolsLeftCardInPlace(animateSwap) {
+function syncToolsLeftCardInPlace(animateSwap, force) {
+  if (activeTab !== 'tools' && !force) { _toolsDirty = true; return; }
   var cell = document.getElementById('toolsLeftCard');
   if (!cell) return;
   var m = computeToolsLeftCardModel();
@@ -1481,29 +1613,19 @@ function syncToolsLeftCardInPlace(animateSwap) {
   var subR = document.getElementById('toolsLeftSub');
   if (subR && subR.innerHTML !== m.subHtml) subR.innerHTML = m.subHtml;
   if (animateSwap && !reduceMotion.matches && fxMode !== 'simple') {
-    [valW, subR].forEach(function (el) {
-      if (!el) return;
-      if (typeof el.animate === 'function') {
-        safeAnimate(el, [
-          { opacity: 0.35, transform: 'translate3d(0, 6px, 0) scale3d(.98, .98, 1)' },
-          { opacity: 1, transform: 'translate3d(0, 0, 0) scale3d(1, 1, 1)' }
-        ], { duration: 200, easing: 'cubic-bezier(.22, 1, .36, 1)' });
-        return;
-      }
-      el.classList.remove('card-swap');
-      requestAnimationFrame(function () {
-        if (!el.isConnected) return;
-        el.classList.add('card-swap');
-        clearTimeout(el._csT);
-        el._csT = setTimeout(function () { el.classList.remove('card-swap'); }, 220);
-      });
+    [tit, valW, subR].forEach(function (el) {
+      if (!el || typeof el.animate !== 'function') return;
+      safeAnimate(el, [
+        { opacity: 0.25, transform: 'translate3d(0, 6px, 0) scale(.985)' },
+        { opacity: 1, transform: 'none' }
+      ], { duration: 240, easing: 'cubic-bezier(.22, 1, .36, 1)' });
     });
   }
 }
 function cycleToolsLeftCard() {
   var i = TOOLS_CARD_MODES.indexOf(toolsLeftCard);
   toolsLeftCard = TOOLS_CARD_MODES[(i + 1) % TOOLS_CARD_MODES.length];
-  try { localStorage.setItem(TOOLS_CARD_LS, toolsLeftCard); } catch (e) {}
+  try { localStorage.setItem(TOOLS_CARD_LS, toolsLeftCard); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:1506', e); }
   syncToolsLeftCardInPlace(true);
 }
 function onToolsLeftCardTap() {
@@ -1889,10 +2011,6 @@ function openCkLedger(branch) {
   renderCkLedger({ animateChart: true, animateList: true });
   var ov = document.getElementById('ckLedgerOverlay');
   ov.classList.add('open');
-  if (ov) {
-    var sumBoxes = ov.querySelectorAll('#ckLedgerSummary .ledger-box .lv');
-    for (var si = 0; si < sumBoxes.length; si++) popUpdatedNum(sumBoxes[si]);
-  }
 }
 function closeCkLedger() {
   document.getElementById('ckLedgerOverlay').classList.remove('open');
@@ -1900,21 +2018,92 @@ function closeCkLedger() {
 }
 function clearCkLedger() {
   ckLedger = [];
-  ckLedgerAgg = { days: {}, seen: {} };
+  ckLedgerAgg = ckLedgerNormalizeSeen({ days: {}, seen: {} });
   saveCkLedger();
   renderCkLedger();
   syncToolsLeftCardInPlace(false);
   tipMsg('已清空签到收益账本');
 }
 
+var toolsFoldState = { auto: false, look: false, adv: false };
+function toggleToolsFold(k) {
+  toolsFoldState[k] = !toolsFoldState[k];
+  var body = document.getElementById(k === 'auto' ? 'toolsAutoBody' : (k === 'look' ? 'toolsLookBody' : 'toolsAdvBody'));
+  var btn = document.getElementById(k === 'auto' ? 'toolsAutoFoldBtn' : (k === 'look' ? 'toolsLookFoldBtn' : 'toolsAdvFoldBtn'));
+  var item = btn && btn.closest ? btn.closest('.jz-group-item') : null;
+  if (item) item.classList.toggle('open', !!toolsFoldState[k]);
+  if (body) body.classList.toggle('closed', !toolsFoldState[k]);
+  if (window.MirrorSpringFold) MirrorSpringFold.play(item, body, toolsFoldState[k]);
+  if (toolsFoldState[k] && typeof syncAllToolThumbs==='function') requestAnimationFrame(function(){syncAllToolThumbs(false)});
+  if (btn) { btn.setAttribute('aria-expanded', toolsFoldState[k] ? 'true' : 'false');
+    var tx = btn.querySelector('.tools-fold-act'); if (tx) tx.textContent = toolsFoldState[k] ? '收起' : '展开'; }
+}
+/* 磁贴/hero 无小箭头（照参考 HTML）：短按主操作，长按 520ms 进原二级菜单（结果清单），功能不取消 */
+var _toolTilePressTimer = null, _toolTilePressFired = false, _toolTilePressX = 0, _toolTilePressY = 0;
+function toolTilePressStart(ev, fnName) {
+  if (ev && ev.target && ev.target.closest && ev.target.closest('button')) return;
+  _toolTilePressFired = false;
+  _toolTilePressX = ev ? ev.clientX : 0; _toolTilePressY = ev ? ev.clientY : 0;
+  clearTimeout(_toolTilePressTimer);
+  _toolTilePressTimer = setTimeout(function () {
+    _toolTilePressFired = true;
+    try { if (navigator && navigator.vibrate) navigator.vibrate(10); } catch (eV) { typeof diagSwallow === 'function' && diagSwallow('02:tilepress', eV); }
+    if (typeof window[fnName] === 'function') window[fnName]();
+    /* Q P0-F：fired 不按时间自动清零——按住多久松手都只进二级菜单，
+       由 toolTileTap 消费清零；旧 900ms 清零会让长按松手误触主操作 */
+  }, 520);
+}
+function toolTilePressMove(ev) {
+  if (!_toolTilePressTimer || !ev) return;
+  if (Math.abs(ev.clientX - _toolTilePressX) > 10 || Math.abs(ev.clientY - _toolTilePressY) > 10) toolTilePressCancel();
+}
+function toolTilePressCancel() { clearTimeout(_toolTilePressTimer); _toolTilePressTimer = null; }
+/* 指针离开/取消后不会再有 click 消费 fired，延时清零防下一次短按被吞 */
+function toolTilePressAbort() {
+  toolTilePressCancel();
+  setTimeout(function () { _toolTilePressFired = false; }, 400);
+}
+/* 键盘等价：Enter/空格=短按主操作，Shift+Enter/菜单键=长按二级菜单 */
+function toolTileKey(ev, kind, fnName) {
+  if (!ev) return;
+  if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10') || (ev.shiftKey && ev.key === 'Enter')) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (typeof window[fnName] === 'function') window[fnName]();
+  } else if (ev.key === 'Enter' || ev.key === ' ') {
+    ev.preventDefault();
+    ev.stopPropagation();
+    toolTileTap(ev, kind);
+  }
+}
+function toolTileTap(ev, kind) {
+  toolTilePressCancel();
+  if (_toolTilePressFired) { _toolTilePressFired = false; if (ev) { ev.preventDefault(); ev.stopPropagation(); } return; }
+  if (kind === 'ck') openCkModeSheet();
+  else if (kind === 'conn') { if (connBatch.running) openConnOverlay(); else testConnectivity(); }
+  else if (kind === 'models') { if (typeof modelsBatch !== 'undefined' && modelsBatch.running) openModelsBatchOverlay(); else fetchAllModels(); }
+  else if (kind === 'keys') { if (keyBatch.running) openKeysOverlay(); else fetchAllKeys(); }
+}
 /* ================= 工具 Tab（与站点页完全统一的苹果文档格式 + 规格带） ================= */
+  var CUBE_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>';
+  var SPARK_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>';
+  var DB_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>';
 function buildTools() {
+  var started = typeof window !== "undefined" && window.mirrorPerf ? mirrorPerf.begin() : null;
+  var previous = overviewAccountPass;
+  overviewAccountPass = new WeakMap();
+  try {
+    ensureCredCacheWarm();
+    return buildToolsHtml();
+  } finally { overviewAccountPass = previous; if (started !== null) mirrorPerf.end('tools',started); }
+}
+function buildToolsHtml() {
   var agg = aggregateCheckinMetrics();
   var todoN = agg.todo;
   var testedN = 0, okConnN = 0, badConnN = 0, pwN = 0, customCkN = 0, mdlStN = 0, mdlTotalN = 0;
   stations.forEach(function (st) {
     if (!isCheckinDisabled(st) && (st.ckPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || (st.ckApi && st.ckApi.url) || st.reloginCk || st.visitCk)) customCkN++;
-    if (st.models && st.models.length) { mdlStN++; mdlTotalN += st.models.length; }
+    var _effMdl = (typeof stationModelsOf === 'function') ? stationModelsOf(st) : (st.models || []); if (_effMdl.length) { mdlStN++; mdlTotalN += _effMdl.length; }
     ensureAccounts(st).forEach(function (a) {
       if (a.hasPw) pwN++;
       var cs = connSummaryFor(st, a);
@@ -1948,7 +2137,7 @@ function buildTools() {
   var statValHtml = statRun
     ? ('<div class="doc-meta-v-row"><div class="doc-meta-v blue">' + Math.round(statRatio * 100) + '%</div><span class="meta-den">' + ckStatBatch.done + '/' + ckStatBatch.total + '</span></div>')
     : (trig.total === 0
-      ? ('<div class="doc-meta-v-row"><div class="doc-meta-v muted sm">已全关</div><span class="meta-den">0 可签</span></div>')
+      ? ('<div class="doc-meta-v-row"><div class="doc-meta-v muted sm">无可签</div><span class="meta-den">0 可签</span></div>')
       : (trig.tested
         ? ('<div class="doc-meta-v-row"><div class="doc-meta-v ' + (trig.bad ? 'warn' : 'ok') + '" data-count="' + trig.ok + '">' + trig.ok + '</div><span class="meta-den">/ ' + trig.total + ' 可签</span></div>')
         : ('<div class="doc-meta-v-row"><div class="doc-meta-v muted sm">待检测</div><span class="meta-den">' + trig.total + ' 项</span></div>')));
@@ -1957,22 +2146,23 @@ function buildTools() {
     : (trig.total === 0
       ? ('<span class="meta-chip">点右下角可重开</span>')
       : (trig.tested
-        ? ('<span class="meta-chip"><i class="meta-dot ' + (trig.bad ? 'warn' : 'ok') + '"></i>' + (trig.bad ? ('异常 ' + trig.bad + ' 项') : '全部可签') + '</span>' +
+        ? ('<span class="meta-chip"><i class="meta-dot ' + (trig.bad || trig.unverified ? 'warn' : 'ok') + '"></i>' + (trig.bad ? ('异常 ' + trig.bad + ' 项') : (trig.unverified ? ('未实测 ' + trig.unverified + ' 项不计可触发') : '全部可签')) + '</span>' +
            (ckStatBatch.lastAt ? ('<span class="meta-chip">' + fmtTime(ckStatBatch.lastAt) + '</span>') : ''))
         : ('<span class="meta-chip">点卡片检测触发</span>')));
   var statSubHtml = metaSubRowHtml(statInfoHtml, 'openCkHub()', '查看各站签到触发明细');
 
   var lmCard = computeToolsLeftCardModel();
-  var dataAdvSummary = customCkN ? ('自定义签到 ' + customCkN + ' 家 · 备份/日志') : '签到定位 · 备份 · 云同步 · 日志';
+  var dataAdvSummary = '自定义签到 ' + customCkN + ' 家 · 备份/日志 · WebDAV';
   var hasNewUpd = !!(appUpdateState.hasNew && appUpdateState.latestTag);
   return '<div class="tools-head-row">' +
       '<h1 class="ov-title">运维工具</h1>' +
       '<button type="button" class="tools-ver-pill" id="toolsCommunityBtn" onclick="openCommunity()">分享</button>' +
-      '<button type="button" class="tools-ver-pill' + (hasNewUpd ? ' has-new' : '') + '" id="toolsVerPill" onclick="openUpdateSheet()">' +
+      '<button type="button" class="tools-ver-pill' + (hasNewUpd ? ' has-new' : '') + '" id="toolsVerPill" onclick="onToolsVerPillTap()" aria-label="检查更新">' +
         (hasNewUpd ? ('新版 ' + esc(appUpdateState.latestTag)) : APP_VERSION) + '</button>' +
     '</div>' +
-    '<div class="doc-meta-strip tools-meta-strip slim" id="toolsMetaStrip">' +
-      '<div class="doc-meta-cell clickable' + (lmCard.running ? ' lat-running' : '') + '" id="toolsLeftCard" onclick="onToolsLeftCardTap()" role="button" aria-label="' + esc(lmCard.aria) + '">' +
+    '<div class="doc-meta-strip tools-meta-strip slim jz-kpi-card" id="toolsMetaStrip">' +
+      '<div class="jz-mesh-layer" aria-hidden="true"><div class="jz-mesh-blob b1"></div><div class="jz-mesh-blob b2"></div></div>' +
+      '<div class="doc-meta-cell clickable' + (lmCard.running ? ' lat-running' : '') + '" id="toolsLeftCard" onclick="onToolsLeftCardTap()" role="button" tabindex="0" aria-label="' + esc(lmCard.aria) + '">' +
         '<div class="meta-k-row">' +
           '<div class="doc-meta-k" id="toolsLeftTitle">' + esc(lmCard.title) + lmCard.dotsHtml + '</div>' +
           '<button type="button" class="ckstat-trigger" id="toolsLeftSwitchBtn" onclick="event.stopPropagation();cycleToolsLeftCard()" aria-label="切换卡片">' +
@@ -1987,7 +2177,7 @@ function buildTools() {
             var ovT = aggregateOverviewLive();
             var kindN = (ovT.buckets ? ovT.buckets.length : 0) + (ovT.subStations.length ? 1 : 0) + (ovT.directStations.length ? 1 : 0);
             var assetSub = metaSubRowHtml('<span class="meta-chip">点击查看各币种与预警</span>', 'openAssetBreakdownSheet()', '查看全站资产构成');
-            return '<div class="doc-meta-cell clickable" id="ckStatCell" onclick="openAssetBreakdownSheet()" role="button" aria-label="查看全站多资产构成">' +
+            return '<div class="doc-meta-cell clickable" id="ckStatCell" onclick="openAssetBreakdownSheet()" role="button" tabindex="0" aria-label="查看全站多资产构成">' +
               '<div class="meta-k-row">' +
                 '<div class="doc-meta-k">资产分布</div>' +
                 '<button type="button" class="ckstat-trigger" id="ckStatBtn" onclick="event.stopPropagation();openAssetBreakdownSheet()"><span>明细</span></button>' +
@@ -1997,46 +2187,68 @@ function buildTools() {
               '<div class="meta-sub" id="ckStatSubRow">' + assetSub + '</div>' +
             '</div>';
           })()
-        : ('<div class="doc-meta-cell clickable" id="ckStatCell" onclick="checkAllCheckinStatus()" role="button" aria-label="检测各站签到状态 · 点右下角看明细">' +
+        : ('<div class="doc-meta-cell clickable" id="ckStatCell" onclick="checkAllCheckinStatus()" role="button" tabindex="0" aria-label="检测各站签到状态 · 点右下角看明细">' +
             '<div class="meta-k-row">' +
               '<div class="doc-meta-k">签到状态</div>' +
               '<button type="button" class="ckstat-trigger' + (statRun ? ' spinning' : '') + '" id="ckStatBtn" onclick="event.stopPropagation();checkAllCheckinStatus()">' +
                 RF_SVG + '<span id="ckStatBtnTx">' + (statRun ? '停止' : '检测') + '</span></button>' +
             '</div>' +
             '<div id="ckStatValWrap">' + statValHtml + '</div>' +
-            '<div class="ckstat-bar" id="ckStatBar"><i id="ckStatFill" class="' + (statRun ? 'active' : (trig.tested && !trig.bad && trig.ok > 0 ? 'done' : '')) + '" style="transform:scaleX(' + statRatio.toFixed(3) + ')"></i></div>' +
+            '<div class="ckstat-bar" id="ckStatBar"><i id="ckStatFill" class="' + (statRun ? 'active' : (trig.tested && !trig.bad && !trig.unverified && trig.ok > 0 ? 'done' : '')) + '" style="transform:scaleX(' + statRatio.toFixed(3) + ')"></i></div>' +
             '<div class="meta-sub" id="ckStatSubRow">' + statSubHtml + '</div>' +
           '</div>')) +
     '</div>' +
-    '<div class="tool-grid-2x2">' +
-      '<div class="tool-tile" role="button" tabindex="0" id="checkinAllBtn" onclick="openCkModeSheet()">' +
-        '<span class="tool-ico ok">' + CK_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name rf-tx">' + (ckBatch.running ? '签到中…' : '一键签到') + '</span>' +
-        '<span class="tool-desc rf-hint">' + (ckBatch.running ? '点按查看进度' : (todoN ? todoN + ' 项待签到' : (trig.total === 0 ? '全站免签（可选）' : '批量每日签到'))) + '</span></span>' +
-        '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openCkResultView()" aria-label="查看签到状态清单">›</button></div>' +
-      '<div class="tool-tile" role="button" tabindex="0" id="connTestBtn" onclick="connBatch.running?openConnOverlay():testConnectivity()">' +
-        '<span class="tool-ico">' + CN_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name rf-tx">' + (connBatch.running ? '检测中…' : '检测连通') + '</span>' +
-        '<span class="tool-desc rf-hint">' + esc(connDesc) + '</span></span>' +
-        '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openConnResultView()" aria-label="查看连通检测结果">›</button></div>' +
-      '<div class="tool-tile" role="button" tabindex="0" id="fetchModelsBtn" onclick="modelsBatch.running?openModelsBatchOverlay():fetchAllModels()">' +
-        '<span class="tool-ico">' + MDL_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name rf-tx">' + ((typeof modelsBatch !== 'undefined' && modelsBatch.running) ? '拉取中…' : '拉取模型') + '</span>' +
-        '<span class="tool-desc rf-hint">' + (mdlStN ? (mdlStN + ' 家 · ' + mdlTotalN + ' 个') : '批量拉取模型') + '</span></span>' +
-        '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openModelsBatchView()" aria-label="查看已拉取模型清单">›</button></div>' +
-      '<div class="tool-tile" role="button" tabindex="0" id="fetchKeysBtn" onclick="keyBatch.running?openKeysOverlay():fetchAllKeys()">' +
-        '<span class="tool-ico warn">' + FK_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name rf-tx">' + (keyBatch.running ? '获取中…' : '获取密钥') + '</span>' +
-        '<span class="tool-desc rf-hint">读取站内已有密钥</span></span>' +
-        '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openKeysResultView()" aria-label="查看密钥状态汇总">›</button></div>' +
+    '<div class="tool-hero-checkin" role="button" tabindex="0" id="checkinAllBtn" onclick="toolTileTap(event,\'ck\')" onkeydown="toolTileKey(event,\'ck\',\'openCkResultView\')" aria-label="一键签到，长按查看签到状态清单" onpointerdown="toolTilePressStart(event,\'openCkResultView\')" onpointermove="toolTilePressMove(event)" onpointerup="toolTilePressCancel()" onpointerleave="toolTilePressAbort()" onpointercancel="toolTilePressAbort()" oncontextmenu="return false">' +
+      '<div class="tool-hero-left">' +
+        '<span class="tool-ico">' + CK_SVG + '</span>' +
+        '<div class="tool-hero-txt">' +
+          '<span class="tool-hero-title rf-tx">' + (ckBatch.running ? '正在逐站签到…' : '一键签到') + '</span>' +
+          '<span class="tool-hero-sub rf-hint">' + (ckBatch.running ? '点按查看逐站领额进度' : (todoN ? (todoN + ' 项待签到 · 逐站领额') : (trig.total === 0 ? '全站免签（可选）' : '批量逐站签到并领额'))) + '</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="tool-hero-right">' +
+        '<button type="button" class="tool-hero-cta" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();openCkModeSheet()">' + (ckBatch.running ? '查看进度' : '立即签到') + '</button>' +
+      '</div>' +
     '</div>' +
+    (function () {
+      var _tiles = {
+        spFetch: '<div class="tool-tile tile-sm" role="button" tabindex="0" id="spFetchTile" onclick="spFetchCommunityPacksUi()">' +
+          '<span class="tool-ico ok">' + CUBE_SVG + '</span>' +
+          '<span class="tool-txt"><span class="tool-name rf-tx" id="spFetchTileName">拉取站型包</span>' +
+          '<span class="tool-desc rf-hint" id="spFetchTileDesc">热适配 · 仅前台</span></span></div>',
+        conn: '<div class="tool-tile tile-sm" role="button" tabindex="0" id="connTestBtn" onclick="toolTileTap(event,\'conn\')" onkeydown="toolTileKey(event,\'conn\',\'openConnResultView\')" aria-label="检测连通，长按查看连通检测结果" onpointerdown="toolTilePressStart(event,\'openConnResultView\')" onpointermove="toolTilePressMove(event)" onpointerup="toolTilePressCancel()" onpointerleave="toolTilePressAbort()" onpointercancel="toolTilePressAbort()" oncontextmenu="return false">' +
+          '<span class="tool-ico">' + CN_SVG + '</span>' +
+          '<span class="tool-txt"><span class="tool-name rf-tx">' + (connBatch.running ? '检测中…' : '检测连通') + '</span>' +
+          '<span class="tool-desc rf-hint">' + esc(connDesc) + '</span></span></div>',
+        models: '<div class="tool-tile tile-sm" role="button" tabindex="0" id="fetchModelsBtn" onclick="toolTileTap(event,\'models\')" onkeydown="toolTileKey(event,\'models\',\'openModelsBatchView\')" aria-label="拉取模型，长按查看已拉取模型清单" onpointerdown="toolTilePressStart(event,\'openModelsBatchView\')" onpointermove="toolTilePressMove(event)" onpointerup="toolTilePressCancel()" onpointerleave="toolTilePressAbort()" onpointercancel="toolTilePressAbort()" oncontextmenu="return false">' +
+          '<span class="tool-ico">' + MDL_SVG + '</span>' +
+          '<span class="tool-txt"><span class="tool-name rf-tx">' + ((typeof modelsBatch !== 'undefined' && modelsBatch.running) ? '拉取中…' : '拉取模型') + '</span>' +
+          '<span class="tool-desc rf-hint">' + (mdlStN ? (mdlStN + ' 家 · ' + mdlTotalN + ' 个') : '批量拉取模型') + '</span></span></div>',
+        keys: '<div class="tool-tile tile-sm" role="button" tabindex="0" id="fetchKeysBtn" onclick="toolTileTap(event,\'keys\')" onkeydown="toolTileKey(event,\'keys\',\'openKeysResultView\')" aria-label="获取密钥，长按查看密钥状态汇总" onpointerdown="toolTilePressStart(event,\'openKeysResultView\')" onpointermove="toolTilePressMove(event)" onpointerup="toolTilePressCancel()" onpointerleave="toolTilePressAbort()" onpointercancel="toolTilePressAbort()" oncontextmenu="return false">' +
+          '<span class="tool-ico warn">' + FK_SVG + '</span>' +
+          '<span class="tool-txt"><span class="tool-name rf-tx">' + (keyBatch.running ? '获取中…' : '获取密钥') + '</span>' +
+          '<span class="tool-desc rf-hint">读取站内密钥</span></span></div>'
+      };
+      var _hid = (typeof mirrorUiCustom !== 'undefined' && Array.isArray(mirrorUiCustom.hiddenTools)) ? mirrorUiCustom.hiddenTools : [];
+      var _pin = (typeof mirrorUiCustom !== 'undefined' && Array.isArray(mirrorUiCustom.pinnedTools)) ? mirrorUiCustom.pinnedTools : [];
+      var _base = ['spFetch', 'conn', 'models', 'keys'];
+      var _ord = _pin.filter(function (k) { return _tiles[k]; }).concat(_base.filter(function (k) { return _pin.indexOf(k) < 0; }))
+        .filter(function (k) { return _hid.indexOf(k) < 0; });
+      if (!_ord.length) return '';
+      return '<div class="tool-grid-2x2" data-morph-key="tools:grid">' + _ord.map(function (k) { return _tiles[k]; }).join('') + '</div>';
+    })() +
     (typeof buildLocalGatewayCard === 'function' ? buildLocalGatewayCard() : '') +
-    '<div class="doc-sec-head tools-sec-head"><h2 class="doc-h2">自动化</h2></div>' +
-    '<div class="tool-group" data-morph-key="tools:auto-group">' +
+    '<section class="jz-group-card" data-morph-key="tools:group-card">' +
+      '<div class="jz-group-item' + (toolsFoldState.auto ? ' open' : '') + '" data-morph-key="tools:auto-item">' +
+        '<button type="button" class="jz-group-head" id="toolsAutoFoldBtn" aria-expanded="' + (toolsFoldState.auto ? 'true' : 'false') + '" onclick="toggleToolsFold(\'auto\')">' +
+          '<span class="jz-group-head-left"><span class="jz-mini-ico green" aria-hidden="true">' + SPARK_SVG + '</span>' +
+          '<span class="jz-group-titles"><span class="jz-group-name">自动化</span>' +
+          '<span class="jz-group-desc" id="toolsAutoFoldStatus">重登' + (autoReloginCfg.enabled ? '开' : '关') + ' · 签到' + (autoCkCfg.enabled ? '开' : '关') + ' · 刷新' + (autoRef.enabled ? '开' : '关') + '</span></span></span>' + '<svg class="jz-chev tools-fold-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>' +
+        '<div class="jz-group-body tools-fold-body' + (toolsFoldState.auto ? '' : ' closed') + '" id="toolsAutoBody">' +
       '<div id="autoCkRow" class="auto-row"><div class="ar-main">' +
         '<div class="ar-tx">自动签到</div>' +
         '<div class="ar-state" id="autoCkState">' + esc(autoCkDesc) + '</div></div>' +
-        '<label class="ar-sw"><input type="checkbox" id="autoCkToggle" onchange="toggleAutoCheckin(this.checked)"' +
+        '<label class="ar-sw"><input type="checkbox" id="autoCkToggle" aria-label="自动签到开关" onchange="toggleAutoCheckin(this.checked)"' +
         (autoCkCfg.enabled ? ' checked' : '') + '></label></div>' +
       autoCkSubHtml +
       dailyCkRowHtml() +
@@ -2044,44 +2256,44 @@ function buildTools() {
         '<div class="ar-tx">掉线自动登录</div>' +
         '<div class="ar-state" id="autoReloginState">' + esc(relogDesc) + '</div></div>' +
         '<button type="button" class="auto-mini-btn" id="reloginCheckBtn" onclick="runAutoReloginManual()"' + (reloginManualBusy ? ' disabled' : '') + '>' + (reloginManualBusy ? '检测中…' : '检测') + '</button>' +
-        '<label class="ar-sw"><input type="checkbox" id="autoReloginToggle" onchange="toggleAutoRelogin(this.checked)"' +
+        '<label class="ar-sw"><input type="checkbox" id="autoReloginToggle" aria-label="掉线自动登录开关" onchange="toggleAutoRelogin(this.checked)"' +
         (autoReloginCfg.enabled ? ' checked' : '') + '></label></div>' +
       '<div id="autoRefRow" class="auto-row"><div class="ar-main">' +
         '<div class="ar-tx">自动刷新 · 5 分钟</div>' +
         '<div class="ar-state" id="autoRefState">' + autoRefStateText() + '</div></div>' +
-        '<label class="ar-sw"><input type="checkbox" id="autoRefToggle" onchange="toggleAutoRefresh(this.checked)"' +
+        '<label class="ar-sw"><input type="checkbox" id="autoRefToggle" aria-label="自动刷新开关" onchange="toggleAutoRefresh(this.checked)"' +
         (autoRef.enabled ? ' checked' : '') + '></label></div>' +
-      '<div id="bgSyncRow" class="tool-row" role="button" tabindex="0" onclick="openBgSyncSheet()">' +
-        '<span class="tool-ico ok">' + BELL_SVG + '</span>' +
-        '<span class="tool-txt"><span class="tool-name">后台定时、小组件与提醒</span>' +
-        '<span class="tool-desc" id="bgSyncRowDesc">' + esc(bgScheduleSummaryText()) + '</span></span>' +
-        '<button type="button" class="tool-chev-btn" onclick="event.stopPropagation();openBgSyncSheet()" aria-label="设置后台定时与通知">›</button></div>' +
-    '</div>' +
-    '<div class="tool-pair-row" data-morph-key="tools:pair-row">' +
-      '<div class="tool-pair-card" role="button" tabindex="0" onclick="openPrefSheet()">' +
-        '<div class="tool-pair-txt"><div class="tool-pair-title">外观与安全</div><div class="tool-pair-sub" id="toolsPrefSummary">' + esc(toolsPrefSummaryText()) + '</div></div>' +
-        '<span class="tool-pair-chev">›</span></div>' +
-      '<div class="tool-pair-card" role="button" tabindex="0" onclick="openDataAdvSheet()">' +
-        '<div class="tool-pair-txt"><div class="tool-pair-title">数据与高级</div><div class="tool-pair-sub" id="toolsDataSummary">' + esc(dataAdvSummary) + '</div></div>' +
-        '<span class="tool-pair-chev">›</span></div>' +
-    '</div>' +
-    (function () {
-      var engTag = '';
-      try {
-        var ei = typeof window.getRustEngineInfo === 'function' ? window.getRustEngineInfo() : null;
-        if (ei && ei.engine === 'rust+web') {
-          var modCnt = Array.isArray(ei.modules) ? ei.modules.length : 0;
-          engTag = ' · Rust Core' + (modCnt ? (' (' + modCnt + ')') : '');
-        }
-      } catch (eEng) {}
-      return '<div id="appUpdateRow" class="tool-ver-row" role="button" tabindex="0" onclick="openUpdateSheet()">' +
-      '<div class="tool-ver-left">' +
-        '<span class="tool-ver-tag">镜站 ' + APP_VERSION + esc(engTag) + '</span>' +
-        '<span class="tool-ver-sub" id="appUpdateDesc">' + esc(appUpdateSummaryText()) + '</span>' +
-      '</div>';
-    })() +
-      (appUpdateState.hasNew && appUpdateState.latestTag ? ('<span class="tool-badge ok">新版 ' + esc(appUpdateState.latestTag) + '</span>') : '') +
-      '<span class="tool-pair-chev">›</span></div>';
+        '</div></div>' +
+      '<div class="jz-group-item' + (toolsFoldState.look ? ' open' : '') + '" data-morph-key="tools:look-item">' +
+        /* 组头左侧（图标+标题）进外观与安全，右侧箭头折叠：视觉与参考 HTML 一致，功能不藏 */
+        '<div class="jz-group-head">' +
+          '<button type="button" class="jz-group-head-left jz-head-main" id="toolsPrefTile" onclick="openPrefSheet()" aria-label="外观与安全设置">' +
+          '<span class="jz-mini-ico blue" aria-hidden="true">' + BELL_SVG + '</span>' +
+          '<span class="jz-group-titles"><span class="jz-group-name">外观与通知</span>' +
+          '<span class="jz-group-desc" id="toolsPrefSummary">' + esc(toolsPrefSummaryText()) + '</span></span></button>' +
+          '<button type="button" class="jz-chev-btn" id="toolsLookFoldBtn" aria-expanded="' + (toolsFoldState.look ? 'true' : 'false') + '" aria-label="展开或收起外观与通知" onclick="toggleToolsFold(\'look\')">' + '<svg class="jz-chev tools-fold-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' + '</button></div>' +
+        '<div class="jz-group-body tools-fold-body' + (toolsFoldState.look ? '' : ' closed') + '" id="toolsLookBody">' +
+          '<div class="jz-sub-row" id="bgSyncRow" role="button" tabindex="0" onclick="openBgSyncSheet()" aria-label="后台定时、小组件与提醒配置">' +
+            '<span class="jz-sub-info"><span class="jz-sub-name">后台定时、小组件与提醒</span>' +
+            '<span class="jz-sub-hint" id="bgSyncRowDesc">关掉 App 也能定时签到、刷小组件与推送提醒</span></span>' +
+            '<button type="button" class="jz-mini-pill" onclick="event.stopPropagation();openBgSyncSheet()">配置</button></div>' +
+        '</div></div>' +
+      '<div class="jz-group-item' + (toolsFoldState.adv ? ' open' : '') + '" data-morph-key="tools:adv-item">' +
+        '<button type="button" class="jz-group-head" id="toolsAdvFoldBtn" aria-expanded="' + (toolsFoldState.adv ? 'true' : 'false') + '" onclick="toggleToolsFold(\'adv\')">' +
+          '<span class="jz-group-head-left"><span class="jz-mini-ico indigo" aria-hidden="true">' + DB_SVG + '</span>' +
+          '<span class="jz-group-titles"><span class="jz-group-name">数据与高级</span>' +
+          '<span class="jz-group-desc" id="toolsAdvFoldStatus">' + esc(dataAdvSummary) + '</span></span></span>' + '<svg class="jz-chev tools-fold-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' + '</button>' +
+        '<div class="jz-group-body tools-fold-body' + (toolsFoldState.adv ? '' : ' closed') + '" id="toolsAdvBody">' +
+          '<div class="jz-sub-row" id="customCkRow" role="button" tabindex="0" onclick="openCkHub()" aria-label="自定义签到规则管理">' +
+            '<span class="jz-sub-info"><span class="jz-sub-name">自定义签到规则</span>' +
+            '<span class="jz-sub-hint" id="toolsCustomCkHint">已配置 ' + customCkN + ' 家站点 · 支持按钮自动发现</span></span>' +
+            '<button type="button" class="jz-mini-pill" onclick="event.stopPropagation();openCkHub()">管理</button></div>' +
+          '<div class="jz-sub-row" id="backupRow" role="button" tabindex="0" onclick="openDataAdvSheet()" aria-label="加密备份与 WebDAV 同步">' +
+            '<span class="jz-sub-info"><span class="jz-sub-name">加密备份与 WebDAV 同步</span>' +
+            '<span class="jz-sub-hint">本地 SQLite 原子备份 · 日志导出</span></span>' +
+            '<button type="button" class="jz-mini-pill" onclick="event.stopPropagation();openDataAdvSheet()">打开</button></div>' +
+        '</div></div>' +
+    '</section>';
 }
 
 function kvCell(val, dec, prefix, label, en, suffix, emptyText) {
@@ -2099,7 +2311,7 @@ function sessRow(k, en, vCls, vAttrs, vText) {
 
 /* 构建单站详情内部 HTML（含页码指示、单站多钥进度条、防遮挡会话量） */
 function buildDetailInner(st) {
-  ensureCredCacheWarm();
+  ensureCredCacheWarm(st);
   syncActiveToAccount(st);
   var accts = ensureAccounts(st);
   var actA = activeAcctOf(st);
@@ -2135,7 +2347,10 @@ function buildDetailInner(st) {
   var _subDaysDet = _bmDet === 'subscription' ? subscriptionDaysLeft(st) : null;
   var balHtml;
   if (d.balance != null) {
-    balHtml = '<div class="balance"' + balAttrs(st, d.balance) + '>' + fmtMoneyHtml(st, d.balance) + '</div>';
+    var amountChars = Array.from(fmtMoney(st, d.balance) || '').reduce(function (n, c) {
+      return n + (c.charCodeAt(0) > 255 ? 1.7 : 1);
+    }, 0);
+    balHtml = '<div class="balance" style="--amount-chars:' + Math.ceil(amountChars) + '"' + balAttrs(st, d.balance) + '>' + fmtMoneyHtml(st, d.balance) + '</div>';
   } else if (_bmDet === 'unmetered') {
     balHtml = '<div class="balance sm">本地直连引擎</div>';
   } else if (_bmDet === 'payg') {
@@ -2221,18 +2436,20 @@ function buildDetailInner(st) {
     '</div>';
   }
   var connSumM = connSummaryFor(st, actA);
-  if (st.models && st.models.length) {
+  var effModelsDet = (typeof stationModelsOf === 'function') ? stationModelsOf(st, actA) : (st.models || []);
+  if (effModelsDet.length) {
     var _mAk = acctKeyOf(st, actA);
     var _vMapM = (st._modelVerifyMap && st._modelVerifyMap[_mAk]) || null;
-    var _mTot = st.models.length, _mOk = 0, _mBad = 0, _mUnt = 0;
+    var _mTot = effModelsDet.length, _mOk = 0, _mBad = 0, _mUnt = 0;
     for (var _mi = 0; _mi < _mTot; _mi++) {
-      var _vrM = _vMapM ? _vMapM[st.models[_mi]] : null;
+      var _vrM = _vMapM ? _vMapM[effModelsDet[_mi]] : null;
       if (_vrM && _vrM.ok === true) _mOk++;
       else if (_vrM && _vrM.ok === false && !_vrM.skipped) _mBad++;
       else _mUnt++;
     }
-    var mdlPillCls = 'det-mdl-pill ok';
-    var mdlPillTxt = _mTot + ' 个可用';
+    /* 未测默认中性：仅全通/探针通给 ok 绿，部分畅通带未测也不绿 */
+    var mdlPillCls = 'det-mdl-pill';
+    var mdlPillTxt = _mTot + ' 个模型 · 未测';
     if (_mOk > 0 || _mBad > 0) {
       if (_mOk === _mTot && _mBad === 0 && _mUnt === 0) {
         mdlPillCls = 'det-mdl-pill ok';
@@ -2241,7 +2458,7 @@ function buildDetailInner(st) {
         mdlPillCls = 'det-mdl-pill warn';
         mdlPillTxt = _mOk > 0 ? (_mOk + '/' + _mTot + ' 畅通 · ' + _mBad + ' 异常') : (_mBad + '/' + _mTot + ' 异常');
       } else {
-        mdlPillCls = 'det-mdl-pill ok';
+        mdlPillCls = 'det-mdl-pill';
         mdlPillTxt = _mOk + '/' + _mTot + ' 畅通 · ' + _mUnt + ' 未测';
       }
     } else if (connSumM && !connSumM.ok && !connSumM.skipped && !connSumM.staleModel) {
@@ -2254,6 +2471,12 @@ function buildDetailInner(st) {
     rowsCfg += '<div class="sess-row model-row" onclick="openModels(\'' + escJs(st.id) + '\')">' +
       '<span class="k">可用模型</span>' +
       '<span class="v"><span class="' + mdlPillCls + '">' + esc(mdlPillTxt) + '</span><span class="chev">›</span></span></div>';
+  } else if ((actA && actA.modelsFilteredDeleted > 0) || st.modelsFilteredDeleted > 0) {
+    /* 最终包A：拉到但全在已删除名单——明示并进列表恢复，不回点按拉取装没拉 */
+    var _filtN = (actA && actA.modelsFilteredDeleted) || st.modelsFilteredDeleted;
+    rowsCfg += '<div class="sess-row model-row" onclick="openModels(\'' + escJs(st.id) + '\')">' +
+      '<span class="k">可用模型</span>' +
+      '<span class="v"><span class="v-text">' + _filtN + ' 个均已删除 · 点按恢复</span><span class="chev">›</span></span></div>';
   } else {
     rowsCfg += '<div class="sess-row model-row" onclick="pullModelsOne(\'' + escJs(st.id) + '\')">' +
       '<span class="k">可用模型</span>' +
@@ -2312,6 +2535,21 @@ function buildDetailInner(st) {
     '<label class="ar-sw sm" title="' + (ckDis ? '开启本站签到' : '关闭本站签到') + '" onclick="event.stopPropagation()">' +
     '<input type="checkbox"' + (!ckDis ? ' checked' : '') + ' onchange="setStationCheckinDisabled(\'' + escJs(st.id) + '\', !this.checked)">' +
     '</label></span></div>';
+  /* INT-5：后台 pending/隔离在详情明示（pending 不标 done） */
+  var _bgPendTxt = bgPendingText(actA);
+  if (_bgPendTxt && !ckDoneToday) {
+    rowsRO += sessRow('后台签到', 'BG PENDING', 'warn', '', esc(_bgPendTxt));
+  }
+  if (actA && actA.identityQuarantineSummary) {
+    rowsRO += '<div class="sess-row"><span class="k">身份隔离</span>' +
+      '<span class="v warn" style="display:inline-flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:wrap">' +
+      '<span class="v-text">' + esc(quarantineSummaryText(actA.identityQuarantineSummary)) + '</span>' +
+      (actA.quarantineAction
+        ? '<span class="v-text">已记录' + (actA.quarantineAction === 'adopt' ? '采用' : '丢弃') + '，待后台同步生效</span>'
+        : '<button type="button" class="auto-mini-btn" style="padding:3px 9px;font-size:11px;min-height:24px;border-radius:999px" onclick="event.stopPropagation();setQuarantineAction(\'' + escJs(st.id) + '\',\'adopt\')">采用隔离凭据</button>' +
+          '<button type="button" class="auto-mini-btn" style="padding:3px 9px;font-size:11px;min-height:24px;border-radius:999px" onclick="event.stopPropagation();setQuarantineAction(\'' + escJs(st.id) + '\',\'discard\')">丢弃</button>') +
+      '</span></div>';
+  }
   var rawWebUrl = stationWebUrl(st);
   var safeWebUrl = /^https?:\/\//i.test(rawWebUrl) ? rawWebUrl : '#';
   var rowsMore = '';
@@ -2323,27 +2561,81 @@ function buildDetailInner(st) {
       : (ckAnc0 && ckAnc0.kw ? ('词「' + ckAnc0.kw.slice(0, 10) + '」' + (ckStepN ? ('(' + ckStepN + '步)') : ''))
         : (ckStepN ? (ckStepN + '步菜单') : '')));
   var ckCfgLabel = ckDis ? '已关签到'
-    : (isReloginCk(st) ? '重登 GitHub 签到'
+    : (isReloginCk(st) ? ('重登 ' + ckReloginProviderLabel(st) + ' 签到')
       : (isVisitCk(st) ? '首登/访问即领'
         : (st.ckApi && st.ckApi.url ? '已录接口 · 直调'
           : (pickedBtnTag ? ('已设 · ' + pickedBtnTag)
-            : (st.ckPage ? ('已设 · ' + st.ckPage) : '自动发现')))));
+            : (st.ckPage ? ('已设 · ' + ckDisplayPath(st.ckPage)) : '自动发现')))));
   var ckCfgCls = ckDis ? ' pending' : (pickedBtnTag ? ' ok' : '');
-  if (!ckDis && ckDiag && ckDiag.at) {
-    if (ckDiag.ok) {
-      ckCfgLabel = pickedBtnTag ? (pickedBtnTag + ' · 可触发') : ((st.ckPage ? '已设 · ' : '') + '可触发');
+  if (!ckDis && ckDiag && ckDiag.at && typeof ckDiagStale === 'function' && ckDiagStale(ckDiag, st)) {
+    ckCfgLabel = '旧检测 · 待重测';
+    ckCfgCls = ' warn';
+  } else if (!ckDis && ckDiag && ckDiag.at) {
+    /* 重登型标签保留 provider：diag 状态不许把「重登 GitHub/Linux.do」
+       冲成无主体的可触发/未实测（provider 按当前 reloginMode 实时取，
+       旧 diag 文案里的旧 provider 不回放）。 */
+    var _rlTag = isReloginCk(st) ? ('重登 ' + ckReloginProviderLabel(st) + ' · ') : '';
+    if (ckDiag.ok && !ckDiag.unverifiedLive) {
+      ckCfgLabel = _rlTag ? (_rlTag + '可触发') : (pickedBtnTag ? (pickedBtnTag + ' · 可触发') : ((st.ckPage ? '已设 · ' : '') + '可触发'));
       ckCfgCls = ' ok';
+    } else if (ckDiag.ok && ckDiag.unverifiedLive) {
+      ckCfgLabel = _rlTag ? (_rlTag + '配置就绪未实测') : (pickedBtnTag ? (pickedBtnTag + ' · 配置就绪未实测') : '配置就绪未实测');
+      ckCfgCls = ' warn';
     } else {
-      ckCfgLabel = pickedBtnTag ? (pickedBtnTag + ' · 触发异常') : ((st.ckPage ? '已设 · ' : '') + '触发异常');
+      ckCfgLabel = _rlTag ? (_rlTag + '触发异常') : (pickedBtnTag ? (pickedBtnTag + ' · 触发异常') : ((st.ckPage ? '已设 · ' : '') + '触发异常'));
       ckCfgCls = ' warn';
     }
   }
   var ckCfgCompact = ckDis ? '已关签到'
     : (st.ckBtnText ? (String(st.ckBtnText).slice(0, 10) + (st.ckNeedVisible ? ' · 安全验证' : ''))
       : (ckCfgLabel + (st.ckNeedVisible && ckCfgLabel.indexOf('验证') < 0 ? ' · 安全验证' : '')));
+  var _tzSet = typeof stationExplicitTzOffsetMin === 'function' ? stationExplicitTzOffsetMin(st) : null;
+  var _winInfo = typeof isWithinStationCheckinWindow === 'function' ? isWithinStationCheckinWindow(st) : { configured: false };
+  var _tzWinParts = [];
+  if (_tzSet !== null && typeof formatStationTzLabel === 'function') _tzWinParts.push(formatStationTzLabel(st));
+  if (_winInfo && _winInfo.configured) _tzWinParts.push(_winInfo.start + '–' + _winInfo.end);
+  var _ckCfgDisp = _tzWinParts.length ? (ckCfgCompact + ' · ' + _tzWinParts.join(' ')) : ckCfgCompact;
   rowsMore += '<div class="sess-row link-row ckcfg-link" onclick="openCkCfg(\'' + escJs(st.id) + '\')">' +
     '<span class="k">签到页与按钮</span>' +
-    '<span class="v' + ckCfgCls + '"><span class="v-text">' + esc(ckCfgCompact) + '</span><span class="chev">›</span></span></div>';
+    '<span class="v' + ckCfgCls + '"><span class="v-text">' + esc(_ckCfgDisp) + '</span><span class="chev">›</span></span></div>';
+  /* W16：优先新原因码字段，旧 bgCkSkip 字段回落；跨日不展示 */
+  var _bgSkipAt = Number((actA && (actA.bgReasonAt || actA.bgCkSkipAt)) || st.bgReasonAt || st.bgCkSkipAt || 0);
+  var _bgSkipToday = !!(_bgSkipAt && new Date(_bgSkipAt).toDateString() === new Date().toDateString());
+  var _bgSkipRsn = _bgSkipToday ? ((actA && (actA.bgReasonCode || actA.bgCkSkipReason)) || st.bgReasonCode || st.bgCkSkipReason || '') : '';
+  var _bgSkipTxt = _bgSkipToday ? ((actA && (actA.bgReasonText || actA.bgCkSkipText)) || st.bgReasonText || st.bgCkSkipText || '') : '';
+  if (!_bgSkipTxt && actA && actA.manualReloginRequired) _bgSkipTxt = '需手动重新登录，后台已停止重试';
+  if (!ckDis && _bgSkipRsn && !checkinToday(st)) {
+    var _bgRsnMap = {
+      no_auth: '缺少有效登录凭据/会话',
+      relogin_ck_fg_only: '重登型签到仅支持前台',
+      fg_need_visible: '安全验证型签到仅支持前台',
+      fg_page_only: '页面按钮型签到仅支持前台',
+      ambiguous_guard_pending: '当日已有未确认提交（防重跳过）',
+      ambiguous_guard_active: '当日已有未确认提交（防重跳过）',
+      can_check_in_false: '站点返回当前不可签',
+      precheck_unknown: '签前预检状态不明',
+      deadline_exceeded: '后台任务超时已取消',
+      run_cancelled: '后台任务已取消',
+      identity_mismatch_manual: '刷新多次身份不符，请手动重登',
+      page_mode_foreground_required: '页面模式签到需在前台打开 App 完成',
+      page_exec_done: '后台页面签到已完成',
+      page_exec_already: '后台页面签到确认今日已签',
+      page_exec_human: '后台页面签到遇人机验证，需打开 App 前台处理',
+      page_exec_relogin: '后台页面签到发现登录失效，需重新登录',
+      page_exec_timeout: '后台页面签到结果未确认，需打开 App 核对',
+      page_exec_unconfirmed: '后台页面签到已提交待确认，需打开 App 核对',
+      page_exec_mismatch: '后台页面签到未找到签到入口，需打开 App 前台处理',
+      page_exec_failed: '后台页面签到被站点拒绝，将自动重试',
+      page_exec_proxy: '本站配了站级代理，后台页面签到需打开 App 前台执行',
+      page_exec_session: '账号会话切换未确认，后台页面签到需打开 App 前台执行',
+      page_exec_capped: '今日后台页面签到已多次尝试，需打开 App 前台处理',
+      voapi_no_refresh_endpoint: '该站无刷新端点，需前台登录续期',
+      write_ahead_persist_failed: '凭据落盘失败，请重试'
+    };
+    var _bgShow = _bgSkipTxt || _bgRsnMap[_bgSkipRsn] || ('原因码：' + _bgSkipRsn);
+    rowsMore += '<div class="sess-row"><span class="k">后台签到说明</span>' +
+      '<span class="v warn"><span class="v-text">' + esc(_bgShow) + ' [' + esc(_bgSkipRsn) + ']</span></span></div>';
+  }
   if (st.webLogin) {
     var pwAcctName = savedPwAccountOf(st, actA);
     var isLdMode = typeof isLinuxDoReloginMode === 'function' && isLinuxDoReloginMode(st);
@@ -2383,7 +2675,7 @@ function buildDetailInner(st) {
     '<span class="k">模型与测活状态</span>' +
     '<span class="v' + (isUsageOff ? ' warn' : '') + '"><span class="v-text">' + (isUsageOff ? '已停用（仅签到）· 点此启用' : '启用中 · 点此停用') + '</span><span class="chev">›</span></span></div>';
   var protoSummaryVal = (typeof probeProtoSummaryText === 'function') ? probeProtoSummaryText(st) : (st.probeProtoManual ? ('手动 · ' + st.probeProtoManual) : (st.probeShape ? ('自动 · ' + st.probeShape) : '自动识别'));
-  var protoSummaryCls = st.probeProtoManual ? ' ok' : '';
+  var protoSummaryCls = (typeof probeProtoManualVerified === 'function' && probeProtoManualVerified(st)) ? ' ok' : '';
   rowsMore += '<div class="sess-row link-row" onclick="openProtoSheet(\'' + escJs(st.id) + '\')">' +
     '<span class="k">探针连通协议</span>' +
     '<span class="v' + protoSummaryCls + '"><span class="v-text">' + esc(protoSummaryVal) + '</span><span class="chev">›</span></span></div>';
@@ -2433,36 +2725,36 @@ function buildDetailInner(st) {
       (st.webLogin ? ('<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">打开登录页</button>') : '') +
       '</span></div>';
   } else if (!hasReloginBlock && isExpiredDet && !direct0 && st.webLogin) {
-    guideHtml = '<button type="button" class="alert-banner site-link guide-link" onclick="doLogin(\'' + escJs(st.id) + '\')"><span>登录态已失效（401）· 请检查网络/代理后点击重新登录恢复</span><span class="chev">›</span></button>';
+    guideHtml = '<button type="button" class="alert-banner site-link guide-link" onclick="doLogin(\'' + escJs(st.id) + '\')"><span>登录态已失效（401）· 点击重新登录恢复</span><span class="chev">›</span></button>';
   } else if (!hasReloginBlock && st.state === 'error' && /无法解析|unknownhost|dns|nxdomain/i.test(_errStr0)) {
-    guideHtml = '<div class="alert-banner"><span>域名无法解析（DNS 失败）· 请检查网络、切换代理，或核对站点是否更换了新域名</span>' +
+    guideHtml = '<div class="alert-banner"><span>域名无法解析（DNS 失败）· 请检查网络，或核对站点是否更换了新域名</span>' +
       '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">配代理/域名</button></div>';
   } else if (!hasReloginBlock && st.state === 'error' && /402|余额不足|欠费|insufficient_quota|quota/i.test(_errStr0)) {
     guideHtml = '<div class="alert-banner"><span>账号额度不足或欠费（402）· 请前往官网充值，或先点击签到领取每日额度</span>' +
       (!ckDis ? ('<button type="button" class="alert-banner-retry" onclick="doCheckin(\'' + escJs(st.id) + '\')">去签到</button>') : '') +
       '</div>';
   } else if (!hasReloginBlock && st.state === 'error' && /429|限流|频繁|rate.?limit/i.test(_errStr0)) {
-    guideHtml = '<div class="alert-banner"><span>请求触发站点限流（429）· 请稍等片刻后重试，或切换代理出口 IP</span>' +
+    guideHtml = '<div class="alert-banner"><span>请求触发站点限流（429）· 请稍等片刻后重试</span>' +
       '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">配代理</button></div>';
   } else if (!hasReloginBlock && (st.tokenError || (st.state === 'error' && /密钥被拒|invalid_api_key|api.?key|401|403/i.test(_errStr0) && (direct0 || !st.webLogin)))) {
     guideHtml = '<div class="alert-banner"><span>API 密钥或访问令牌已失效（401/403）· 请更换有效密钥或前往站内重新生成</span>' +
       '<button type="button" class="alert-banner-retry" onclick="openKeyEdit(\'' + escJs(st.id) + '\')">换密钥</button></div>';
   } else if (!hasReloginBlock && st.state === 'error' && /超时|timeout|webfetch|failed to fetch|网络|err_connection|人机盾|502|503|504/i.test(_errStr0)) {
-    guideHtml = '<div class="alert-banner"><span>当前线路响应超时、站点维护或触发人机盾 · 可切换代理节点或打开登录页过盾后重试</span>' +
+    guideHtml = '<div class="alert-banner"><span>当前线路响应超时、站点拥堵/维护或触发人机盾 · 可稍后重试或打开登录页过盾</span>' +
       '<span style="display:flex;gap:6px;flex-shrink:0">' +
       '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">配代理</button>' +
       (st.webLogin ? ('<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">过盾登录</button>') : '') +
       '</span></div>';
   } else if (!hasReloginBlock && st.state === 'error') {
-    guideHtml = '<div class="alert-banner"><span>站点读取异常 · 请检查网络/代理或核对站点地址，也可尝试手动登录恢复</span>' +
+    guideHtml = '<div class="alert-banner"><span>站点读取异常 · 请检查网络或核对站点地址，也可尝试手动登录恢复</span>' +
       '<span style="display:flex;gap:6px;flex-shrink:0">' +
       '<button type="button" class="alert-banner-retry" onclick="openEdit(\'' + escJs(st.id) + '\')">站点设置</button>' +
       (st.webLogin ? ('<button type="button" class="alert-banner-retry" onclick="doLogin(\'' + escJs(st.id) + '\')">手动登录</button>') : '') +
       '</span></div>';
-  } else if (!hasReloginBlock && !direct0 && st.webLogin && !(cred0 && (cred0.sessionOk || cred0.webToken))) {
+  } else if (!hasReloginBlock && !direct0 && st.webLogin && !hasAnyAuth(st, cred0)) {
     guideHtml = '<button type="button" class="alert-banner site-link guide-link" onclick="doLogin(\'' + escJs(st.id) + '\')"><span>先登录才能读数 · 去登录</span><span class="chev">›</span></button>';
   } else if (!hasReloginBlock && !callKeysOf(cred0).length && !isAcctUsageDisabled(st, actA) && st.genStyle !== 'webdom' && st.genStyle !== 'webonly') {
-    var canJumpKeyPage = !!(st.webLogin && (cred0 && (cred0.sessionOk || cred0.webToken)) && hasWebBridge());
+    var canJumpKeyPage = !!(st.webLogin && hasAnyAuth(st, cred0) && hasWebBridge());
     var goKeyFn = canJumpKeyPage ? ('openStationKeyPage(\'' + escJs(st.id) + '\')') : ('openKeyEdit(\'' + escJs(st.id) + '\')');
     var goKeyLabel = canJumpKeyPage ? '填密钥看模型与连通 · 去站内密钥页添加' : '填密钥看模型与连通 · 去填';
     guideHtml = '<button type="button" class="alert-banner blue site-link guide-link" onclick="' + goKeyFn + '"><span>' + goKeyLabel + '</span><span class="chev">›</span></button>';
@@ -2580,11 +2872,7 @@ function buildDetailInner(st) {
     '</div></div></div>';
 
   var _akLed = acctKeyOf(st, actA), _dayLed = stationTodayStr(st), _todayLed = null;
-  if (typeof ckLedger !== 'undefined' && Array.isArray(ckLedger)) {
-    for (var _liD = ckLedger.length - 1; _liD >= 0; _liD--) {
-      if (ckLedger[_liD] && ckLedger[_liD].acctKey === _akLed && ckLedger[_liD].day === _dayLed) { _todayLed = ckLedger[_liD]; break; }
-    }
-  }
+  _todayLed = ckLedgerTodayEntry(_akLed, _dayLed);
   var heroPillCls = 'det-hero-pill';
   var heroPillTxt = tag.text;
   if (_todayLed && Number(_todayLed.origAmt) > 0) {
@@ -2651,6 +2939,7 @@ function buildDetailInner(st) {
     : (lview && lview.state === 'expired') ? '已失效'
     : (lview && lview.state === 'banned') ? '已封禁'
     : (lview && lview.state === 'waf') ? '人机盾'
+    : (lview && lview.state === 'congested') ? '渠道拥堵'
     : (lview && lview.state === 'net') ? '网络超时'
     : (lview && lview.state === 'checking') ? '核验中'
     : '未登录';
@@ -2662,7 +2951,7 @@ function buildDetailInner(st) {
   var statusChipCls = (isBannedDet || isExpiredDet || (lc0 && !lc0.ok && !lc0.skipped)) ? 'det-fold-chip warn' : 'det-fold-chip';
 
   var keyShort = rawKeys0.length ? maskKey(rawKeys0[0]) : keyStateText(cred0);
-  var mdlCountTxt = (st.models && st.models.length) ? ('模型 ' + st.models.length + ' 个') : '待拉取模型';
+  var _effMdlChip = (typeof stationModelsOf === 'function') ? stationModelsOf(st, actA) : (st.models || []); var mdlCountTxt = _effMdlChip.length ? ('模型 ' + _effMdlChip.length + ' 个') : (((actA && actA.modelsFilteredDeleted) || st.modelsFilteredDeleted) ? '模型均已删除' : '待拉取模型');
   var accessChipTxt = keyShort + ' · ' + mdlCountTxt;
   var accessChipCls = rawKeys0.length ? 'det-fold-chip' : 'det-fold-chip warn';
 
@@ -2675,7 +2964,7 @@ function buildDetailInner(st) {
       '<button class="nav-btn back" onclick="goHome()" aria-label="返回">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>' +
         '<span>返回</span></button>' +
-      '<div class="topbar-mid"><div class="detail-title-line"><span class="site-name">' + titleDisp + '</span>' +
+      '<div class="topbar-mid"><div class="detail-title-line"><span class="site-name" title="' + titleDisp + '">' + titleDisp + '</span>' +
         (pagerText ? '<span class="detail-pager">' + pagerText + '</span>' : '') + '</div>' +
         '<div class="detail-nav-bal">' + navBal + '</div></div>' +
       '<button class="nav-btn det-op-btn" onclick="openDetailMenu(\'' + escJs(st.id) + '\')" aria-label="更多操作">操作</button>' +
@@ -2838,8 +3127,8 @@ function toggleInlineEdit(id) {
     setTimeout(function () {
       var inp = document.getElementById('mgEditName_' + editingManageId);
       if (inp) {
-        try { inp.focus(); } catch (e) {}
-        try { inp.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e2) {}
+        try { inp.focus(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:2869', e); }
+        try { inp.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e2) { typeof diagSwallow === 'function' && diagSwallow('02:2870', e2); }
       }
     }, 40);
   }
@@ -2868,14 +3157,14 @@ function saveInlineEdit(id) {
   var ckEl = document.getElementById('mgEditCk_' + id);
   var name = nameEl ? nameEl.value.trim() : '';
   var url = urlEl ? urlEl.value.trim() : '';
-  if (!name) { tipMsg('请填写站名'); if (nameEl) try { nameEl.focus(); } catch (e) {} return; }
-  if (!url) { tipMsg('请填写站点网址'); if (urlEl) try { urlEl.focus(); } catch (e) {} return; }
+  if (!name) { tipMsg('请填写站名'); if (nameEl) try { nameEl.focus(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:2899', e); } return; }
+  if (!url) { tipMsg('请填写站点网址'); if (urlEl) try { urlEl.focus(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:2900', e); } return; }
   if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
   var fullUrl = upHttps(url.replace(/\/+$/, ''));
   var normOrigin = originOf(fullUrl);
   if (!normOrigin || !/^https?:\/\/[^/\s]+/i.test(normOrigin)) {
     tipMsg('网址格式无效');
-    if (urlEl) try { urlEl.focus(); } catch (e) {}
+    if (urlEl) try { urlEl.focus(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:2906', e); }
     return;
   }
   var webUrl = (fullUrl !== normOrigin) ? fullUrl : null;
@@ -2945,27 +3234,12 @@ function resetStationSourceCaches(st, clearBalance) {
 function moveStationTop(id) {
   var idx = stationIndexById(id);
   if (idx <= 0) return;
-  var oldRects = {};
-  if (!reduceMotion.matches) {
-    Array.prototype.forEach.call(document.querySelectorAll('#stationListBox .mg-row-wrap[data-stid]'), function (el) {
-      oldRects[el.getAttribute('data-stid')] = el.getBoundingClientRect().top;
-    });
-  }
   var item = stations.splice(idx, 1)[0];
   stations.unshift(item);
   sortState.by = null;
   editingManageId = null;
   saveStations();
-  renderManageHost(true, true);
-  if (!reduceMotion.matches) {
-    Array.prototype.forEach.call(document.querySelectorAll('#stationListBox .mg-row-wrap[data-stid]'), function (el) {
-      var ot = oldRects[el.getAttribute('data-stid')];
-      if (ot == null) return;
-      var dy = ot - el.getBoundingClientRect().top;
-      if (Math.abs(dy) < 1) return;
-      MirrorMotion.flipY(el, dy);
-    });
-  }
+  renderManageHost(true);
   tipMsg('已置顶「' + item.name + '」');
 }
 
@@ -3004,14 +3278,6 @@ function sortStationsBy(by) {
   var dir = sortState.dir;
   editingManageId = null;
 
-  /* FLIP 记录旧坐标，实现 60fps 交叉滑位 */
-  var oldRects = {};
-  if (!reduceMotion.matches) {
-    Array.prototype.forEach.call(document.querySelectorAll('#stationListBox .mg-row-wrap[data-stid]'), function (el) {
-      oldRects[el.getAttribute('data-stid')] = el.getBoundingClientRect().top;
-    });
-  }
-
   stations.sort(function (a, b) {
     if (by === 'amount') {
       var ca = dispCur(a), cb = dispCur(b);
@@ -3030,17 +3296,8 @@ function sortStationsBy(by) {
     return (ta - tb) * dir;
   });
   saveStations();
-  renderManageHost(true, true);
+  renderManageHost(true);
 
-  if (!reduceMotion.matches) {
-    Array.prototype.forEach.call(document.querySelectorAll('#stationListBox .mg-row-wrap[data-stid]'), function (el) {
-      var ot = oldRects[el.getAttribute('data-stid')];
-      if (ot == null) return;
-      var dy = ot - el.getBoundingClientRect().top;
-      if (Math.abs(dy) < 1) return;
-      MirrorMotion.flipY(el, dy);
-    });
-  }
   tipMsg(by === 'amount'
     ? (dir < 0 ? '已按余额从大到小排序' : '已按余额从小到大排序')
     : (dir < 0 ? '已按加入时间从新到旧排序' : '已按加入时间从早到晚排序'));
@@ -3054,7 +3311,7 @@ function toggleManage() {
   if (manageMode) {
     layerPush('manage');
     renderManageHost(true);
-    staggerList('#stationListBox .mg-row-wrap');
+
   } else {
     layerPop('manage');
     var root = document.getElementById('pagesRoot');
@@ -3077,6 +3334,8 @@ function toggleManage() {
         setFinal(ovEl);
       }
       minis = Array.prototype.slice.call(root.querySelectorAll('.mini'));
+      _lastOvHtml = null; _lastOvSig = '';
+      if (typeof armOvVirtual === 'function') armOvVirtual();
       syncSegThumb(false);
       syncOvRefreshProg();
     }
@@ -3099,8 +3358,8 @@ function enterManage() { if (!manageMode) toggleManage(); }
     var listBox = document.getElementById('stationListBox');
     if (!listBox) return false;
     if (listBox.querySelectorAll('.mg-row-wrap').length < 2) return false;
+    if (window.MirrorUpdates) MirrorUpdates.finish();
     dragSortActive = true;
-    MirrorMotion.stop(row);
     ds = { row: row, listBox: listBox, startY: clientY, lastY: clientY, lastT: Date.now(), vy: 0, offsetY: 0, moved: false };
     row.classList.add('dragging-row');
     return true;
@@ -3123,17 +3382,13 @@ function enterManage() { if (!manageMode) toggleManage(); }
     var idx = siblings.indexOf(ds.row);
 
     function animateSwap(targetRow, insertBefore) {
-      var prevTop = targetRow.getBoundingClientRect().top;
-      var oldRowTop = ds.row.getBoundingClientRect().top;
+      var oldRowTop = rowRect.top;
       if (insertBefore) ds.listBox.insertBefore(ds.row, targetRow);
       else ds.listBox.insertBefore(ds.row, targetRow.nextSibling);
       var shift = oldRowTop - ds.row.getBoundingClientRect().top;
       ds.startY -= shift; ds.offsetY += shift;
+      if (window.MirrorUpdates) MirrorUpdates.moveRow(targetRow, -shift);
       ds.row.style.transform = 'translate3d(0, ' + ds.offsetY + 'px, 0) scale(1.015)';
-      var delta = prevTop - targetRow.getBoundingClientRect().top;
-      if (Math.abs(delta) > 1 && !reduceMotion.matches) {
-        MirrorMotion.flipY(targetRow, delta);
-      }
     }
     if (idx > 0) {
       var prev = siblings[idx - 1];
@@ -3149,21 +3404,10 @@ function enterManage() { if (!manageMode) toggleManage(); }
   function endSort() {
     if (!ds) return;
     var d = ds; ds = null;
-    var endY = d.offsetY || 0;
     d.row.classList.remove('dragging-row');
-    if (!reduceMotion.matches && fxMode !== 'simple' && (Math.abs(endY) > 1 || d.moved)) {
-      MirrorMotion.springSettle(d.row, {
-        fromY: endY,
-        toY: 0,
-        fromScale: 1.015,
-        toScale: 1,
-        vy: d.vy || 0,
-        preset: 'flip'
-      });
-    } else {
-      d.row.style.transition = '';
-      d.row.style.transform = '';
-    }
+    d.row.style.transition = '';
+    d.row.style.transform = '';
+    if (window.MirrorUpdates) MirrorUpdates.moveRow(d.row, d.offsetY);
     if (d.moved) {
       sortState.by = null;
       var newOrderIds = Array.prototype.map.call(
@@ -3230,7 +3474,6 @@ function enterManage() { if (!manageMode) toggleManage(); }
 var pageEls = [];
 var minis = [];
 var current = 0;
-var detailSettleTimer = null;
 
 function renderDetailHost(idx, animateNums) {
   var host = document.getElementById('detailHost');
@@ -3239,61 +3482,19 @@ function renderDetailHost(idx, animateNums) {
   if (!st) return;
   var _prevStid = host.getAttribute('data-stid');
   host.setAttribute('data-stid', st.id);
-  morphHtmlInPlace(host, buildDetailInner(st), {
-    listSelector: '.acct-pill, .kv, .tok-box', animateRemove: false
-  });
-  if (_prevStid && _prevStid !== st.id) {
+  var _detHtml = buildDetailInner(st);
+  if (_prevStid === st.id && host.firstChild) {
+    morphHtmlInPlace(host, _detHtml, {
+      listSelector: '.acct-pill, .kv, .tok-box', animateRemove: false
+    });
+  } else {
+    host.innerHTML = _detHtml;
     var _dw = document.getElementById('detailWrap');
     if (_dw) _dw.scrollTop = 0;
   }
-  if (animateNums && !reduceMotion.matches) {
-    animateNumbersIn(host, 380);
-    animateProgressBarsIn(host);
-    if (fxMode !== 'simple') {
-      var detCards = host.querySelectorAll('#detailHero, #detailAcctWrap, #detailBanner, #detailUsageCard, #detailStatusCard, #detailAccessCard, #detailMore');
-      for (var dci = 0; dci < detCards.length; dci++) {
-        (function (el, dly) {
-          el.style.animationDelay = dly + 'ms';
-          el.classList.add('det-rise');
-          clearTimeout(el._drT);
-          el._drT = setTimeout(function () { el.classList.remove('det-rise'); el.style.animationDelay = ''; }, dly + 400);
-        })(detCards[dci], dci * 28);
-      }
-    }
-  } else {
-    setFinal(host);
-  }
+  setFinal(host);
 }
 
-function countKeyOf(el) {
-  if (!el) return '';
-  var ck = el.getAttribute('data-ckey');
-  if (ck) return ck;
-  if (el.id) return 'id:' + el.id;
-  if (el.closest) {
-    var sub = el.closest('.ma-sub-row[data-aid]');
-    var mini = el.closest('.mini[data-stid]');
-    if (mini && sub) return 'sub:' + mini.getAttribute('data-stid') + ':' + sub.getAttribute('data-aid');
-    if (mini) return 'mini:' + mini.getAttribute('data-stid');
-    var kv = el.closest('.kv');
-    if (kv) {
-      var kl = kv.querySelector('.k');
-      var dhK = document.getElementById('detailHost');
-      return 'kv:' + (dhK ? dhK.getAttribute('data-stid') : '') + ':' + (kl ? kl.textContent : '');
-    }
-    var tb = el.closest('.tok-box');
-    if (tb) {
-      var tl = tb.querySelector('.tk');
-      var dhT = document.getElementById('detailHost');
-      return 'tok:' + (dhT ? dhT.getAttribute('data-stid') : '') + ':' + (tl ? tl.textContent : '');
-    }
-  }
-  if (el.classList && el.classList.contains('balance')) {
-    var dhB = document.getElementById('detailHost');
-    return 'detbal:' + (dhB ? dhB.getAttribute('data-stid') : '');
-  }
-  return '';
-}
 function syncDetailInPlace(id) {
   var host = document.getElementById('detailHost');
   var st = byId(id);
@@ -3301,16 +3502,13 @@ function syncDetailInPlace(id) {
   var wrap = document.getElementById('detailWrap');
   if (!wrap) return false;
   var savedScroll = wrap.scrollTop;
-  var prevNums = {};
-  Array.prototype.forEach.call(host.querySelectorAll('[data-count]'), function (el) {
-    var k = countKeyOf(el);
-    var v = parseFloat(el.getAttribute('data-count'));
-    if (k && !isNaN(v)) prevNums[k] = v;
-  });
   var tmp = document.createElement('div');
   tmp.innerHTML = buildDetailInner(st);
   var snO = host.querySelector('.detail-topbar .site-name'), snN = tmp.querySelector('.detail-topbar .site-name');
-  if (snO && snN && snO.textContent !== snN.textContent) snO.textContent = snN.textContent;
+  if (snO && snN && snO.textContent !== snN.textContent) {
+    snO.textContent = snN.textContent;
+    snO.title = snN.title;
+  }
   var nbO = host.querySelector('.detail-nav-bal'), nbN = tmp.querySelector('.detail-nav-bal');
   if (nbO && nbN && nbO.textContent !== nbN.textContent) nbO.textContent = nbN.textContent;
   var stripO = host.querySelector('#detailAcctStrip');
@@ -3333,11 +3531,11 @@ function syncDetailInPlace(id) {
         try {
           var targetLeft = Math.max(0, bo.offsetLeft - (stripO.clientWidth - bo.offsetWidth) / 2);
           if (typeof stripO.scrollTo === 'function') {
-            stripO.scrollTo({ left: targetLeft, behavior: (reduceMotion.matches || fxMode === 'simple') ? 'auto' : 'smooth' });
+            stripO.scrollTo({ left: targetLeft, behavior: 'auto' });
           } else {
             stripO.scrollLeft = targetLeft;
           }
-        } catch (e) {}
+        } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:3368', e); }
       }
     });
   } else {
@@ -3367,7 +3565,6 @@ function syncDetailInPlace(id) {
     if (tagChanged) {
       tgO.className = tgN.className;
       tgO.innerHTML = tgN.innerHTML;
-      stampEl(tgO);
     }
   }
   ['detailHeroMeta', 'detailHeroUrlRow', 'detailHeroPills', 'detailTokWrap'].forEach(function (hid) {
@@ -3433,18 +3630,6 @@ function syncDetailInPlace(id) {
   }
   setFinal(host);
   if (wrap.scrollTop !== savedScroll) wrap.scrollTop = savedScroll;
-  if (!reduceMotion.matches && fxMode !== 'simple') {
-    Array.prototype.forEach.call(host.querySelectorAll('[data-count]'), function (el) {
-      var k = countKeyOf(el);
-      var nv = parseFloat(el.getAttribute('data-count'));
-      var ov = k ? prevNums[k] : null;
-      if (ov == null || isNaN(nv) || ov === nv) return;
-      /* 同步先落旧值再平滑滚向新值，杜绝「新值闪一帧→跳回旧值→再滚新值」的闪烁感 */
-      var p = numParts(el);
-      el.textContent = fmtNum(ov, p.dec, p.prefix, p.suffix);
-      queueRoll(el, ov, nv, 460);
-    });
-  }
   return true;
 }
 
@@ -3455,29 +3640,34 @@ function renderAll(keepId, forceHome) {
   var savedOvScroll = ovWrapOld ? ovWrapOld.scrollTop : 0;
   var tbOld = document.getElementById('toolsBody');
   var savedTbScroll = tbOld ? tbOld.scrollTop : 0;
-  var prevNums = {};
-  var ovOld = document.getElementById('page-0');
-  if (ovOld) {
-    Array.prototype.forEach.call(ovOld.querySelectorAll('[data-count]'), function (el) {
-      var k = countKeyOf(el);
-      var v = parseFloat(el.getAttribute('data-count'));
-      if (k && !isNaN(v)) prevNums[k] = v;
-    });
-  }
   var _focusSt = (typeof captureFocusState === 'function') ? captureFocusState(null) : null;
   var root = document.getElementById('pagesRoot');
-  morphHtmlInPlace(root, buildOverview(), {
-    listSelector: '.mini, .mg-row-wrap, .ov-cat-card', animateRemove: true,
-    flipSelector: '.mini[data-stid], .mg-row-wrap[data-stid]'
-  });
+  /* 全局流畅：总览不可见(非站点页/详情盖住)时不构建+morph 整页，
+     标脏后切页/关详情 force 补齐；详情宿主与页码逻辑照常。 */
+  var _idxPre = current;
+  if (forceHome) _idxPre = 0;
+  else if (keepId) { var _kPre = stationIndexById(keepId); if (_kPre >= 0) _idxPre = _kPre + 1; }
+  var _ovVisible = activeTab === 'stations' && _idxPre === 0;
+  if (_ovVisible) {
+    _lastOvHtml = null; _lastOvSig = '';
+    morphHtmlInPlace(root, buildOverview(), {
+      listSelector: '.mini, .mg-row-wrap, .ov-cat-card', animateRemove: true,
+      flipSelector: '.mini[data-stid], .mg-row-wrap[data-stid]'
+    });
+  } else {
+    _ovDirty = true;
+  }
   var tbNew = document.getElementById('toolsBody');
-  if (tbNew) {
+  if (tbNew && activeTab === 'tools') {
     morphHtmlInPlace(tbNew, buildTools(), {
       listSelector: '.tool-group, .tool-pair-row, .gw-tools-card', animateRemove: false
     });
     if (savedTbScroll > 0) tbNew.scrollTop = savedTbScroll;
     var tbar = document.getElementById('toolsTopbar');
     if (tbar) tbar.classList.toggle('scrolled', savedTbScroll > 38);
+  } else if (tbNew) {
+    /* 流畅度：工具页不可见时不构建/解析/morph 整页，切页时补同步（动画数值不变） */
+    _toolsDirty = true;
   }
   if (_focusSt && typeof restoreFocusState === 'function') restoreFocusState(_focusSt);
   var ovWrapNew = document.getElementById('overviewWrap');
@@ -3516,30 +3706,23 @@ function renderAll(keepId, forceHome) {
     } else {
       renderDetailHost(idx, false);
       host.classList.add('active', 'settled');
-      host.setAttribute('aria-hidden', 'false');
+      if (typeof jzSetHostInert === 'function') jzSetHostInert(host, false); else host.setAttribute('aria-hidden', 'false');
     }
   } else if (host) {
     host.classList.remove('active', 'settled');
-    host.setAttribute('aria-hidden', 'true');
+    if (typeof jzSetHostInert === 'function') jzSetHostInert(host, true, document.getElementById('navStations')); else host.setAttribute('aria-hidden', 'true');
   }
 
-  setFinal(ovEl);
-  armOvVirtual();
-  _ovDirty = false;
-  _toolsDirty = false;
-  syncSegThumb(false);
-  syncAllToolThumbs(false);
+  if (_ovVisible) {
+    setFinal(ovEl);
+    armOvVirtual();
+    _ovDirty = false;
+    syncSegThumb(false);
+  }
+  if (activeTab === 'tools') _toolsDirty = false;
+  if (activeTab === 'tools') syncAllToolThumbs(false);
   syncOvRefreshProg();
 
-  if (idx === 0 && !reduceMotion.matches && ovEl) {
-    Array.prototype.forEach.call(ovEl.querySelectorAll('[data-count]'), function (el) {
-      var k = countKeyOf(el);
-      var nv = parseFloat(el.getAttribute('data-count'));
-      var ov = k ? prevNums[k] : null;
-      if (ov == null || isNaN(nv) || ov === nv) return;
-      queueRoll(el, ov, nv, 420);
-    });
-  }
 }
 
 function syncOverviewMetaInPlace(pg, newPg) {
@@ -3565,20 +3748,99 @@ function syncOverviewMetaInPlace(pg, newPg) {
       }
     });
   }
-  var tkO = pg.querySelector('#ovActionTicker'), tkN = newPg.querySelector('#ovActionTicker');
-  if (tkO && tkN) {
-    if (tkO.className !== tkN.className) tkO.className = tkN.className;
-    if (tkO.getAttribute('onclick') !== tkN.getAttribute('onclick')) tkO.setAttribute('onclick', tkN.getAttribute('onclick'));
-    if (tkO.innerHTML !== tkN.innerHTML) tkO.innerHTML = tkN.innerHTML;
+}
+var _lastOvHtml = null;
+var _lastOvPg = null;
+var _lastOvSig = '';
+function overviewRenderSignature(mountedIds) {
+  var spendTodayTot = 0;
+  if (typeof spendLedger !== 'undefined' && spendLedger && spendLedger.serverSnap) {
+    var _td = todayStr();
+    Object.keys(spendLedger.serverSnap).forEach(function (k) {
+      if (k.slice(-10) === _td) spendTodayTot += Number(spendLedger.serverSnap[k]) || 0;
+    });
   }
+  var parts = [
+    todayStr(),
+    String(stationFilter || ''),
+    String(ovSearchQuery || ''),
+    String(ovViewMode || ''),
+    ovExpanded ? '1' : '0',
+    (typeof ovUseCustomGroup !== 'undefined' && ovUseCustomGroup) ? '1' : '0',
+    manageMode ? '1' : '0',
+    refreshing ? '1' : '0',
+    (typeof ovRefreshProg !== 'undefined' && ovRefreshProg) ? (ovRefreshProg.done + '/' + ovRefreshProg.total + ':' + (ovRefreshProg.label || '')) : '',
+    (typeof ckBatch !== 'undefined' && ckBatch && ckBatch.running) ? '1' : '0',
+    (typeof connBatch !== 'undefined' && connBatch && connBatch.running) ? '1' : '0',
+    (typeof refreshOnes !== 'undefined' && refreshOnes) ? Object.keys(refreshOnes).sort().join(',') : '',
+    (typeof ckSingles !== 'undefined' && ckSingles) ? Object.keys(ckSingles).sort().join(',') : '',
+    (typeof connSingles !== 'undefined' && connSingles) ? Object.keys(connSingles).sort().join(',') : '',
+    (typeof dailyCk !== 'undefined' && dailyCk) ? (dailyCk.day + ':' + (dailyCk.summary || '')) : '',
+    (typeof spendLedger !== 'undefined' && spendLedger && Array.isArray(spendLedger.entries)) ? (spendLedger.entries.length + ':' + spendTodayTot.toFixed(4)) : '0',
+    (typeof ckLedger !== 'undefined' && Array.isArray(ckLedger)) ? (ckLedger.length + ':' + (ckLedger.length ? (ckLedger[ckLedger.length - 1].at || '') : '')) : '0',
+    (typeof mirrorUiCustom !== 'undefined' && mirrorUiCustom) ? (mirrorUiCustom.density + ':' + (mirrorUiCustom.showLiveHero ? '1' : '0') + ':' + (mirrorUiCustom.showSearchBar ? '1' : '0')) : '',
+    (typeof ovGrpCollapsedMap !== 'undefined' && ovGrpCollapsedMap) ? JSON.stringify(ovGrpCollapsedMap) : '',
+    (typeof multiExpandedMap !== 'undefined' && multiExpandedMap) ? JSON.stringify(multiExpandedMap) : '',
+    mountedIds ? ('m' + mountedIds.size + ':' + Array.from(mountedIds).sort().join(',')) : 'm0'
+  ];
+  for (var i = 0; i < stations.length; i++) {
+    var st = stations[i];
+    if (!st) continue;
+    var accts = Array.isArray(st.accounts) ? st.accounts : null;
+    var aSum = accts ? accts.map(function (a) {
+      if (!a) return '';
+      var lv = a.live;
+      var kq = lv && lv.keyQuota ? (lv.keyQuota.remaining + '/' + lv.keyQuota.used) : '';
+      var crA = typeof getCredReadOnly === 'function' ? (getCredReadOnly(st, a) || {}) : {};
+      var csA = crA.connSummary;
+      var csStr = csA ? ((csA.ok ? '1' : '0') + ':' + (csA.ms || '') + ':' + (csA.skipped ? 's' : '') + ':' + (csA.okCount || '')) : '';
+      return a.id + ':' + (a.label || '') + ':' + (a.state || '') + ':' +
+        (a.checkin || '') + ':' + (a.checkinDay || '') + ':' +
+        (lv ? (lv.balance + '/' + lv.todayCost + '/' + lv.updatedAt + '/' + kq) : '') + ':' +
+        (a.loginCheck ? a.loginCheck.state : '') + ':' + (a.reloginBlock || '') + ':' +
+        (a.acctStatus || '') + ':' + (a.usageDisabled ? '1' : '0') + ':' + (a.checkinDisabled ? '1' : '0') + ':' +
+        (crA.sessionOk ? '1' : '0') + ':' + (Array.isArray(crA.keys) ? crA.keys.length : (crA.apiKey ? 1 : 0)) + ':' + (crA.token ? '1' : '0') + ':' + csStr;
+    }).join(';') : '';
+    var lvS = st.live;
+    var kqS = lvS && lvS.keyQuota ? (lvS.keyQuota.remaining + '/' + lvS.keyQuota.used) : '';
+    var crS = typeof getCredReadOnly === 'function' ? (getCredReadOnly(st) || {}) : {};
+    var csS = crS.connSummary;
+    var csStrS = csS ? ((csS.ok ? '1' : '0') + ':' + (csS.ms || '') + ':' + (csS.skipped ? 's' : '') + ':' + (csS.okCount || '')) : '';
+    parts.push(
+      st.id + '|' + (st.name || '') + '|' + (st.state || '') + '|' + (st.activeAcctId || '') + '|' +
+      (st.stationKind || '') + '|' + (st.customGroup || '') + '|' + (st.billingMode || '') + '|' + (st.subExpireAt || '') + '|' +
+      (st.providerKind || '') + '|' + (st.nativeCurrency || '') + '|' + (st.customSymbol || '') + '|' + (st.quotaPerUnit || '') + '|' +
+      (st.starred ? '1' : '0') + '|' + (st.checkin || '') + '|' + (st.checkinDay || '') + '|' + (st.checkinDisabled ? '1' : '0') + '|' +
+      (st.remark || '') + '|' + (st.dispType || '') + '|' + (st.usdRate || '') + '|' + (st.lowBalThreshold || '') + '|' +
+      (st.lastFail || '') + '|' + (st.note || '') + '|' + (st.models ? st.models.length : 0) + '|' +
+      (lvS ? (lvS.balance + '/' + lvS.todayCost + '/' + lvS.updatedAt + '/' + kqS) : '') + '|' +
+      (st.loginCheck ? st.loginCheck.state : '') + '|' + (st.reloginBlock || '') + '|' + (st.acctStatus || '') + '|' +
+      (crS.sessionOk ? '1' : '0') + '|' + (Array.isArray(crS.keys) ? crS.keys.length : (crS.apiKey ? 1 : 0)) + '|' + (crS.token ? '1' : '0') + '|' + csStrS + '|' + aSum
+    );
+  }
+  return parts.join('\x1f');
 }
 function syncOverviewInPlace(allowInBackground, opts) {
+    var mark = typeof window !== 'undefined' && window.mirrorPerf ? mirrorPerf.begin() : null;
+    try { return syncOverviewInPlaceImpl(allowInBackground, opts); }
+    finally { if (mark !== null) mirrorPerf.part('总览更新',mark); }
+}
+function syncOverviewInPlaceImpl(allowInBackground, opts) {
   var pg = document.getElementById('page-0');
   if (!pg || (!allowInBackground && current !== 0)) {
     if (!allowInBackground) renderAll(null);
     return;
   }
-  if (isMotionBusy()) { _ovDirty = true; _toolsDirty = true; return; }
+  /* 全局流畅+Q-P0A：非站点页/详情盖住时只标脏(总览+工具双标)，
+     切页/关详情 force 同步补齐；fromFilter 是站点页内操作照常。 */
+  var _forceOv = !!(opts && opts.force);
+  if (!_forceOv && !(opts && opts.fromFilter) && (activeTab !== 'stations' || current > 0 || document.querySelector('#communityHost.open'))) {
+    _ovDirty = true; _toolsDirty = true; return;
+  }
+  if (isMotionBusy() && !_forceOv && !(opts && opts.fromFilter)) {
+    if (opts && opts.batchRefresh && foldInputTimer && window.MirrorUpdates) MirrorUpdates.deferNumbers(pg);
+    _ovDirty = true; _toolsDirty = true; return;
+  }
   if (manageMode) {
     var tmpM = document.createElement('div');
     tmpM.innerHTML = buildOverview();
@@ -3588,11 +3850,43 @@ function syncOverviewInPlace(allowInBackground, opts) {
       renderManageHost(false);
     }
     _ovDirty = false;
+    syncToolsBodyInPlace();
     return;
   }
   _ovDirty = false;
+  // 已经在屏幕附近恢复的行必须参与同步，否则第 21 行起会一直显示旧余额。
+  var mountedIds = null;
+  if (stations.length > OV_VIRT_MIN) {
+    mountedIds = new Set();
+    Array.prototype.forEach.call(pg.querySelectorAll('.mini[data-stid]:not([data-virt="off"])'), function (el) {
+      mountedIds.add(el.getAttribute('data-stid'));
+    });
+  }
+  /* 4.1.17-03：总览状态指纹未变化时直接跳过整页 HTML 构建与 DOM diff，避免重复解析。 */
+  var _ovSig = !(opts && opts.fromFilter) && !(opts && opts.force) ? overviewRenderSignature(mountedIds) : '';
+  if (_ovSig && _lastOvSig === _ovSig && _lastOvPg === pg) {
+    syncToolsBodyInPlace();
+    setFinal(pg);
+    armOvVirtual();
+    syncOvRefreshProg();
+    return;
+  }
+  var _ovHtml = buildOverview(mountedIds);
+  /* DevTools深测修复：总览 HTML 与上次同步完全一致时跳过 DOM 解析/diff
+     （不改触发时机与 diff 结果）；pg 节点被整页重建替换后身份不符不跳过。 */
+  if (_lastOvHtml === _ovHtml && _lastOvPg === pg && !(opts && opts.fromFilter)) {
+    if (_ovSig) _lastOvSig = _ovSig;
+    syncToolsBodyInPlace();
+    setFinal(pg);
+    armOvVirtual();
+    syncOvRefreshProg();
+    return;
+  }
+  _lastOvHtml = _ovHtml;
+  _lastOvPg = pg;
+  _lastOvSig = _ovSig || overviewRenderSignature(mountedIds);
   var tmp = document.createElement('div');
-  tmp.innerHTML = buildOverview();
+  tmp.innerHTML = _ovHtml;
   var newPg = tmp.querySelector('#page-0');
   if (!newPg) { if (!allowInBackground) renderAll(null); return; }
 
@@ -3605,6 +3899,8 @@ function syncOverviewInPlace(allowInBackground, opts) {
   if (have !== want) {
     /* 筛选/分组视图切换只原地 morph #stationListBox，绝不触碰顶栏、大卡片与 #segThumb 滑块动效 */
     var isFromFilter = !!(opts && opts.fromFilter);
+    var _ovScrollWrap = document.getElementById('overviewWrap');
+    var _savedOvScroll = (!isFromFilter && _ovScrollWrap) ? _ovScrollWrap.scrollTop : -1;
     var oldBox = isFromFilter ? pg.querySelector('#stationListBox') : null;
     var newBox = isFromFilter ? newPg.querySelector('#stationListBox') : null;
     if (isFromFilter && oldBox && newBox) {
@@ -3617,6 +3913,12 @@ function syncOverviewInPlace(allowInBackground, opts) {
         listSelector: '.mini, .ov-cat-card', animateRemove: true,
         flipSelector: '.mini[data-stid]'
       });
+    }
+    if (_savedOvScroll >= 0) {
+      var _ovScrollWrap2 = document.getElementById('overviewWrap');
+      if (_ovScrollWrap2 && Math.abs(_ovScrollWrap2.scrollTop - _savedOvScroll) > 4) {
+        _ovScrollWrap2.scrollTop = _savedOvScroll;
+      }
     }
     minis = Array.prototype.slice.call(pg.querySelectorAll('.mini'));
     if (!isFromFilter) {
@@ -3633,15 +3935,10 @@ function syncOverviewInPlace(allowInBackground, opts) {
       syncOvRefreshProg();
     }
     armOvVirtual();
+    syncToolsBodyInPlace();
     return;
   }
 
-  var prevNums = {};
-  Array.prototype.forEach.call(pg.querySelectorAll('[data-count]'), function (el) {
-    var k = countKeyOf(el);
-    var v = parseFloat(el.getAttribute('data-count'));
-    if (k && !isNaN(v)) prevNums[k] = v;
-  });
 
   ['.doc-lead', '.doc-sec-meta'].forEach(function (sel) {
     var o = pg.querySelector(sel), n = newPg.querySelector(sel);
@@ -3666,9 +3963,17 @@ function syncOverviewInPlace(allowInBackground, opts) {
   if (of && nf) {
     var nBtns = nf.querySelectorAll('.seg-btn');
     Array.prototype.forEach.call(of.querySelectorAll('.seg-btn'), function (ob, i) {
-      if (nBtns[i]) ob.textContent = nBtns[i].textContent;
+      var nb = nBtns[i];
+      if (!nb) return;
+      if (ob.getAttribute('data-f') !== nb.getAttribute('data-f')) {
+        ob.replaceWith(nb.cloneNode(true));
+      } else {
+        if (ob.textContent !== nb.textContent) ob.textContent = nb.textContent;
+        ob.classList.toggle('on', nb.classList.contains('on'));
+      }
     });
   }
+  if (!(opts && opts.fromFilter)) syncSegThumb(false);
   var newCats = newPg.querySelectorAll('.ov-cat-card');
   Array.prototype.forEach.call(pg.querySelectorAll('.ov-cat-card'), function (c, ci) {
     var nc = newCats[ci];
@@ -3686,12 +3991,7 @@ function syncOverviewInPlace(allowInBackground, opts) {
     if (!nm) return;
     /* 虚拟化占位与真实行不互相同步：占位恢复时按最新数据重建，真实行不被占位覆盖 */
     if (m.getAttribute('data-virt') === 'off' || nm.getAttribute('data-virt') === 'off') return;
-    var oldPills = Array.prototype.map.call(m.querySelectorAll('.mini-pill'), function (p) { return p.textContent + '|' + p.className; });
-    var _keepYm = [];
-    if (m.classList.contains('ym-domino')) _keepYm.push('ym-domino');
-    if (m.classList.contains('ym-ret-pop')) _keepYm.push('ym-ret-pop');
-    if (m.classList.contains('ym-flip-run')) _keepYm.push('ym-flip-run');
-    m.className = _keepYm.length ? (nm.className + ' ' + _keepYm.join(' ')) : nm.className;
+    if (m.className !== nm.className && !m.classList.contains('pressing')) m.className = nm.className;
     var _mHeadO = m.classList.contains('mini-multi') ? m.querySelector(':scope > .mini-head') : null;
     var _mHeadN = nm.classList.contains('mini-multi') ? nm.querySelector(':scope > .mini-head') : null;
     var _mSubO = _mHeadO ? m.querySelector('.ma-sub-list') : null;
@@ -3701,11 +4001,6 @@ function syncOverviewInPlace(allowInBackground, opts) {
       var _hN = _mHeadN.innerHTML.replace(/\s*\b(?:pressing|stamp-pop)\b/g, '');
       if (_hO !== _hN) {
         _mHeadO.innerHTML = _mHeadN.innerHTML;
-        var curPillsM = _mHeadO.querySelectorAll('.mini-pill');
-        Array.prototype.forEach.call(curPillsM, function (p, pi) {
-          var sig = p.textContent + '|' + p.className;
-          if (oldPills[pi] !== undefined && oldPills[pi] !== sig) stampEl(p);
-        });
       }
       var _sO = _mSubO.innerHTML.replace(/\s*\b(?:pressing|stamp-pop)\b/g, '');
       var _sN = _mSubN.innerHTML.replace(/\s*\b(?:pressing|stamp-pop)\b/g, '');
@@ -3715,38 +4010,56 @@ function syncOverviewInPlace(allowInBackground, opts) {
       var _mCleanN = nm.innerHTML.replace(/\s*\b(?:pressing|stamp-pop)\b/g, '');
       if (_mCleanO !== _mCleanN) {
         m.innerHTML = nm.innerHTML;
-        var curPills = m.querySelectorAll('.mini-pill');
-        Array.prototype.forEach.call(curPills, function (p, pi) {
-          var sig = p.textContent + '|' + p.className;
-          if (oldPills[pi] !== undefined && oldPills[pi] !== sig) stampEl(p);
-        });
       }
     }
   });
 
-  if (activeTab === 'tools') syncToolsBodyInPlace();
-  else _toolsDirty = true;
+  syncToolsBodyInPlace();
   setFinal(pg);
   armOvVirtual();
   syncOvRefreshProg();
-  if (!reduceMotion.matches) {
-    Array.prototype.forEach.call(pg.querySelectorAll('[data-count]'), function (el) {
-      var k = countKeyOf(el);
-      var nv = parseFloat(el.getAttribute('data-count'));
-      var ov = k ? prevNums[k] : null;
-      if (ov == null || isNaN(nv) || ov === nv) return;
-      queueRoll(el, ov, nv, 420);
-      popUpdatedNum(el);
-    });
-  }
 }
 var _uiSyncRaf = null;
-function refreshUiSync() {
+var _uiSyncLastAt = 0, _uiSyncTrailT = null;
+function refreshUiSync(syncOpts) {
+  /* 全局流畅 P0:批量(刷新/签到/测速)期间全量 buildOverview+morph
+     最多 2次/秒,尾随补齐;单次操作不节流,动画数值不变。 */
+  if (typeof isAnyBatchActiveForSave === 'function' && isAnyBatchActiveForSave()) {
+    var _waitUi = 500 - (Date.now() - _uiSyncLastAt);
+    if (_waitUi > 0) {
+      if (!_uiSyncTrailT) _uiSyncTrailT = setTimeout(function () { _uiSyncTrailT = null; refreshUiSync(); }, _waitUi);
+      return;
+    }
+  }
+  var _ckOv = (typeof document !== 'undefined') ? document.getElementById('ckOverlay') : null;
+  if (_ckOv && _ckOv.classList && _ckOv.classList.contains('open')) {
+    _ovDirty = true;
+    _toolsDirty = true;
+    return;
+  }
   if (_uiSyncRaf) return;
   _uiSyncRaf = requestAnimationFrame(function () {
     _uiSyncRaf = null;
-    if (current === 0 && !manageMode && document.getElementById('page-0')) syncOverviewInPlace();
-    else renderAll(null);
+    if (_uiSyncTrailT) { clearTimeout(_uiSyncTrailT); _uiSyncTrailT = null; }
+    _uiSyncLastAt = Date.now();
+    var _ckOv2 = (typeof document !== 'undefined') ? document.getElementById('ckOverlay') : null;
+    if (_ckOv2 && _ckOv2.classList && _ckOv2.classList.contains('open')) {
+      _ovDirty = true;
+      _toolsDirty = true;
+      return;
+    }
+    if (activeTab !== 'stations') {
+      _ovDirty = true;
+      if (activeTab === 'tools') syncToolsBodyInPlace(false);
+      else _toolsDirty = true;
+      return;
+    }
+    if (current === 0 && !manageMode && document.getElementById('page-0')) syncOverviewInPlace(false, syncOpts);
+    else if (syncOpts && syncOpts.batchRefresh && current > 0 && stations[current - 1]) {
+      _ovDirty = true;
+      _toolsDirty = true;
+      syncDetailInPlace(stations[current - 1].id);
+    } else renderAll(null);
   });
 }
 
@@ -3777,10 +4090,11 @@ function refreshUiSync() {
   }
   function apiFail(path, res) {
     var dnsF = isDnsError(res);
-    var e = new Error(dnsF ? '域名无法解析 · 请检查网址或代理分流' : (path + ' · ' + (res && res.status ? 'HTTP ' + res.status : '网络错误')));
+    var e = new Error(dnsF ? '域名无法解析 · 请检查网址或网络' : (path + ' · ' + (res && res.status ? 'HTTP ' + res.status : '网络错误')));
     e.info = e.message;
     if (dnsF) e.dnsFail = true;
     if (res && wafShielded(res)) e.waf = true;
+    if (res && (res.status === 429 || res.status === 408 || res.status >= 500 || isCongestedText(loginStructuredMsg(res)))) e.congested = true;
     if (res && res.status === 404) e.familyAbsent = true;
     return e;
   }
@@ -3816,6 +4130,46 @@ function refreshUiSync() {
      · 经典代（AgentRouter 现行前端，代码实证）：纯会话 Cookie，接口不带任何头。
      下面先试着换令牌：端点 404 = 经典代，记住 webNoRefresh 以后跳过；
      409 AUTH_REFRESH_RACE 等 300ms 重试，AUTH_SESSION_MISMATCH 去掉 sid 再试一次。 */
+  /* INT-5：后台 pending/隔离展示。摘要只含时间/原因/有无令牌，
+     绝不展示密钥明文（入参就算带 token 字段也不读）。 */
+  function bgPendingText(acct) {
+    if (!acct) return '';
+    var parts = [];
+    if (acct.pageModePending) parts.push('后台页面签到未完成，需在前台打开 App 处理（未签到）');
+    if (acct.checkinConfirmPending) parts.push('签到结果待确认（余额未核实到进账，未标已签）');
+    if (acct.serverDateUntrusted) parts.push('站点服务器时间不可信，已按本机日期判定');
+    return parts.join('；');
+  }
+  function quarantineSummaryText(q) {
+    if (!q || q.present === false) return '';
+    var when = q.atMs ? new Date(Number(q.atMs)).toLocaleString() : '';
+    var reason = q.reason === 'identity_mismatch' ? '身份不符（刷新返回身份与当前账号不一致）' : String(q.reason || '身份不符');
+    var has = [];
+    if (q.hasAccessToken) has.push('访问令牌');
+    if (q.hasRefreshToken) has.push('刷新令牌');
+    if (q.hasSid) has.push('会话');
+    return '隔离凭据：' + reason + (when ? ' · ' + when : '') + (has.length ? ' · 含' + has.join('/') : '') + '（未采用，7 天后自动丢弃）';
+  }
+  /* 处置隔离凭据：写 quarantineAction 并立即同步 meta，下一次后台
+     同步由 Rust 执行 adopt/discard；处置后清 action 与摘要。 */
+  async function setQuarantineAction(stId, action) {
+    var st = byId(stId); if (!st) return;
+    var actA = activeAcctOf(st);
+    if (action !== 'adopt' && action !== 'discard') return;
+    var summary = quarantineSummaryText(actA.identityQuarantineSummary);
+    var okAsk = await appConfirm(
+      (action === 'adopt'
+        ? '采用隔离凭据将把这组令牌设为当前账号凭据。若它其实属于另一个账号，会串号。'
+        : '丢弃隔离凭据将永久删除这组未采用的令牌，当前凭据不受影响。')
+      + (summary ? '\n\n' + summary : ''),
+      { title: action === 'adopt' ? '采用隔离凭据？' : '丢弃隔离凭据？', okText: action === 'adopt' ? '采用' : '丢弃', danger: action === 'discard' });
+    if (!okAsk) return;
+    actA.quarantineAction = action;
+    saveStations('now');
+    if (typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(true);
+    tipMsg(action === 'adopt' ? '已记录采用，下一次后台同步时生效' : '已记录丢弃，下一次后台同步时清除', 3600, 'warn');
+    if (typeof refreshUiSync === 'function') refreshUiSync();
+  }
   var _newApiRefreshDeadAt = {};
   var _newApiRefreshInFlight = {};
   var _newApiRefreshOriginTail = {}; /* P1: 同源多账号 refresh 按 origin 串行 */
@@ -3823,8 +4177,70 @@ function refreshUiSync() {
     if (!st) return;
     delete _newApiRefreshDeadAt[acctKeyOf(st)];
   }
-  async function refreshNewApiSession(st, cred, base, fetcher) {
-    if (cred.webNoRefresh) return false;
+  function loginStructuredMsg(res) {
+    var txt = String((res && res.text) || '').trim();
+    if (!txt || txt.charAt(0) !== '{') return '';
+    try {
+      var j = JSON.parse(txt), parts = [];
+      ['message', 'msg', 'detail'].forEach(function (k) { if (typeof j[k] === 'string') parts.push(j[k]); });
+      if (j.error && typeof j.error === 'string') parts.push(j.error);
+      if (j.error && typeof j.error === 'object') ['message', 'msg', 'code', 'type'].forEach(function (k) { if (typeof j.error[k] === 'string') parts.push(j.error[k]); });
+      if (j.detail && typeof j.detail === 'object') ['message', 'msg', 'code', 'type'].forEach(function (k) { if (typeof j.detail[k] === 'string') parts.push(j.detail[k]); });
+      return parts.join(' ');
+    } catch (e) { return ''; }
+  }
+  function isCongestedText(txt) {
+    return /too many requests|rate.?limit|server busy|service busy|overloaded|please retry|try again later|queue|congest|繁忙|拥堵|拥挤|过于频繁|请求频繁|请稍后|稍后再试|排队|限流|系统忙/.test(String(txt || '').toLowerCase());
+  }
+  /* 登录探活统一判定（与 Rust is_auth_dead_403 同口径）：拥堵/超时/
+     非结构化文本绝不判掉线；只有 401 或结构化鉴权死消息才判 dead。 */
+  function loginProbeVerdict(res) {
+    if (!res) return 'unknown';
+    var status = Number(res.status) || 0;
+    var msg = loginStructuredMsg(res);
+    var txt = String(res.text || '');
+    if (status === 429 || status === 408 || status >= 500) return 'congested';
+    if (isCongestedText(msg)) return 'congested';
+    if (status === 401) return 'dead';
+    if (status === 403) return isAuthDead403(res) ? 'dead' : 'unknown';
+    if (status >= 200 && status < 300) {
+      var j = null;
+      try { j = JSON.parse(txt); } catch (e) { j = null; }
+      if (j && j.success === false) {
+        if (isCongestedText(msg)) return 'congested';
+        return isAuthDead403(res) ? 'dead' : 'unknown';
+      }
+      if (j && (j.success === true || j.data != null || j.code === 0)) return 'valid';
+      return 'unknown';
+    }
+    return 'unknown';
+  }
+  function isAuthDead403(res) {
+    // 结构化消息才算数（Rust 同口径）：HTML/文档里的 unauthorized/
+    // token expired 子串、unauthorized_client 都不证明会话已死；
+    // 拥堵文案优先，绝不判掉线。
+    var msg = loginStructuredMsg(res);
+    if (!msg || isCongestedText(msg)) return false;
+    var low = msg.toLowerCase();
+    return /unauthenticated|not logged in|login required|invalid token|token expired|session expired|jwt expired|auth_expired|auth_invalid/.test(low)
+      || (low.indexOf('unauthorized') >= 0 && low.indexOf('client') < 0)
+      || /未登录|登录失效|登录已失效|登录过期|令牌无效|令牌已过期|会话失效|请先登录|请重新登录/.test(msg);
+  }
+  function isWebNoRefreshActive(cred, origin) {
+    if (!(cred && cred.webNoRefresh && cred.webNoRefreshAt && (Date.now() - Number(cred.webNoRefreshAt)) < 86400000)) return false;
+    if (origin && cred.webNoRefreshOrigin && String(cred.webNoRefreshOrigin) !== String(origin)) return false;
+    return true;
+  }
+  async function refreshNewApiSession(st, cred, base, fetcher, refOpts) {
+    try {
+      var freshExp = getCred(st);
+      if (freshExp && freshExp.webAccessToken && Number(freshExp.webAccessExp || 0) > Number(cred.webAccessExp || 0)) {
+        cred.webAccessToken = freshExp.webAccessToken;
+        cred.webAccessExp = freshExp.webAccessExp;
+        if (freshExp.webSid) cred.webSid = freshExp.webSid;
+      }
+    } catch (eFreshExp) { typeof diagSwallow === 'function' && diagSwallow('02:3871', eFreshExp); }
+    if (isWebNoRefreshActive(cred)) return false;
     if (cred.webAccessToken && cred.webAccessExp && cred.webAccessExp > Date.now() + 30000) return true;
     var rk = acctKeyOf(st);
     if (_newApiRefreshInFlight[rk]) {
@@ -3842,21 +4258,90 @@ function refreshUiSync() {
     }
     var originKey = base || siteOrigin(st) || rk;
     var prevTail = _newApiRefreshOriginTail[originKey] || Promise.resolve();
-    var pRef = prevTail.then(function () { return _refreshNewApiSessionInner(st, cred, base, fetcher, rk); },
-      function () { return _refreshNewApiSessionInner(st, cred, base, fetcher, rk); });
+    /* INT-4：与后台 Rust 同一把原生刷新锁（apiOrigin|acctKey）；
+       锁忙（后台正在刷新）返回 false 跳过，绝不并发轮换会话。
+       进锁后先复检落盘凭据，后台刚刷完就直接采用不再 POST。 */
+    var runInnerLocked = async function () {
+      var locked = await withNativeRefreshLock(st, async function () {
+        try {
+          var fresh2 = getCred(st);
+          if (fresh2 && fresh2.webAccessToken && Number(fresh2.webAccessExp || 0) > Date.now() + 30000) {
+            cred.webAccessToken = fresh2.webAccessToken;
+            cred.webAccessExp = fresh2.webAccessExp;
+            if (fresh2.webSid) cred.webSid = fresh2.webSid;
+            cred.sessionOk = true;
+            return true;
+          }
+        } catch (eFresh2) { typeof diagSwallow === 'function' && diagSwallow('02:refreshNewApiSession:freshInLock', eFresh2); }
+        return _refreshNewApiSessionInner(st, cred, base, fetcher, rk, refOpts);
+      });
+      return locked.acquired ? locked.result : false;
+    };
+    var pRef = prevTail.then(runInnerLocked, runInnerLocked);
     var tailRef = pRef.then(function () {}, function () {});
     _newApiRefreshOriginTail[originKey] = tailRef;
     tailRef.then(function () { if (_newApiRefreshOriginTail[originKey] === tailRef) delete _newApiRefreshOriginTail[originKey]; });
     _newApiRefreshInFlight[rk] = pRef;
     try { return await pRef; } finally { if (_newApiRefreshInFlight[rk] === pRef) delete _newApiRefreshInFlight[rk]; }
   }
-  async function _refreshNewApiSessionInner(st, cred, base, fetcher, rk) {
+  var _NA_REF403_LS = 'jz_na_ref403_cool_v1';
+  var _newApiRefreshNonAuth403At = (function () {
+    var m = {};
+    try {
+      var raw = localStorage.getItem(_NA_REF403_LS);
+      var obj = raw ? JSON.parse(raw) : null;
+      var now = Date.now();
+      if (obj && typeof obj === 'object') {
+        Object.keys(obj).forEach(function (k) { if (Number(obj[k]) > now) m[k] = Number(obj[k]); });
+      }
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:3908', e); }
+    return m;
+  })();
+  function clearRefresh403Cooldown(st) {
+    if (!st) return;
+    var k = acctKeyOf(st);
+    delete _newApiRefreshDeadAt[k];
+    if (typeof _newApiRefreshNonAuth403At === 'object' && _newApiRefreshNonAuth403At) {
+      delete _newApiRefreshNonAuth403At[k];
+      if (typeof _saveNaRef403Cool === 'function') _saveNaRef403Cool();
+    }
+    try {
+      if (typeof _sub2Refresh403CoolAt === 'object' && _sub2Refresh403CoolAt) {
+        delete _sub2Refresh403CoolAt[k];
+        if (typeof _saveS2Ref403Cool === 'function') _saveS2Ref403Cool();
+      }
+    } catch (eS2) { typeof diagSwallow === 'function' && diagSwallow('02:3924', eS2); }
+    try {
+      var cr = getCred(st);
+      if (cr && cr.bgExpiredAlertUntil) { delete cr.bgExpiredAlertUntil; setCred(st, cr); }
+    } catch (eBg) { typeof diagSwallow === 'function' && diagSwallow('02:3928', eBg); }
+    try {
+      if (window.MuseBridge && typeof MuseBridge.clearBgExpiredCooldown === 'function') {
+        MuseBridge.clearBgExpiredCooldown(k);
+      }
+    } catch (eBr) { typeof diagSwallow === 'function' && diagSwallow('02:3933', eBr); }
+  }
+  function _saveNaRef403Cool() {
+    try {
+      var now = Date.now(), out = {};
+      Object.keys(_newApiRefreshNonAuth403At).forEach(function (k) {
+        if (Number(_newApiRefreshNonAuth403At[k]) > now) out[k] = Number(_newApiRefreshNonAuth403At[k]);
+      });
+      localStorage.setItem(_NA_REF403_LS, JSON.stringify(out));
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:3942', e); }
+  }
+  async function _refreshNewApiSessionInner(st, cred, base, fetcher, rk, refOpts) {
+    var skipSwRef = !!(refOpts && refOpts.skipSwitchSession);
+    var initialAuth = sessionRequestStamp(st);
     var fetch1 = fetcher || sessionFetch;
     var deadUntil = _newApiRefreshDeadAt[rk];
     if (deadUntil && Date.now() < deadUntil) return 'unauthorized';
-    /* P1: 已按 origin 串行，进门先把 live cookie 切到本账号再呈递 refresh */
-    if (typeof switchNativeAcctSession === 'function' && (hasSameOriginPeer(st) || !cred.sessionOk)) {
-      switchNativeAcctSession(st);
+    var cool403Until = _newApiRefreshNonAuth403At[rk];
+    if (cool403Until && Date.now() < cool403Until) return false;
+    /* P1: 已按 origin 串行，进门先把 live cookie 切到本账号再呈递 refresh（重登保底核验期 skipSwitchSession 禁止回填旧备份） */
+    if (!skipSwRef && typeof switchNativeAcctSession === 'function' && (hasSameOriginPeer(st) || !cred.sessionOk)) {
+      if (!await switchRefreshSession(st)) throw new Error('会话切换未确认');
+      checkSessionReply(st, null, initialAuth);
     }
     var headers = { 'Origin': base, 'Referer': base + '/' };
     /* v2.2.4：换令牌请求同样带用户 ID 头（要头的那类站中间件对全组接口一视同仁） */
@@ -3868,14 +4353,17 @@ function refreshUiSync() {
       var wfReq = { method: 'POST', headers: headers, acctKey: rk };
       if (hasSameOriginPeer(st)) {
         res = await withOriginWebLock(base, async function () {
-          switchNativeAcctSession(st);
-          await syncAcctWebStorage(st, cred, { skipLock: true });
+          if (!skipSwRef) {
+            await prepareAccountWebRequest(st);
+            checkSessionReply(st, null, initialAuth);
+          }
           return await webFetch(base + '/api/user/auth/refresh', wfReq);
         });
       } else {
         res = await webFetch(base + '/api/user/auth/refresh', wfReq);
       }
     }
+    checkSessionReply(st, null, initialAuth);
     if (res.status === 409 && res.text && res.text.indexOf('AUTH_REFRESH_RACE') >= 0) {
       await new Promise(function (r) { setTimeout(r, 300); });
       res = await fetch1(base + '/api/user/auth/refresh', { method: 'POST', headers: headers });
@@ -3886,10 +4374,12 @@ function refreshUiSync() {
       attachNewApiUser(headers2, st, uid0);
       res = await fetch1(base + '/api/user/auth/refresh', { method: 'POST', headers: headers2 });
     }
-    if (res.status === 404) {
-      cred.webNoRefresh = true;
+    checkSessionReply(st, null, initialAuth);
+    if (res.status === 404 || res.status === 405) {
+      var now404 = Date.now();
+      cred.webNoRefresh = true; cred.webNoRefreshAt = now404; try { cred.webNoRefreshOrigin = new URL(base).origin; } catch (eO) { typeof diagSwallow === 'function' && diagSwallow('02:noRefreshOrigin', eO); }
       var fresh404 = getCred(st) || {};
-      fresh404.webNoRefresh = true;
+      fresh404.webNoRefresh = true; fresh404.webNoRefreshAt = now404; try { fresh404.webNoRefreshOrigin = new URL(base).origin; } catch (eO2) { typeof diagSwallow === 'function' && diagSwallow('02:noRefreshOrigin2', eO2); }
       setCred(st, fresh404);
       return false;
     }
@@ -3898,16 +4388,30 @@ function refreshUiSync() {
         var wfRetryReq = { method: 'POST', headers: headers, acctKey: rk };
         var resWf = hasSameOriginPeer(st)
           ? await withOriginWebLock(base, async function () {
-              switchNativeAcctSession(st);
-              await syncAcctWebStorage(st, cred, { skipLock: true });
+              if (!skipSwRef) {
+                await prepareAccountWebRequest(st);
+                checkSessionReply(st, null, initialAuth);
+              }
               return await webFetch(base + '/api/user/auth/refresh', wfRetryReq);
             })
           : await webFetch(base + '/api/user/auth/refresh', wfRetryReq);
         if (resWf && resWf.ok) res = resWf;
-      } catch (eWfR) {}
+      } catch (eWfR) { typeof diagSwallow === 'function' && diagSwallow('02:4001', eWfR); }
+    }
+    checkSessionReply(st, null, initialAuth);
+    if (loginProbeVerdict(res) === 'congested') {
+      // 渠道拥堵：保留令牌/sessionOk，短冷却后自动再试，不判掉线。
+      _newApiRefreshNonAuth403At[rk] = Date.now() + 60 * 1000;
+      _saveNaRef403Cool();
+      return false;
     }
     if ((res.status === 401 || res.status === 403) && !wafShielded(res)) {
-      if (res.status === 403 && res.text && res.text.indexOf('AUTH_ORIGIN_FORBIDDEN') >= 0) return false;
+      if (res.status === 403 && !isAuthDead403(res)) {
+        // P1-2: 非鉴权 403 保留令牌并加 5 分钟冷却，避免反复空打 refresh
+        _newApiRefreshNonAuth403At[rk] = Date.now() + 5 * 60 * 1000;
+        _saveNaRef403Cool();
+        return false;
+      }
       _newApiRefreshDeadAt[rk] = Date.now() + 60000;
       var dirtyAuth = false;
       if (cred.webAccessToken) { delete cred.webAccessToken; dirtyAuth = true; }
@@ -3941,7 +4445,7 @@ function refreshUiSync() {
     }
     if (!res.ok) return false;
     var j = null;
-    try { j = JSON.parse(res.text); } catch (e) {}
+    try { j = JSON.parse(res.text); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4043', e); }
     var bundle = (j && j.data && typeof j.data === 'object') ? j.data : j;
     if (!bundle || typeof bundle.access_token !== 'string' || !bundle.access_token) return false;
     // Refresh identity check: bundle user must match the expected account.
@@ -3962,11 +4466,22 @@ function refreshUiSync() {
     freshOk.webAccessToken = cred.webAccessToken;
     freshOk.webAccessExp = cred.webAccessExp;
     if (cred.webSid) freshOk.webSid = cred.webSid;
+    delete cred.webNoRefresh;
+    delete cred.webNoRefreshAt;
+    delete cred.webNoRefreshOrigin;
+    delete freshOk.webNoRefresh;
+    delete freshOk.webNoRefreshAt;
+    delete freshOk.webNoRefreshOrigin;
     freshOk.sessionOk = true;
     freshOk.sessionAt = cred.sessionAt;
-    setCred(st, freshOk);
+    if (!setCred(st, freshOk, { requireGen:initialAuth.gen })) {
+      throw Object.assign(new Error('登录资料未保存，保留原快照'), {identityWriteFailed:true});
+    }
+    cred.credGen = freshOk.credGen;
     if (typeof saveNativeAcctSession === 'function' && (!hasSameOriginPeer(st) || !st._isRunner || (st._parentSt && st._parentSt.activeAcctId === st._acctId))) {
-      try { saveNativeAcctSession(st); } catch (eSvRef) {}
+      try {
+        if (!await switchRefreshSession(st, null, true)) throw new Error('会话快照未确认');
+      } catch (eSvRef) { typeof diagSwallow === 'function' && diagSwallow('02:4072', eSvRef); }
     }
     return true;
   }
@@ -3997,7 +4512,7 @@ function refreshUiSync() {
             if (!skipCkMark) noteCheckinFromUser(st, uo);
             mergeUserByStation[ak] = uo;
           }
-        } catch (e) {}
+        } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4103', e); }
       }
       return res;
     }
@@ -4005,9 +4520,14 @@ function refreshUiSync() {
       noteServerDate(st, res);
       return res;
     }
+    function stopped() { return !!(fOpts && ((fOpts.abortCtl && fOpts.abortCtl.stopped) ||
+      (typeof fOpts.isStopped === 'function' && fOpts.isStopped()))); }
     return async function (url, opts) {
+      if (stopped()) return {ok:false,status:0,text:'',cancelled:true};
       var hits = probeHitsByStation[ak];
-      if (hits) {
+      /* 登录窗只缓存同源只读探针。签到提交、领取型 GET 和令牌轮换必须真正发出。 */
+      if (hits && String((opts && opts.method) || 'GET').toUpperCase() === 'GET'
+          && !(opts && opts.noResend) && originOf(url) === siteOrigin(st)) {
         var pn = String(url).replace(/^https?:\/\/[^/]+/i, '').split('?')[0];
         if (Object.prototype.hasOwnProperty.call(hits, pn)) {
           var body = hits[pn];
@@ -4027,8 +4547,7 @@ function refreshUiSync() {
         var orgW = siteOrigin(st) || originOf(url);
         if (!isPeer) return eatUserRaw(eatDate(await webFetch(url, reqOpts)));
         return await withOriginWebLock(orgW, async function () {
-          switchNativeAcctSession(st);
-          await syncAcctWebStorage(st, getCred(st) || {}, { skipLock: true });
+          if (!(fOpts && fOpts.skipSwitchSession)) await prepareAccountWebRequest(st);
           return eatUserRaw(eatDate(await webFetch(url, reqOpts)));
         });
       }
@@ -4037,6 +4556,7 @@ function refreshUiSync() {
         return await runLockedWebFetch();
       }
       var res = eatDate(await sessionFetch(url, reqOpts));
+      if (stopped()) return {ok:false,status:0,text:'',cancelled:true};
       var wafNow = wafShielded(res);
       var _method = String(reqOpts.method || 'GET').toUpperCase();
       var _nonIdempotent = _method !== 'GET' && _method !== 'HEAD' && !reqOpts.allowResend;
@@ -4177,7 +4697,7 @@ function refreshUiSync() {
       partial = got && !complete;
       if (got && seen > 0) return sessFromTokens(sumI, sumO, sumI + sumO, '今日', partial);
       if (got && seen === 0) return sessFromTokens(0, 0, 0, '今日', false);
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4283', e); }
     return null;
   }
   /* Sub2 会话量：dashboard/stats 的今日 token 字段（星驰前端取证实证
@@ -4205,7 +4725,7 @@ function refreshUiSync() {
     if (useSession) {
       var uid = cred.userId || cred.webUserId;
       if (uid) { headers['New-Api-User'] = String(uid); if (st.veloera) headers['Veloera-User'] = String(uid); }
-      var refRes = await refreshNewApiSession(st, cred, base, fetcher);
+      var refRes = opts && opts.readOnlyProbe ? false : await refreshNewApiSession(st, cred, base, fetcher, opts);
       if (refRes === 'unauthorized') throw loginFail('POST /api/user/auth/refresh', { status: 401 });
       if (cred.webAccessToken) headers['Authorization'] = 'Bearer ' + cred.webAccessToken;
     }
@@ -4236,7 +4756,7 @@ function refreshUiSync() {
       };
     }
     function fireBatch(hd, probeFirst) {
-      var b = { uresP: fetcher(base + '/api/user/self', { headers: hd, timeoutMs: 8500 }), sresP: null, kresP: null, tresP: null, logP: null, deferred: !!probeFirst };
+      var b = { issued: sessionRequestStamp(st), uresP: fetcher(base + '/api/user/self', { headers: hd, timeoutMs: 8500 }), sresP: null, kresP: null, tresP: null, logP: null, deferred: !!probeFirst };
       if (!probeFirst) Object.assign(b, fireExtras(hd));
       return b;
     }
@@ -4244,10 +4764,30 @@ function refreshUiSync() {
     var probeFirst = !!(useSession && !cred.sessionOk);
     var batch = fireBatch(headers, probeFirst);
     var ures = await batch.uresP;
-    if (useSession && (ures.status === 401 || ures.status === 403) && headers.Authorization && !wafShielded(ures)) {
-      delete cred.webAccessToken; delete cred.webAccessExp; setCred(st, cred);
+    checkSessionReply(st, opts, batch.issued);
+    if (!useSession && (ures.status === 401 || (ures.status === 403 && isAuthDead403(ures))) && !wafShielded(ures)
+        && hasAnyAuth(st, cred)) {
+      var sessFetcherFb = stationFetcher(st, opts);
+      if ((await refreshNewApiSession(st, cred, base, sessFetcherFb, opts)) === true && cred.webAccessToken) {
+        useSession = true;
+        fetcher = sessFetcherFb;
+        var hdFb = {};
+        attachNewApiUser(hdFb, st, cred.userId || cred.webUserId);
+        hdFb['Authorization'] = 'Bearer ' + cred.webAccessToken;
+        headers = hdFb;
+        batch = fireBatch(headers, false);
+        ures = await batch.uresP;
+        checkSessionReply(st, opts, batch.issued);
+      }
+    }
+    if (useSession && !(opts && opts.readOnlyProbe) && (ures.status === 401 || (ures.status === 403 && isAuthDead403(ures))) && headers.Authorization && !wafShielded(ures)) {
+      var currentAuth = getCred(st) || {};
+      if (currentAuth.webAccessToken !== cred.webAccessToken) throw Object.assign(new Error('会话已更新'), {staleSession:true});
+      delete currentAuth.webAccessToken; delete currentAuth.webAccessExp;
+      if (!setCred(st, currentAuth, {requireGen:batch.issued.gen})) throw Object.assign(new Error('会话已更新'), {staleSession:true});
+      delete cred.webAccessToken; delete cred.webAccessExp; cred.credGen = currentAuth.credGen;
       fetcher = stationFetcher(st, opts);
-      if ((await refreshNewApiSession(st, cred, base, fetcher)) === true) {
+      if ((await refreshNewApiSession(st, cred, base, fetcher, opts)) === true) {
         var headers3 = {};
         var uid3 = cred.userId || cred.webUserId;
         attachNewApiUser(headers3, st, uid3);
@@ -4255,8 +4795,10 @@ function refreshUiSync() {
         headers = headers3;
         batch = fireBatch(headers, false);
         ures = await batch.uresP;
+        checkSessionReply(st, opts, batch.issued);
       }
     }
+    checkSessionReply(st, opts);
     if (useSession && isLoginPageHtml(ures)) throw loginFail('GET /api/user/self', ures);
     if (useSession && wafShielded(ures)) throw apiFail('GET /api/user/self (人机盾拦截)', ures);
     if (typeof accountBannedSemantics === 'function' && accountBannedSemantics(ures)) {
@@ -4265,7 +4807,7 @@ function refreshUiSync() {
       eBanNa.banReason = typeof extractBanReason === 'function' ? extractBanReason(ures) : '账号已被封禁';
       throw eBanNa;
     }
-    if (useSession && (ures.status === 401 || ures.status === 403)) throw loginFail('GET /api/user/self', ures);
+    if (useSession && (ures.status === 401 || (ures.status === 403 && isAuthDead403(ures)))) throw loginFail('GET /api/user/self', ures);
     if (batch.deferred && ures && ures.ok) Object.assign(batch, fireExtras(headers));
     if (!ures.ok) {
       var eNa = apiFail('GET /api/user/self', ures);
@@ -4276,7 +4818,7 @@ function refreshUiSync() {
       throw eNa;
     }
     var uj = null;
-    try { uj = JSON.parse(ures.text); } catch (e) {}
+    try { uj = JSON.parse(ures.text); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4396', e); }
     if (!uj || uj.success === false || !uj.data) {
       if (uj && uj.success === false && typeof accountBannedSemantics === 'function' && accountBannedSemantics({ status: 403, text: ures.text })) {
         var eBanNa2 = new Error('账号已被封禁');
@@ -4285,13 +4827,21 @@ function refreshUiSync() {
         throw eBanNa2;
       }
       if (useSession) {
-        var eNa2 = loginFail('GET /api/user/self', ures);
+        // success:false/非 JSON 不等于掉线：拥堵/未知保留登录态，
+        // 只有结构化鉴权死消息才判失效（登录态还在却显示掉线根源）。
+        var _verdictNa = loginProbeVerdict(ures);
+        if (_verdictNa === 'dead') throw loginFail('GET /api/user/self', ures);
+        var eNa2 = apiFail('GET /api/user/self', ures);
+        if (_verdictNa === 'congested') eNa2.congested = true;
         if (!uj) eNa2.familyAbsent = true;
         throw eNa2;
       }
       throw new Error('接口返回异常');
     }
     var dd = uj.data;
+    checkSessionReply(st, opts);
+    if (useSession && (!dd || typeof dd !== 'object' || Array.isArray(dd) || !Object.keys(dd).length))
+      throw new Error('身份接口没有返回有效用户资料');
     if (dd && typeof dd === 'object' && (dd.status === 2 || dd.status === 'banned' || dd.status === 'disabled' || dd.status === 'suspended' || dd.banned === true)) {
       var eBanNa3 = new Error('账号已被封禁');
       eBanNa3.accountBanned = true;
@@ -4300,7 +4850,7 @@ function refreshUiSync() {
     }
     if (useSession && dd && typeof dd === 'object') {
       assertNoCrossAccount(st, cred, dd);
-      saveUserIdentityToCred(st, cred, dd, null);
+      saveUserIdentityToCred(st, getCred(st) || cred, dd, null);
     }
     /* v2.3.1：self 的用户对象若带布尔签到字段（checked_in 等），顺手回写
        今日已签——别处（如别的设备/网页）签的到也能被 App 捕捉到 */
@@ -4346,7 +4896,7 @@ function refreshUiSync() {
         var kres = await batch.kresP;
         if (kres && kres.ok) {
           var kj = null;
-          try { kj = JSON.parse(kres.text); } catch (e) {}
+          try { kj = JSON.parse(kres.text); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4466', e); }
           var kstats = (kj && kj.data && typeof kj.data === 'object') ? kj.data.stats : null;
           if (st.veloera) {
             /* Veloera 变体探针回包是 data.can_check_in：开关开着
@@ -4388,7 +4938,7 @@ function refreshUiSync() {
           today = tj.data.quota / unit;
           statFailed = false;
         }
-      } catch (e) {}
+      } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4508', e); }
     }
     var sess = fastSameDay ? st.live.sess : sessFromStatSplit(statData);
     if (!fastMode && !sess) {
@@ -4413,7 +4963,7 @@ function refreshUiSync() {
        不与「缺失」混淆。 */
     var rSnapNa = null;
     if (window.MuseBridge && typeof MuseBridge.rustParseStationSnapshot === 'function') {
-      try { rSnapNa = parseJsonSafe(MuseBridge.rustParseStationSnapshot('newapi', ures.text || '', unit)); } catch (eRNa) {}
+      try { rSnapNa = parseJsonSafe(MuseBridge.rustParseStationSnapshot('newapi', ures.text || '', unit)); } catch (eRNa) { typeof diagSwallow === 'function' && diagSwallow('02:4533', eRNa); }
     }
     var balQ = (rSnapNa && rSnapNa.ok && rSnapNa.balance != null) ? (rSnapNa.balance * unit) : pickNum(dd, ['quota']);
     var usedQ = (rSnapNa && rSnapNa.ok && rSnapNa.totalCost != null) ? (rSnapNa.totalCost * unit) : pickNum(dd, ['used_quota']);
@@ -4454,6 +5004,29 @@ function refreshUiSync() {
      登录后站点把令牌存在它自己页面里，登录窗口回传后存在凭据区；
      接口：GET <接口域名>/api/v1/auth/me（余额）、
            GET <接口域名>/api/v1/usage/dashboard/stats（今日/累计/请求，美元）。 */
+  function checkSessionReply(st, opts, issued) {
+    var stale = opts && ((opts.abortCtl && opts.abortCtl.stopped) ||
+      (typeof opts.isStopped === 'function' && opts.isStopped()));
+    if (!stale && issued) {
+      var now = getCred(st) || {};
+      stale = issued.key !== credKeyOf(st) || issued.origin !== siteOrigin(st) ||
+        issued.gen !== (Number(now.credGen) || 0) || issued.at !== (Number(now.sessionAt) || 0) ||
+        issued.token !== (now.webToken || '');
+    }
+    if (stale) throw Object.assign(new Error('会话已更新或刷新已停止'), {staleSession:true});
+  }
+  function sessionRequestStamp(st) {
+    var c = getCred(st) || {};
+    return {key:credKeyOf(st), origin:siteOrigin(st), gen:Number(c.credGen)||0,
+      at:Number(c.sessionAt)||0, token:c.webToken||''};
+  }
+  function sub2UserProof(user) {
+    return !!(user && typeof user === 'object' && !Array.isArray(user) &&
+      ((user.id != null && String(user.id).trim() && String(user.id) !== '-1') ||
+       (user.user_id != null && String(user.user_id).trim() && String(user.user_id) !== '-1') ||
+       (typeof user.email === 'string' && user.email.trim()) ||
+       (typeof user.username === 'string' && user.username.trim()) || numOrNull(user.balance) != null));
+  }
   async function fetchSub2(st, cred, opts) {
     var fastMode = !!(opts && opts.fast);
     var skipCkMark = !!(opts && opts.skipCheckinMark);
@@ -4462,45 +5035,54 @@ function refreshUiSync() {
     var fetcher = stationFetcher(st, opts);
     var headers = {};
     if (!cred.webToken) {
-      if (!st.sub2NoRefresh && cred.webRefresh) {
+      if (!sub2NoRefreshSkip(st) && (cred.webRefresh || cred.webRefreshPending)) {
         var preRef = 'skip';
-        try { preRef = await trySub2TokenRefreshLocked(st); } catch (ePreR) {}
+        try { preRef = await trySub2TokenRefreshLocked(st); } catch (ePreR) { typeof diagSwallow === 'function' && diagSwallow('02:4584', ePreR); }
         if (preRef === 'ok') {
           var fc0 = getCred(st) || {};
           if (fc0.webToken) cred.webToken = fc0.webToken;
           if (fc0.webRefresh) cred.webRefresh = fc0.webRefresh;
         }
       }
-      if (!cred.webToken && !probeHitsByStation[acctKeyOf(st)]) {
+      if (!cred.webToken && !cred.webHasCookie && !cred.cookie && !probeHitsByStation[acctKeyOf(st)]) {
+        if ((cred.webRefresh || cred.webRefreshPending) && preRef === 'skip')
+          throw new Error('令牌刷新暂不可用，保留会话');
         throw loginFail('GET /api/v1/auth/me', { status: 401 });
       }
     }
     if (cred.webToken && typeof ensureSub2FreshToken === 'function') {
-      try { await ensureSub2FreshToken(st, cred, 180); } catch (eSubPre) {}
+      try { await ensureSub2FreshToken(st, cred, 180); } catch (eSubPre) { typeof diagSwallow === 'function' && diagSwallow('02:4596', eSubPre); }
     }
     if (cred.webToken) headers['Authorization'] = 'Bearer ' + cred.webToken;
     var subProbeFirst = !cred.sessionOk;
+    var issued = sessionRequestStamp(st);
+    checkSessionReply(st, opts);
     var meP = fetcher(base + '/auth/me', { headers: headers, timeoutMs: 12000 });
     var stP = (fastMode || subProbeFirst) ? null : fetcher(base + '/usage/dashboard/stats', { headers: headers, timeoutMs: 8500 });
     var meRes = await meP;
+    checkSessionReply(st, opts, issued);
     if (isDnsError(meRes)) throw apiFail('GET /api/v1/auth/me', meRes);
     if (isLoginPageHtml(meRes)) throw loginFail('GET /api/v1/auth/me', meRes);
     if (wafShielded(meRes)) throw apiFail('GET /api/v1/auth/me (人机盾拦截)', meRes);
     if (meRes.status === 401 || meRes.status === 403) {
-      if (!st.sub2NoRefresh && cred.webRefresh) {
+      if (!sub2NoRefreshSkip(st) && (cred.webRefresh || cred.webRefreshPending)) {
         var refStat = 'skip';
-        try { refStat = await trySub2TokenRefreshLocked(st); } catch (eSubR) {}
+        try { refStat = await trySub2TokenRefreshLocked(st); } catch (eSubR) { typeof diagSwallow === 'function' && diagSwallow('02:4609', eSubR); }
         if (refStat === 'ok') {
           var freshC = getCred(st) || {};
           if (freshC.webToken) {
             cred.webToken = freshC.webToken;
             if (freshC.webRefresh) cred.webRefresh = freshC.webRefresh;
             headers['Authorization'] = 'Bearer ' + cred.webToken;
+            issued = sessionRequestStamp(st);
+            checkSessionReply(st, opts);
             meRes = await fetcher(base + '/auth/me', { headers: headers, timeoutMs: 12000 });
+            checkSessionReply(st, opts, issued);
             if (!fastMode) stP = fetcher(base + '/usage/dashboard/stats', { headers: headers, timeoutMs: 8500 });
           }
         }
       }
+      if (meRes.status === 403 && !isAuthDead403(meRes)) throw apiFail('GET /api/v1/auth/me', meRes);
       if (meRes.status === 401 || meRes.status === 403) {
         if (typeof accountBannedSemantics === 'function' && accountBannedSemantics(meRes)) {
           var eBanSub = new Error('账号已被封禁');
@@ -4508,21 +5090,48 @@ function refreshUiSync() {
           eBanSub.banReason = typeof extractBanReason === 'function' ? extractBanReason(meRes) : '账号已被封禁';
           throw eBanSub;
         }
-        if (cred.webToken) {
-          var cw = getCred(st) || {};
-          delete cw.webToken;
-          setCred(st, cw);
-        }
-        throw loginFail('GET /api/v1/auth/me', meRes);
+        if (refStat === 'skip' && (cred.webRefresh || cred.webRefreshPending))
+          throw new Error('令牌续期未完成，保留会话稍后重试');
+        var expiredSub = loginFail('GET /api/v1/auth/me', meRes);
+        expiredSub.rejectedSession = issued;
+        throw expiredSub;
       }
     }
-    var user = null;
-    if (meRes.ok) { try { user = unwrapData(JSON.parse(meRes.text)); } catch (e) {} }
+    if (!meRes.ok && meRes.status !== 404 && meRes.status !== 405)
+      throw apiFail('GET /api/v1/auth/me', meRes);
+    var envelope = meRes.ok ? parseJsonSafe(meRes.text) : null;
+    var user = envelope && unwrapData(envelope);
+    if (typeof accountBannedSemantics === 'function' && accountBannedSemantics(meRes)) {
+      throw Object.assign(new Error('账号已被封禁'), {accountBanned:true,
+        banReason:typeof extractBanReason === 'function' ? extractBanReason(meRes) : '账号已被封禁'});
+    }
+    if (meRes.ok && (loginProbeVerdict(meRes) === 'dead' ||
+        (isAuthDead403(meRes) && !sub2UserProof(user)))) {
+      var expiredBody = loginFail('GET /api/v1/auth/me', meRes);
+      expiredBody.rejectedSession = issued;
+      throw expiredBody;
+    }
+    if (meRes.ok && envelope && (envelope.success === false || envelope.error ||
+        (envelope.code != null && !/^(0|200|success|ok)$/i.test(String(envelope.code)))))
+      throw apiFail('GET /api/v1/auth/me 返回失败', meRes);
     if (user && typeof user === 'object' && (user.status === 'disabled' || user.status === 'banned' || user.status === 'suspended' || user.status === 2 || user.is_active === false || user.banned === true)) {
       var eBanSub2 = new Error('账号已被封禁');
       eBanSub2.accountBanned = true;
       eBanSub2.banReason = String(user.ban_reason || user.banReason || '站点标记账号状态为已禁用/封禁');
       throw eBanSub2;
+    }
+    if (!sub2UserProof(user)) {
+      // 兼容仅有个人页余额的旧站。空/失败 JSON 和登录核验不能走此兜底。
+      if (!(opts && opts.verifySession) && (meRes.status === 404 || meRes.status === 405 ||
+          (meRes.ok && /^\s*</.test(meRes.text)))) {
+        var pf = await fetchProfileBalance(st, headers, fetcher);
+        checkSessionReply(st, opts, issued);
+        if (pf != null) return {balance:pf, totalCost:null, requests:null, todayCost:null, sess:null, cumMissing:true, profileOnly:true};
+      }
+      if (meRes.status === 404 || meRes.status === 405) {
+        var absent = apiFail('GET /api/v1/auth/me', meRes); absent.familyAbsent = true; throw absent;
+      }
+      throw new Error('身份接口没有返回有效用户资料');
     }
     if (user && typeof user === 'object') {
       assertNoCrossAccount(st, cred, user);
@@ -4535,18 +5144,27 @@ function refreshUiSync() {
       }
     }
     if (user && !skipCkMark) noteCheckinFromUser(st, user);
+    var userStamp = sessionRequestStamp(st);
     var conc = user ? pickNum(user, ['concurrency']) : null;
     if (!fastMode && !stP && meRes && meRes.ok) {
       stP = fetcher(base + '/usage/dashboard/stats', { headers: headers, timeoutMs: 8500 });
     }
     var stRes = stP ? await stP : { ok: false, status: 0, text: '' };
-    if (wafShielded(stRes)) throw apiFail('GET /api/v1/usage/dashboard/stats (人机盾拦截)', stRes);
-    if (stRes.status === 401 || stRes.status === 403) throw loginFail('GET /api/v1/usage/dashboard/stats', stRes);
+    // me 已证明登录态时 stats 的 401/403/拥堵只是统计接口问题，
+    // 绝不反判掉线；me 未证明时才按 stats 判定。
+    if (!(meRes && meRes.ok && user)) {
+      if (wafShielded(stRes)) throw apiFail('GET /api/v1/usage/dashboard/stats (人机盾拦截)', stRes);
+      if (stRes.status === 401 || (stRes.status === 403 && isAuthDead403(stRes))) throw loginFail('GET /api/v1/usage/dashboard/stats', stRes);
+      if (stRes.status === 403) throw apiFail('GET /api/v1/usage/dashboard/stats', stRes);
+    }
     var stats = null;
-    if (stRes.ok) { try { stats = unwrapData(JSON.parse(stRes.text)); } catch (e) {} }
+    if (stRes.ok) { try { var sj = JSON.parse(stRes.text); if (sj && sj.success !== false && !sj.error) stats = unwrapData(sj); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4665', e); } }
     var rSnapSub = null;
-    if (meRes && meRes.ok && window.MuseBridge && typeof MuseBridge.rustParseStationSnapshot === 'function') {
-      try { rSnapSub = parseJsonSafe(MuseBridge.rustParseStationSnapshot('sub2', meRes.text || '', 500000)); } catch (eRSub) {}
+    if (meRes && meRes.ok && window.MuseBridge && typeof MuseBridge.parseRefreshAsync === 'function') {
+      rSnapSub = await parseRefreshBody('sub2', meRes.text || '');
+      checkSessionReply(st, opts, userStamp);
+    } else if (meRes && meRes.ok && window.MuseBridge && typeof MuseBridge.rustParseStationSnapshot === 'function') {
+      try { rSnapSub = parseJsonSafe(MuseBridge.rustParseStationSnapshot('sub2', meRes.text || '', 500000)); } catch (eRSub) { typeof diagSwallow === 'function' && diagSwallow('02:4668', eRSub); }
     }
     var balance = (rSnapSub && rSnapSub.ok && rSnapSub.balance != null) ? rSnapSub.balance : (user ? numOrNull(user.balance) : null);
     if (balance == null && stats) balance = numOrNull(stats.balance);
@@ -4555,6 +5173,7 @@ function refreshUiSync() {
     var total = stats ? numOrNull(stats.total_actual_cost) : (fastMode && st.live ? st.live.totalCost : null);
     var reqs = stats ? numOrNull(stats.total_requests) : (fastMode && st.live ? st.live.requests : null);
     var sess = sub2SessFromStats(stats) || (subFastSameDay ? st.live.sess : null);
+    checkSessionReply(st, opts, userStamp);
     if (!fastMode && !sess && stats) {
       try {
         var uRes = await fetcher(origin + '/api/v1/usage/stats?period=today', { headers: headers, timeoutMs: 7000 });
@@ -4565,21 +5184,9 @@ function refreshUiSync() {
             pickNum(uStats, ['output_tokens', 'completion_tokens']),
             pickNum(uStats, ['total_tokens']), '今日', false);
         }
-      } catch (e) {}
+      } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4687', e); }
     }
-    /* 「没读到」只看响应对象本身在不在：user/stats 任一对象存在就算读到了，
-       字段全为 0 是合法读数（$0.00 余额），不许触发兜底/报错（v2.2.1 修复） */
-    var gotObject = (user != null && typeof user === 'object') ||
-                    (stats != null && typeof stats === 'object');
-    if (!gotObject) {
-      /* 接口没读到 → 个人页文本兜底：只认「账户余额 $X」这一项，其余保持待接入 */
-      var pf = await fetchProfileBalance(st, headers, fetcher);
-      if (pf != null) return { balance: pf, totalCost: null, requests: null, todayCost: null, sess: null, cumMissing: true };
-      if (!meRes.ok && meRes.status === 0) throw apiFail('GET /api/v1/auth/me', meRes);
-      var eSub = loginFail('GET /api/v1/auth/me', meRes);
-      if (meRes.status === 404 || meRes.status === 405 || !parseJsonSafe(meRes.text || '')) eSub.familyAbsent = true;
-      throw eSub;
-    }
+    checkSessionReply(st, opts, userStamp);
     /* v2.3.7：与 New API 同规矩——读到了余额但累计字段缺失（stats 没回
        或不带 total_actual_cost/total_requests）时记 cumMissing，
        累计三格由渲染层显示「— 待接入」，不许摆假 0（numOrNull 本就
@@ -4588,7 +5195,8 @@ function refreshUiSync() {
        顺路只读探一次签到状态（probeSub2Checkin）——自建站（如 mind）
        此前无人探它，签到状态永远停在「待接入」。探针失败静默，
        绝不许拖垮主读数。 */
-    if (!fastMode && !skipCkMark) { try { await probeSub2Checkin(st, cred); } catch (e) {} }
+    if (!fastMode && !skipCkMark && !isCheckinDisabled(st)) { try { await probeSub2Checkin(st, cred, opts); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4710', e); } }
+    checkSessionReply(st, opts);
     return {
       balance: balance,
       totalCost: total,
@@ -4619,7 +5227,9 @@ function refreshUiSync() {
       throw e0;
     }
     var headers = { 'Authorization': 'Bearer ' + cred.webToken };
+    var issuedVo = sessionRequestStamp(st);
     var res = await fetcher(origin + '/api/user/info', { headers: headers });
+    checkSessionReply(st, opts, issuedVo);
     if (isLoginPageHtml(res)) throw loginFail('GET /api/user/info', res);
     if (wafShielded(res)) throw apiFail('GET /api/user/info (人机盾拦截)', res);
     var j = parseJsonSafe(res.text);
@@ -4629,11 +5239,13 @@ function refreshUiSync() {
       eBanVo.banReason = typeof extractBanReason === 'function' ? extractBanReason(res) : '账号已被封禁';
       throw eBanVo;
     }
+    if (res.status === 403 && !isAuthDead403(res) && !(j && j.code === 2)) {
+      throw apiFail('GET /api/user/info', res);
+    }
     if (res.status === 401 || res.status === 403 || (j && j.code === 2)) {
-      /* JWT 已过期：清坏令牌转待登录（同 fetchSub2 口径） */
-      var cw = getCred(st) || {};
-      if (cw.webToken) { delete cw.webToken; setCred(st, cw); }
-      throw loginFail('GET /api/user/info', res);
+      var expiredVo = loginFail('GET /api/user/info', res);
+      expiredVo.rejectedSession = issuedVo;
+      throw expiredVo;
     }
     var d = (j && j.code === 0) ? j.data : null;
     var bb = d ? numOrNull(d.basicBalance) : null;
@@ -4648,7 +5260,7 @@ function refreshUiSync() {
     saveUserIdentityToCred(st, getCred(st) || cred, d, null);
     var rSnapVo = null;
     if (res && res.ok && window.MuseBridge && typeof MuseBridge.rustParseStationSnapshot === 'function') {
-      try { rSnapVo = parseJsonSafe(MuseBridge.rustParseStationSnapshot('voapi', res.text || '', 500000)); } catch (eRVo) {}
+      try { rSnapVo = parseJsonSafe(MuseBridge.rustParseStationSnapshot('voapi', res.text || '', 500000)); } catch (eRVo) { typeof diagSwallow === 'function' && diagSwallow('02:4773', eRVo); }
     }
     var balance = (rSnapVo && rSnapVo.ok && rSnapVo.balance != null) ? rSnapVo.balance : ((bb || 0) + (bd || 0));
     /* v2.5.2：VoAPI 币种随 UserInfo 的 currency 字段定（展示层
@@ -4672,9 +5284,9 @@ function refreshUiSync() {
           if (tu != null || tu2 != null) today = (tu || 0) + (tu2 || 0);
         }
       }
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4797', e); }
     /* 签到状态捕捉（家族通用口径，见 probeVoapiCheckin） */
-    if (!skipCkMark) { try { await probeVoapiCheckin(st, cred); } catch (e) {} }
+    if (!skipCkMark) { try { await probeVoapiCheckin(st, cred); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('02:4799', e); } }
     return {
       balance: balance,
       totalCost: total,
@@ -4700,18 +5312,20 @@ function refreshUiSync() {
     var res = await fetcher(siteOrigin(st) + '/api/check_in/stats', { headers: headers, timeoutMs: 6500 });
     if (res.status === 404) return { absent: true };
     if (wafShielded(res)) return { error: true };
-    if (res.status === 401 || res.status === 403) return { needLogin: true };
+    if (res.status === 401 || (res.status === 403 && isAuthDead403(res))) return { needLogin: true };
+    if (res.status === 403) return { error: true };
     var j = parseJsonSafe(res.text);
     if (!j) return { error: true };
     if (j.code === 2) return { needLogin: true };
     var d = (j.data && typeof j.data === 'object') ? j.data : {};
-    var claimed = false;
+    var claimed = false, explicitFalse = false;
     for (var i = 0; i < VOAPI_CK_FIELDS.length; i++) {
       if (d[VOAPI_CK_FIELDS[i]] === true) { claimed = true; break; }
+      if (d[VOAPI_CK_FIELDS[i]] === false) explicitFalse = true;
     }
-    if (j.code === 1) return { claimed: claimed };
+    if (j.code === 1) return { claimed: claimed, strongUnchecked: !claimed && explicitFalse };
     if (j.code !== 0 || !res.ok) return { error: true };
-    return { claimed: claimed };
+    return { claimed: claimed, strongUnchecked: !claimed && explicitFalse };
   }
   /* VoAPI 刷新期签到捕捉（家族通用口径）：stats 应答即证明签到
      模块在——已签落戳、未签经唯一写入口升「待签到」；404 = 无此

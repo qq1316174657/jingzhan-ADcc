@@ -15,20 +15,20 @@ var COMMUNITY_LS_API = 'mirror_community_api';
 var COMMUNITY_DEFAULT_API_BASE = 'https://adcc-ai-01-d8g5w0y0t00839d57-1539708611.ap-shanghai.app.tcloudbase.com';
 var COMMUNITY_LS_MINE = 'mirror_community_mine';
 var COMMUNITY_LS_DEVICE = 'mirror_community_device';
-var communityState = { tab: 'ann', annFilter: '', annDetail: null, demo: true, actDemo: true, stations: null, anns: null, activities: null, shareSel: {}, shareInvite: {}, shareInviteBusy: {}, shareInviteNote: {}, shareKind: {}, shareRemark: {}, shareOpen: false, actForm: { title: '', description: '', url: '', remark: '', expiresAt: '' }, actPaste: '', loading: false, loadErr: '', apiCfgOpen: false, apiCfgDraft: null, _loadSeq: 0, _hasReal: false, _hasRealAct: false, _hasRealSt: false, _hasRealAnn: false, _tabFetchedAt: { stations: 0, anns: 0, activities: 0 }, _loadPromise: null, _enter: '', _prevTab: 'ann', _enteredOnce: false, _shareAnim: false, _shareClosing: false, actOpen: false, _actAnim: false, _actClosing: false, customStOpen: false, _customStAnim: false, _customStClosing: false, customStForm: { name: '', url: '', stationKind: 'charity', type: 'unknown', inviteUrl: '', remark: '' }, submittingShare: false, submittingActivity: false, submittingCustomSt: false, submitProgress: '' };
+var communityState = { tab: 'ann', annFilter: '', annDetail: null, demo: true, actDemo: true, stations: null, anns: null, activities: null, shareSel: {}, shareInvite: {}, shareInviteBusy: {}, shareInviteNote: {}, shareKind: {}, shareRemark: {}, shareOpen: false, actForm: { title: '', description: '', url: '', remark: '', expiresAt: '' }, actPaste: '', loading: false, loadErr: '', apiCfgOpen: false, apiCfgDraft: null, _loadSeq: 0, _hasReal: false, _hasRealAct: false, _hasRealSt: false, _hasRealAnn: false, _tabFetchedAt: { stations: 0, anns: 0, activities: 0 }, _loadPromise: null, _enter: '', _prevTab: 'ann', _enteredOnce: false, actOpen: false, customStOpen: false, customStForm: { name: '', url: '', stationKind: 'charity', type: 'unknown', inviteUrl: '', remark: '' }, submittingShare: false, submittingActivity: false, submittingCustomSt: false, mineEdit: null, submitProgress: '', _page: { stations: { page: 1, total: null, hasMore: false, loading: false }, anns: { page: 1, total: null, hasMore: false, loading: false }, activities: { page: 1, total: null, hasMore: false, loading: false } } };
 function communityOpenExternalUrl(url) {
   var u = String(url || '').trim();
   if (!u || !/^https?:\/\//i.test(u)) return false;
   if (typeof openExternalUrlDirect === 'function') {
-    try { openExternalUrlDirect(u); return true; } catch (e0) {}
+    try { openExternalUrlDirect(u); return true; } catch (e0) { typeof diagSwallow === 'function' && diagSwallow('19:23', e0); }
   }
   try {
     if (window.MuseBridge && typeof window.MuseBridge.openExternalBrowser === 'function') {
       window.MuseBridge.openExternalBrowser(u);
       return true;
     }
-  } catch (e1) {}
-  try { window.open(u, '_blank', 'noopener,noreferrer'); return true; } catch (e2) {}
+  } catch (e1) { typeof diagSwallow === 'function' && diagSwallow('19:30', e1); }
+  try { window.open(u, '_blank', 'noopener,noreferrer'); return true; } catch (e2) { typeof diagSwallow === 'function' && diagSwallow('19:31', e2); }
   return false;
 }
 var COMMUNITY_TAB_ORDER = { ann: 0, stations: 1, activities: 2, mine: 3 };
@@ -67,17 +67,44 @@ function communityApiOverride() {
 function communityApiBase() {
   return communityApiOverride() || String(COMMUNITY_DEFAULT_API_BASE || '').replace(/\/+$/, '');
 }
+/* W49：crypto 随机 deviceId，原生 KV + LS 双写双读，永不回落共享身份。
+   存量 dev-xxx 沿用不换（投稿找回不断）。全失败返回 ''，投稿入口明示不可用。 */
+var _communityDeviceIdCache = '';
 function communityDeviceId() {
+  if (_communityDeviceIdCache) return _communityDeviceIdCache;
+  var d = '';
+  try { d = localStorage.getItem(COMMUNITY_LS_DEVICE) || ''; } catch (eLs) { typeof diagSwallow === 'function' && diagSwallow('19:deviceId:ls', eLs); }
+  if (!d && typeof MirrorDb !== 'undefined' && MirrorDb && typeof MirrorDb.getKvSync === 'function') {
+    try { d = MirrorDb.getKvSync(COMMUNITY_LS_DEVICE) || ''; } catch (eKv) { typeof diagSwallow === 'function' && diagSwallow('19:deviceId:kv', eKv); }
+  }
+  if (d) { _communityDeviceIdCache = d; return d; }
+  var gen = '';
   try {
-    var d = localStorage.getItem(COMMUNITY_LS_DEVICE);
-    if (!d) { d = 'dev-' + Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem(COMMUNITY_LS_DEVICE, d); }
-    return d;
-  } catch (e) { return 'dev-anon'; }
+    if (window.crypto && typeof crypto.randomUUID === 'function') gen = 'dev-' + crypto.randomUUID();
+    else {
+      var buf = new Uint8Array(16);
+      window.crypto.getRandomValues(buf);
+      gen = 'dev-' + Array.prototype.map.call(buf, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    }
+  } catch (eGen) { typeof diagSwallow === 'function' && diagSwallow('19:deviceId:gen', eGen); return ''; }
+  var persisted = false;
+  try { localStorage.setItem(COMMUNITY_LS_DEVICE, gen); persisted = localStorage.getItem(COMMUNITY_LS_DEVICE) === gen; } catch (eW) { typeof diagSwallow === 'function' && diagSwallow('19:deviceId:write', eW); }
+  if (typeof MirrorDb !== 'undefined' && MirrorDb && typeof MirrorDb.putKvAsync === 'function') {
+    try { MirrorDb.putKvAsync(COMMUNITY_LS_DEVICE, gen); persisted = true; } catch (eKvW) { typeof diagSwallow === 'function' && diagSwallow('19:deviceId:kvWrite', eKvW); }
+  }
+  if (!persisted) return '';
+  _communityDeviceIdCache = gen;
+  return gen;
+}
+function communityRequireDeviceId() {
+  var d = communityDeviceId();
+  if (!d) tipMsg('设备标识不可用，投稿暂不可用，请重启 App 后重试', 3800, 'err');
+  return d;
 }
 function communityMine() {
   try { var a = JSON.parse(localStorage.getItem(COMMUNITY_LS_MINE) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
 }
-function communitySaveMine(a) { try { localStorage.setItem(COMMUNITY_LS_MINE, JSON.stringify(a.slice(0, 100))); } catch (e) {} }
+function communitySaveMine(a) { try { localStorage.setItem(COMMUNITY_LS_MINE, JSON.stringify(a.slice(0, 1000))); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:107', e); } }
 function communityTypeLabel(t) { return t === 'newapi' ? 'New API' : (t === 'sub2api' ? 'Sub2API' : '未知类型'); }
 function communityHostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } }
 /* 站点身份键：host(去 www)+非默认端口+子路径。同域不同端口/子路径是不同站，
@@ -100,9 +127,15 @@ function communityStationUrl(u) {
     return p.toString().replace(/\/$/, p.pathname === '/' ? '' : '/');
   } catch (e) { return String(u || ''); }
 }
-function communityIsDemoItem(s) {
+function communityDemoByKind(kind) {
+  if (kind === 'activity') return !!communityState.actDemo;
+  if (kind === 'ann') return !communityState._hasRealAnn;
+  if (kind === 'station') return !communityState._hasRealSt;
+  return !communityState._hasRealSt && !communityState._hasRealAnn;
+}
+function communityIsDemoItem(s, kind) {
   if (!s) return true;
-  if (communityState.demo) return true;
+  if (kind && communityDemoByKind(kind)) return true;
   var id = String(s.id || '');
   if (id.indexOf('demo') === 0 || id === 'dact1') return true;
   return /(^|\.)example\.(com|net|org)$/i.test(communityHostOf(s.url || ''));
@@ -115,7 +148,7 @@ function communityIsDemoItem(s) {
    草莓等不误伤。命中只提示含违禁词，不回显具体词。 */
 var COMMUNITY_PROFANITY_WORDS = [
   '傻逼', '傻屄', '傻比', '煞笔', '沙比', '傻叉', '傻缺', '傻吊', '傻帽',
-  'shabi', 'shab', '脑残', '智障', '弱智', '白痴', '蠢货', '蠢猪', '笨猪',
+  'shabi', 'sabi', 'sb', 'sbb', '2b', 'phuck', 'sha bi', 'shab', '脑残', '智障', '弱智', '白痴', '蠢货', '蠢猪', '笨猪',
   '猪头', '猪脑子', '废物点心', '没脑子', '二百五', '二逼', '2逼',
   '操你妈', '草泥马', '艹你妈', '干你妈', '日你妈', '去你妈', '滚你妈',
   '你妈逼', '你妈的', '尼玛', '泥马', '妈逼', '妈比', '麻痹的', '他妈的',
@@ -129,25 +162,48 @@ var COMMUNITY_PROFANITY_WORDS = [
   '死全家', '全家死', '断子绝孙', '去死吧', '滚蛋', '滚开点', '垃圾人',
   '下贱', '不要脸的', '没教养', '野种', '私生子骂', '龟儿子', '龟孙子',
   '鳖孙', '瘪三', '流氓头', '痞子骂',
-  'fuck', 'fucking', 'shit', 'bitch', 'asshole', 'bastard', 'dickhead',
+  '妈卖批', 'mmp', '草拟吗', '操尼玛', '日了狗', '傻b', '煞b', '沙b', '女表子',
+  'qnmd', 'wcnm', 'mdzz', 'gannima', 'nima',
+  'fuck', 'fucking', 'fuckyou', 'fuckoff', 'shit', 'bullshit', 'bitch', 'asshole', 'bastard', 'dickhead',
   'motherfucker', 'sonofabitch', 'pussy', 'whore', 'slut'
 ];
 var COMMUNITY_HOMOPHONE_MAP = {
   '沙': '傻', '煞': '傻', '屄': '逼', '笔': '逼', '艹': '操', '肏': '操',
   '草': '操', '槽': '操', '泥': '你', '尼': '你', '马': '妈', '玛': '妈',
   '曰': '日', '剑': '贱', '表': '婊', '叭': '巴', '屌': '吊', '旦': '蛋',
-  '棍': '滚', '屎': '死'
+  '棍': '滚', '屎': '死', '拟': '你', '必': '逼', '币': '逼', '壁': '逼'
+};
+var COMMUNITY_TRAD_MAP = {
+  '媽':'妈','幹':'干','賤':'贱','雞':'鸡','滾':'滚','廢':'废','腦':'脑','殘':'残',
+  '騷':'骚','蕩':'荡','綠':'绿','龜':'龟','孫':'孙','絕':'绝','斷':'断','雜':'杂',
+  '種':'种','獸':'兽','敗':'败','類':'类','裝':'装','瑪':'玛','麼':'么','這':'这',
+  '個':'个','們':'们','兒':'儿','頭':'头','豬':'猪','點':'点','沒':'没','兩':'两',
+  '臟':'脏','屍':'尸','殺':'杀','噁':'恶','爛':'烂','貨':'货','撲':'扑','丟':'丢',
+  '養':'养','渾':'浑','賣':'卖','傢':'家','裡':'里','開':'开','教':'教','鱉':'鳖','癟':'瘪'
 };
 function communityNormalizeProfanity(text) {
   var s = String(text || '');
-  s = s.replace(/[\uFF01-\uFF5E]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
-    .replace(/\u3000/g, ' ').toLowerCase();
+  try { s = s.normalize('NFKC'); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:empty', e); }
+  try { s = s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFC'); } catch (e2) { typeof diagSwallow === 'function' && diagSwallow('19:empty', e2); }
+  s = s.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad\ufe00-\ufe0f]/g, '');
+  s = s.toLowerCase();
+  s = s.split('').map(function (c) { return COMMUNITY_TRAD_MAP[c] || c; }).join('');
   s = s.replace(/0/g, 'o').replace(/1/g, 'i').replace(/3/g, 'e')
     .replace(/4/g, 'a').replace(/5/g, 's').replace(/7/g, 't')
-    .replace(/@/g, 'a').replace(/\$/g, 's');
-  s = s.replace(/[\s\-_*·.。~!！?？,，、/\\|()（）【】[\]{}<>《》"'“”‘’#%^&+=:：;；`+]+/g, '');
-  s = s.replace(/(.)\1+/g, '$1');
+    .replace(/@/g, 'a').replace(/\$/g, 's').replace(/v/g, 'u');
+  try { s = s.replace(/[^\p{L}\p{N}]+/gu, ''); }
+  catch (e3) { s = s.replace(/[\s\-_*·.。~!！?？,，、/\\|()（）【】[\]{}<>《》"'“”‘’#%^&+=:：;；`+]+/g, ''); }
+  s = s.replace(/(.)\1{2,}/g, '$1$1');
   return s;
+}
+function communityLatinProfanityHit(norm, word) {
+  var runs = norm.match(/[a-z0-9]+/g) || [];
+  for (var i = 0; i < runs.length; i++) {
+    var run = runs[i];
+    if (run === word || run === word + 's' || run === word + 'es'
+      || run === word + 'ing' || run === word + 'er' || run === word + 'ed') return true;
+  }
+  return false;
 }
 function communityFindProfanity(text) {
   var norm = communityNormalizeProfanity(text);
@@ -156,7 +212,10 @@ function communityFindProfanity(text) {
   for (var i = 0; i < COMMUNITY_PROFANITY_WORDS.length; i++) {
     var w = communityNormalizeProfanity(COMMUNITY_PROFANITY_WORDS[i]);
     var fw = w.split('').map(function (c) { return COMMUNITY_HOMOPHONE_MAP[c] || c; }).join('');
-    if ((w && norm.indexOf(w) >= 0) || (fw && folded.indexOf(fw) >= 0)) return COMMUNITY_PROFANITY_WORDS[i];
+    if (!w) continue;
+    if (/^[a-z0-9]+$/.test(w)) {
+      if (communityLatinProfanityHit(norm, w) || communityLatinProfanityHit(folded, fw)) return COMMUNITY_PROFANITY_WORDS[i];
+    } else if (norm.indexOf(w) >= 0 || (fw && folded.indexOf(fw) >= 0)) return COMMUNITY_PROFANITY_WORDS[i];
   }
   return '';
 }
@@ -172,12 +231,12 @@ function communityProfanityField(fields) {
    「已登录站点」，已过期（needlogin/expired 且无会话）也不算。 */
 function communityAcctLoggedIn(st, acct) {
   var cred = null;
-  try { cred = (typeof getCredFor === 'function') ? getCredFor(st, acct) : null; } catch (e) {}
+  try { cred = (typeof getCredFor === 'function') ? getCredFor(st, acct) : null; } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:202', e); }
   if (!cred && acct && acct.id === st.activeAcctId && typeof getCred === 'function') {
-    try { cred = getCred(st); } catch (e2) {}
+    try { cred = getCred(st); } catch (e2) { typeof diagSwallow === 'function' && diagSwallow('19:204', e2); }
   }
   if (!cred) return false;
-  var hasSess = !!(cred.sessionOk || cred.webToken || cred.webAccessToken);
+  var hasSess = hasAnyAuth(st, cred);
   if (hasSess) return true;
   if (cred.token && (cred.userId || cred.webUserId)) return true;
   return false;
@@ -214,7 +273,7 @@ function communityShareCandidates() {
       else if (st.type === 'newapi') ck = '接口签到';
       else if (st.type === 'webview') ck = '网页签到';
       else if (st.type === 'apikey') ck = '免签';
-    } catch (e2) {}
+    } catch (e2) { typeof diagSwallow === 'function' && diagSwallow('19:244', e2); }
     var tier = null;
     try { tier = (typeof stationCostTierOf === 'function') ? stationCostTierOf(st) : st.costTier; } catch (e4) { tier = st.costTier; }
     out.push({
@@ -251,8 +310,11 @@ function communityTitlePressCancel() {
 }
 function communityToggleApiCfg() {
   communityState.apiCfgOpen = !communityState.apiCfgOpen;
-  if (communityState.apiCfgOpen && communityState.apiCfgDraft == null) {
-    communityState.apiCfgDraft = communityApiBase();
+  if (communityState.apiCfgOpen) {
+    if (communityState.apiCfgDraft == null) communityState.apiCfgDraft = communityApiBase();
+    if (typeof layerPush === 'function') layerPush('communityApiCfg');
+  } else {
+    if (typeof layerPop === 'function') layerPop('communityApiCfg');
   }
   renderCommunity();
 }
@@ -268,15 +330,17 @@ function communitySaveApiBase() {
   if (u.username || u.password || u.search || u.hash) { tipMsg('接口地址不能带账号、参数或锚点'); return; }
   try { localStorage.setItem(COMMUNITY_LS_API, v); } catch (e2) { tipMsg('保存失败：本地存储不可用'); return; }
   communityState.apiCfgOpen = false;
+  if (typeof layerPop === 'function') layerPop('communityApiCfg');
   communityState._hasReal = false; communityState._hasRealAct = false; communityState._hasRealSt = false; communityState._hasRealAnn = false;
   communityState.stations = null; communityState.anns = null; communityState.activities = null;
   tipMsg('覆盖地址已保存，正在拉取真实数据');
   communityLoad();
 }
 function communityClearApiBase() {
-  try { localStorage.removeItem(COMMUNITY_LS_API); } catch (e) {}
+  try { localStorage.removeItem(COMMUNITY_LS_API); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:308', e); }
   communityState.apiCfgDraft = '';
   communityState.apiCfgOpen = false;
+  if (typeof layerPop === 'function') layerPop('communityApiCfg');
   communityState._hasReal = false; communityState._hasRealAct = false; communityState._hasRealSt = false; communityState._hasRealAnn = false;
   communityState.stations = null; communityState.anns = null; communityState.activities = null;
   tipMsg(COMMUNITY_DEFAULT_API_BASE ? '已恢复预置接口地址' : '已清除覆盖地址，回到演示数据');
@@ -349,7 +413,7 @@ function communityNormMineUrl(kind, u) {
 }
 function communityMineTitleKey(t) {
   var s = String(t || '');
-  try { s = s.normalize('NFKC'); } catch (e) {}
+  try { s = s.normalize('NFKC'); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:384', e); }
   try { return s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); }
   catch (e2) { return s.toLowerCase().replace(/[\s\-_*·.。~!！?？,，、/\\|()（）【】[\]{}<>《》"'“”‘’#%^&+=:：;；`+]+/g, ''); }
 }
@@ -493,7 +557,7 @@ function communityFetch(path, opts) {
     if (req.body) fo.body = req.body;
     if (typeof AbortController !== 'undefined') {
       ctrl = new AbortController(); fo.signal = ctrl.signal;
-      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, Math.max(500, remainingMs()));
+      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:528', e); } }, Math.max(500, remainingMs()));
     }
     return fetch(url, fo).then(function (r) {
       if (timer) clearTimeout(timer);
@@ -505,12 +569,19 @@ function communityFetch(path, opts) {
     });
   }
   var transport;
+  var reqMethodUpper = String(req.method || 'GET').toUpperCase();
+  var isSafeReadMethod = (reqMethodUpper === 'GET' || reqMethodUpper === 'HEAD');
   if (typeof bridgeFetch === 'function' && typeof hasNativeBridge === 'function' && hasNativeBridge()) {
     transport = bridgeFetch(url, req).then(function (r) {
       if (r && r.status) {
         return { ok: r.ok, status: r.status, text: function () { return Promise.resolve(r.text || ''); }, _err: '' };
       }
       var bridgeErr = (r && r.error) || 'network error';
+      // P1: 非幂等写请求（POST/PUT/DELETE）严禁在原生通道超时/断连后自动改走网页通道重发，避免重复投稿/重复计数
+      if (!isSafeReadMethod) {
+        return { ok: false, status: 0, text: function () { return Promise.resolve(''); },
+                 _err: '原生通道未确认（' + bridgeErr + '），为避免重复提交已停止自动重发' };
+      }
       if (remainingMs() < 800) {
         return { ok: false, status: 0, text: function () { return Promise.resolve(''); },
                  _err: 'timeout（原生通道：' + bridgeErr + '）' };
@@ -527,8 +598,8 @@ function communityFetch(path, opts) {
   return transport.then(function (r) {
     return r.text().then(function (txt) {
       var j = null;
-      try { j = txt ? JSON.parse(txt) : null; } catch (e) {}
-      if (!r.ok || (j && j.ok === false)) {
+      try { j = txt ? JSON.parse(txt) : null; } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:569', e); }
+      if (!r.ok || (j && (j.ok === false || j.success === false))) {
         if (!r.status) throw communityNetError(r._err);
         var rawMsg = (j && ((j.error && j.error.message) || j.message)) || '';
         var rawCode = (j && ((j.error && j.error.code) || j.code)) || '';
@@ -576,6 +647,61 @@ function communitySyncTopRefreshBtn() {
   if (lbl) { if (lbl.textContent !== text) lbl.textContent = text; }
   else if (btn.textContent !== text) btn.textContent = text;
 }
+/* W23：分页不静默截断。total 已知按 total 判，满页推断 hasMore。 */
+function communityPageInfo(resp, loaded, pageSize) {
+  var items = (resp && Array.isArray(resp.items)) ? resp.items : [];
+  var total = (resp && typeof resp.total === 'number') ? resp.total : null;
+  if (resp && typeof resp.hasMore === 'boolean') return { total: total, hasMore: resp.hasMore };
+  if (total != null) return { total: total, hasMore: loaded < total };
+  if (items.length >= pageSize) return { total: null, hasMore: true };
+  return { total: loaded, hasMore: false };
+}
+var COMMUNITY_PAGE_SIZE = 100;
+var COMMUNITY_PAGE_ENDPOINTS = { stations: '/listStations', anns: '/listAnnouncements', activities: '/listActivities' };
+function communityPageFooterHtml(kind, loaded) {
+  var pg = communityState._page && communityState._page[kind];
+  if (!pg || communityState.demo) return '';
+  if (!pg.hasMore && pg.total == null) return '';
+  var totalTxt = pg.total != null ? ('共 ' + pg.total + ' 条') : '总数未知';
+  if (!pg.hasMore) return '<p class="cm-hint">已显示 ' + loaded + ' / ' + totalTxt + '</p>';
+  return '<div class="cm-actions"><span class="cm-hint">已显示 ' + loaded + ' / ' + totalTxt + '</span>' +
+    '<button type="button" class="btn btn-ghost" ' + (pg.loading ? 'disabled' : '') +
+    ' onclick="communityLoadMore(\'' + kind + '\')">' + (pg.loading ? '加载中…' : '加载更多') + '</button></div>';
+}
+function communityLoadMore(kind) {
+  var pg = communityState._page && communityState._page[kind];
+  var endpoint = COMMUNITY_PAGE_ENDPOINTS[kind];
+  if (!pg || !endpoint || pg.loading || !pg.hasMore || !communityApiBase()) return Promise.resolve(false);
+  var loadSeq = communityState._loadSeq;
+  pg.loading = true;
+  renderCommunity();
+  var nextPage = (pg.page || 1) + 1;
+  return communityFetch(endpoint + '?page=' + nextPage + '&pageSize=' + COMMUNITY_PAGE_SIZE, { timeoutMs: COMMUNITY_LIST_TIMEOUT_MS })
+    .then(function (d) {
+      if (loadSeq !== communityState._loadSeq) return false;
+      var items = (d && d.items) || [];
+      var cur = communityState[kind] || [];
+      var seen = {};
+      cur.forEach(function (it) { if (it && it.id) seen[it.id] = true; });
+      var added = items.filter(function (it) { return !(it && it.id && seen[it.id]); });
+      communityState[kind] = cur.concat(added);
+      pg.page = nextPage;
+      var info = communityPageInfo(d, communityState[kind].length, COMMUNITY_PAGE_SIZE);
+      pg.total = info.total;
+      pg.hasMore = info.hasMore && added.length > 0;
+      pg.loading = false;
+      renderCommunity();
+      return true;
+    })
+    .catch(function (e) {
+      if (loadSeq !== communityState._loadSeq) return false;
+      pg.loading = false;
+      typeof diagSwallow === 'function' && diagSwallow('19:loadMore:' + kind, e);
+      tipMsg('加载更多失败，请重试', 3200, 'err');
+      renderCommunity();
+      return false;
+    });
+}
 function communityLoad(opts) {
   opts = opts || {};
   var isManual = !!opts.manual;
@@ -596,24 +722,30 @@ function communityLoad(opts) {
   /* 统一总览刷新：四路并行刷新全部数据与投稿状态（新站/公告/活动/我的投稿状态），
      当前页签数据返回后立即渐进更新，不等待最慢一路，彻底消除冗余刷新按钮。 */
   var readOpts = { timeoutMs: COMMUNITY_LIST_TIMEOUT_MS };
-  var p1 = communitySettle(communityFetch('/listStations?pageSize=100', readOpts).then(function (d) {
+  var p1 = communitySettle(communityFetch('/listStations?page=1&pageSize=100', readOpts).then(function (d) {
     var items = d.items || [];
+    var _piSt = communityPageInfo(d, items.length, COMMUNITY_PAGE_SIZE);
     if (seq === communityState._loadSeq) {
+      communityState._page.stations = { page: 1, total: _piSt.total, hasMore: _piSt.hasMore, loading: false };
       communityState.stations = items; communityState._hasRealSt = true; fa.stations = Date.now();
       if (communityState.tab === 'stations') renderCommunity();
     }
     return items;
   }));
-  var p2 = communitySettle(communityFetch('/listAnnouncements?pageSize=100', readOpts).then(function (d) {
+  var p2 = communitySettle(communityFetch('/listAnnouncements?page=1&pageSize=100', readOpts).then(function (d) {
     var items = d.items || [];
+    var _piAnn = communityPageInfo(d, items.length, COMMUNITY_PAGE_SIZE);
     if (seq === communityState._loadSeq) {
+      communityState._page.anns = { page: 1, total: _piAnn.total, hasMore: _piAnn.hasMore, loading: false };
       communityState.anns = items; communityState._hasRealAnn = true; fa.anns = Date.now();
     }
     return items;
   }));
-  var p3 = communitySettle(communityFetch('/listActivities?pageSize=100', readOpts).then(function (d) {
+  var p3 = communitySettle(communityFetch('/listActivities?page=1&pageSize=100', readOpts).then(function (d) {
     var items = d.items || [];
+    var _piAct = communityPageInfo(d, items.length, COMMUNITY_PAGE_SIZE);
     if (seq === communityState._loadSeq) {
+      communityState._page.activities = { page: 1, total: _piAct.total, hasMore: _piAct.hasMore, loading: false };
       communityState.activities = items; communityState.actDemo = false; communityState._hasRealAct = true; fa.activities = Date.now();
       if (communityState.tab === 'activities') renderCommunity();
     }
@@ -675,24 +807,9 @@ function communitySyncNav(open) {
     });
     if (nCm) { nCm.classList.add('active'); nCm.setAttribute('aria-current', 'page'); }
     if (bar) {
-      var wasAtCm = bar.classList.contains('at-community');
-      var wasPressing = bar.classList.contains('bar-pressing');
       bar.classList.remove('dragging', 'bar-pressing', 'at-chat', 'at-tools');
       var pill = bar.querySelector('.tab-liquid-pill'); if (pill) pill.style.transform = '';
       bar.classList.add('at-community');
-      if (!wasAtCm && window.YouthMotion && typeof window.YouthMotion.pulseTabLiquid === 'function') {
-        window.YouthMotion.pulseTabLiquid(bar);
-      }
-      var nowB = Date.now();
-      if (!wasAtCm && !wasPressing && communityCanMotion() && (!bar._lastBounceAt || nowB - bar._lastBounceAt > 260)) {
-        bar._lastBounceAt = nowB;
-        if (bar._jellyRaf) { cancelAnimationFrame(bar._jellyRaf); bar._jellyRaf = null; }
-        clearTimeout(bar._jellyT); bar.classList.remove('bar-jelly'); if (nCm) nCm.classList.remove('tab-bounce');
-        bar._jellyRaf = requestAnimationFrame(function () {
-          bar._jellyRaf = null; bar.classList.add('bar-jelly'); if (nCm) nCm.classList.add('tab-bounce');
-          bar._jellyT = setTimeout(function () { bar.classList.remove('bar-jelly'); if (nCm) nCm.classList.remove('tab-bounce'); }, 440);
-        });
-      }
     }
   } else {
     if (nCm) { nCm.classList.remove('active'); nCm.setAttribute('aria-current', 'false'); }
@@ -705,51 +822,75 @@ function communitySyncNav(open) {
     if (bar && typeof applyTabTrackClasses === 'function') applyTabTrackClasses(document.getElementById('tabTrack'), bar, tab);
   }
 }
-var _cmOpenGen = 0;
 function openCommunity() {
   var host = document.getElementById('communityHost');
   if (!host) return;
-  var gen = ++_cmOpenGen;
+  var finishSwitch = switchTiming.begin('community');
+  document.body.classList.add('cm-open');
+  communityState._cmVisible = true;
   var wasOpen = host.classList.contains('open');
   if (!wasOpen && !communityState._enteredOnce) communityState._enter = 'open';
   /* 登记打开层栈：返回键关分享、横滑手势见层栈非空自动让行（07/08 模块） */
   if (typeof layerPush === 'function') layerPush('community');
-  /* 方向与底栏顺序一致（站点0/助手1/分享2/工具3）：从工具切入自左侧滑入，从站点/助手切入自右侧滑入，统一 400ms var(--page-ease) */
+  host.classList.remove('no-anim', 'from-left');
+  host.classList.add('open');
+  afterTabFrame('community', function () {
+    if (!wasOpen || !communityState.stations) communityLoad();
+    else if (communityState.tab === 'mine') communityRefreshMineStatus();
+    else renderCommunity();
+  });
+  if (typeof jzSetHostInert === 'function') jzSetHostInert(host, false); else { host.removeAttribute('inert'); host.setAttribute('aria-hidden', 'false'); }
+  communitySyncNav(true);
   if (!wasOpen) {
-    var fromTools = (typeof activeTab !== 'undefined' && activeTab === 'tools');
-    host.classList.add('no-anim');
-    host.classList.toggle('from-left', fromTools);
-    if (typeof markTabSliding === 'function') markTabSliding(communityCanMotion() ? 440 : 240);
-  }
-  if (!wasOpen || !communityState.stations) communityLoad();
-  else if (communityState.tab === 'mine') communityRefreshMineStatus();
-  else renderCommunity();
-  host.setAttribute('aria-hidden', 'false');
-  if (!wasOpen) {
-    requestAnimationFrame(function () {
+    var cmBar = document.getElementById('liquidTabbar');
+    if (window.YouthMotion) YouthMotion.pulseTabLiquid(cmBar);
+    if (cmBar && typeof communityCanMotion === 'function' && communityCanMotion()) {
+      cmBar.classList.remove('bar-jelly');
       requestAnimationFrame(function () {
-        if (gen === _cmOpenGen) {
-          host.classList.remove('no-anim', 'from-left');
-          host.classList.add('open');
+        if (!cmBar.isConnected) return;
+        cmBar.classList.add('bar-jelly');
+        clearTimeout(cmBar._jellyT);
+        cmBar._jellyT = setTimeout(function () { cmBar.classList.remove('bar-jelly'); }, 420);
+        var nCm2 = document.getElementById('navCommunity');
+        if (nCm2 && nCm2.isConnected) {
+          nCm2.classList.remove('tab-bounce');
+          nCm2.classList.add('tab-bounce');
+          clearTimeout(nCm2._tbT);
+          nCm2._tbT = setTimeout(function () { nCm2.classList.remove('tab-bounce'); }, 420);
         }
       });
-    });
+    }
   }
-  communitySyncNav(true);
+  finishSwitch();
 }
 function closeCommunity(restoreNav, targetTab) {
   var host = document.getElementById('communityHost');
   if (!host) return;
-  _cmOpenGen++; /* 作废待执行的打开 rAF，防关了又自己打开 */
+  communityState._cmVisible = false;
+  document.body.classList.remove('cm-open');
   if (communityState.annDetail) communityCloseAnnDetail(true);
-  if (!host.classList.contains('open')) { if (typeof layerPop === 'function') layerPop('community'); return; }
+  communityMineCloseMenu(true);
+  if (typeof layerPop === 'function') {
+    layerPop('communityAnnDetail');
+    layerPop('communityShare');
+    layerPop('communityCustomSt');
+    layerPop('communityAct');
+    layerPop('communityApiCfg');
+    layerPop('communityMineMenu');
+    layerPop('communityMineEdit');
+  }
+  if (!host.classList.contains('open')) { if (typeof jzSetHostInert === 'function') jzSetHostInert(host, true); if (typeof layerPop === 'function') layerPop('community'); return; }
   if (typeof layerPop === 'function') layerPop('community');
   /* 退场方向与目标页一致：去工具(右)则分享向左滑出，回站点/助手(左)则向右滑出，统一 400ms var(--page-ease) */
   var toTools = targetTab === 'tools' || (restoreNav !== false && typeof activeTab !== 'undefined' && activeTab === 'tools');
   host.classList.toggle('from-left', toTools);
-  host.classList.remove('open'); host.setAttribute('aria-hidden', 'true');
-  if (typeof markTabSliding === 'function') markTabSliding(communityCanMotion() ? 440 : 240);
-  if (restoreNav !== false) communitySyncNav(false);
+  host.classList.remove('open');
+  if (typeof jzSetHostInert === 'function') jzSetHostInert(host, true, document.getElementById(targetTab === 'tools' ? 'navTools' : (targetTab === 'chat' ? 'navChat' : (targetTab === 'stations' ? 'navStations' : 'navCommunity'))));
+  else host.setAttribute('aria-hidden', 'true');
+  if (restoreNav !== false) {
+    communitySyncNav(false);
+    afterTabFrame(activeTab, function () { resumeTabContent(activeTab); });
+  }
 }
 function communitySetTab(t) {
   if (communityState.tab === t) {
@@ -760,12 +901,27 @@ function communitySetTab(t) {
     communityState._enter = 'tab'; communityState._prevTab = t;
     renderCommunity(); return;
   }
+  var finishPanel = switchTiming.begin('panel');
   communityState._prevTab = communityState.tab;
   communityState.tab = t;
-  communityState.annDetail = null;
+  if (communityState.annDetail) communityCloseAnnDetail(true);
+  else {
+    communityState.annDetail = null;
+    if (typeof layerPop === 'function') layerPop('communityAnnDetail');
+  }
+  if (t !== 'stations') {
+    communityState.shareOpen = false;
+    communityState.customStOpen = false;
+    if (typeof layerPop === 'function') { layerPop('communityShare'); layerPop('communityCustomSt'); }
+  }
+  if (t !== 'activities') {
+    communityState.actOpen = false;
+    if (typeof layerPop === 'function') layerPop('communityAct');
+  }
   communityState._enter = 'tab';
   renderCommunity();
   if (t === 'mine') communityRefreshMineStatus();
+  finishPanel();
 }
 var _cmSwipe = null;
 var _cmLongPressAt = 0;
@@ -831,10 +987,9 @@ function communitySyncSegThumb(animateFromPrev) {
     place(active);
   }
 }
-/* 卡片入场：jz-rise（.82s var(--jz-spring)，--i*85ms 交错），与总览入场同上限 10；
-   只在打开/切页签/筛选时触发，勾选投稿等普通重渲染不重播 */
 function communityApplyEntrance(host, mode) {
-  if (!communityCanMotion()) return;
+  if (typeof communityCanMotion === 'function' && !communityCanMotion()) return;
+  if (!host) return;
   var items = [];
   if (mode === 'open') {
     items = Array.prototype.slice.call(host.querySelectorAll('.cm-wrap > .ov-head-row, .cm-wrap > .cm-seg, .cm-wrap > .cm-hint'));
@@ -844,7 +999,6 @@ function communityApplyEntrance(host, mode) {
   for (var i = 0; i < items.length && i < 10; i++) {
     items[i].style.setProperty('--i', i);
     items[i].classList.add('jz-rise');
-    /* 入场结束摘类：jz-rise fill both 会盖住后续 .pressing 按压 transform */
     (function (el) {
       el.addEventListener('animationend', function () { el.classList.remove('jz-rise'); }, { once: true });
     })(items[i]);
@@ -854,6 +1008,10 @@ function communityApplyEntrance(host, mode) {
 function renderCommunity() {
   var host = document.getElementById('communityHost');
   if (!host) return;
+  /* 全局流畅：分享页关闭时后台刷新只标脏不 morph 隐藏列表，
+     打开时 openCommunity 置可见后全量补齐。 */
+  if (!communityState._cmVisible) { communityState._cmDirty = true; return; }
+  communityState._cmDirty = false;
   var tab = communityState.tab;
   if (tab === 'share') { tab = 'stations'; communityState.tab = 'stations'; communityState.shareOpen = true; }
   var demoBadge = communityState.demo ? '<span class="mini-pill info">演示数据</span>'
@@ -893,19 +1051,17 @@ function renderCommunity() {
     existingBody.setAttribute('data-cm-body-tab', tab);
     if (enter === 'tab' || enter === 'filter') {
       existingBody.innerHTML = bodyHtml;
-      if (communityCanMotion()) {
-        var cmDir = (enter === 'tab' && (COMMUNITY_TAB_ORDER[tab] || 0) < (COMMUNITY_TAB_ORDER[communityState._prevTab] || 0))
-          ? 'filter-swap-l' : 'filter-swap-r';
-        clearTimeout(existingBody._cmSwapT);
-        if (existingBody._cmSwapRaf) { cancelAnimationFrame(existingBody._cmSwapRaf); existingBody._cmSwapRaf = null; }
-        existingBody.classList.remove('filter-swap-r', 'filter-swap-l');
-        existingBody._cmSwapRaf = requestAnimationFrame(function () {
-          existingBody._cmSwapRaf = null;
-          if (!existingBody || !existingBody.isConnected) return;
-          existingBody.classList.add(cmDir);
-          existingBody._cmSwapT = setTimeout(function () {
-            if (existingBody && existingBody.isConnected) existingBody.classList.remove('filter-swap-r', 'filter-swap-l');
-          }, 380);
+      if (enter === 'tab' && typeof communityCanMotion === 'function' && communityCanMotion()) {
+        var tabOrderCm = ['ann', 'stations', 'activities', 'mine'];
+        var prevIdxCm = tabOrderCm.indexOf(communityState._prevTab);
+        var curIdxCm = tabOrderCm.indexOf(tab);
+        var swapCls = (prevIdxCm >= 0 && curIdxCm >= 0 && curIdxCm < prevIdxCm) ? 'filter-swap-r' : 'filter-swap-l';
+        existingBody.classList.remove('filter-swap-l', 'filter-swap-r');
+        requestAnimationFrame(function () {
+          if (!existingBody.isConnected) return;
+          existingBody.classList.add(swapCls);
+          clearTimeout(existingBody._swapT);
+          existingBody._swapT = setTimeout(function () { existingBody.classList.remove('filter-swap-l', 'filter-swap-r'); }, 320);
         });
       }
     } else {
@@ -948,7 +1104,9 @@ function renderCommunity() {
     communityState._enter = '';
     if (enter === 'open' && !communityState._enteredOnce) {
       communityState._enteredOnce = true;
-      communityApplyEntrance(host, enter);
+      communityApplyEntrance(host, 'open');
+    } else if (enter === 'tab') {
+      communityApplyEntrance(host, 'tab');
     }
   }
 }
@@ -975,7 +1133,7 @@ function communityInviteCodeOf(item) {
     }
     var m = u.pathname.match(/\/invite\/([^\/]+)/i);
     if (m) return decodeURIComponent(m[1]);
-  } catch (e) {}
+  } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:1095', e); }
   return '';
 }
 function communityFmtTime(t) {
@@ -989,8 +1147,8 @@ function communityAnnFeed() {
   var feed = [];
   (communityState.stations || []).forEach(function (s, i) {
     feed.push({ kind: 'station', idx: i, item: s, time: s.listedAt || s.updatedAt || '',
-      title: s.name || '', sub: communityKindLabel(communityKindOf(s)) + ' · ' + communityTypeLabel(s.type),
-      text: s.remark ? '备注：' + s.remark : (s.note || s.url || '') });
+      title: communityDisplayName(s).title, sub: (communityDisplayName(s).sub ? ('投稿名 ' + communityDisplayName(s).sub + ' · ') : '') + communityKindLabel(communityKindOf(s)) + ' · ' + communityTypeLabel(s.type),
+      text: [s.remark ? '备注：' + s.remark : '', (s.note && s.note !== s.remark && !(s.remark && s.remark.indexOf(s.note) >= 0)) ? '说明：' + s.note : ''].filter(Boolean).join('；') || s.url || '' });
   });
   (communityState.activities || []).forEach(function (a, i) {
     if (a.expiresAt && new Date(a.expiresAt).getTime() <= now) return;
@@ -1002,36 +1160,111 @@ function communityAnnFeed() {
   feed.forEach(function (f) {
     [f.item.url, f.item.inviteUrl].forEach(function (u) { if (u) listedLinks[String(u)] = 1; });
   });
+  /* 同 activityId 去重：置顶公告优先只显一条并抑制活动行，非置顶
+     关联公告不显（活动行代表）；同活动多条置顶只留最新置顶。
+     旧云无 activityId 时 communityAnnLinkedEntity 按 sourceUrl 对上。 */
+  var pinnedWinnerByAct = {};
+  (communityState.anns || []).forEach(function (a) {
+    if (a.pinned !== true) return;
+    if (a.kind && a.kind !== 'activity') return;
+    /* fail-open：无 activityId 靠 sourceUrl 认亲时多候选不抑制，宁重复不误杀 */
+    if (!a.activityId && a.sourceUrl) {
+      var cand = (communityState.activities || []).filter(function (x) { return String(x.url || '') === String(a.sourceUrl); });
+      if (cand.length !== 1) return;
+    }
+    var linked = communityAnnLinkedEntity(a);
+    if (!linked || linked.kind !== 'activity' || !linked.item || !linked.item.id) return;
+    var key = String(linked.item.id);
+    var cur = pinnedWinnerByAct[key];
+    if (!cur || String(a.pinnedAt || '') >= String(cur.pinnedAt || '')) pinnedWinnerByAct[key] = a;
+  });
+  feed = feed.filter(function (f) {
+    return !(f.kind === 'activity' && f.item && pinnedWinnerByAct[String(f.item.id)]);
+  });
   (communityState.anns || []).forEach(function (a, i) {
-    if (a.sourceUrl && listedLinks[String(a.sourceUrl)]) return;
+    var linked = communityAnnLinkedEntity(a);
+    if (linked && linked.kind === 'activity' && linked.item && linked.item.id
+        && pinnedWinnerByAct[String(linked.item.id)]) {
+      if (pinnedWinnerByAct[String(linked.item.id)] !== a) return;
+      if (linked.item.expiresAt && new Date(linked.item.expiresAt).getTime() <= now) return;
+      /* 置顶条信息补全：公告 content 是云端摘要会截断 GitHub/QQ，
+         列表正文用活动完整 description，详情再合并活动字段。 */
+      var act = linked.item;
+      feed.push({ kind: 'ann', idx: i, item: a, time: a.publishedAt || a.fetchedAt || '',
+        pinned: true, pinnedAt: a.pinnedAt || '',
+        title: a.title || act.title || '',
+        sub: '活动 · ' + (act.expiresAt ? '有效期至 ' + String(act.expiresAt).slice(0, 10) : '长期有效'),
+        text: act.description || a.content || '' });
+      return;
+    }
+    var pinnedAnnKept = a.pinned === true;
+    if (!pinnedAnnKept && a.sourceUrl && listedLinks[String(a.sourceUrl)]) return;
     feed.push({ kind: 'ann', idx: i, item: a, time: a.publishedAt || a.fetchedAt || '',
+      pinned: a.pinned === true, pinnedAt: a.pinned === true ? (a.pinnedAt || '') : '',
       title: a.title || '', sub: (a.stationName || '') + (a.kind === 'activity' ? ' · 活动' : ' · 中转站'),
       text: a.content || '' });
   });
-  feed.sort(function (x, y) { return String(y.time).localeCompare(String(x.time)); });
+  /* 置顶公告排合并流最前(多条按 pinnedAt 新置顶在前),其余按时间倒序;
+     旧云返回无 pinned 字段时默认不置顶,兼容旧部署 */
+  feed.sort(function (x, y) {
+    var xp = x.pinned === true, yp = y.pinned === true;
+    if (xp !== yp) return xp ? -1 : 1;
+    if (xp && yp) {
+      var pc = String(y.pinnedAt || '').localeCompare(String(x.pinnedAt || ''));
+      if (pc) return pc;
+    }
+    return String(y.time).localeCompare(String(x.time));
+  });
   return feed;
+}
+/* 公告行关联的已上架实体（活动/站点）：优先云端 activityId/stationId，
+   旧云未暴露时按 sourceUrl 与活动链接/站点邀请链接对上。计数与
+   点击上报都走实体，公告本身不存计数。 */
+function communityAnnLinkedEntity(it) {
+  if (!it) return null;
+  var acts = communityState.activities || [];
+  var sts = communityState.stations || [];
+  var i;
+  if (it.activityId) {
+    for (i = 0; i < acts.length; i++) if (acts[i].id === it.activityId) return { kind: 'activity', item: acts[i] };
+  }
+  if (it.stationId) {
+    for (i = 0; i < sts.length; i++) if (sts[i].id === it.stationId) return { kind: 'station', item: sts[i] };
+  }
+  var src = String(it.sourceUrl || '');
+  if (src) {
+    for (i = 0; i < acts.length; i++) if (String(acts[i].url || '') === src) return { kind: 'activity', item: acts[i] };
+    for (i = 0; i < sts.length; i++) {
+      if (String(sts[i].inviteUrl || '') === src || String(sts[i].url || '') === src) return { kind: 'station', item: sts[i] };
+    }
+  }
+  if (it.registerCount != null) return { kind: it.kind === 'activity' ? 'activity' : 'station', item: it };
+  return null;
 }
 function communityAnnHtml() {
   var f = communityState.annFilter;
   if (f !== 'station' && f !== 'activity') f = '';
   var feed = communityAnnFeed();
-  var list = feed.filter(function (a) { return !f || (a.kind === 'activity' ? 'activity' : 'station') === f; });
+  var list = feed.filter(function (a) { var fk = a.kind === 'ann' ? (a.item && a.item.kind === 'activity' ? 'activity' : 'station') : a.kind; return !f || fk === f; });
   var h = communityChipsHtml([['', '全部'], ['station', '中转站'], ['activity', '活动']], f, 'communitySetAnnFilter');
   if (!list.length) return h + '<div class="cm-empty">暂无公告</div>';
   return h + '<div class="doc-list-group cm-group"><div class="mini-list">' + list.map(function (a) {
     var isDemo = a.kind === 'activity' ? (communityState.actDemo || communityIsDemoItem(a.item)) : communityIsDemoItem(a.item);
+    var linked = a.kind === 'ann' ? communityAnnLinkedEntity(a.item) : { kind: a.kind, item: a.item };
+    var countHtml = linked ? '<div class="m-status">' + communityRegisterCountText(linked.item, isDemo) + '</div>' : '';
     var dotCls = a.kind === 'station' ? 'live' : (a.kind === 'activity' ? 'warn' : 'info');
     var kindPill = a.kind === 'activity' ? '<span class="mini-pill warn">活动</span>'
       : (a.kind === 'station' ? '<span class="mini-pill ok">中转站</span>' : '<span class="mini-pill info">公告</span>');
     return '<article class="mini cm-row cm-ann-row" role="button" tabindex="0" data-cm-key="ann:' + a.kind + ':' + esc(String(a.item.id || a.title) + '|' + a.time) + '"' +
       ' onclick="communityOpenAnnDetail(\'' + a.kind + '\',' + a.idx + ')"><span class="dot ' + dotCls + '"></span><div class="m-main">' +
-      '<div class="m-name-line"><span class="m-name">' + esc(a.title) + '</span>' + kindPill +
+      '<div class="m-name-line"><span class="m-name">' + esc(a.title) + '</span>' +
+      (a.pinned ? '<span class="mini-pill warn">📌 置顶</span>' : '') + kindPill +
       (isDemo ? '<span class="mini-pill info">演示</span>' : '') +
       '<span class="cm-time">' + esc(communityFmtTime(a.time).slice(5)) + '</span></div>' +
-      '<div class="m-status">' + esc(a.sub) + '</div>' +
+      '<div class="m-status">' + esc(a.sub) + '</div>' + countHtml +
       (a.text ? '<p class="cm-text">' + esc(a.text) + '</p>' : '') +
       '</div><span class="cm-chev">›</span></article>';
-  }).join('') + '</div></div>';
+  }).join('') + '</div></div>' + communityPageFooterHtml('anns', (communityState.anns || []).length);
 }
 function communityMountAnnDetail(alreadyOpen) {
   if (!document.body || !communityState.annDetail) return;
@@ -1057,7 +1290,25 @@ function communityMountAnnDetail(alreadyOpen) {
 function communityOpenAnnDetail(kind, idx) {
   if (communityState._swipeSuppressUntil && Date.now() < communityState._swipeSuppressUntil) return;
   communityState.annDetail = { kind: kind, idx: idx };
+  if (typeof layerPush === 'function') layerPush('communityAnnDetail');
   communityMountAnnDetail(false);
+  if (kind === 'ann' && Array.isArray(communityState.anns)) {
+    var it = communityState.anns[idx];
+    if (it && it.id && !it._fullFetched && !communityIsDemoItem(it) && (it.truncated || it.hasFull || it.summaryOnly || !it.fullContent)) {
+      it._fullFetched = true;
+      communityFetch('/listAnnouncements?id=' + encodeURIComponent(it.id), { timeoutMs: 8000 }).then(function (d) {
+        var full = (d && (d.item || (Array.isArray(d.items) && d.items[0]))) || null;
+        if (full && typeof full.content === 'string' && full.content.length > String(it.content || '').length) {
+          it.content = full.content;
+          it.fullContent = full.content;
+          it.truncated = false;
+          if (communityState.annDetail && communityState.annDetail.kind === 'ann' && communityState.annDetail.idx === idx) {
+            communityMountAnnDetail(true);
+          }
+        }
+      }, function () { it._fullFetched = false; });
+    }
+  }
 }
 function communityCloseAnnDetail(immediate) {
   var sh = document.getElementById('cmAnnSheet');
@@ -1065,6 +1316,7 @@ function communityCloseAnnDetail(immediate) {
   if (sh) sh.classList.remove('open');
   if (mk) mk.classList.remove('open');
   communityState.annDetail = null;
+  if (typeof layerPop === 'function') layerPop('communityAnnDetail');
   var wait = (!immediate && communityCanMotion()) ? 300 : 0;
   if (!wait) {
     if (sh) sh.remove();
@@ -1084,33 +1336,155 @@ function communityAnnDetailItem() {
   var item = arr && arr[d.idx];
   return item ? { kind: d.kind, idx: d.idx, item: item } : null;
 }
+/* W50：去注册优先云端 registerUrl（邀请链接含 aff 仍优先），
+   无 registerUrl 才合成 origin+/register 且标注推测地址。 */
+function communityRegisterUrlInfo(s) {
+  if (!s || s.registerEnabled === false || s.registrationEnabled === false) return { url: '', guessed: false };
+  var inv = String(s.inviteUrl || '').trim();
+  if (/^https:\/\//i.test(inv)) return { url: inv, guessed: false };
+  var reg = String(s.registerUrl || '').trim();
+  if (/^https:\/\//i.test(reg)) return { url: reg, guessed: false };
+  var u = String(s.url || '').trim();
+  if (/^https:\/\//i.test(u)) {
+    try {
+      var pu = new URL(u);
+      if (pu.protocol === 'https:') return { url: pu.origin + '/register', guessed: true };
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:registerUrlInfo', e); }
+  }
+  return { url: '', guessed: false };
+}
+function communityRegisterUrl(s) { return communityRegisterUrlInfo(s).url; }
+/* W50：官方名主标题，投稿名作副标题 */
+function communityDisplayName(s) {
+  var official = String((s && s.officialName) || '').trim();
+  var name = String((s && s.name) || '').trim();
+  if (official && official !== name) return { title: official, sub: name };
+  return { title: official || name, sub: '' };
+}
+/* ANN_KEYINFO_START */
+/* 公告详情关键信息识别（纯函数，可单测）：URL/GitHub 地址/QQ群号/邀请码/
+   邮箱/微信号。复制值逐字取原文（只剥 URL 尾随的中英文标点，查询参数
+   aff 等一字不动），同标签同值去重，按原文出现顺序返回。普通数字不
+   误报群号——群号必须带 QQ群/Q群/群号 字眼。 */
+function communityAnnKeyInfosMeta(text) {
+  var src = String(text == null ? '' : text);
+  var found = [];
+  function push(label, value, idx) {
+    var v = String(value || '').trim();
+    if (!v) return;
+    for (var i = 0; i < found.length; i++) {
+      if (found[i].label === label && found[i].value === v) return;
+    }
+    found.push({ label: label, value: v, idx: idx });
+  }
+  var m;
+  /* URL 紧贴中文时不吞中文后缀:字符集排除 CJK 与全角标点 */
+  var urlRe = /https?:\/\/[^\s<>"'）】》」，。；、\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]+/g;
+  while ((m = urlRe.exec(src)) !== null) {
+    var url = m[0].replace(/[.,;:!?)\]}>\u3000-\u303f]+$/, '');
+    push(/github\.com\//i.test(url) ? 'GitHub 地址' : '链接', url, m.index);
+  }
+  /* 裸 GitHub 地址保留查询串与片段(?tab=..&x=1#install)逐字完整 */
+  var bareGhRe = /(?:^|[\s（【(])((?:www\.)?github\.com\/[A-Za-z0-9_.\-\/]+(?:\?[A-Za-z0-9_.\-~!$&'()*+,;=:@%\/?]*)?(?:#[A-Za-z0-9_.\-~!$&'()*+,;=:@%\/?]*)?)/g;
+  while ((m = bareGhRe.exec(src)) !== null) {
+    var bare = m[1].replace(/[.,;:!?)\]}>]+$/, '');
+    var dup = found.some(function (f) { return f.value.indexOf(bare) >= 0; });
+    if (!dup) push('GitHub 地址', bare, m.index);
+  }
+  var qqGroupRe = /(?:QQ群号|QQ群|Q群|群号)\s*[:：]?\s*(\d{5,12})/gi;
+  while ((m = qqGroupRe.exec(src)) !== null) push('QQ群号', m[1], m.index);
+  var qqRe = /QQ\s*号?\s*[:：]\s*(\d{5,12})/gi;
+  while ((m = qqRe.exec(src)) !== null) {
+    if (!found.some(function (f) { return f.value === m[1]; })) push('QQ号', m[1], m.index);
+  }
+  var codeRe = /(?:邀请码|注册码|邀请代码)\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9_\-]{3,63})/g;
+  while ((m = codeRe.exec(src)) !== null) push('邀请码', m[1], m.index);
+  var mailRe = /[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/g;
+  while ((m = mailRe.exec(src)) !== null) push('邮箱', m[0], m.index);
+  var wxRe = /(?:微信号|微信)\s*[:：]\s*([A-Za-z0-9_\-]{5,32})/g;
+  while ((m = wxRe.exec(src)) !== null) push('微信号', m[1], m.index);
+  found.sort(function (a, b) { return a.idx - b.idx; });
+  var items = found.slice(0, 12).map(function (f) { return { label: f.label, value: f.value }; });
+  return { items: items, total: found.length, truncated: found.length > items.length };
+}
+function communityAnnKeyInfos(text) { return communityAnnKeyInfosMeta(text).items; }
+/* ANN_KEYINFO_END */
 function communityAnnDetailFields(d) {
   var it = d.item, fields = [];
   var fmtTime = communityFmtTime;
+  /* 正文/备注里识别出的关键信息（链接/QQ群号/邀请码等）逐项成行，
+     每行带复制按钮逐字复制；与已有字段同值的不重复出。 */
+  function pushKeyInfos(texts) {
+    var seen = {};
+    fields.forEach(function (f) { seen[String(f[1])] = 1; });
+    var truncTotal = 0, hasSensitiveParam = false;
+    (texts || []).forEach(function (tx) {
+      if (!tx) return;
+      var meta = communityAnnKeyInfosMeta(tx);
+      if (meta.truncated) truncTotal = Math.max(truncTotal, meta.total);
+      meta.items.forEach(function (ki) {
+        if (/[?&](aff|invite|code|token|key|secret|password)=/i.test(ki.value)) hasSensitiveParam = true;
+        if (seen[ki.value]) return;
+        seen[ki.value] = 1;
+        fields.push([ki.label, ki.value, 1]);
+      });
+    });
+    if (truncTotal > 12) {
+      fields.push(['提示', '关键信息共 ' + truncTotal + ' 项，仅显示前 12 项，其余请长按正文复制全文查看', 0]);
+    }
+    if (hasSensitiveParam) {
+      fields.push(['链接参数', '复制链接含 aff/邀请码等参数时会逐字完整复制（不截断参数），转发给他人前请确认是否要带上这些参数', 0]);
+    }
+  }
   if (d.kind === 'station') {
-    if (it.inviteUrl) fields.push(['邀请链接', it.inviteUrl, 1]);
+    var regU = communityRegisterUrl(it);
+    var regClosed = (it.registerEnabled === false || it.registrationEnabled === false);
+    var _dn = communityDisplayName(it);
+    if (_dn.sub) fields.push(['投稿名', _dn.sub, 0]);
+    if (!regClosed && it.inviteUrl) fields.push([communityLinkLabels(it.inviteUrl).link, it.inviteUrl, 1]);
+    else if (regU) fields.push([communityRegisterUrlInfo(it).guessed ? '注册链接（推测地址）' : '注册链接', regU, 1]);
+    else if (regClosed) fields.push(['注册状态', '该站暂未开放注册', 0]);
     var code = communityInviteCodeOf(it);
     if (code) fields.push(['邀请码', code, 1]);
     if (it.url) fields.push(['站点地址', it.url, 1]);
     if (it.remark) fields.push(['备注', it.remark, 1]);
-    if (it.note) fields.push(['说明', it.note, 1]);
+    if (it.note && it.note !== it.remark && !(it.remark && it.remark.indexOf(it.note) >= 0)) fields.push(['说明', it.note, 1]);
+    pushKeyInfos([it.remark, it.note]);
     fields.push(['类型', communityKindLabel(communityKindOf(it)) + ' · ' + communityTypeLabel(it.type), 0]);
     if (it.modelCount != null) fields.push(['模型数', String(it.modelCount) + ' 个模型', 0]);
-    fields.push(['已被注册', communityRegisterCountText(it, communityIsDemoItem(it)).replace('已被注册 ', ''), 0]);
+    fields.push([communityLinkLabels(communityItemLinkUrl(it)).verb, communityRegisterCountText(it, communityIsDemoItem(it)).replace(/^去(注册|下载)点击 /, ''), 0]);
     if (it.listedAt) fields.push(['发布时间', fmtTime(it.listedAt), 0]);
   } else if (d.kind === 'activity') {
-    if (it.url) fields.push(['邀请链接', it.url, 1]);
+    if (it.url) fields.push([communityLinkLabels(it.url).link, it.url, 1]);
     var acode = communityInviteCodeOf(it);
     if (acode) fields.push(['邀请码', acode, 1]);
-    if (it.description) fields.push(['活动说明', it.description, 1]);
+    if (it.description) fields.push(['活动说明', it.description, 1, 1]);
     if (it.remark) fields.push(['备注', it.remark, 1]);
+    pushKeyInfos([it.description, it.remark]);
     fields.push(['有效期', it.expiresAt ? '至 ' + String(it.expiresAt).slice(0, 10) : '长期有效', 0]);
-    fields.push(['已被注册', communityRegisterCountText(it, communityState.actDemo || communityIsDemoItem(it)).replace('已被注册 ', ''), 0]);
+    fields.push([communityLinkLabels(it.url).verb, communityRegisterCountText(it, communityState.actDemo || communityIsDemoItem(it)).replace(/^去(注册|下载)点击 /, ''), 0]);
     if (it.listedAt) fields.push(['发布时间', fmtTime(it.listedAt), 0]);
   } else {
-    if (it.content) fields.push(['公告内容', it.content, 1]);
+    if (it.pinned === true) fields.push(['置顶', it.pinnedAt ? ('已置顶 · ' + fmtTime(it.pinnedAt)) : '已置顶', 0]);
+    var linkedAnn0 = communityAnnLinkedEntity(it);
+    var linkedAct = (linkedAnn0 && linkedAnn0.kind === 'activity' && linkedAnn0.item !== it) ? linkedAnn0.item : null;
+    if (linkedAct) {
+      /* 置顶活动公告详情信息补全：公告摘要截断，活动字段逐字齐全 */
+      if (linkedAct.url) fields.push([communityLinkLabels(linkedAct.url).link, linkedAct.url, 1]);
+      var lcode = communityInviteCodeOf(linkedAct);
+      if (lcode) fields.push(['邀请码', lcode, 1]);
+      if (linkedAct.description) fields.push(['活动说明', linkedAct.description, 1, 1]);
+      if (linkedAct.remark) fields.push(['备注', linkedAct.remark, 1]);
+      pushKeyInfos([linkedAct.description, linkedAct.remark, it.content]);
+      fields.push(['有效期', linkedAct.expiresAt ? '至 ' + String(linkedAct.expiresAt).slice(0, 10) : '长期有效', 0]);
+    } else {
+      if (it.content) fields.push(['公告内容', it.content, 1, 1]);
+      pushKeyInfos([it.content]);
+    }
     if (it.stationName) fields.push(['来源', it.stationName, 0]);
-    if (it.sourceUrl) fields.push(['原文链接', it.sourceUrl, 1]);
+    if (it.sourceUrl && !(linkedAct && String(it.sourceUrl) === String(linkedAct.url || ''))) fields.push([communityLinkKind(it.sourceUrl) === 'download' ? '下载链接' : '原文链接', it.sourceUrl, 1]);
+    var linkedAnn = linkedAnn0;
+    if (linkedAnn) fields.push([communityLinkLabels(communityItemLinkUrl(linkedAnn.item)).verb, communityRegisterCountText(linkedAnn.item, communityIsDemoItem(linkedAnn.item)).replace(/^去(注册|下载)点击 /, ''), 0]);
     var t = it.publishedAt || it.fetchedAt;
     if (t) fields.push(['发布时间', fmtTime(t), 0]);
   }
@@ -1120,8 +1494,8 @@ function communityAnnDetailHtml() {
   var d = communityAnnDetailItem();
   if (!d) return '';
   var it = d.item;
-  var title = d.kind === 'station' ? (it.name || '') : (it.title || '');
-  var sub = d.kind === 'station' ? communityKindLabel(communityKindOf(it)) + ' · ' + communityTypeLabel(it.type)
+  var title = d.kind === 'station' ? communityDisplayName(it).title : (it.title || '');
+  var sub = d.kind === 'station' ? ((communityDisplayName(it).sub ? ('投稿名 ' + communityDisplayName(it).sub + ' · ') : '') + communityKindLabel(communityKindOf(it)) + ' · ' + communityTypeLabel(it.type))
     : (d.kind === 'activity' ? '活动 · ' + (it.expiresAt ? '有效期至 ' + String(it.expiresAt).slice(0, 10) : '长期有效')
       : (it.stationName || '') + (it.kind === 'activity' ? ' · 活动' : ' · 中转站'));
   var kindPill = d.kind === 'activity' ? '<span class="mini-pill warn">活动</span>'
@@ -1132,28 +1506,33 @@ function communityAnnDetailHtml() {
     '<div class="cm-ann-sheet" id="cmAnnSheet" role="dialog" aria-label="详情">' +
     '<div class="cm-ann-head">' +
     '<div class="cm-ann-grab"></div>' +
-    '<div class="m-name-line"><span class="cm-ann-title">' + esc(title) + '</span>' + kindPill +
+    '<div class="m-name-line"><span class="cm-ann-title">' + esc(title) + '</span>' +
+    (d.kind === 'ann' && it.pinned === true ? '<span class="mini-pill warn">📌 置顶</span>' : '') + kindPill +
     (isDemo ? '<span class="mini-pill info">演示</span>' : '') + '</div>' +
     '<div class="m-status">' + esc(sub) + '</div></div>' +
     '<div class="cm-ann-scroll">' +
     fields.map(function (fld) {
+      var press = fld[3]
+        ? ' title="长按正文复制全文" oncontextmenu="return false" onpointerdown="communityAnnBodyPressStart(event,\'' + escJs(fld[1]) + '\',\'' + escJs(fld[0]) + '\')" onpointermove="communityAnnBodyPressMove(event)" onpointerup="communityAnnBodyPressCancel()" onpointercancel="communityAnnBodyPressCancel()" onpointerleave="communityAnnBodyPressCancel()"'
+        : '';
       return '<div class="cm-ann-field"><span class="cm-ann-lab">' + esc(fld[0]) + '</span>' +
-        '<span class="cm-ann-val">' + esc(fld[1]) + '</span>' +
+        '<span class="cm-ann-val' + (fld[3] ? ' cm-ann-body' : '') + '"' + press + '>' + esc(fld[1]) +
+        (fld[3] ? '<span class="cm-ann-hint">长按正文复制全文</span>' : '') + '</span>' +
         (fld[2] ? '<button type="button" class="cm-ann-copy" onclick="communityCopyText(\'' + escJs(fld[1]) + '\',\'' + escJs(fld[0]) + '已复制\')">复制</button>' : '') +
         '</div>';
     }).join('') + '</div>' +
     '<div class="cm-actions cm-ann-acts">';
   if (d.kind === 'station') {
     var added = (typeof stations !== 'undefined' ? stations : []).some(function (st) { return communitySiteKey(st.siteUrl) === communitySiteKey(it.url); });
-    if (it.inviteUrl && !isDemo) h += '<button type="button" class="btn btn-primary" onclick="communityOpenStationInvite(' + d.idx + ')">去注册</button>';
+    if (communityRegisterUrl(it) && !isDemo) h += '<button type="button" class="btn btn-primary" onclick="communityOpenStationInvite(' + d.idx + ')">' + communityLinkLabels(communityRegisterUrl(it)).action + (communityRegisterUrlInfo(it).guessed ? '（推测地址）' : '') + '</button>';
     h += isDemo ? '<button type="button" class="btn btn-ghost" disabled>演示站不可添加</button>'
       : added ? '<button type="button" class="btn btn-ghost" disabled>已添加</button>'
       : '<button type="button" class="btn btn-ghost" onclick="communityDoAdd(' + d.idx + ',false)">一键添加</button>';
   } else if (d.kind === 'activity') {
     h += isDemo ? '<button type="button" class="btn btn-ghost" disabled>演示活动不可打开</button>'
-      : (it.url ? '<button type="button" class="btn btn-primary" onclick="communityAnnDetailOpenActivity()">去注册</button>' : '');
+      : (it.url ? '<button type="button" class="btn btn-primary" onclick="communityAnnDetailOpenActivity()">' + communityLinkLabels(it.url).action + '</button>' : '');
   } else if (it.sourceUrl && !isDemo) {
-    h += '<button type="button" class="btn btn-primary" onclick="communityAnnDetailOpenSource()">打开原文</button>';
+    h += '<button type="button" class="btn btn-primary" onclick="communityAnnDetailOpenSource()">' + (communityLinkKind(it.sourceUrl) === 'download' ? '去下载' : '打开原文') + '</button>';
   }
   h += '<button type="button" class="btn btn-ghost" onclick="communityAnnDetailCopyAll()">复制全部信息</button>' +
     '</div></div>';
@@ -1166,52 +1545,73 @@ function communityAnnDetailOpenActivity() {
   var link = communityFullInviteLink(d.item);
   if (link) { communityReportRegisterClick('activity', d.item); communityOpenExternalUrl(link); }
 }
+function annSourceIsRegisterLink(item, linked) {
+  if (!item || !linked || !linked.item) return false;
+  var src = String(item.sourceUrl || '');
+  var ent = linked.item;
+  return src !== '' && (src === String(ent.inviteUrl || '') || src === String(ent.url || '')
+    || src === String(communityFullInviteLink(ent) || ''));
+}
 function communityAnnDetailOpenSource() {
   var d = communityAnnDetailItem();
   if (!d || !d.item.sourceUrl) return;
+  /* 只有 sourceUrl 本身就是邀请/注册/下载链接才计点击，公告原文不误计 */
+  var linked = communityAnnLinkedEntity(d.item);
+  if (linked && linked.item && linked.item.id && linked.item !== d.item
+      && annSourceIsRegisterLink(d.item, linked)) {
+    communityReportRegisterClick(linked.kind, linked.item);
+  }
   communityOpenExternalUrl(d.item.sourceUrl);
 }
 function communityAnnDetailCopyAll() {
   var d = communityAnnDetailItem();
   if (!d) return;
-  var title = d.kind === 'station' ? (d.item.name || '') : (d.item.title || '');
+  var title = d.kind === 'station' ? communityDisplayName(d.item).title : (d.item.title || '');
   var text = title + '\n' + communityAnnDetailFields(d).map(function (fld) { return fld[0] + '：' + fld[1]; }).join('\n');
   communityCopyText(text, '全部信息已复制');
 }
-function communityToggleSharePanel() {
-  if (communityState._shareClosing) return;
-  if (communityState.shareOpen) {
-    /* 收起：先播抽屉 240ms var(--jz-ease) 收拢，再重渲染移除 */
-    var drawer = document.getElementById('cmShareDrawer');
-    if (drawer && communityCanMotion()) {
-      communityState._shareClosing = true;
-      var entryBtn = document.querySelector('#communityHost .cm-share-entry');
-      if (entryBtn) entryBtn.textContent = '分享我的站点';
-      drawer.classList.remove('open');
-      setTimeout(function () {
-        communityState._shareClosing = false;
-        communityState.shareOpen = false;
-        if (communityState.tab === 'stations') renderCommunity();
-      }, 250);
-      return;
-    }
-    communityState.shareOpen = false;
-    renderCommunity();
-    return;
+/* 长按正文复制全文（520ms，移动>8px 取消不与滚动打架；复制逐字完整
+   走 communityCopyText→copyTextUnified，失败如实提示不假报）。 */
+var _cmAnnPressTimer = null, _cmAnnPressXY = null;
+function communityAnnBodyPressStart(ev, text, label) {
+  communityAnnBodyPressCancel();
+  _cmAnnPressXY = ev ? [ev.clientX, ev.clientY] : null;
+  var el = (ev && ev.currentTarget) || null;
+  if (el && el.classList) el.classList.add('cm-ann-pressing');
+  _cmAnnPressTimer = setTimeout(function () {
+    _cmAnnPressTimer = null;
+    if (el && el.classList) el.classList.remove('cm-ann-pressing');
+    if (typeof doHaptic === 'function') doHaptic('tap');
+    communityCopyText(String(text || ''), (label || '正文') + '已复制');
+  }, 520);
+}
+function communityAnnBodyPressMove(ev) {
+  if (!_cmAnnPressTimer || !_cmAnnPressXY || !ev) return;
+  if (Math.abs(ev.clientX - _cmAnnPressXY[0]) > 8 || Math.abs(ev.clientY - _cmAnnPressXY[1]) > 8) {
+    communityAnnBodyPressCancel();
   }
-  /* 展开：先以收拢态渲染，下一帧加 .open 播 400ms var(--jz-spring) 展开 */
-  communityState.customStOpen = false;
-  communityState._customStClosing = false;
-  communityState.shareOpen = true;
-  communityState._shareAnim = communityCanMotion();
+}
+function communityAnnBodyPressCancel() {
+  if (_cmAnnPressTimer) { clearTimeout(_cmAnnPressTimer); _cmAnnPressTimer = null; }
+  var els = document.querySelectorAll ? document.querySelectorAll('.cm-ann-pressing') : [];
+  for (var i = 0; i < els.length; i++) els[i].classList.remove('cm-ann-pressing');
+}
+// 开关、返回栈与可见性同步更新。旧的 250ms 关闭定时器会吞掉紧接着的再次展开。
+function communitySetPanel(key, layer, id, selector, peer, peerLayer) {
+  var open = !communityState[key];
+  if (open && peer) {
+    communityState[peer] = false;
+    if (typeof layerPop === 'function') layerPop(peerLayer);
+  }
+  communityState[key] = open;
+  if (open && typeof layerPush === 'function') layerPush(layer);
+  if (!open && typeof layerPop === 'function') layerPop(layer);
   renderCommunity();
-  if (communityState._shareAnim) {
-    requestAnimationFrame(function () {
-      var d = document.getElementById('cmShareDrawer');
-      if (d) d.classList.add('open');
-      communityState._shareAnim = false;
-    });
-  }
+  var entry = document.querySelector('#communityHost ' + selector);
+  if (window.MirrorSpringFold) MirrorSpringFold.play(entry, document.getElementById(id), open);
+}
+function communityToggleSharePanel() {
+  communitySetPanel('shareOpen', 'communityShare', 'cmShareDrawer', '.cm-share-entry:not(.cm-cus-entry)', 'customStOpen', 'communityCustomSt');
 }
 /* 注册计数：点击打开邀请链接注册时上报云端（同设备同目标只计一次防刷，
    本地也记一笔避免乐观 +1 重复）。演示数据不真上报，计数标演示。 */
@@ -1219,69 +1619,132 @@ var COMMUNITY_LS_CLICKED = 'mirror_community_clicked';
 function communityClickedSet() {
   try { var a = JSON.parse(localStorage.getItem(COMMUNITY_LS_CLICKED) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
 }
+/* 幂等键必须过云端 /^[A-Za-z0-9_-]{8,80}$/：旧拼法
+   dev-<uuid>:activity:act_<40hex> 带冒号且 94 字符，云端直接 400，
+   活动计数永远 0（站点旧计数还在，看起来像只有活动不显示）。
+   改确定性双哈希：同设备同目标同键，响应丢失同键重试云端去重，
+   键里不带 deviceId 明文。 */
+function registerClickIdempotencyKey(deviceId, kind, targetId) {
+  var s = String(deviceId || '') + '|' + String(kind || '') + '|' + String(targetId || '');
+  function hash(seed) {
+    var h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for (var i = 0; i < s.length; i++) {
+      var ch = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+  }
+  return 'clk_' + hash(0) + hash(0x9e3779b9);
+}
+function communityRegisterCountOf(item) {
+  var n = item ? Number(item.registerCount) : 0;
+  if (!isFinite(n) || n < 0) return 0;
+  return Math.floor(n);
+}
+var COMMUNITY_LS_CLICK_PENDING = 'mirror_community_click_pending';
+function communityClickPendingSet() {
+  try { var a = JSON.parse(localStorage.getItem(COMMUNITY_LS_CLICK_PENDING) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:clickPending:read', e); return []; }
+}
+function communityClickPendingWrite(a) {
+  try { localStorage.setItem(COMMUNITY_LS_CLICK_PENDING, JSON.stringify(a.slice(-500))); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:clickPending:write', e); }
+}
+/* W51：带 idempotencyKey 上报，响应丢失不回滚计数，标 pending
+   下次同键重试，云端去重。 */
 function communityReportRegisterClick(kind, item) {
   if (!item || !item.id || communityIsDemoItem(item) || !communityApiBase()) return;
+  var deviceId = communityDeviceId();
+  if (!deviceId) return;
   var key = kind + ':' + item.id;
+  var idem = registerClickIdempotencyKey(deviceId, kind, item.id);
   var clicked = communityClickedSet();
   var firstLocal = clicked.indexOf(key) < 0;
+  /* 乐观 +1 只在本地未点过时；此前旧幂等键被云端 400 拒掉的点击
+     本地已记 clicked、云端没计数，本次上报仍会真计数（云端按
+     device+target 去重），回写以云端总数为准纠正本地。 */
+  var refreshCountUi = function () {
+    renderCommunity();
+    if (communityState.annDetail) communityMountAnnDetail(true);
+  };
   if (firstLocal) {
     clicked.push(key);
-    try { localStorage.setItem(COMMUNITY_LS_CLICKED, JSON.stringify(clicked.slice(-500))); } catch (e) {}
-    item.registerCount = (item.registerCount || 0) + 1;
-    renderCommunity();
+    try { localStorage.setItem(COMMUNITY_LS_CLICKED, JSON.stringify(clicked.slice(-500))); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:registerClick:clicked', e); }
+    item.registerCount = communityRegisterCountOf(item) + 1;
+    refreshCountUi();
   }
+  /* 清掉旧格式 pending 键（带冒号的永远过不了云端校验，留着只会
+     误以为待重试）；新键照常 pending。 */
+  var pending = communityClickPendingSet().filter(function (k) {
+    return /^[A-Za-z0-9_-]{8,80}$/.test(String(k || ''));
+  });
+  if (pending.indexOf(idem) < 0) pending.push(idem);
+  communityClickPendingWrite(pending);
   communityFetch('/registerClick', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind: kind, id: item.id, deviceId: communityDeviceId() })
+    body: JSON.stringify({ kind: kind, id: item.id, deviceId: deviceId, idempotencyKey: idem })
   }).then(function (d) {
-    if (d && typeof d.registerCount === 'number' && item.registerCount !== d.registerCount) {
-      item.registerCount = d.registerCount;
-      renderCommunity();
+    communityClickPendingWrite(communityClickPendingSet().filter(function (k) { return k !== idem; }));
+    if (d && d.registerCount != null && isFinite(Number(d.registerCount))) {
+      var serverCount = Math.max(0, Math.floor(Number(d.registerCount)));
+      if (item.registerCount !== serverCount) {
+        item.registerCount = serverCount;
+        refreshCountUi();
+      }
     }
-  }).catch(function () {
-    if (firstLocal) {
-      item.registerCount = Math.max(0, (item.registerCount || 1) - 1);
-      try { localStorage.setItem(COMMUNITY_LS_CLICKED, JSON.stringify(communityClickedSet().filter(function (k) { return k !== key; }))); } catch (e) {}
-      renderCommunity();
+  }).catch(function (e) {
+    /* 失败分类：网络/超时响应丢失不回滚，pending 留待同键重试；
+       业务拒绝（409冲突/400/404/429限流）云端明确没计数，清 pending
+       并回滚乐观 +1 与本地 clicked，不让脏计数停在抽屉里。 */
+    var bizReject = e && e.status && e.status >= 400 && e.status < 500;
+    if (bizReject) {
+      communityClickPendingWrite(communityClickPendingSet().filter(function (k) { return k !== idem; }));
+      if (firstLocal) {
+        item.registerCount = Math.max(0, communityRegisterCountOf(item) - 1);
+        try {
+          localStorage.setItem(COMMUNITY_LS_CLICKED, JSON.stringify(
+            communityClickedSet().filter(function (k) { return k !== key; })));
+        } catch (e2) { typeof diagSwallow === 'function' && diagSwallow('19:registerClick:rollback', e2); }
+        refreshCountUi();
+      }
     }
+    typeof diagSwallow === 'function' && diagSwallow('19:registerClick:pending', e);
   });
 }
+/* 链接类型自动识别（通用域名+路径判定，不按条目特判）：
+   GitHub 仓库/Releases/直链文件 = 下载，文案「下载链接/去下载」；
+   其余邀请链接 = 注册。计数只能记点击去下载/去注册的次数，
+   判断不了真下载完成/真注册成功，文案不许冒充已被下载/已被注册。 */
+function communityLinkKind(url) {
+  var u;
+  try { u = new URL(String(url || '')); } catch (e) { return 'register'; }
+  var host = u.hostname.toLowerCase().replace(/^www\./, '');
+  var parts = u.pathname.split('/').filter(function (p) { return !!p; });
+  var githubSystemSeg = { login: 1, settings: 1, orgs: 1, topics: 1, search: 1,
+    marketplace: 1, explore: 1, notifications: 1, sponsors: 1, features: 1,
+    pricing: 1, about: 1, contact: 1, security: 1, collections: 1, trending: 1,
+    users: 1, account: 1, new: 1, import: 1, codespaces: 1, Muse: 1 };
+  if (host === 'github.com' && parts.length >= 2 && !githubSystemSeg[parts[0].toLowerCase()]) return 'download';
+  if (host === 'objects.githubusercontent.com' || host === 'raw.githubusercontent.com') return 'download';
+  if (/\.(apk|aab|ipa|zip|7z|rar|tar|gz|tgz|exe|msi|dmg|pkg|deb|rpm|appimage)$/i.test(u.pathname)) return 'download';
+  return 'register';
+}
+function communityLinkLabels(url) {
+  return communityLinkKind(url) === 'download'
+    ? { kind: 'download', link: '下载链接', action: '去下载', verb: '去下载点击', copy: '下载链接已复制', copyBtn: '复制下载链接' }
+    : { kind: 'register', link: '邀请链接', action: '去注册', verb: '去注册点击', copy: '邀请链接已复制', copyBtn: '复制邀请链接' };
+}
+function communityItemLinkUrl(item) {
+  if (!item) return '';
+  return item.inviteUrl || item.url || item.sourceUrl || '';
+}
 function communityRegisterCountText(item, isDemo) {
-  var n = item && typeof item.registerCount === 'number' ? item.registerCount : 0;
-  return '已被注册 ' + n + ' 次' + (isDemo ? '（演示计数）' : '');
+  var verb = communityLinkLabels(communityItemLinkUrl(item)).verb;
+  return verb + ' ' + communityRegisterCountOf(item) + ' 次' + (isDemo ? '（演示计数）' : '');
 }
 function communityToggleCustomStationPanel() {
-  if (communityState._customStClosing) return;
-  if (communityState.customStOpen) {
-    var drawer = document.getElementById('cmCustomStDrawer');
-    if (drawer && communityCanMotion()) {
-      communityState._customStClosing = true;
-      var entryBtn = document.querySelector('#communityHost .cm-cus-entry');
-      if (entryBtn) entryBtn.textContent = '上传未适配公益站';
-      drawer.classList.remove('open');
-      setTimeout(function () {
-        communityState._customStClosing = false;
-        communityState.customStOpen = false;
-        if (communityState.tab === 'stations') renderCommunity();
-      }, 250);
-      return;
-    }
-    communityState.customStOpen = false;
-    renderCommunity();
-    return;
-  }
-  communityState.shareOpen = false;
-  communityState._shareClosing = false;
-  communityState.customStOpen = true;
-  communityState._customStAnim = communityCanMotion();
-  renderCommunity();
-  if (communityState._customStAnim) {
-    requestAnimationFrame(function () {
-      var d = document.getElementById('cmCustomStDrawer');
-      if (d) d.classList.add('open');
-      communityState._customStAnim = false;
-    });
-  }
+  communitySetPanel('customStOpen', 'communityCustomSt', 'cmCustomStDrawer', '.cm-cus-entry', 'shareOpen', 'communityShare');
 }
 function communityCustomStationFormHtml() {
   var fm = communityState.customStForm || { name: '', url: '', stationKind: 'charity', type: 'unknown', inviteUrl: '', remark: '' };
@@ -1307,6 +1770,7 @@ function communityCustomStationFormHtml() {
     '<button type="button" class="btn btn-primary cm-submit cm-cus-submit" ' + (communityState.submittingCustomSt ? 'disabled aria-busy="true"' : '') + ' onclick="communitySubmitCustomStation()">' + (communityState.submittingCustomSt ? '投稿中…请稍候' : '投稿未适配公益站') + '</button></article>';
 }
 function communitySubmitCustomStation() {
+  if (!communityRequireDeviceId()) return;
   if (communityState.submittingCustomSt) return;
   var fm = communityState.customStForm || {};
   var name = (fm.name || '').trim();
@@ -1369,17 +1833,17 @@ function communitySubmitCustomStation() {
 function communityStationsHtml() {
   var list = communityState.stations || [];
   var h = '<div class="cm-share-bar">' +
-    '<button type="button" class="btn btn-primary cm-submit cm-share-entry" onclick="communityToggleSharePanel()">' +
-    ((communityState.shareOpen && !communityState._shareClosing) ? '收起分享我的站点' : '分享我的站点') + '</button>' +
-    '<button type="button" class="btn btn-ghost cm-submit cm-share-entry cm-cus-entry" onclick="communityToggleCustomStationPanel()">' +
-    ((communityState.customStOpen && !communityState._customStClosing) ? '收起未适配上传' : '上传未适配公益站') + '</button>' +
+    '<button type="button" class="btn btn-primary cm-submit cm-share-entry" aria-expanded="' + communityState.shareOpen + '" onclick="communityToggleSharePanel()">' +
+    (communityState.shareOpen ? '收起分享我的站点' : '分享我的站点') + '</button>' +
+    '<button type="button" class="btn btn-ghost cm-submit cm-share-entry cm-cus-entry" aria-expanded="' + communityState.customStOpen + '" onclick="communityToggleCustomStationPanel()">' +
+    (communityState.customStOpen ? '收起未适配上传' : '上传未适配公益站') + '</button>' +
     '</div>';
   if (communityState.shareOpen) {
-    h += '<div class="cm-share-drawer' + ((communityState._shareAnim || communityState._shareClosing) ? '' : ' open') + '" id="cmShareDrawer">' +
+    h += '<div class="cm-share-drawer open" id="cmShareDrawer">' +
       '<div class="cm-share-inner">' + communityShareHtml() + '</div></div>';
   }
   if (communityState.customStOpen) {
-    h += '<div class="cm-share-drawer' + ((communityState._customStAnim || communityState._customStClosing) ? '' : ' open') + '" id="cmCustomStDrawer">' +
+    h += '<div class="cm-share-drawer open" id="cmCustomStDrawer">' +
       '<div class="cm-share-inner">' + communityCustomStationFormHtml() + '</div></div>';
   }
   if (!list.length) return h + '<div class="cm-empty">暂无分享站点，点上方「分享我的站点」或「上传未适配公益站」投稿吧</div>';
@@ -1387,32 +1851,42 @@ function communityStationsHtml() {
     var added = (typeof stations !== 'undefined' ? stations : []).some(function (st) { return communitySiteKey(st.siteUrl) === communitySiteKey(s.url); });
     var isDemo = communityIsDemoItem(s);
     return '<article class="mini cm-row" data-cm-key="st:' + esc(s.id || s.url || s.name || String(i)) + '"><span class="dot live"></span><div class="m-main">' +
-      '<div class="m-name-line"><span class="m-name">' + esc(s.name) + '</span>' +
+      '<div class="m-name-line"><span class="m-name">' + esc(communityDisplayName(s).title) + '</span>' +
       '<span class="mini-pill info">' + communityTypeLabel(s.type) + '</span>' +
       '<span class="mini-pill ' + communityKindPillCls(communityKindOf(s)) + '">' + communityKindLabel(communityKindOf(s)) + '</span>' +
       (isDemo ? '<span class="mini-pill info">演示</span>' : '') +
       (s.inviteUrl ? '<span class="mini-pill warn">含邀请入口</span>' : '') + '</div>' +
+      (communityDisplayName(s).sub ? '<div class="m-status">投稿名 ' + esc(communityDisplayName(s).sub) + '</div>' : '') +
       '<div class="cm-url">' + esc(s.url) + '</div>' +
       (s.modelCount != null ? '<div class="m-status">' + esc(String(s.modelCount)) + ' 个模型</div>' : '') +
       '<div class="m-status">' + communityRegisterCountText(s, isDemo) + '</div>' +
       (s.remark ? '<p class="cm-text">备注：' + esc(s.remark) + '</p>' : '') +
+      (s.note && s.note !== s.remark && !(s.remark && s.remark.indexOf(s.note) >= 0) ? '<p class="cm-text">说明：' + esc(s.note) + '</p>' : '') +
       '<div class="cm-actions">' + (isDemo
         ? '<button type="button" class="btn btn-ghost" disabled>演示站不可添加</button>'
         : added
         ? '<button type="button" class="btn btn-ghost" disabled>已添加</button>'
         : '<button type="button" class="btn btn-primary" onclick="communityAddStation(' + i + ')">一键添加</button>') +
-      (s.inviteUrl && !isDemo ? '<button type="button" class="btn btn-ghost" onclick="communityOpenStationInvite(' + i + ')">去注册</button>' : '') +
-      (s.inviteUrl ? '<button type="button" class="btn btn-ghost" onclick="communityCopyText(\'' + escJs(s.inviteUrl) + '\',\'邀请链接已复制\')">复制邀请链接</button>' : '') +
+      (communityRegisterUrl(s) && !isDemo ? '<button type="button" class="btn btn-ghost" onclick="communityOpenStationInvite(' + i + ')">' + communityLinkLabels(communityRegisterUrl(s)).action + (communityRegisterUrlInfo(s).guessed ? '（推测）' : '') + '</button>' : '') +
+      (communityRegisterUrl(s) && s.inviteUrl ? '<button type="button" class="btn btn-ghost" onclick="communityCopyText(\'' + escJs(s.inviteUrl) + '\',\'' + communityLinkLabels(s.inviteUrl).copy + '\')">' + communityLinkLabels(s.inviteUrl).copyBtn + '</button>' : '') +
       (s.remark ? '<button type="button" class="btn btn-ghost" onclick="communityCopyText(\'' + escJs(s.remark) + '\',\'备注已复制\')">复制备注</button>' : '') +
       '</div>' +
       '<div class="cm-actions" id="cmAddChoice' + i + '"></div>' +
       '</div></article>';
-  }).join('') + '</div></div>';
+  }).join('') + '</div></div>' + communityPageFooterHtml('stations', list.length);
+}
+/* INT-7/W50：一键添加用官方名建站，投稿名保留进备注 */
+function communityAddName(s) {
+  var official = String((s && s.officialName) || '').trim();
+  var submitted = String((s && s.name) || '').trim();
+  var remark = '分享页添加 · ' + communityKindLabel(communityKindOf(s));
+  if (official && submitted && official !== submitted) remark += ' · 投稿名 ' + submitted;
+  return { name: official || submitted, remark: remark };
 }
 function communityAddStation(i) {
   var s = (communityState.stations || [])[i];
   if (!s) return;
-  if (s.inviteUrl) {
+  if (communityRegisterUrl(s)) {
     var box = document.getElementById('cmAddChoice' + i);
     if (box) {
       box.classList.add('stagger-in');
@@ -1425,28 +1899,31 @@ function communityAddStation(i) {
 }
 function communityOpenStationInvite(i) {
   var s = (communityState.stations || [])[i];
-  if (!s || !s.inviteUrl) return;
+  var regUrl = communityRegisterUrl(s);
+  if (!s || !regUrl) return;
   if (communityIsDemoItem(s)) { tipMsg('这是演示站，不能打开'); return; }
   communityReportRegisterClick('station', s);
-  communityOpenExternalUrl(s.inviteUrl);
+  communityOpenExternalUrl(regUrl);
 }
 function communityDoAdd(i, viaInvite) {
   var s = (communityState.stations || [])[i];
   if (!s) return;
   if (communityIsDemoItem(s)) { tipMsg('这是演示站，不能真实添加'); return; }
   if (!/^https:\/\//i.test(String(s.url || ''))) { tipMsg('这个站点地址不是 https，已拒绝添加'); return; }
-  if (viaInvite && s.inviteUrl) { communityReportRegisterClick('station', s); communityOpenExternalUrl(s.inviteUrl); }
+  var regUrl = communityRegisterUrl(s);
+  if (viaInvite && regUrl) { communityReportRegisterClick('station', s); communityOpenExternalUrl(regUrl); }
   var exists = stations.some(function (st) { return communitySiteKey(st.siteUrl) === communitySiteKey(s.url); });
   if (exists) { tipMsg('这个站点已经在你的列表里了'); renderCommunity(); return; }
+  var _addName = communityAddName(s);
   var st = {
-    id: genUniqueId('s'), defName: s.name, name: s.name,
+    id: genUniqueId('s'), defName: _addName.name, name: _addName.name,
     siteUrl: communityStationUrl(s.url), webUrl: null,
     type: s.type === 'sub2api' ? 'webview' : 'newapi', apiBase: null,
     webLogin: s.type === 'sub2api', checkinPath: '/', ckPage: null,
     dataKind: 'none', checkin: 'pending', note: null, seed: null, extraRows: null,
     addedAt: Date.now(), state: 'idle', live: null, models: null, quotaPerUnit: null,
     proxy: null, customHeaders: null, hasSensitiveHeaders: false,
-    remark: '分享页添加 · ' + communityKindLabel(communityKindOf(s)), customGroup: null,
+    remark: _addName.remark, customGroup: null,
     providerKind: communityKindOf(s) === 'paid' ? 'paid_relay' : null,
     stationKind: communityKindOf(s) === 'unknown' ? null : communityKindOf(s),
     adapterResolved: s.type === 'sub2api' ? 'sub2' : (s.type === 'newapi' ? 'newapi' : null),
@@ -1457,7 +1934,7 @@ function communityDoAdd(i, viaInvite) {
   stations.push(st);
   saveStations('now');
   if (typeof renderAll === 'function') renderAll(null);
-  tipMsg('已添加 ' + s.name + '，去站点页登录吧');
+  tipMsg('已添加 ' + _addName.name + '，去站点页登录吧');
   renderCommunity();
 }
 
@@ -1577,34 +2054,10 @@ function communityApplyExtract() {
 /* 复制如实报：剪贴板 API 失败走 execCommand 兜底，两路都失败就明说
    复制失败，绝不假报已复制（真实性规矩）。 */
 function communityCopyText(text, msg) {
-  var fallback = function () {
-    try {
-      var ta = document.createElement('textarea');
-      ta.value = String(text || '');
-      ta.setAttribute('readonly', '');
-      ta.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:.01;font-size:16px;z-index:9999';
-      document.body.appendChild(ta);
-      ta.focus(); ta.select();
-      try { ta.setSelectionRange(0, ta.value.length); } catch (e0) {}
-      var okCopy = !!(document.execCommand && document.execCommand('copy'));
-      document.body.removeChild(ta);
-      tipMsg(okCopy ? msg : '复制失败，请长按手动复制');
-      return okCopy;
-    } catch (e) { tipMsg('复制失败，请长按手动复制'); return false; }
-  };
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      /* 真机 WebView file:// 下 clipboard 可能挂住不 resolve 也不 reject，
-         备注复制点了没反应就是它。600ms 超时强制走 execCommand 兜底。 */
-      return Promise.race([
-        navigator.clipboard.writeText(text),
-        new Promise(function (_, rej) { setTimeout(function () { rej(new Error('clipboard-timeout')); }, 600); })
-      ]).then(
-        function () { tipMsg(msg); return true; },
-        function () { return fallback(); });
-    }
-  } catch (e2) {}
-  return Promise.resolve(fallback());
+  return copyTextUnified(String(text || '')).then(function (ok) {
+    tipMsg(ok ? msg : '复制失败，请长按手动复制');
+    return ok;
+  });
 }
 /* 完整邀请链接：有链接原样复制链接（aff 后缀逐字保留，不拼参数），
    点击打开注册走同一链接 */
@@ -1616,35 +2069,7 @@ function communityFullInviteLink(a) {
 }
 
 function communityToggleActPanel() {
-  if (communityState._actClosing) return;
-  if (communityState.actOpen) {
-    var drawer = document.getElementById('cmActDrawer');
-    if (drawer && communityCanMotion()) {
-      communityState._actClosing = true;
-      var entryBtn = document.querySelector('#communityHost .cm-act-entry');
-      if (entryBtn) entryBtn.textContent = '分享我的活动';
-      drawer.classList.remove('open');
-      setTimeout(function () {
-        communityState._actClosing = false;
-        communityState.actOpen = false;
-        if (communityState.tab === 'activities') renderCommunity();
-      }, 250);
-      return;
-    }
-    communityState.actOpen = false;
-    renderCommunity();
-    return;
-  }
-  communityState.actOpen = true;
-  communityState._actAnim = communityCanMotion();
-  renderCommunity();
-  if (communityState._actAnim) {
-    requestAnimationFrame(function () {
-      var d = document.getElementById('cmActDrawer');
-      if (d) d.classList.add('open');
-      communityState._actAnim = false;
-    });
-  }
+  communitySetPanel('actOpen', 'communityAct', 'cmActDrawer', '.cm-act-entry');
 }
 function communityActFormHtml() {
   var fm = communityState.actForm;
@@ -1671,10 +2096,10 @@ function communityActivitiesHtml() {
     return !a.expiresAt || new Date(a.expiresAt).getTime() > now;
   });
   var shown = list;
-  var h = '<button type="button" class="btn btn-primary cm-submit cm-share-entry cm-act-entry" onclick="communityToggleActPanel()">' +
-    ((communityState.actOpen && !communityState._actClosing) ? '收起分享我的活动' : '分享我的活动') + '</button>';
+  var h = '<button type="button" class="btn btn-primary cm-submit cm-share-entry cm-act-entry" aria-expanded="' + communityState.actOpen + '" onclick="communityToggleActPanel()">' +
+    (communityState.actOpen ? '收起分享我的活动' : '分享我的活动') + '</button>';
   if (communityState.actOpen) {
-    h += '<div class="cm-share-drawer' + ((communityState._actAnim || communityState._actClosing) ? '' : ' open') + '" id="cmActDrawer">' +
+    h += '<div class="cm-share-drawer open" id="cmActDrawer">' +
       '<div class="cm-share-inner">' + communityActFormHtml() + '</div></div>';
   }
   if (communityState.actDemo) {
@@ -1695,13 +2120,13 @@ function communityActivitiesHtml() {
       '<div class="cm-actions">' + (isDemoAct
         ? '<button type="button" class="btn btn-ghost" disabled>演示活动不可打开</button>'
         : a.url
-        ? '<button type="button" class="btn btn-primary" onclick="communityOpenActivity(' + i + ')">去注册</button>' +
-          '<button type="button" class="btn btn-ghost" onclick="communityCopyText(\'' + escJs(communityFullInviteLink(a)) + '\',\'邀请链接已复制\')">复制邀请链接</button>'
+        ? '<button type="button" class="btn btn-primary" onclick="communityOpenActivity(' + i + ')">' + communityLinkLabels(a.url).action + '</button>' +
+          '<button type="button" class="btn btn-ghost" onclick="communityCopyText(\'' + escJs(communityFullInviteLink(a)) + '\',\'' + communityLinkLabels(a.url).copy + '\')">' + communityLinkLabels(a.url).copyBtn + '</button>'
         : '') +
         (a.remark ? '<button type="button" class="btn btn-ghost" onclick="communityCopyText(\'' + escJs(a.remark) + '\',\'备注已复制\')">复制备注</button>' : '') +
       '</div>' +
       '</div></article>';
-  }).join('') + '</div></div>';
+  }).join('') + '</div></div>' + communityPageFooterHtml('activities', (communityState.activities || []).length);
   return h;
 }
 function communityOpenActivity(i) {
@@ -1715,6 +2140,7 @@ function communityOpenActivity(i) {
   if (link) { communityReportRegisterClick('activity', a); communityOpenExternalUrl(link); }
 }
 function communitySubmitActivity() {
+  if (!communityRequireDeviceId()) return;
   if (communityState.submittingActivity) return; // 防连点：投稿中重复点击直接忽略
   var fm = communityState.actForm;
   var title = (fm.title || '').trim(), desc = (fm.description || '').trim(), url = (fm.url || '').trim(), remark = (fm.remark || '').trim();
@@ -1881,7 +2307,7 @@ async function communityAutoFetchInvite(key, silent) {
     var accts = typeof ensureAccounts === 'function' ? ensureAccounts(st) : [{ id: st.activeAcctId || 'default' }];
     acct = accts.find(function (a) { return communityAcctLoggedIn(st, a); }) || accts[0];
     cred = (typeof getCredFor === 'function' && acct) ? getCredFor(st, acct) : (typeof getCred === 'function' ? getCred(st) : null);
-  } catch (eAc) {}
+  } catch (eAc) { typeof diagSwallow === 'function' && diagSwallow('19:2055', eAc); }
   if (silent && cred && cred.webUserRaw) {
     try {
       var rawObj = typeof cred.webUserRaw === 'string' ? JSON.parse(cred.webUserRaw) : cred.webUserRaw;
@@ -1894,7 +2320,7 @@ async function communityAutoFetchInvite(key, silent) {
         communitySyncInviteRowDom(key);
         return hit0;
       }
-    } catch (eRaw) {}
+    } catch (eRaw) { typeof diagSwallow === 'function' && diagSwallow('19:2068', eRaw); }
   }
   /* 第 2/3 层：复用已登录会话/系统访问令牌实拉接口 */
   if (typeof stationFetcher !== 'function' || typeof siteOrigin !== 'function') {
@@ -1922,22 +2348,35 @@ async function communityAutoFetchInvite(key, silent) {
       : ['/api/v1/user/aff', '/api/v1/user/invite', '/api/v1/auth/me', '/api/user/profile', '/api/user/info'];
     for (var pi = 0; pi < paths.length; pi++) {
       var res = null;
-      try { res = await fetcher(base + paths[pi], { method: 'GET', headers: headers, timeoutMs: 6500 }); } catch (eReq) {}
+      try { res = await fetcher(base + paths[pi], { method: 'GET', headers: headers, timeoutMs: 6500 }); } catch (eReq) { typeof diagSwallow === 'function' && diagSwallow('19:2096', eReq); }
       if (!res || !res.ok || !res.text) continue;
       var parsed = null;
-      try { parsed = JSON.parse(res.text); } catch (eJ) {}
+      try { parsed = JSON.parse(res.text); } catch (eJ) { typeof diagSwallow === 'function' && diagSwallow('19:2099', eJ); }
       if (!parsed || typeof parsed !== 'object') continue;
       found = communityExtractInviteFromObj(st, parsed, isNewApi);
       if (found) break;
     }
-  } catch (eAll) {}
+  } catch (eAll) { typeof diagSwallow === 'function' && diagSwallow('19:2104', eAll); }
   communityState.shareInviteBusy[key] = false;
   if (found) {
     st.affUrl = found;
     if (typeof saveStations === 'function') saveStations();
     communityState.shareInvite[key] = found;
-    communityState.shareInviteNote[key] = '已自动获取邀请链接，可按需修改';
-    if (!silent) tipMsg('已自动获取邀请链接');
+    var crossDomainWarn = false;
+    try {
+      var stHost = new URL(String(st.url || '')).hostname.toLowerCase();
+      var invHost = new URL(String(found)).hostname.toLowerCase();
+      if (stHost && invHost && stHost !== invHost && !invHost.endsWith('.' + stHost) && !stHost.endsWith('.' + invHost)) {
+        crossDomainWarn = true;
+      }
+    } catch (eCd) { typeof diagSwallow === 'function' && diagSwallow('19:2117', eCd); }
+    if (crossDomainWarn) {
+      communityState.shareInviteNote[key] = '注意：自动获取的邀请链接域名与本站不同，投稿前请核对确认';
+      if (!silent) tipMsg('已获取邀请链接，但域名与本站不同，请核对后再投稿', 4200);
+    } else {
+      communityState.shareInviteNote[key] = '已自动获取邀请链接，可按需修改';
+      if (!silent) tipMsg('已自动获取邀请链接');
+    }
   } else {
     communityState.shareInviteNote[key] = '该站未返回邀请链接，可手动粘贴';
     if (!silent) tipMsg('该站未开启邀请或暂不支持自动获取，请手动填写');
@@ -1970,6 +2409,7 @@ function communityToggleShare(el) {
 /* 串行投稿：逐个发、逐个记结果。并行投稿会撞限频且部分失败被报成
    全部完成；这里成功/失败/演示分别计数如实汇报，失败的保留勾选可重试。 */
 function communitySubmitShare() {
+  if (!communityRequireDeviceId()) return;
   if (communityState.submittingShare) return Promise.resolve(); // 防连点：投稿中重复点击直接忽略
   var cands = communityShareCandidates().filter(function (c) { return communityState.shareSel[c.key] && !communityCandidateShareStatus(c.key); });
   if (!cands.length) return Promise.resolve();
@@ -2065,6 +2505,16 @@ function communityMineDisplay(m) {
     : communityMineStatusMessage(st, m.kind || 'station',
         /已进入审核队列|已转人工审核队列/.test(String(m.message || '')) && (st === 'listed' || st === 'approved')
           ? '' : communityZhErrText(m.message || ''), m.reviewReason || '');
+  if ((st === 'listed' || st === 'approved') && m.editStatus) {
+    if (m.editStatus === 'pending' || m.editStatus === 'received') {
+      msg = '编辑审核中，旧内容保持上架，审核通过后自动替换';
+    } else if (m.editStatus === 'needs_human') {
+      msg = '编辑待人工审核，旧内容保持上架，审核通过后自动替换';
+    } else if (m.editStatus === 'rejected') {
+      msg = '编辑未通过' + (m.editReviewReason ? '：' + m.editReviewReason : '') +
+        '（旧内容保持上架，可长按再编辑）';
+    }
+  }
   return { st: st, label: label[st] || st, pillCls: pill[st] || 'info', msg: msg };
 }
 function communityMineBaseKey(m) {
@@ -2081,6 +2531,13 @@ function communityMineEntries(mine) {
     return { m: m, key: base + '#' + occ };
   });
 }
+/* 我的投稿计数：已上架必显示（旧云/旧数据缺字段兜底 0，与站点一致），
+   未上架不显示假 0。 */
+function communityMineRegisterCount(m, d) {
+  var st = d ? d.st : (m && m.status);
+  if (st !== 'listed' && st !== 'approved') return null;
+  return communityRegisterCountOf(m);
+}
 function communityMineCardHtml(m, mi, key) {
   var d = communityMineDisplay(m);
   var showActions = d.st === 'failed' || d.st === 'unknown';
@@ -2091,8 +2548,8 @@ function communityMineCardHtml(m, mi, key) {
     '<span class="mini-pill" data-cm-field="kind">' + (m.kind === 'activity' ? '活动' : '站点') + '</span>' +
     '<span class="mini-pill ' + d.pillCls + '" data-cm-field="status">' + esc(d.label) + '</span></div>' +
     '<div class="cm-url" data-cm-field="url">' + esc(m.url || '') + '</div><p class="cm-text" data-cm-field="msg">' + esc(d.msg) + '</p>' +
-    '<div class="m-status" data-cm-field="register"' + (typeof m.registerCount === 'number' ? '' : ' style="display:none"') + '>' +
-    (typeof m.registerCount === 'number' ? '你的链接已被注册 ' + m.registerCount + ' 次' : '') + '</div>' +
+    '<div class="m-status" data-cm-field="register"' + (communityMineRegisterCount(m, d) != null ? '' : ' style="display:none"') + '>' +
+    (communityMineRegisterCount(m, d) != null ? '你的链接被点击' + communityLinkLabels(m.inviteUrl || m.url).action + ' ' + communityMineRegisterCount(m, d) + ' 次' : '') + '</div>' +
     '<div class="cm-actions" data-cm-field="actions"' + (showActions ? '' : ' style="display:none"') + '>' +
     '<button type="button" class="btn btn-primary" data-cm-act="retry" onclick="event.stopPropagation();communityRetryMine(' + mi + ')">重试投稿</button>' +
     '<button type="button" class="btn btn-ghost" data-cm-act="delete" onclick="event.stopPropagation();communityMineDelete(' + mi + ')">删除</button></div>' +
@@ -2133,7 +2590,7 @@ function communityMineEnsureListDom(body) {
   if (listEl) return listEl;
   var empty = body.querySelector('.cm-mine-empty');
   if (empty) empty.remove();
-  var h = '<p class="cm-hint cm-mine-hint">长按卡片可删除投稿</p>' +
+  var h = '<p class="cm-hint cm-mine-hint">长按卡片可编辑或删除投稿</p>' +
     '<div class="doc-list-group cm-group cm-mine-group"><div class="mini-list cm-mine-list"></div></div>';
   body.insertAdjacentHTML('beforeend', h);
   communitySyncMineRefreshBtn();
@@ -2194,8 +2651,9 @@ function communityMineUpdateCard(card, m, key) {
   }
   var reg = card.querySelector('[data-cm-field="register"]');
   if (reg) {
-    if (typeof m.registerCount === 'number') {
-      var regText = '你的链接已被注册 ' + m.registerCount + ' 次';
+    var mineCount = communityMineRegisterCount(m, d);
+    if (mineCount != null) {
+      var regText = '你的链接被点击' + communityLinkLabels(m.inviteUrl || m.url).action + ' ' + mineCount + ' 次';
       if (reg.textContent !== regText) reg.textContent = regText;
       if (reg.style.display === 'none') reg.style.display = '';
     } else if (reg.style.display !== 'none') reg.style.display = 'none';
@@ -2282,7 +2740,7 @@ function communityMineManualRefresh() {
   if (communityMineRefreshing) return;
   communityRefreshMineStatus().then(function (r) {
     communitySyncMineRefreshBtn();
-    tipMsg(r === 'ok' ? (communityMineHasReviewing() ? '审核状态已刷新' : '投稿状态已刷新') : (r === 'busy' ? '正在刷新中…' : '刷新失败，显示的是上次状态'));
+    tipMsg(r === 'ok' ? (communityMineHasReviewing() ? '审核状态已刷新' : '投稿状态已刷新') : (r === 'busy' ? '正在刷新中…' : (r === 'nodevice' ? '设备标识不可用，我的投稿暂不可用，请重启 App 后重试' : '刷新失败，显示的是上次状态')));
   });
 }
 
@@ -2297,6 +2755,8 @@ function communityRefreshMineStatus() {
   if (reconciledLocal.removed) communityPatchMineDom(reconciledLocal.mine);
   if (_cmMineRefreshPromise) return _cmMineRefreshPromise;
   if (!communityApiBase()) return Promise.resolve('noapi');
+  /* INT-7/W49：无 deviceId 明示不可用，绝不带空串上报 */
+  if (!communityRequireDeviceId()) return Promise.resolve('nodevice');
   var mine = communityMine();
   var ids = mine.map(function (m) { return m.submissionId; }).filter(Boolean);
   var clientIds = mine.filter(function (m) { return !m.submissionId && m.clientSubmissionId; })
@@ -2312,10 +2772,17 @@ function communityRefreshMineStatus() {
      旧云端不认 mode 时只按 ids 回，行为与以前一致、不会假找回。 */
   communityMineRefreshing = true;
   communitySyncMineRefreshBtn();
-  _cmMineRefreshPromise = communityFetch('/submissionStatus', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deviceId: communityDeviceId(), mode: 'mine', ids: ids, clientIds: clientIds, lookups: lookups })
-  }).then(function (d) {
+  var communityMineAllPages = function (page, acc) {
+    return communityFetch('/submissionStatus', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: communityDeviceId(), mode: 'mine', page: page, pageSize: 100, ids: ids, clientIds: clientIds, lookups: lookups })
+    }).then(function (d) {
+      var all = acc.concat(d.items || []);
+      if (d.truncated && page < 20) return communityMineAllPages(page + 1, all);
+      return { items: all, truncated: !!d.truncated };
+    });
+  };
+  _cmMineRefreshPromise = communityMineAllPages(1, []).then(function (d) {
     var items = d.items || [];
     var byId = {}, byClientId = {};
     items.forEach(function (it) {
@@ -2327,8 +2794,18 @@ function communityRefreshMineStatus() {
       var it = (m.submissionId && byId[m.submissionId]) ||
         (m.clientSubmissionId && byClientId[m.clientSubmissionId]);
       if (!it) return m;
-      if (m.status !== it.status || m.message !== it.message || (m.reviewReason || '') !== (it.reviewReason || '') || m.registerCount !== it.registerCount || !m.submissionId) changed = true;
-      return Object.assign({}, m, { submissionId: it.submissionId || m.submissionId, status: communityMineNormStatus(it.status), message: communityMineStatusMessage(it.status, m.kind || it.kind || 'station', it.message || m.message, it.reviewReason || ''), reviewReason: it.reviewReason || '', registerCount: it.registerCount });
+      if (m.status !== it.status || m.message !== it.message || (m.reviewReason || '') !== (it.reviewReason || '') || m.registerCount !== it.registerCount || !m.submissionId ||
+          (m.editStatus || '') !== (it.editStatus || '') || (m.editSeq || 0) !== (it.editSeq || 0) ||
+          m.name !== it.name || m.url !== it.url) changed = true;
+      return Object.assign({}, m, { submissionId: it.submissionId || m.submissionId, status: communityMineNormStatus(it.status), message: communityMineStatusMessage(it.status, m.kind || it.kind || 'station', it.message || m.message, it.reviewReason || ''), reviewReason: it.reviewReason || '', registerCount: it.registerCount,
+        name: it.name || m.name, url: it.url || m.url, type: it.type || m.type,
+        stationKind: it.stationKind || m.stationKind, inviteUrl: it.inviteUrl || '',
+        inviteCode: it.inviteCode || '', remark: it.remark || '',
+        description: it.description || '', expiresAt: it.expiresAt || null,
+        category: it.category || m.category || '', note: it.note || '',
+        editStatus: it.editStatus || '', editReviewReason: it.editReviewReason || '',
+        editSeq: it.editSeq || 0, editCount: it.editCount || 0,
+        pendingEdit: it.pendingEdit || null });
     });
     /* URL 对账命中：云端已有同投稿且在审核/已上架。本地已有该
        submissionId 的卡则删旧失败卡；没有则把旧卡转成真状态。 */
@@ -2373,6 +2850,8 @@ function communityRefreshMineStatus() {
         if (next[i].status !== 'sending' && communityMineSameSubmission(next[i], it)) { twin = next[i]; break; }
       }
       if (twin) {
+        var _rank = function (st) { return st === 'listed' || st === 'approved' ? 3 : st === 'pending' || st === 'needs_human' ? 2 : 1; };
+        if (_rank(it.status) < _rank(twin.status)) return;
         twin.submissionId = it.submissionId;
         if (it.clientSubmissionId && !twin.clientSubmissionId) twin.clientSubmissionId = it.clientSubmissionId;
         twin.status = communityMineNormStatus(it.status);
@@ -2393,7 +2872,11 @@ function communityRefreshMineStatus() {
         clientSubmissionId: it.clientSubmissionId || '', submissionId: it.submissionId,
         status: communityMineNormStatus(it.status),
         message: communityMineStatusMessage(it.status, it.kind || 'station', it.message || '', it.reviewReason || ''),
-        reviewReason: it.reviewReason || '', registerCount: it.registerCount, at: at
+        reviewReason: it.reviewReason || '', registerCount: it.registerCount, at: at,
+        category: it.category || '', note: it.note || '',
+        editStatus: it.editStatus || '', editReviewReason: it.editReviewReason || '',
+        editSeq: it.editSeq || 0, editCount: it.editCount || 0,
+        pendingEdit: it.pendingEdit || null
       };
       var pos = next.length;
       for (var j = 0; j < next.length; j++) {
@@ -2422,7 +2905,9 @@ function communityRefreshMineStatus() {
 function communityMineHtml() {
   var mine = communityReconcileMine().mine;
   if (!mine.length) return '<div class="cm-empty cm-mine-empty">还没有投稿，去「新站分享」或「活动分享」投稿吧</div>';
-  return '<p class="cm-hint cm-mine-hint">长按卡片可删除投稿</p><div class="doc-list-group cm-group cm-mine-group"><div class="mini-list cm-mine-list">' +
+  return '<p class="cm-hint cm-mine-hint">长按卡片可编辑或删除投稿</p>' +
+    communityMineEditFormHtml() +
+    '<div class="doc-list-group cm-group cm-mine-group"><div class="mini-list cm-mine-list">' +
     communityMineEntries(mine).map(function (entry, mi) {
       return communityMineCardHtml(entry.m, mi, entry.key);
     }).join('') + '</div></div>';
@@ -2485,7 +2970,8 @@ function communityRetryMine(idx) {
       if (!payload.url) payload.url = m.url || '';
       delete payload.kind; delete payload.title; delete payload.description;
     }
-    payload.deviceId = communityDeviceId();
+    payload.deviceId = communityRequireDeviceId();
+    if (!payload.deviceId) { done(); return; }
     payload.clientSubmissionId = m.clientSubmissionId;
     var cid = m.clientSubmissionId;
     communityPatchMineDom(communityUpsertMine({ clientSubmissionId: cid, payload: payload, status: 'sending', message: '投稿发送中，结果未确认', at: Date.now() }));
@@ -2517,19 +3003,418 @@ function communityRetryMine(idx) {
   });
 }
 
-var _cmMinePressTimer = null, _cmMinePressXY = null;
+/* ===== 我的投稿长按菜单 + 编辑重审（用户拍板 2026-12-24）=====
+   长按卡片弹 App 内菜单（编辑/删除/取消，不用原生弹窗）；编辑表单预填
+   现有内容（有待审版以最新待审版为底），提交后旧内容保持上架展示，
+   新内容隔离待审，审核通过后原子替换、原地刷新出现新内容；拒绝旧版
+   原样保留并回事实原因。注册次数全程保留（云端实体计数接续）。 */
+function communityMineCanEdit(m) {
+  if (!m || !m.submissionId) return false;
+  return ['listed', 'approved', 'pending', 'needs_human', 'rejected',
+    'auto_rejected', 'expired'].indexOf(m.status) >= 0;
+}
+function communityMineEditPrefill(m) {
+  m = m || {};
+  var kind = m.kind === 'activity' ? 'activity' : 'station';
+  var pe = m.pendingEdit || null;
+  var pay = m.payload || {};
+  function pick(k, fallback) {
+    if (pe && pe[k] != null && pe[k] !== '') return pe[k];
+    if (pe && (k === 'inviteUrl' || k === 'remark' || k === 'inviteCode' ||
+        k === 'note' || k === 'expiresAt')) return pe[k] == null ? '' : pe[k];
+    if (m[k] != null && m[k] !== '') return m[k];
+    if (pay[k] != null && pay[k] !== '') return pay[k];
+    return fallback == null ? '' : fallback;
+  }
+  if (kind === 'activity') {
+    var exp = pick('expiresAt', '');
+    var expDate = '';
+    if (exp) {
+      var d = new Date(exp);
+      if (!isNaN(d.getTime())) {
+        var local = new Date(d.getTime() + 8 * 3600e3);
+        expDate = local.toISOString().slice(0, 10);
+      }
+    }
+    return {
+      title: (pe && pe.title) || m.name || pay.title || '',
+      description: pick('description', ''),
+      url: pick('url', ''),
+      inviteCode: pick('inviteCode', ''),
+      remark: pick('remark', ''),
+      expiresAt: expDate,
+      category: pick('category', 'activity'),
+    };
+  }
+  return {
+    name: (pe && pe.name) || m.name || pay.name || '',
+    url: pick('url', ''),
+    stationKind: pick('stationKind', 'unknown'),
+    type: pick('type', 'unknown'),
+    inviteUrl: pick('inviteUrl', ''),
+    remark: pick('remark', ''),
+    note: pick('note', ''),
+  };
+}
+function communityMineEditPayload(m, form, deviceId) {
+  form = form || {};
+  var payload = {
+    editSubmissionId: m.submissionId,
+    baseEditSeq: m.editSeq || 0,
+    deviceId: deviceId,
+  };
+  if ((m.kind || 'station') === 'activity') {
+    payload.kind = 'activity';
+    payload.title = String(form.title || '').trim();
+    payload.description = String(form.description || '').trim();
+    payload.url = String(form.url || '').trim();
+    payload.inviteCode = String(form.inviteCode || '').trim();
+    payload.remark = String(form.remark || '').trim();
+    payload.category = form.category || 'activity';
+    if (form.expiresAt) {
+      var exp = new Date(form.expiresAt + 'T23:59:59+08:00');
+      payload.expiresAt = isNaN(exp.getTime()) ? null : exp.toISOString();
+    } else payload.expiresAt = null;
+    return payload;
+  }
+  payload.name = String(form.name || '').trim();
+  payload.url = String(form.url || '').trim();
+  payload.stationKind = form.stationKind === 'paid' ? 'paid'
+    : form.stationKind === 'charity' ? 'charity' : 'unknown';
+  payload.type = (form.type === 'newapi' || form.type === 'sub2api')
+    ? form.type : 'unknown';
+  payload.inviteUrl = String(form.inviteUrl || '').trim();
+  payload.remark = String(form.remark || '').trim();
+  payload.note = String(form.note || '').trim();
+  return payload;
+}
+function communityMineMenuHtml(m, idx) {
+  m = m || {};
+  var canEdit = communityMineCanEdit(m);
+  var editNote = canEdit
+    ? '编辑后旧内容保持上架，审核通过后替换为新内容'
+    : (m.status === 'delisted' ? '已下架投稿不能编辑'
+      : !m.submissionId ? '没有云端投稿记录，不能编辑'
+      : '当前状态不能编辑');
+  return '<div class="cm-ann-mask cm-mine-menu-mask" id="cmMineMenuMask" ' +
+    'onclick="communityMineCloseMenu()"></div>' +
+    '<div class="cm-ann-sheet cm-mine-menu-sheet" id="cmMineMenuSheet" role="dialog" aria-label="投稿操作">' +
+    '<div class="cm-ann-grab"></div>' +
+    '<div class="cm-ann-title cm-mine-menu-title">' + esc(m.name || '我的投稿') + '</div>' +
+    '<p class="f-note cm-mine-menu-note">' + esc(editNote) + '</p>' +
+    '<button type="button" class="btn btn-primary cm-submit cm-mine-menu-edit"' +
+    (canEdit ? '' : ' disabled') +
+    ' onclick="communityMineMenuEdit(' + idx + ')">编辑投稿</button>' +
+    '<button type="button" class="btn btn-danger cm-submit cm-mine-menu-delete" ' +
+    'onclick="communityMineMenuDelete(' + idx + ')">删除投稿</button>' +
+    '<button type="button" class="btn btn-ghost cm-submit cm-mine-menu-cancel" ' +
+    'onclick="communityMineCloseMenu()">取消</button></div>';
+}
+var _cmMineMenuAt = 0;
+function communityMineOpenMenu(idx) {
+  var m = communityMine()[idx];
+  if (!m || !document.body) return;
+  communityMineCloseMenu(true);
+  _cmMineMenuAt = Date.now();
+  document.body.insertAdjacentHTML('beforeend', communityMineMenuHtml(m, idx));
+  if (typeof layerPush === 'function') layerPush('communityMineMenu');
+  requestAnimationFrame(function () {
+    var sh = document.getElementById('cmMineMenuSheet');
+    var mk = document.getElementById('cmMineMenuMask');
+    if (sh) sh.classList.add('open');
+    if (mk) mk.classList.add('open');
+  });
+}
+function communityMineCloseMenu(immediate) {
+  var sh = document.getElementById('cmMineMenuSheet');
+  var mk = document.getElementById('cmMineMenuMask');
+  if (!sh && !mk) return;
+  /* 长按松手那一下的 click 可能落到刚弹出的遮罩上：350ms 内不关 */
+  if (!immediate && Date.now() - _cmMineMenuAt < 350) return;
+  if (sh) sh.classList.remove('open');
+  if (mk) mk.classList.remove('open');
+  if (typeof layerPop === 'function') layerPop('communityMineMenu');
+  var wait = (!immediate && communityCanMotion()) ? 300 : 0;
+  if (!wait) {
+    if (sh) sh.remove();
+    if (mk) mk.remove();
+    return;
+  }
+  setTimeout(function () {
+    if (sh) sh.remove();
+    if (mk) mk.remove();
+  }, wait);
+}
+function communityMineMenuEdit(idx) {
+  communityMineCloseMenu(true);
+  communityMineOpenEdit(idx);
+}
+function communityMineMenuDelete(idx) {
+  communityMineCloseMenu(true);
+  communityMineDelete(idx);
+}
+function communityMineOpenEdit(idx) {
+  var m = communityMine()[idx];
+  if (!m) return;
+  if (!communityMineCanEdit(m)) {
+    tipMsg(m.status === 'delisted' ? '已下架投稿不能编辑' : '当前状态不能编辑');
+    return;
+  }
+  communityState.mineEdit = {
+    idx: idx, submissionId: m.submissionId,
+    kind: m.kind === 'activity' ? 'activity' : 'station',
+    form: communityMineEditPrefill(m), submitting: false,
+  };
+  if (typeof layerPush === 'function') layerPush('communityMineEdit');
+  renderCommunity();
+  setTimeout(function () {
+    var el = document.getElementById('cmMineEditCard');
+    if (el && el.scrollIntoView) {
+      try { el.scrollIntoView({ behavior: communityCanMotion() ? 'smooth' : 'auto', block: 'start' }); }
+      catch (e) { el.scrollIntoView(); }
+    }
+  }, 60);
+}
+function communityMineCloseEdit() {
+  if (communityState.mineEdit && communityState.mineEdit.submitting) return;
+  communityState.mineEdit = null;
+  if (typeof layerPop === 'function') layerPop('communityMineEdit');
+  renderCommunity();
+}
+function communityMineEditField(k, v) {
+  if (communityState.mineEdit) communityState.mineEdit.form[k] = v;
+}
+function communityMineEditFormHtml() {
+  var ed = communityState.mineEdit;
+  if (!ed) return '';
+  var fm = ed.form || {};
+  var busy = !!ed.submitting;
+  var note = '<p class="f-note">提交后旧内容保持上架展示，新内容重新审核；' +
+    '审核通过后自动替换为新内容，拒绝则旧内容原样保留。注册次数保留不重置。</p>';
+  var actions = '<div class="cm-actions">' +
+    '<button type="button" class="btn btn-primary cm-mine-edit-submit" ' +
+    (busy ? 'disabled aria-busy="true"' : '') +
+    ' onclick="communityMineSubmitEdit()">' + (busy ? '提交中…请稍候' : '提交编辑') + '</button>' +
+    '<button type="button" class="btn btn-ghost" ' + (busy ? 'disabled' : '') +
+    ' onclick="communityMineCloseEdit()">取消</button></div>';
+  if (ed.kind === 'activity') {
+    return '<article class="card cm-form-card cm-mine-edit-card" id="cmMineEditCard">' +
+      '<div class="doc-sec-head" style="margin-top:0"><h2 class="doc-h2">编辑活动投稿</h2></div>' +
+      '<div class="f-row"><label class="f-label lab" for="cmEditTitle">标题</label>' +
+      '<input class="f-input" id="cmEditTitle" type="text" maxlength="60" value="' + esc(fm.title || '') +
+      '" oninput="communityMineEditField(\'title\',this.value)"></div>' +
+      '<div class="f-row"><label class="f-label lab" for="cmEditDesc">活动说明</label>' +
+      '<textarea class="f-input" id="cmEditDesc" maxlength="500" rows="3" ' +
+      'oninput="communityMineEditField(\'description\',this.value)">' + esc(fm.description || '') + '</textarea></div>' +
+      '<div class="f-row"><label class="f-label lab" for="cmEditUrl">邀请链接</label>' +
+      '<input class="f-input" id="cmEditUrl" type="url" placeholder="https://…/register?aff=…" value="' + esc(fm.url || '') +
+      '" oninput="communityMineEditField(\'url\',this.value)"></div>' +
+      '<div class="f-row"><label class="f-label lab" for="cmEditCode">邀请码（可选）</label>' +
+      '<input class="f-input" id="cmEditCode" type="text" maxlength="1024" value="' + esc(fm.inviteCode || '') +
+      '" oninput="communityMineEditField(\'inviteCode\',this.value)"></div>' +
+      '<div class="f-row"><label class="f-label lab" for="cmEditRemark">备注（长注册码等，可选）</label>' +
+      '<textarea class="f-input" id="cmEditRemark" maxlength="2048" rows="3" ' +
+      'oninput="communityMineEditField(\'remark\',this.value)">' + esc(fm.remark || '') + '</textarea></div>' +
+      '<div class="f-row"><label class="f-label lab" for="cmEditExp">有效期（选填，空=长期有效）</label>' +
+      '<input class="f-input" id="cmEditExp" type="date" aria-label="有效期" value="' + esc(fm.expiresAt || '') +
+      '" onchange="communityMineEditField(\'expiresAt\',this.value)"></div>' +
+      note + actions + '</article>';
+  }
+  return '<article class="card cm-form-card cm-mine-edit-card" id="cmMineEditCard">' +
+    '<div class="doc-sec-head" style="margin-top:0"><h2 class="doc-h2">编辑站点投稿</h2></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmEditName">站点名称</label>' +
+    '<input class="f-input" id="cmEditName" type="text" maxlength="60" value="' + esc(fm.name || '') +
+    '" oninput="communityMineEditField(\'name\',this.value)"></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmEditUrl">站点网址（https）</label>' +
+    '<input class="f-input" id="cmEditUrl" type="url" placeholder="https://example.com" value="' + esc(fm.url || '') +
+    '" oninput="communityMineEditField(\'url\',this.value)"></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmEditKind">站点性质</label>' +
+    '<select class="f-input" id="cmEditKind" aria-label="站点性质" onchange="communityMineEditField(\'stationKind\',this.value)">' +
+    '<option value="charity"' + (fm.stationKind === 'charity' ? ' selected' : '') + '>公益站</option>' +
+    '<option value="paid"' + (fm.stationKind === 'paid' ? ' selected' : '') + '>付费站</option>' +
+    '<option value="unknown"' + (fm.stationKind !== 'charity' && fm.stationKind !== 'paid' ? ' selected' : '') + '>未标注</option></select></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmEditType">站点架构 / 适配状态</label>' +
+    '<select class="f-input" id="cmEditType" aria-label="站点架构或适配状态" onchange="communityMineEditField(\'type\',this.value)">' +
+    '<option value="unknown"' + ((fm.type !== 'newapi' && fm.type !== 'sub2api') ? ' selected' : '') + '>未适配 / 未知类型</option>' +
+    '<option value="newapi"' + (fm.type === 'newapi' ? ' selected' : '') + '>New API</option>' +
+    '<option value="sub2api"' + (fm.type === 'sub2api' ? ' selected' : '') + '>Sub2API</option></select></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmEditInvite">邀请链接（可选，https）</label>' +
+    '<input class="f-input" id="cmEditInvite" type="url" placeholder="https://…/register?aff=…" value="' + esc(fm.inviteUrl || '') +
+    '" oninput="communityMineEditField(\'inviteUrl\',this.value)"></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmEditNote">说明（可选）</label>' +
+    '<input class="f-input" id="cmEditNote" type="text" maxlength="300" value="' + esc(fm.note || '') +
+    '" oninput="communityMineEditField(\'note\',this.value)"></div>' +
+    '<div class="f-row"><label class="f-label lab" for="cmEditRemark">备注（可选）</label>' +
+    '<textarea class="f-input" id="cmEditRemark" maxlength="2048" rows="3" ' +
+    'oninput="communityMineEditField(\'remark\',this.value)">' + esc(fm.remark || '') + '</textarea></div>' +
+    note + actions + '</article>';
+}
+function communityMineSubmitEdit() {
+  var ed = communityState.mineEdit;
+  if (!ed || ed.submitting) return;
+  var mine = communityMine();
+  var m = null;
+  for (var i = 0; i < mine.length; i++) {
+    if (mine[i].submissionId === ed.submissionId) { m = mine[i]; break; }
+  }
+  if (!m) { tipMsg('投稿记录已变化，请刷新后重试'); return; }
+  var fm = ed.form || {};
+  var payload;
+  if (ed.kind === 'activity') {
+    if (String(fm.title || '').trim().length < 2) { tipMsg('活动标题至少 2 个字符'); return; }
+    if (String(fm.description || '').trim().length < 4) { tipMsg('活动说明至少 4 个字符'); return; }
+    if (!String(fm.url || '').trim() && !String(fm.inviteCode || '').trim()) {
+      tipMsg('邀请链接与邀请码至少填一个'); return;
+    }
+    if (String(fm.url || '').trim() && !/^https:\/\//i.test(String(fm.url).trim())) {
+      tipMsg('活动链接须为 https'); return;
+    }
+    if (fm.expiresAt) {
+      var exp = new Date(fm.expiresAt + 'T23:59:59+08:00');
+      if (isNaN(exp.getTime()) || exp.getTime() <= Date.now()) {
+        tipMsg('有效期必须在未来'); return;
+      }
+    }
+    var badAct = communityProfanityField([
+      ['标题', fm.title || ''], ['活动说明', fm.description || ''],
+      ['备注', fm.remark || '']]);
+    if (badAct) { tipMsg(badAct + '含违禁词，请修改后再提交'); return; }
+  } else {
+    if (String(fm.name || '').trim().length < 2) { tipMsg('站点名称至少 2 个字符'); return; }
+    if (/[<>"'`]/.test(String(fm.name || ''))) { tipMsg('站点名称不能包含非法字符'); return; }
+    if (!/^https:\/\//i.test(String(fm.url || '').trim())) {
+      tipMsg('站点网址须为 https:// 开头'); return;
+    }
+    if (String(fm.inviteUrl || '').trim() &&
+        !/^https:\/\//i.test(String(fm.inviteUrl).trim())) {
+      tipMsg('邀请链接须为 https:// 开头'); return;
+    }
+    var badSt = communityProfanityField([
+      ['站名', fm.name || ''], ['说明', fm.note || ''], ['备注', fm.remark || '']]);
+    if (badSt) { tipMsg(badSt + '含违禁词，请修改后再提交'); return; }
+  }
+  var deviceId = communityRequireDeviceId();
+  if (!deviceId) return;
+  payload = communityMineEditPayload(m, fm, deviceId);
+  ed.submitting = true;
+  renderCommunity();
+  communityFetch('/submitStation', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function (d) {
+    ed.submitting = false;
+    var replaced = communityMineNormStatus(d.status) === 'listed' && !d.editStatus;
+    var rec = {
+      submissionId: d.submissionId || m.submissionId,
+      clientSubmissionId: m.clientSubmissionId || '',
+      status: d.status || 'pending',
+      editStatus: d.editStatus || '',
+      editSeq: typeof d.editSeq === 'number' ? d.editSeq : (m.editSeq || 0),
+      editReviewReason: '',
+      message: communityMineStatusMessage(d.status || 'pending', ed.kind, d.message),
+      at: Date.now(),
+    };
+    if (replaced) {
+      /* 已原子替换：本地卡同步新内容，列表原地刷新出现新内容 */
+      rec.pendingEdit = null;
+      if (ed.kind === 'activity') {
+        rec.name = payload.title; rec.url = payload.url;
+        rec.description = payload.description; rec.inviteCode = payload.inviteCode;
+        rec.remark = payload.remark; rec.expiresAt = payload.expiresAt;
+        rec.category = payload.category;
+      } else {
+        rec.name = payload.name; rec.url = payload.url;
+        rec.stationKind = payload.stationKind; rec.type = payload.type;
+        rec.inviteUrl = payload.inviteUrl; rec.remark = payload.remark;
+        rec.note = payload.note;
+      }
+    } else if (d.editStatus) {
+      /* 待审期间旧版展示：本地卡保留旧内容，待审版存 pendingEdit 作预填底 */
+      rec.pendingEdit = ed.kind === 'activity'
+        ? { title: payload.title, description: payload.description, url: payload.url,
+            inviteCode: payload.inviteCode, remark: payload.remark,
+            expiresAt: payload.expiresAt, category: payload.category }
+        : { name: payload.name, url: payload.url, stationKind: payload.stationKind,
+            type: payload.type, inviteUrl: payload.inviteUrl,
+            remark: payload.remark, note: payload.note };
+    } else {
+      rec.pendingEdit = null;
+      if (ed.kind === 'activity') {
+        rec.name = payload.title; rec.url = payload.url;
+        rec.description = payload.description; rec.inviteCode = payload.inviteCode;
+        rec.remark = payload.remark; rec.expiresAt = payload.expiresAt;
+      } else {
+        rec.name = payload.name; rec.url = payload.url;
+        rec.stationKind = payload.stationKind; rec.type = payload.type;
+        rec.inviteUrl = payload.inviteUrl; rec.remark = payload.remark;
+        rec.note = payload.note;
+      }
+    }
+    communityUpsertMine(rec);
+    communityState.mineEdit = null;
+    if (typeof layerPop === 'function') layerPop('communityMineEdit');
+    renderCommunity();
+    communityPatchMineDom(communityMine());
+    if (replaced) {
+      communityLoad();
+      tipMsg('编辑已通过并替换上架，注册次数保留');
+    } else if (d.editStatus === 'needs_human') {
+      tipMsg('编辑已转人工审核，旧内容保持上架');
+    } else if (d.editStatus) {
+      tipMsg('编辑审核中，旧内容保持上架');
+    } else if (d.status === 'needs_human') {
+      tipMsg('编辑已转人工审核，状态在「我的投稿」');
+    } else {
+      tipMsg('编辑已提交，审核状态在「我的投稿」');
+    }
+  }).catch(function (e) {
+    ed.submitting = false;
+    renderCommunity();
+    if (e && e.code === 'edit_conflict') {
+      tipMsg('投稿已被更新，正在刷新以最新版本为准');
+      communityRefreshMineStatus();
+    } else if (e && (e.code === 'timeout' || e.code === 'network')) {
+      tipMsg('编辑结果未确认，旧内容保持不变，请刷新「我的投稿」确认');
+      communityRefreshMineStatus();
+    } else {
+      tipMsg('编辑失败：' + communityZhErrText((e && e.message) || '网络异常'));
+    }
+  });
+}
+
+var _cmMinePressTimer = null, _cmMinePressXY = null, _cmMinePressCard = null;
 function communityMinePressStart(ev, idx) {
-  /* 按钮上的按下不启动卡片长按，防点删除/重试同时触发长按删除 */
+  /* 按钮上的按下不启动卡片长按，防点删除/重试同时触发长按菜单 */
   if (ev && ev.target && ev.target.closest && ev.target.closest('button,a,input,textarea,select,label')) return;
   communityMinePressCancel();
   _cmMinePressXY = ev ? [ev.clientX, ev.clientY] : null;
-  _cmMinePressTimer = setTimeout(function () { _cmLongPressAt = Date.now(); communityMineDelete(idx); }, 520);
+  _cmMinePressCard = (ev && ev.currentTarget) || null;
+  if (_cmMinePressCard && _cmMinePressCard.classList) {
+    _cmMinePressCard.classList.add('cm-mine-pressing');
+  }
+  _cmMinePressTimer = setTimeout(function () {
+    _cmMinePressTimer = null;
+    _cmLongPressAt = Date.now();
+    if (_cmMinePressCard && _cmMinePressCard.classList) {
+      _cmMinePressCard.classList.remove('cm-mine-pressing');
+    }
+    _cmMinePressCard = null;
+    if (typeof doHaptic === 'function') doHaptic('tap');
+    communityMineOpenMenu(idx);
+  }, 520);
 }
 function communityMinePressMove(ev) {
+  /* 滑动切页/滚动一动就取消长按，绝不与手势打架 */
   if (!_cmMinePressTimer || !_cmMinePressXY || !ev) return;
   if (Math.abs(ev.clientX - _cmMinePressXY[0]) > 8 || Math.abs(ev.clientY - _cmMinePressXY[1]) > 8) communityMinePressCancel();
 }
-function communityMinePressCancel() { if (_cmMinePressTimer) { clearTimeout(_cmMinePressTimer); _cmMinePressTimer = null; } }
+function communityMinePressCancel() {
+  if (_cmMinePressTimer) { clearTimeout(_cmMinePressTimer); _cmMinePressTimer = null; }
+  if (_cmMinePressCard && _cmMinePressCard.classList) {
+    _cmMinePressCard.classList.remove('cm-mine-pressing');
+  }
+  _cmMinePressCard = null;
+}
 async function communityMineDelete(idx) {
   var mine = communityMine(); var m = mine[idx]; if (!m) return;
   var card0 = communityMineDomCards()[idx] || null;
@@ -2541,8 +3426,12 @@ async function communityMineDelete(idx) {
      deleteSubmission（已上架同步下架、审核中撤回审核、其余删云端记录）；
      无 submissionId 或未连接口时只删本地，云端不受影响。 */
   var hasCloud = !!(m.submissionId && communityApiBase());
+  /* INT-7/W49：云端删除须 deviceId 守卫；无 id 只删本地并明示，
+     绝不带空串调 deleteSubmission。 */
+  var _delDeviceId = hasCloud ? communityRequireDeviceId() : '';
+  if (hasCloud && !_delDeviceId) hasCloud = false;
   var delText = !hasCloud
-    ? (m.submissionId ? '仅删本地记录（当前未连接分享接口，云端记录不受影响）。' : '仅删本地记录（没有云端投稿记录）。')
+    ? (m.submissionId ? '仅删本地记录（设备标识不可用或未连接分享接口，云端记录不受影响）。' : '仅删本地记录（没有云端投稿记录）。')
     : listed ? '已上架的会同步请求云端下架，并删除本地记录。'
     : reviewing ? '投稿还在审核中，删除会撤回审核，并删除本地记录。'
     : '云端记录将一并删除，本地记录也会删除。';
@@ -2566,6 +3455,13 @@ async function communityMineDelete(idx) {
   if (!removed && idx >= 0 && idx < next.length &&
       next[idx].name === m.name && next[idx].url === m.url) next.splice(idx, 1);
   communitySaveMine(next);
+  if (communityState.mineEdit && m.submissionId &&
+      communityState.mineEdit.submissionId === m.submissionId) {
+    communityState.mineEdit = null;
+    if (typeof layerPop === 'function') layerPop('communityMineEdit');
+    var editCard = document.getElementById('cmMineEditCard');
+    if (editCard) editCard.remove();
+  }
   var card = null;
   var cards = communityMineDomCards();
   for (var i = 0; i < cards.length; i++) {
@@ -2580,7 +3476,7 @@ async function communityMineDelete(idx) {
   else communityPatchMineDom(next);
   if (hasCloud) {
     tipMsg('已删除，云端同步中…');
-    communityFetch('/deleteSubmission', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: communityDeviceId(), id: m.submissionId }) })
+    communityFetch('/deleteSubmission', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: _delDeviceId, id: m.submissionId }) })
       .then(function (d) { tipMsg(d && d.delisted ? '已删除并下架' : (reviewing ? '已撤回审核并删除' : '已删除投稿')); })
       .catch(function () { tipMsg('本地已删除，云端删除未确认'); });
   } else tipMsg('已删除投稿');
@@ -2607,13 +3503,27 @@ function communityQueryForAssistant(args) {
     var anyDemo = !!communityState.demo || ((kind === 'all' || kind === 'activities') && actDemo);
     var out = { ok: true, demo: anyDemo, actDemo: actDemo, note: communityState.demo ? '分享页以下为演示数据，回答时须明说' : (actDemo && (kind === 'all' || kind === 'activities') ? '站点/公告为实时数据，活动为演示数据，回答活动时须明说' : '分享页实时数据'), openCommunityHint: '用户可在底部导航「分享」查看详情；需要时提示用户点底部分享入口' };
     if (kind === 'all' || kind === 'announcements') {
-      out.announcements = (communityState.anns || []).filter(match).slice(0, limit).map(function (a) {
-        return { station: a.stationName, title: a.title, content: a.content, publishedAt: a.publishedAt || a.fetchedAt };
+      out.announcements = (communityState.anns || []).filter(function (a) {
+        /* all 口径活动区已代表同 activityId，公告区不再重复；公告单独查时保留并补全正文 */
+        if (kind === 'all') {
+          var lk = communityAnnLinkedEntity(a);
+          if (lk && lk.kind === 'activity') return false;
+        }
+        return match(a);
+      }).slice().sort(function (x, y) {
+        var xp = x.pinned === true, yp = y.pinned === true;
+        if (xp !== yp) return xp ? -1 : 1;
+        if (xp && yp) return String(y.pinnedAt || '').localeCompare(String(x.pinnedAt || ''));
+        return String(y.publishedAt || y.fetchedAt || '').localeCompare(String(x.publishedAt || x.fetchedAt || ''));
+      }).slice(0, limit).map(function (a) {
+        var lk2 = communityAnnLinkedEntity(a);
+        var fullContent = (lk2 && lk2.kind === 'activity' && lk2.item && lk2.item.description) ? lk2.item.description : a.content;
+        return { station: a.stationName, title: a.title, content: fullContent, pinned: a.pinned === true, publishedAt: a.publishedAt || a.fetchedAt };
       });
     }
     if (kind === 'all' || kind === 'stations') {
       out.stations = (communityState.stations || []).filter(match).slice(0, limit).map(function (s) {
-        return { name: s.name, url: s.url, type: communityTypeLabel(s.type), stationKind: communityKindLabel(communityKindOf(s)), modelCount: s.modelCount, hasInvite: !!s.inviteUrl, inviteUrl: s.inviteUrl || '', remark: s.remark || '', registerCount: s.registerCount || 0, demo: communityIsDemoItem(s) };
+        return { name: communityDisplayName(s).title, officialName: s.officialName || '', submittedName: s.name, url: s.url, type: communityTypeLabel(s.type), stationKind: communityKindLabel(communityKindOf(s)), modelCount: s.modelCount, hasInvite: !!s.inviteUrl, inviteUrl: s.inviteUrl || '', registerUrl: communityRegisterUrl(s), registerUrlGuessed: communityRegisterUrlInfo(s).guessed, remark: s.remark || '', registerCount: s.registerCount || 0, demo: communityIsDemoItem(s) };
       });
     }
     if (kind === 'all' || kind === 'activities') {
@@ -2676,7 +3586,7 @@ function communityAskAssistantTab() {
       if (window.MuseBridge && typeof MuseBridge.pageReady === 'function') {
         MuseBridge.pageReady(typeof APP_VERSION !== 'undefined' ? APP_VERSION : '');
       }
-    } catch (e) {}
+    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('19:2864', e); }
   };
   if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(function () { requestAnimationFrame(signal); });
