@@ -240,12 +240,14 @@ else
 fi
 step "9/9 执行 JS 全套测试（web + scripts + 云函数，假检测全查接入门禁）"
 if [[ "${HAS_NODE}" == "true" ]]; then
+  LOG_TMP="$(mktemp -d)"
+  trap 'rm -rf "$LOG_TMP"' EXIT
   (cd "${WEB_DIR}" && npm test --silent) || fail "web/test 全套失败"
   for t in scripts/test-bg-page-exec.mjs scripts/test-github-login.mjs scripts/test-j18-vpn-gate.mjs scripts/test-lizi-checkin.mjs scripts/test-residual-java.mjs; do
-    node "$t" > /tmp/jz-prebuild-test.log 2>&1 || { cat /tmp/jz-prebuild-test.log >&2; fail "$t 失败"; }
+    node "$t" > "$LOG_TMP/test.log" 2>&1 || { cat "$LOG_TMP/test.log" >&2; fail "$t 失败"; }
     echo "  PASS $t"
   done
-  (cd cloudbase/community-cloud && npm test --silent > /tmp/jz-prebuild-cloud.log 2>&1) || { cat /tmp/jz-prebuild-cloud.log >&2; fail "cloudbase/community-cloud 测试失败"; }
+  (cd cloudbase/community-cloud && npm test --silent > "$LOG_TMP/cloud.log" 2>&1) || { cat "$LOG_TMP/cloud.log" >&2; fail "cloudbase/community-cloud 测试失败"; }
   echo "  PASS cloudbase/community-cloud npm test"
   pass "JS 全套测试通过（web/test + scripts/test-*.mjs + 云函数）"
 elif [[ "${SKIP_MISSING_TOOLS}" == "true" ]]; then

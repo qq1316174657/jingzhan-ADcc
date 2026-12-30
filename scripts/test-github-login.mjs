@@ -232,7 +232,7 @@ async function runVerifyScenario() {
   let refreshResult = 'fail';
   const st = { id: 1, name: '站A', state: 'idle', reloginMode: 'github' };
   const sandbox = {
-    window: {}, console,
+    window: {}, console, setTimeout, clearTimeout,
     hasSameOriginPeer: () => false,
     siteOrigin: () => 'https://station.example',
     acctKeyOf: () => 'ak-1',
@@ -311,7 +311,7 @@ async function runRollback() {
   let cred = { sessionOk: false };
   const log = [];
   const sandbox = {
-    window: {}, console,
+    window: {}, console, setTimeout, clearTimeout,
     setCred: (s, c) => { cred = c; log.push('setCred'); },
     switchNativeAcctSession: () => log.push('switch'),
     syncAcctWebStorage: async () => log.push('syncLs'),

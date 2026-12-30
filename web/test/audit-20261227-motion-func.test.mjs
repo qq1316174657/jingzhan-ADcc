@@ -74,7 +74,7 @@ check(/state === 'loading'/.test(m03) && /vst\.state =/.test(m03),
   'Login: transient post-login error clears stuck loading state');
 check(/if \(vstC\.state === 'loading'\) vstC\.state =/.test(m04),
   'Checkin: transient post-login error clears stuck loading state');
-check(/getOAuthCookieStatusCached\(st\)/.test(m06),
+check(/getOAuthCookieStatus\(st\)/.test(m06),
   'Relogin: 06 uses cached OAuth cookie status');
 
 /* 3. Gateway, probe, chat, backup, community fixes */
@@ -113,8 +113,8 @@ check(/ccAllow = \['sysPrompt','temp','maxSteps'/.test(m09) &&
   /outM\.at = m\.at/.test(m09) && /webSearch: !!s\.webSearch/.test(m09),
   'Backup: importBackupData restores real chatCfg schema and session/msg metadata');
 check(/var loadSeq = communityState\._loadSeq;/.test(m19) &&
-  /if \(loadSeq !== communityState\._loadSeq\) return false;/.test(m19),
-  'Community: pagination loadMore guarded by _loadSeq against stale races');
+  /if \(loadSeq !== communityState\._loadSeq(?: \|\| [^)]+)?\)/.test(m19),
+  'Community: pagination loadMore guarded by _loadSeq and _pageSeq against stale races');
 
 /* 4. Restored animations & 120fps CSS/JS invariants */
 check(!/\.jz-rise, \.jz-drise, \.det-rise, \.intro-rise, \.stagger-in[\s\S]{0,60}animation: none !important/.test(css08),

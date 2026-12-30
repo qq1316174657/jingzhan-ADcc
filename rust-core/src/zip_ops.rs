@@ -7,6 +7,16 @@ use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+#[cfg(unix)]
+const O_NOFOLLOW_FLAG: i32 = {
+    // Linux/Android ARM & AArch64 define O_NOFOLLOW as 0o100000 (0o400000 is O_LARGEFILE!).
+    // x86/x86_64/riscv define O_NOFOLLOW as 0o400000.
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+    { 0o100000 }
+    #[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
+    { 0o400000 }
+};
+
 const MAX_PACK_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PACK_FILES: usize = 10_000;
 
@@ -65,7 +75,7 @@ pub fn zip_extract_to_dir(zip_path: &str, target_dir: &str, max_files: i32, max_
                 {
                     use std::os::unix::fs::OpenOptionsExt;
                     match fs::OpenOptions::new().write(true).create(true).truncate(true)
-                        .custom_flags(0o400000).open(&dst_path) {
+                        .custom_flags(O_NOFOLLOW_FLAG).open(&dst_path) {
                         Ok(f) => f, Err(e) => return err_json(format!("写入解压文件失败: {}", e)) }
                 }
                 #[cfg(not(unix))]
@@ -110,9 +120,8 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // O_NOFOLLOW (Linux/Android 0400000): symlink swapped in after the
-        // directory scan fails to open instead of being followed (TOCTOU).
-        return fs::OpenOptions::new().read(true).custom_flags(0o400000).open(path);
+        // Architecture-aware O_NOFOLLOW (ARM/ARM64: 0o100000; x86/x86_64: 0o400000).
+        return fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW_FLAG).open(path);
     }
     #[cfg(not(unix))]
     { File::open(path) }

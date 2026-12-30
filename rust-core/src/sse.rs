@@ -1,4 +1,4 @@
-use crate::http::get_or_build_client;
+use crate::http::{check_proxy_dns_ssrf, get_or_build_client};
 use crate::security::{
     is_disallowed_host_literal, is_http_or_https_url, is_https_downgrade,
     is_sensitive_header_name, origin_of_url,
@@ -148,6 +148,7 @@ where
         let host = parsed.host_str().unwrap_or("");
         let allow_lan = hop == 0 && req.allow_private_first_hop;
         if !allow_lan && is_disallowed_host_literal(host) { return Err((false, format!("安全拦截：禁止访问本机、私网或保留地址 ({})", host))); }
+        check_proxy_dns_ssrf(&req.proxy_spec, &parsed, allow_lan).await.map_err(|e| (false, e))?;
         let client = get_or_build_client(&req.proxy_spec, allow_lan).map_err(|e| (false, e))?;
         let same_orig = !orig_origin.is_empty() && orig_origin == origin_of_url(&cur_url);
         let method = Method::from_bytes(cur_method.as_bytes()).unwrap_or(Method::POST);

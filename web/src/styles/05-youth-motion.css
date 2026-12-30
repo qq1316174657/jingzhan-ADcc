@@ -110,8 +110,8 @@ html.dark .ym-gyro-sheen {
   opacity: 0;
   background: linear-gradient(90deg, rgba(56, 189, 248, 0.16), rgba(45, 212, 191, 0.18));
 }
-.seg-thumb.ym-liq-r::after, .pill-seg-thumb.ym-liq-r::after { animation: ymLiqStretchR .32s cubic-bezier(.22, 1, .36, 1) both; }
-.seg-thumb.ym-liq-l::after, .pill-seg-thumb.ym-liq-l::after { animation: ymLiqStretchL .32s cubic-bezier(.22, 1, .36, 1) both; }
+.seg-thumb.ym-liq-r::after, .pill-seg-thumb.ym-liq-r::after { animation: ymLiqStretchR .32s cubic-bezier(.22, 1, .36, 1) backwards; }
+.seg-thumb.ym-liq-l::after, .pill-seg-thumb.ym-liq-l::after { animation: ymLiqStretchL .32s cubic-bezier(.22, 1, .36, 1) backwards; }
 @keyframes ymLiqStretchR {
   0% { transform: scale3d(1, 1, 1); opacity: 0; }
   36% { transform: scale3d(1.16, 0.90, 1); opacity: 1; }
@@ -129,7 +129,7 @@ html.dark .ym-gyro-sheen {
   border-radius: inherit;
   pointer-events: none;
   background: linear-gradient(90deg, rgba(56, 189, 248, 0.14), rgba(45, 212, 191, 0.16));
-  animation: ymLiqStretchR .34s cubic-bezier(.22, 1, .36, 1) both;
+  animation: ymLiqStretchR .34s cubic-bezier(.22, 1, .36, 1) backwards;
 }
 
 /* 4. 下拉蓄力气泡（Pull-to-Refresh Bubble） */
@@ -138,7 +138,7 @@ html.dark .ym-gyro-sheen {
   border-color: rgba(14, 165, 233, 0.45);
 }
 #ptrPill.ym-ptr-burst, #cmPtrPill.ym-ptr-burst {
-  animation: ymPtrBubblePop .34s cubic-bezier(.22, 1, .36, 1) both;
+  animation: ymPtrBubblePop .34s cubic-bezier(.22, 1, .36, 1) backwards;
 }
 @keyframes ymPtrBubblePop {
   0% { transform: scale3d(1.12, 0.88, 1); }
@@ -148,10 +148,10 @@ html.dark .ym-gyro-sheen {
 
 /* 5. 机械滚轮余额翻牌 + 差值飞字（Slot Odometer & Delta Float） */
 .ym-odo-up {
-  animation: ymOdoUp .36s cubic-bezier(.22, 1, .36, 1) both;
+  animation: ymOdoUp .36s cubic-bezier(.22, 1, .36, 1) backwards;
 }
 .ym-odo-down {
-  animation: ymOdoDown .36s cubic-bezier(.22, 1, .36, 1) both;
+  animation: ymOdoDown .36s cubic-bezier(.22, 1, .36, 1) backwards;
 }
 @keyframes ymOdoUp {
   0% { transform: translate3d(0, 5px, 0) scale(0.97); opacity: 0.76; }
@@ -195,7 +195,7 @@ html.dark .ym-gyro-sheen {
 
 /* 6. 签到「盖章」微动效（Stamp Drop） */
 .ym-stamp-drop {
-  animation: ymStampDrop .42s cubic-bezier(.22, 1, .36, 1) both;
+  animation: ymStampDrop .42s cubic-bezier(.22, 1, .36, 1) backwards;
 }
 @keyframes ymStampDrop {
   0% { transform: scale3d(1.38, 1.38, 1) rotate(-8deg); opacity: 0.28; }
@@ -237,7 +237,7 @@ html.dark .ym-gyro-sheen {
 
 /* 9. 柔现吐字（Soft Ink-In） */
 .chat-msg.assistant.msg-enter .md-body {
-  animation: ymInkIn .22s cubic-bezier(.22, 1, .36, 1) both;
+  animation: ymInkIn .22s cubic-bezier(.22, 1, .36, 1) backwards;
 }
 @keyframes ymInkIn {
   0% { opacity: 0.15; transform: translate3d(0, 5px, 0); }
@@ -295,7 +295,7 @@ html.dark .ym-gyro-sheen {
   margin-bottom: 6px;
   color: var(--on-accent);
   background: linear-gradient(135deg, var(--accent), #14b8a6);
-  animation: ymStampDrop .4s cubic-bezier(.22, 1, .36, 1) both;
+  animation: ymStampDrop .4s cubic-bezier(.22, 1, .36, 1) backwards;
 }
 
 /* 11. 并发刷新「多米诺光波」与回包光环 */
@@ -310,14 +310,14 @@ html.dark .ym-gyro-sheen {
   pointer-events: none;
   background: linear-gradient(105deg, transparent 28%, rgba(56, 189, 248, 0.16) 50%, transparent 72%);
   transform: translate3d(-110%, 0, 0);
-  animation: ymDominoSweep .68s cubic-bezier(.22, 1, .36, 1) var(--ym-dly, 0ms) 1 both;
+  animation: ymDominoSweep .68s cubic-bezier(.22, 1, .36, 1) var(--ym-dly, 0ms) 1 backwards;
 }
 @keyframes ymDominoSweep {
   0% { transform: translate3d(-110%, 0, 0); }
   100% { transform: translate3d(110%, 0, 0); }
 }
 .mini.ym-ret-pop .dot {
-  animation: ymDotReturnPop .4s cubic-bezier(.22, 1, .36, 1) both;
+  animation: ymDotReturnPop .4s cubic-bezier(.22, 1, .36, 1) backwards;
 }
 @keyframes ymDotReturnPop {
   0% { transform: scale3d(1, 1, 1); }

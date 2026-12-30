@@ -329,6 +329,44 @@ fn is_explicit_already_msg(msg: &str) -> bool {
         || low.contains("already claimed") || low.contains("already_claimed") || low.contains("claimed today")
 }
 
+pub fn is_explicit_site_disabled_msg(msg: &str) -> bool {
+    let s = msg.trim();
+    if s.is_empty() { return false; }
+    let low = s.to_ascii_lowercase();
+    // Exclude account-level restrictions, bans, permissions, already-checked messages.
+    if s.contains("封禁") || s.contains("封号") || s.contains("禁用此账号") || s.contains("禁用该账号")
+        || s.contains("账号已禁用") || s.contains("账号已被禁用") || s.contains("账号禁用")
+        || s.contains("账户已禁用") || s.contains("账户已被禁用") || s.contains("账户禁用")
+        || s.contains("用户组")
+        || s.contains("等级不足") || s.contains("权限不足") || s.contains("积分不足")
+        || s.contains("额度不足") || s.contains("余额不足") || s.contains("今日已签")
+        || s.contains("已经签过") || s.contains("已领取") || s.contains("已签到")
+        || low.contains("already checked") || low.contains("already claimed") || low.contains("already signed")
+        || low.contains("account is banned") || low.contains("account has been banned") || low.contains("account banned")
+        || low.contains("account is disabled") || low.contains("account has been disabled") || low.contains("account disabled")
+        || low.contains("account suspended") || low.contains("user is disabled")
+        || low.contains("user has been disabled") || low.contains("user disabled")
+        || low.contains("permission") || low.contains("group") || low.contains("level")
+    {
+        return false;
+    }
+    if s.contains("签到功能未开启") || s.contains("签到功能已关闭") || s.contains("签到功能禁用")
+        || s.contains("签到功能停用") || s.contains("签到功能未开放") || s.contains("签到功能未启用")
+        || s.contains("签到已关闭") || s.contains("签到已禁用") || s.contains("签到已停用")
+        || s.contains("签到未开启") || s.contains("签到未开放") || s.contains("签到未启用")
+        || s.contains("签到暂未开启") || s.contains("签到暂未开放") || s.contains("签到暂未启用")
+        || s.contains("未开启签到") || s.contains("未启用签到") || s.contains("未开放签到")
+        || s.contains("暂未开放签到") || s.contains("管理员已关闭签到") || s.contains("管理员关闭签到")
+        || s.contains("站方已关闭签到") || s.contains("系统已关闭签到")
+        || s.contains("不支持签到") || s.contains("暂无签到功能")
+    {
+        return true;
+    }
+    (low.contains("checkin") || low.contains("check-in") || low.contains("check_in") || low.contains("check in"))
+        && (low.contains("disabled") || low.contains("not enabled") || low.contains("turned off")
+            || low.contains("unavailable") || low.contains("closed"))
+}
+
 pub fn parse_checkin_response_json(family: &str, http_status: i32, raw_body: &str) -> String {
     let fam = family.trim().to_ascii_lowercase();
     let trimmed = raw_body.trim();
@@ -355,11 +393,15 @@ pub fn parse_checkin_response_json(family: &str, http_status: i32, raw_body: &st
             || low.contains("invalid token") || low.contains("token expired") || low.contains("session expired")
             || (low.contains("unauthorized") && !low.contains("client"))
             || msg.contains("未登录") || msg.contains("登录失效") || msg.contains("重新登录");
+        if !is_auth_fail && is_explicit_site_disabled_msg(&msg) {
+            return json!({"kind": "site_disabled", "status": http_status, "message": msg}).to_string();
+        }
         let kind = if is_auth_fail { "expired" } else { "fail" };
         return json!({"kind": kind, "status": http_status, "message": if msg.is_empty() { "HTTP 403".to_string() } else { msg }}).to_string();
     }
 
-    let is_already = http_status == 409 || is_explicit_already_msg(&msg);
+    let msg_explicit_already = is_explicit_already_msg(&msg);
+    let is_already = msg_explicit_already;
     if let Some(ref v) = val_opt {
         let data_opt = v.get("data").and_then(|d| d.as_object());
         let extract_obj = data_opt.or_else(|| v.as_object());
@@ -368,19 +410,6 @@ pub fn parse_checkin_response_json(family: &str, http_status: i32, raw_body: &st
             .or_else(|| stats_opt.and_then(|s| pick_f64(s, &["amount", "reward", "bonus", "granted", "added", "claimed_amount", "credit", "reward_points"])));
         let quota = extract_obj.and_then(|d| pick_f64(d, &["quota_awarded"]))
             .or_else(|| stats_opt.and_then(|s| pick_f64(s, &["quota_awarded"])));
-        if fam == "voapi" {
-            let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
-            if code == 2 { return json!({"kind": "expired", "status": http_status, "message": msg}).to_string(); }
-            // VoAPI code=1 alone is not proof of already-checked (unverified
-            // second-hand semantics); require explicit already evidence.
-            if is_already { return json!({"kind": "already", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
-            if code == 1 { return json!({"kind": "unconfirmed", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
-            // code:200 is a success envelope too (is_envelope_error parity).
-            if (code == 0 || code == 200) && (200..300).contains(&http_status) { return json!({"kind": "done", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
-            return json!({"kind": "fail", "status": http_status, "message": msg}).to_string();
-        }
-        // Explicit not-checked fields override amount/data/already text:
-        // checked_in=false with an amount is not a completed check-in.
         let not_checked_in = |d: &Map<String, Value>| {
             ["checked_in", "claimed_today", "checked_in_today", "signed_today",
              "today_signed", "has_checked_in", "claimed"]
@@ -388,10 +417,36 @@ pub fn parse_checkin_response_json(family: &str, http_status: i32, raw_body: &st
         };
         let explicit_not_checked = extract_obj.map(|d| not_checked_in(d)).unwrap_or(false)
             || stats_opt.map(|d| not_checked_in(d)).unwrap_or(false);
+        if fam == "voapi" {
+            let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+            if code == 2 { return json!({"kind": "expired", "status": http_status, "message": msg}).to_string(); }
+            if explicit_not_checked { return json!({"kind": "unconfirmed", "status": http_status, "message": msg}).to_string(); }
+            // VoAPI code=1 alone is not proof of already-checked (unverified
+            // second-hand semantics); require explicit already evidence.
+            if is_already { return json!({"kind": "already", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
+            if (code != 0 && code != 200) && is_explicit_site_disabled_msg(&msg) {
+                return json!({"kind": "site_disabled", "status": http_status, "message": msg}).to_string();
+            }
+            if code == 1 { return json!({"kind": "unconfirmed", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
+            // code:200 is a success envelope too (is_envelope_error parity).
+            if (code == 0 || code == 200) && (200..300).contains(&http_status) { return json!({"kind": "done", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
+            return json!({"kind": "fail", "status": http_status, "message": msg}).to_string();
+        }
+        // Explicit not-checked fields override amount/data/already/409 text:
+        // checked_in=false is NEVER a completed check-in.
+        let enabled_false = extract_obj.and_then(|d| d.get("enabled").and_then(|b| b.as_bool())) == Some(false)
+            || stats_opt.and_then(|d| d.get("enabled").and_then(|b| b.as_bool())) == Some(false)
+            || v.get("enabled").and_then(|b| b.as_bool()) == Some(false);
+        if enabled_false || is_explicit_site_disabled_msg(&msg) {
+            return json!({"kind": "site_disabled", "status": http_status, "message": if msg.is_empty() { "站方已关闭签到".to_string() } else { msg }}).to_string();
+        }
         if explicit_not_checked {
             return json!({"kind": "unconfirmed", "status": http_status, "message": msg}).to_string();
         }
         if is_already { return json!({"kind": "already", "status": http_status, "amount": amount, "quota": quota, "message": msg}).to_string(); }
+        if http_status == 409 {
+            return json!({"kind": "unconfirmed", "status": http_status, "message": if msg.is_empty() { "HTTP 409 冲突，待状态核验".to_string() } else { msg }}).to_string();
+        }
         if is_envelope_error(v) { return json!({"kind": "fail", "status": http_status, "message": msg}).to_string(); }
         if (200..300).contains(&http_status) {
             let checked_true = extract_obj.map(|d| {
@@ -417,6 +472,12 @@ pub fn parse_checkin_response_json(family: &str, http_status: i32, raw_body: &st
         }
     }
     if is_already { return json!({"kind": "already", "status": http_status, "message": msg}).to_string(); }
+    if is_explicit_site_disabled_msg(&msg) {
+        return json!({"kind": "site_disabled", "status": http_status, "message": msg}).to_string();
+    }
+    if http_status == 409 {
+        return json!({"kind": "unconfirmed", "status": http_status, "message": if msg.is_empty() { "HTTP 409 冲突，待状态核验".to_string() } else { msg }}).to_string();
+    }
     json!({"kind": "fail", "status": http_status, "message": msg}).to_string()
 }
 
@@ -543,5 +604,43 @@ mod tests {
         let b: Value = serde_json::from_str(&parse_checkin_response_json(
             "newapi", 403, "forbidden unauth token expired")).unwrap();
         assert_ne!(b["kind"], "expired", "{}", b);
+    }
+
+    #[test]
+    fn test_421_site_disabled_detection_and_false_positive_guards() {
+        for (fam, status, body) in [
+            ("newapi", 200, r#"{"success":false,"message":"签到功能未开启"}"#),
+            ("newapi", 400, r#"{"success":false,"message":"管理员已关闭签到"}"#),
+            ("newapi", 403, r#"{"message":"Check-in is disabled by administrator"}"#),
+            ("newapi", 200, r#"{"success":true,"data":{"enabled":false,"checked_in_today":false}}"#),
+            ("sub2", 200, r#"{"code":0,"data":{"enabled":false}}"#),
+            ("voapi", 200, r#"{"code":1,"msg":"暂未开放签到"}"#),
+            ("newapi", 200, r#"{"success":false,"message":"该站签到未开启"}"#),
+        ] {
+            let r: Value = serde_json::from_str(&parse_checkin_response_json(fam, status, body)).unwrap();
+            assert_eq!(r["kind"], "site_disabled", "expected site_disabled for {} {} {}: {}", fam, status, body, r);
+        }
+        // Account-level / ban / group / already must NEVER be misclassified as site_disabled
+        for (fam, status, body) in [
+            ("newapi", 403, r#"{"success":false,"message":"账号已被封禁，签到已关闭"}"#),
+            ("newapi", 403, r#"{"success":false,"message":"当前用户组不支持签到"}"#),
+            ("newapi", 403, r#"{"message":"account is disabled"}"#),
+            ("newapi", 409, r#"{"success":false,"message":"今日已签到"}"#),
+            ("newapi", 400, r#"{"success":false,"message":"签到功能已开启，请稍后重试"}"#),
+            ("newapi", 400, r#"{"success":false,"message":"签到已开启"}"#),
+        ] {
+            let r: Value = serde_json::from_str(&parse_checkin_response_json(fam, status, body)).unwrap();
+            assert_ne!(r["kind"], "site_disabled", "false positive site_disabled for {} {} {}: {}", fam, status, body, r);
+        }
+        // P1-5: HTTP 409 with checked_in_today:false or generic conflict must NEVER be marked already
+        let c1: Value = serde_json::from_str(&parse_checkin_response_json(
+            "newapi", 409, r#"{"data":{"checked_in_today":false},"message":"请稍后重试"}"#)).unwrap();
+        assert_eq!(c1["kind"], "unconfirmed", "409 + checked_in_today:false must not be already: {}", c1);
+        let c2: Value = serde_json::from_str(&parse_checkin_response_json(
+            "sub2", 409, r#"{"message":"request conflict, retry later"}"#)).unwrap();
+        assert_eq!(c2["kind"], "unconfirmed", "generic 409 conflict must not be already: {}", c2);
+        let c3: Value = serde_json::from_str(&parse_checkin_response_json(
+            "newapi", 409, r#"{"message":"今日已签到"}"#)).unwrap();
+        assert_eq!(c3["kind"], "already", "explicit already 409 stays already: {}", c3);
     }
 }

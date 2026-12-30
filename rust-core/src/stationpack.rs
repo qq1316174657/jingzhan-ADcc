@@ -483,8 +483,12 @@ impl<'a> Parser<'a> {
             let b = rest.as_bytes();
             while i < b.len() && b[i] != q {
                 if b[i] == b'\\' && i + 1 < b.len() {
-                    out.push(b[i + 1] as char);
-                    i += 2;
+                    if let Some(esc_ch) = rest[i + 1..].chars().next() {
+                        out.push(esc_ch);
+                        i += 1 + esc_ch.len_utf8();
+                    } else {
+                        break;
+                    }
                 } else {
                     // UTF-8 安全：按 char 推进
                     let ch_len = rest[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
@@ -540,6 +544,13 @@ fn operand_value(o: &Operand, resp: &Value, status: u16, vars: &Map<String, Valu
         }
     }
 }
+fn vals_equal(va: &Option<Value>, vb: &Option<Value>) -> bool {
+    let num_eq = match (va.as_ref().and_then(|v| v.as_f64()), vb.as_ref().and_then(|v| v.as_f64())) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    };
+    num_eq || va == vb || (va.is_none() && *vb == Some(Value::Null)) || (vb.is_none() && *va == Some(Value::Null))
+}
 fn eval_ast(ast: &Ast, resp: &Value, status: u16, vars: &Map<String, Value>, steps: &mut usize) -> Result<bool, String> {
     *steps += 1;
     if *steps > 200 {
@@ -556,20 +567,8 @@ fn eval_ast(ast: &Ast, resp: &Value, status: u16, vars: &Map<String, Value>, ste
             let va = operand_value(a, resp, status, vars);
             let vb = operand_value(b, resp, status, vars);
             match op.as_str() {
-                "==" => {
-                    let num_eq = match (va.as_ref().and_then(|v| v.as_f64()), vb.as_ref().and_then(|v| v.as_f64())) {
-                        (Some(x), Some(y)) => x == y,
-                        _ => false,
-                    };
-                    num_eq || va == vb || (va.is_none() && vb == Some(Value::Null)) || (vb.is_none() && va == Some(Value::Null))
-                }
-                "!=" => {
-                    let num_eq = match (va.as_ref().and_then(|v| v.as_f64()), vb.as_ref().and_then(|v| v.as_f64())) {
-                        (Some(x), Some(y)) => x == y,
-                        _ => false,
-                    };
-                    !(num_eq || va == vb)
-                }
+                "==" => vals_equal(&va, &vb),
+                "!=" => !vals_equal(&va, &vb),
                 _ => {
                     let (Some(x), Some(y)) = (
                         va.as_ref().and_then(|v| v.as_f64()),
@@ -616,9 +615,17 @@ pub fn extract_path(obj: &Value, path: &str) -> Option<Value> {
 }
 
 /// 单步裁定（与 JS spRunPipeline 同口径）：只汇报 evidence，不落戳。
-pub fn adjudicate_step(step: &Value, resp: &Value, status: u16, vars: &Map<String, Value>) -> Value {
+/// G4：GET 404/405 = absent (submitted=false)；POST/非GET 404/405/429/5xx = ambiguous (submitted=true)。
+pub fn adjudicate_step_with_method(step: &Value, resp: &Value, status: u16, vars: &Map<String, Value>, method: &str) -> Value {
+    let submitted = !matches!(method.trim().to_ascii_uppercase().as_str(), "GET" | "HEAD");
     if status == 404 || status == 405 {
-        return json!({"outcome": "absent", "absentReason": format!("http-{}", status), "submitted": false});
+        if !submitted {
+            return json!({"outcome": "absent", "absentReason": format!("http-{}", status), "submitted": false});
+        }
+        return json!({"outcome": "ambiguous", "absentReason": format!("http-{}", status), "submitted": true});
+    }
+    if submitted && (status == 429 || status >= 500) {
+        return json!({"outcome": "ambiguous", "absentReason": format!("http-{}", status), "submitted": true});
     }
     let ev = |field: &str| -> bool {
         step.get(field)
@@ -627,22 +634,36 @@ pub fn adjudicate_step(step: &Value, resp: &Value, status: u16, vars: &Map<Strin
             .unwrap_or(false)
     };
     if status == 401 || ev("expiredWhen") {
-        return json!({"outcome": "expired", "submitted": true});
+        return json!({"outcome": "expired", "submitted": submitted});
     }
     let reward = step
         .get("rewardExtract")
         .and_then(|v| v.as_str())
-        .and_then(|p| extract_path(resp, p));
+        .filter(|p| !p.split('.').any(sensitive_part))
+        .and_then(|p| extract_path(resp, p))
+        .and_then(|v| match v {
+            Value::Number(_) | Value::Bool(_) => Some(v),
+            Value::String(s) if s.len() <= 64 && !s.contains("sk-") && !s.contains("Bearer ") => Some(Value::String(s)),
+            _ => None,
+        });
     if ev("alreadyWhen") && !ev("okWhen") {
-        return json!({"outcome": "already", "submitted": true, "reward": reward});
+        return json!({"outcome": "already", "submitted": submitted, "reward": reward});
     }
     if ev("okWhen") {
-        return json!({"outcome": "ok", "submitted": true, "reward": reward});
+        return json!({"outcome": "ok", "submitted": submitted, "reward": reward});
     }
     if ev("alreadyWhen") {
-        return json!({"outcome": "already", "submitted": true, "reward": reward});
+        return json!({"outcome": "already", "submitted": submitted, "reward": reward});
     }
-    json!({"outcome": "ambiguous", "submitted": true, "reward": reward})
+    json!({"outcome": "ambiguous", "submitted": submitted, "reward": reward})
+}
+
+pub fn adjudicate_step(step: &Value, resp: &Value, status: u16, vars: &Map<String, Value>) -> Value {
+    let method = step.get("request")
+        .and_then(|r| r.get("method"))
+        .and_then(|m| m.as_str())
+        .unwrap_or("GET");
+    adjudicate_step_with_method(step, resp, status, vars, method)
 }
 
 // ---------- 官方验签（Ed25519 / ring） ----------
@@ -653,6 +674,64 @@ pub const SP_OFFICIAL_KEYS: &[(&str, &str)] = &[
     ("official-1", ""),
     ("official-2", ""),
 ];
+
+fn format_js_number(n: &serde_json::Number) -> String {
+    if let Some(i) = n.as_i64() {
+        return i.to_string();
+    }
+    if let Some(u) = n.as_u64() {
+        return u.to_string();
+    }
+    let Some(f) = n.as_f64() else {
+        return "null".into();
+    };
+    if !f.is_finite() {
+        return "null".into();
+    }
+    if f == 0.0 {
+        return "0".into();
+    }
+    let abs = f.abs();
+    // Align with ECMAScript Number.toString() / JS JSON.stringify:
+    // Fixed notation for 1e-6 <= |f| < 1e21 (fixes 0.000002 vs 2e-6 drift).
+    if abs >= 1e-6 && abs < 1e21 {
+        if f.fract() == 0.0 && abs < 9_007_199_254_740_992.0 {
+            return format!("{:.0}", f);
+        }
+        let s = serde_json::to_string(n).unwrap_or_else(|_| "0".into());
+        if let Some(e_pos) = s.find(['e', 'E']) {
+            let neg = s.starts_with('-');
+            let mant = if neg { &s[1..e_pos] } else { &s[..e_pos] };
+            if let Ok(exp) = s[e_pos + 1..].parse::<i32>() {
+                let digits: String = mant.chars().filter(|c| *c != '.').collect();
+                let frac_len = mant.find('.').map(|p| mant.len() - p - 1).unwrap_or(0) as i32;
+                let shift = exp - frac_len;
+                let sign = if neg { "-" } else { "" };
+                if shift >= 0 {
+                    return format!("{}{}{}", sign, digits, "0".repeat(shift as usize));
+                }
+                let dec_pos = digits.len() as i32 + shift;
+                if dec_pos > 0 {
+                    let dp = dec_pos as usize;
+                    let int_p = &digits[..dp];
+                    let frac_p = digits[dp..].trim_end_matches('0');
+                    return if frac_p.is_empty() {
+                        format!("{}{}", sign, int_p)
+                    } else {
+                        format!("{}{}.{}", sign, int_p, frac_p)
+                    };
+                } else {
+                    let zeros = "0".repeat((-dec_pos) as usize);
+                    let frac_p = format!("{}{}", zeros, digits);
+                    let frac_p = frac_p.trim_end_matches('0');
+                    return format!("{}0.{}", sign, frac_p);
+                }
+            }
+        }
+        return s;
+    }
+    serde_json::to_string(n).unwrap_or_else(|_| "null".into())
+}
 
 pub fn canonical_json(v: &Value) -> String {
     match v {
@@ -668,6 +747,7 @@ pub fn canonical_json(v: &Value) -> String {
         Value::Array(arr) => {
             format!("[{}]", arr.iter().map(canonical_json).collect::<Vec<_>>().join(","))
         }
+        Value::Number(n) => format_js_number(n),
         _ => serde_json::to_string(v).unwrap_or_else(|_| "null".into()),
     }
 }
@@ -710,7 +790,20 @@ fn verify_envelope_with_keys(env: &Value, domain: &str, payload_field: &str, key
     let (Some(pubkey), Some(sig)) = (hex_decode(pub_hex), b64_decode(sig_b64)) else {
         return json!({"ok": false, "error": "bad_key_or_sig_encoding"});
     };
-    let msg = format!("{}{}", domain, canonical_json(payload));
+    // Support raw-UTF8 payloadRaw envelopes (zero canonicalization drift across Node/Rust/Java)
+    // as well as canonical_json fallback for legacy envelopes.
+    let msg = if let Some(raw_str) = env.get("payloadRaw").and_then(|v| v.as_str()) {
+        let parsed_raw: Value = match serde_json::from_str(raw_str) {
+            Ok(v) => v,
+            Err(_) => return json!({"ok": false, "error": "bad_payload_raw"}),
+        };
+        if &parsed_raw != payload {
+            return json!({"ok": false, "error": "payload_raw_mismatch"});
+        }
+        format!("{}{}", domain, raw_str)
+    } else {
+        format!("{}{}", domain, canonical_json(payload))
+    };
     if verify_ed25519(&pubkey, msg.as_bytes(), &sig) {
         json!({"ok": true, "keyId": key_id})
     } else {
@@ -886,6 +979,26 @@ mod tests {
         assert_eq!(out["ok"], json!(false));
         assert_eq!(canonical_json(&json!({"b":1,"a":{"d":2,"c":[3]}})), "{\"a\":{\"c\":[3],\"d\":2},\"b\":1}");
     }
+
+    #[test]
+    fn symmetric_null_neq_and_post_ambiguous_g4() {
+        // Symmetric == / != for missing path vs null
+        assert_eq!(eval_expr("resp.missing == null", &json!({}), 200, &Map::new()).unwrap(), true);
+        assert_eq!(eval_expr("resp.missing != null", &json!({}), 200, &Map::new()).unwrap(), false);
+        assert_eq!(eval_expr("null != resp.missing", &json!({}), 200, &Map::new()).unwrap(), false);
+        assert_eq!(eval_expr("resp.val != null", &json!({"val": 1}), 200, &Map::new()).unwrap(), true);
+        // G4: GET 404 -> absent (submitted=false), POST 404/405/429/500 -> ambiguous (submitted=true)
+        let get_step = json!({"id": "s1", "request": {"method": "GET"}, "okWhen": "resp.ok == true"});
+        let g404 = adjudicate_step(&get_step, &json!({}), 404, &Map::new());
+        assert_eq!(g404["outcome"], "absent");
+        assert_eq!(g404["submitted"], false);
+        let post_step = json!({"id": "c1", "request": {"method": "POST"}, "okWhen": "resp.ok == true"});
+        for st in [404u16, 405, 429, 500, 502] {
+            let v = adjudicate_step(&post_step, &json!({}), st, &Map::new());
+            assert_eq!(v["outcome"], "ambiguous", "POST {} must be ambiguous: {}", st, v);
+            assert_eq!(v["submitted"], true, "POST {} must mark submitted=true: {}", st, v);
+        }
+    }
 }
 
 /// TierB api pipeline 解释器（后台）：Java 同步 manifest 后调用。
@@ -910,10 +1023,24 @@ pub async fn run_api_pipeline_json(payload_json: &str) -> String {
     let cookie = payload["cookie"].as_str().unwrap_or("").to_string();
     let proxy_spec = payload["proxySpec"].as_str().unwrap_or("direct").to_string();
 
-    let allow: Vec<String> = pack["match"]["domains"]
+    let mut allow: Vec<String> = pack["match"]["domains"]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
         .unwrap_or_default();
+    if let Some(origs) = pack["match"]["origins"].as_array() {
+        for v in origs {
+            if let Some(s) = v.as_str() {
+                if let Ok(u) = reqwest::Url::parse(s.trim()) {
+                    if let Some(h) = u.host_str() {
+                        let hs = h.to_ascii_lowercase();
+                        if !allow.iter().any(|x| x.eq_ignore_ascii_case(&hs)) {
+                            allow.push(hs);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mut auth_decl: BTreeMap<String, SpAuthDecl> = BTreeMap::new();
     if let Some(vars) = pack["auth"]["vars"].as_object() {
         for (name, decl) in vars {
@@ -948,6 +1075,32 @@ pub async fn run_api_pipeline_json(payload_json: &str) -> String {
         native_auth: Vec::new(),
     };
 
+    fn percent_decode_sp(s: &str) -> String {
+        let mut out = Vec::with_capacity(s.len());
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() {
+                if let (Some(hi), Some(lo)) = (
+                    (b[i + 1] as char).to_digit(16),
+                    (b[i + 2] as char).to_digit(16),
+                ) {
+                    out.push(((hi << 4) | lo) as u8);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).to_string()
+    }
+
+    struct VarEntry {
+        value: Value,
+        sensitive: bool,
+    }
+
     async fn do_req(
         pack: &Value,
         req_def: &Value,
@@ -955,10 +1108,10 @@ pub async fn run_api_pipeline_json(payload_json: &str) -> String {
         origins: &Value,
         spec: &StationpackSpec,
         auth_values: &BTreeMap<String, String>,
-        vars: &BTreeMap<String, Value>,
+        vars: &BTreeMap<String, VarEntry>,
         cookie: &str,
         proxy_spec: &str,
-    ) -> Result<(u16, Value, String), String> {
+    ) -> Result<(u16, Value, String, bool), String> {
         let role = req_def["originRole"].as_str().unwrap_or("");
         let base = if !role.is_empty() {
             origins[role].as_str().unwrap_or(origin).trim_end_matches('/').to_string()
@@ -968,7 +1121,11 @@ pub async fn run_api_pipeline_json(payload_json: &str) -> String {
         let url = if let Some(u) = req_def["url"].as_str() {
             u.to_string()
         } else {
-            format!("{}{}", base, req_def["path"].as_str().unwrap_or("/"))
+            let rel_path = req_def["path"].as_str().unwrap_or("/");
+            if !rel_path.starts_with('/') || rel_path.starts_with("//") {
+                return Err("SP_BAD_PATH: path 必须以单斜杠 / 开头".into());
+            }
+            format!("{}{}", base, rel_path)
         };
         if url.contains("${") {
             return Err("SP_PLACEHOLDER_IN_URL".into());
@@ -981,18 +1138,30 @@ pub async fn run_api_pipeline_json(payload_json: &str) -> String {
         }
         if let Some(h) = req_def["headers"].as_object() {
             for (k, v) in h {
-                if let Some(s) = v.as_str() { headers.insert(k.clone(), s.to_string()); }
+                if let Some(s) = v.as_str() {
+                    headers.retain(|ek, _| !ek.eq_ignore_ascii_case(k));
+                    headers.insert(k.clone(), s.to_string());
+                }
             }
         }
-        // vars 代入（敏感变量只在本层）
-        let subst_vars = |text: &str| -> Result<String, String> {
+        // vars 代入（敏感变量只在本层；禁止二阶 ${auth.*} 注入与敏感 vars 跨站外发）
+        let mut used_sensitive_var = false;
+        let mut extra_redact_vals: BTreeMap<String, String> = auth_values.clone();
+        let mut subst_vars = |text: &str| -> Result<String, String> {
             let mut out = text.to_string();
             for name in placeholders_in(text) {
                 if let Some(vname) = name.strip_prefix("vars.") {
-                    let val = vars.get(vname).ok_or_else(|| format!("SP_AUTH_MISSING: vars.{}", vname))?;
-                    let sval = val.as_str().map(|s| s.to_string()).unwrap_or_else(|| val.to_string());
+                    let entry = vars.get(vname).ok_or_else(|| format!("SP_AUTH_MISSING: vars.{}", vname))?;
+                    let sval = entry.value.as_str().map(|s| s.to_string()).unwrap_or_else(|| entry.value.to_string());
                     if sval.contains(['\r', '\n']) {
                         return Err("SP_CRLF: vars 值含 CRLF".into());
+                    }
+                    if sval.contains("${") {
+                        return Err("SP_SECOND_ORDER_VAR: vars 值禁止包含占位符语法".into());
+                    }
+                    if entry.sensitive || sensitive_part(vname) {
+                        used_sensitive_var = true;
+                        extra_redact_vals.insert(format!("_var_{}", vname), sval.clone());
                     }
                     out = out.replace(&format!("${{vars.{}}}", vname), &sval);
                 }
@@ -1002,18 +1171,52 @@ pub async fn run_api_pipeline_json(payload_json: &str) -> String {
         for v in headers.values_mut() {
             *v = subst_vars(v)?;
         }
-        if !cookie.is_empty() && origin_of_url(&url) == origin_of_url(origin) {
-            headers.entry("Cookie".into()).or_insert_with(|| cookie.to_string());
-        }
         let body = match &req_def["body"] {
             Value::Null => None,
             Value::String(s) => Some(subst_vars(s)?),
             other => Some(subst_vars(&other.to_string())?),
         };
+        drop(subst_vars);
+        let method = req_def["method"].as_str().unwrap_or("GET").to_uppercase();
+        let mut attached_cookie = false;
+        if !cookie.is_empty() && origin_of_url(&url) == origin_of_url(origin) {
+            if !headers.keys().any(|k| k.eq_ignore_ascii_case("cookie")) {
+                headers.insert("Cookie".into(), cookie.to_string());
+            }
+            extra_redact_vals.insert("_cookie".into(), cookie.to_string());
+            attached_cookie = true;
+        }
+        // Non-GET/HEAD requests: extract chatgpt2api_csrf cookie into X-CSRF-Token when absent
+        if method != "GET" && method != "HEAD"
+            && !headers.keys().any(|k| k.eq_ignore_ascii_case("x-csrf-token"))
+        {
+            if let Some(ck) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.clone()) {
+                for part in ck.split(';') {
+                    let tr = part.trim();
+                    if let Some(v) = tr.strip_prefix("chatgpt2api_csrf=") {
+                        let dec = percent_decode_sp(v);
+                        if !dec.is_empty() && !dec.contains(['\r', '\n']) {
+                            headers.insert("X-CSRF-Token".to_string(), dec);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if (used_sensitive_var || attached_cookie) && !spec.station_origins.is_empty() {
+            let target_orig = origin_of_url(&url);
+            if !spec.station_origins.iter().any(|o| origin_of_url(o) == target_orig) {
+                return Err("SP_CRED_HOST: 含敏感中间变量或会话 Cookie 的请求只允许发往本站源".into());
+            }
+        }
+        let mut req_spec = spec.clone();
+        if used_sensitive_var || attached_cookie {
+            req_spec.carries_auth = true;
+        }
         let resp = crate::http::execute_http_fetch(crate::http::HttpFetchRequest {
             req_id: crate::http::next_req_id("sp-bg"),
             url,
-            method: req_def["method"].as_str().unwrap_or("GET").to_uppercase(),
+            method,
             headers,
             body,
             timeout_ms: req_def["timeoutMs"].as_u64().unwrap_or(8000).clamp(1000, 30000),
@@ -1026,107 +1229,212 @@ pub async fn run_api_pipeline_json(payload_json: &str) -> String {
             proxy_spec: proxy_spec.to_string(),
             batch_id: String::new(),
             default_ua: String::new(),
-            stationpack: Some(spec.clone()),
-            stationpack_auth: auth_values.clone(),
+            stationpack: Some(req_spec),
+            stationpack_auth: extra_redact_vals,
         })
         .await;
         if !resp.error.is_empty() && resp.status == 0 {
             return Err(resp.error);
         }
-        let parsed: Value = serde_json::from_str(&resp.text).unwrap_or(json!({}));
-        Ok((resp.status, parsed, resp.text))
+        let (parsed, is_json) = match serde_json::from_str::<Value>(&resp.text) {
+            Ok(v) => (v, true),
+            Err(_) => (json!({}), false),
+        };
+        Ok((resp.status, parsed, resp.text, is_json))
+    }
+
+    enum PrecheckVerdict {
+        Proceed,
+        Done(Value),
+        Absent(Value),
+    }
+
+    async fn run_status_precheck(
+        pack: &Value,
+        st: &Value,
+        origin: &str,
+        origins: &Value,
+        spec: &StationpackSpec,
+        auth_values: &BTreeMap<String, String>,
+        cookie: &str,
+        proxy_spec: &str,
+    ) -> PrecheckVerdict {
+        match do_req(pack, &st["request"], origin, origins, spec, auth_values, &BTreeMap::new(), cookie, proxy_spec).await {
+            Ok((code, resp, raw_txt, is_json)) => {
+                if code == 404 || code == 405 {
+                    return PrecheckVerdict::Absent(json!({"outcome": "absent", "submitted": false, "absentReason": format!("http-{}", code)}));
+                }
+                if code == 401 {
+                    return PrecheckVerdict::Done(json!({"outcome": "expired", "submitted": false}));
+                }
+                if !is_json {
+                    let t = raw_txt.trim_start().to_ascii_lowercase();
+                    if (200..300).contains(&code)
+                        && (t.starts_with("<!doctype") || t.starts_with("<html") || t.starts_with("<head") || t.starts_with("<body") || t.starts_with("<script") || t.starts_with("<div"))
+                    {
+                        return PrecheckVerdict::Absent(json!({"outcome": "absent", "submitted": false, "absentReason": "html-fallback"}));
+                    }
+                    return PrecheckVerdict::Done(json!({"outcome": "ambiguous", "submitted": false, "reason": "status-bad-json"}));
+                }
+                let expired = st["expiredWhen"].as_str()
+                    .map(|e| eval_expr(e, &resp, code, &Map::new()).unwrap_or(false))
+                    .unwrap_or(false);
+                if expired {
+                    return PrecheckVerdict::Done(json!({"outcome": "expired", "submitted": false}));
+                }
+                if !(200..300).contains(&code) {
+                    return PrecheckVerdict::Done(json!({"outcome": "ambiguous", "submitted": false, "reason": format!("status-http-{}", code)}));
+                }
+                let wrap_code = resp.get("code").or_else(|| resp.get("status")).and_then(|v| v.as_i64()).unwrap_or(0);
+                let wrap_msg = resp.get("message").or_else(|| resp.get("msg")).or_else(|| resp.get("error")).and_then(|v| v.as_str()).unwrap_or("");
+                let wrap_msg_l = wrap_msg.to_ascii_lowercase();
+                if wrap_code == 404 || wrap_code == 405
+                    || (resp.get("success").and_then(|v| v.as_bool()) == Some(false)
+                        && (wrap_msg_l.contains("not found") || wrap_msg_l.contains("404") || wrap_msg_l.contains("405") || wrap_msg.contains("接口不存在")))
+                {
+                    return PrecheckVerdict::Absent(json!({"outcome": "absent", "submitted": false, "absentReason": "wrapped-404"}));
+                }
+                let claimed = st["claimedWhen"].as_str()
+                    .map(|e| eval_expr(e, &resp, code, &Map::new()).unwrap_or(false))
+                    .unwrap_or(false);
+                if claimed {
+                    return PrecheckVerdict::Done(json!({"outcome": "already", "submitted": false, "via": "status-precheck"}));
+                }
+                let has_unchecked = st["uncheckedWhen"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false);
+                let has_can_claim = st["canClaimWhen"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false);
+                if has_unchecked || has_can_claim {
+                    let ok_unchecked = st["uncheckedWhen"].as_str()
+                        .map(|e| eval_expr(e, &resp, code, &Map::new()).unwrap_or(false))
+                        .unwrap_or(false);
+                    let ok_can_claim = st["canClaimWhen"].as_str()
+                        .map(|e| eval_expr(e, &resp, code, &Map::new()).unwrap_or(false))
+                        .unwrap_or(false);
+                    if !ok_unchecked && !ok_can_claim {
+                        return PrecheckVerdict::Done(json!({"outcome": "ambiguous", "submitted": false, "reason": "status-not-claimable"}));
+                    }
+                }
+                PrecheckVerdict::Proceed
+            }
+            Err(e) => {
+                if e.contains("SP_") {
+                    return PrecheckVerdict::Done(json!({"outcome": "blocked", "submitted": false, "error": e}));
+                }
+                PrecheckVerdict::Done(json!({"outcome": "ambiguous", "submitted": false, "error": "status-unreachable"}))
+            }
+        }
     }
 
     let origins = payload["origins"].clone();
-    // 状态预检（状态先行，已签不提交）
+    // 状态预检（状态先行，已签不提交，非 2xx/HTML/不满足 uncheckedWhen 一律 fail-closed）
     let status_def = if pack["checkin"]["status"].is_object() {
         Some(pack["checkin"]["status"].clone())
     } else {
         None
     };
     if let Some(st) = &status_def {
-        match do_req(&pack, &st["request"], &origin, &origins, &spec, &auth_values, &BTreeMap::new(), &cookie, &proxy_spec).await {
-            Ok((code, resp, _)) => {
-                if code == 404 || code == 405 {
-                    return json!({"outcome": "absent", "submitted": false, "absentReason": format!("http-{}", code)}).to_string();
-                }
-                if code == 401 {
-                    return json!({"outcome": "expired", "submitted": false}).to_string();
-                }
-                let claimed = st["claimedWhen"].as_str()
-                    .map(|e| eval_expr(e, &resp, code, &Map::new()).unwrap_or(false))
-                    .unwrap_or(false);
-                if claimed {
-                    return json!({"outcome": "already", "submitted": false, "via": "status-precheck"}).to_string();
-                }
-            }
-            Err(e) => {
-                if e.contains("SP_") {
-                    return json!({"outcome": "blocked", "submitted": false, "error": e}).to_string();
-                }
-                // 状态读数失败不盲提：ambiguous 语义由守卫承接，此处未提交
-                return json!({"outcome": "absent", "submitted": false, "absentReason": "status-unreachable"}).to_string();
-            }
+        match run_status_precheck(&pack, st, &origin, &origins, &spec, &auth_values, &cookie, &proxy_spec).await {
+            PrecheckVerdict::Proceed => {}
+            PrecheckVerdict::Done(v) | PrecheckVerdict::Absent(v) => return v.to_string(),
         }
     }
 
-    let steps: Vec<Value> = if let Some(arr) = pack["checkin"]["pipeline"].as_array() {
-        arr.clone()
-    } else if let Some(variants) = pack["checkin"]["variants"].as_array() {
-        // 变体链简化：首个变体的 claim 作为单步（状态已预检）
-        variants.first().map(|v| vec![v["claim"].clone()]).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    if steps.is_empty() || steps.len() > 8 {
-        return json!({"outcome": "blocked", "submitted": false, "error": "SP_NO_PIPELINE"}).to_string();
-    }
-    let mut vars: BTreeMap<String, Value> = BTreeMap::new();
-    let mut public_vars: Map<String, Value> = Map::new();
-    for (step_idx, step) in steps.iter().enumerate() {
-        let (code, resp, _text) = match do_req(
-            &pack, &step["request"], &origin, &origins, &spec, &auth_values, &vars, &cookie, &proxy_spec,
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                if e.contains("SP_AUTH_MISSING") || e.contains("SP_CRED") || e.contains("SP_WHITELIST") || e.contains("SP_CRLF") || e.contains("SP_UNSIGNED") {
-                    return json!({"outcome": "blocked", "submitted": false, "error": e}).to_string();
+    if let Some(arr) = pack["checkin"]["pipeline"].as_array() {
+        let steps: Vec<Value> = arr.clone();
+        if steps.is_empty() || steps.len() > 8 {
+            return json!({"outcome": "blocked", "submitted": false, "error": "SP_NO_PIPELINE"}).to_string();
+        }
+        let mut vars: BTreeMap<String, VarEntry> = BTreeMap::new();
+        let mut public_vars: Map<String, Value> = Map::new();
+        for (step_idx, step) in steps.iter().enumerate() {
+            let step_method = step["request"]["method"].as_str().unwrap_or("POST");
+            let (code, resp, _text, _is_json) = match do_req(
+                &pack, &step["request"], &origin, &origins, &spec, &auth_values, &vars, &cookie, &proxy_spec,
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    if e.contains("SP_") {
+                        return json!({"outcome": "blocked", "submitted": false, "error": e}).to_string();
+                    }
+                    // 网络结果未知：已可能提交，ambiguous 不重提
+                    return json!({"outcome": "ambiguous", "submitted": true, "error": "network-unknown"}).to_string();
                 }
-                // 网络结果未知：已可能提交，ambiguous 不重提
-                return json!({"outcome": "ambiguous", "submitted": true, "error": "network-unknown"}).to_string();
-            }
-        };
-        if let Some(extract) = step["extract"].as_object() {
-            for (name, ex) in extract {
-                if let Some(path) = ex["path"].as_str() {
-                    if let Some(val) = extract_path(&resp, path) {
-                        let sensitive = sensitive_part(name)
-                            || ex["sensitive"].as_bool().unwrap_or(false);
-                        if !sensitive {
-                            public_vars.insert(name.clone(), val.clone());
+            };
+            if let Some(extract) = step["extract"].as_object() {
+                for (name, ex) in extract {
+                    if let Some(path) = ex["path"].as_str() {
+                        if let Some(val) = extract_path(&resp, path) {
+                            let sensitive = sensitive_part(name)
+                                || sensitive_part(path)
+                                || ex["sensitive"].as_bool().unwrap_or(false);
+                            if !sensitive {
+                                public_vars.insert(name.clone(), val.clone());
+                            } else {
+                                public_vars.remove(name);
+                            }
+                            vars.insert(name.clone(), VarEntry { value: val, sensitive });
                         }
-                        vars.insert(name.clone(), val);
                     }
                 }
             }
-        }
-        let is_last = step_idx + 1 >= steps.len();
-        let verdict = adjudicate_step(step, &resp, code, &public_vars);
-        let outcome = verdict["outcome"].as_str().unwrap_or("ambiguous");
-        if outcome == "ok" || outcome == "already" || outcome == "expired" || outcome == "absent" {
-            return verdict.to_string();
-        }
-        if is_last {
-            return verdict.to_string();
-        }
-        // continueWhen 不满足则停（ambiguous）
-        if let Some(expr) = step["continueWhen"].as_str() {
-            if !eval_expr(expr, &resp, code, &public_vars).unwrap_or(false) {
-                return json!({"outcome": "ambiguous", "submitted": true}).to_string();
+            let is_last = step_idx + 1 >= steps.len();
+            let verdict = adjudicate_step_with_method(step, &resp, code, &public_vars, step_method);
+            let outcome = verdict["outcome"].as_str().unwrap_or("ambiguous");
+            if outcome == "ok" || outcome == "already" || outcome == "expired" || outcome == "absent" {
+                return verdict.to_string();
+            }
+            if is_last {
+                return verdict.to_string();
+            }
+            // continueWhen 不满足则停（ambiguous）
+            if let Some(expr) = step["continueWhen"].as_str() {
+                if !eval_expr(expr, &resp, code, &public_vars).unwrap_or(false) {
+                    return json!({"outcome": "ambiguous", "submitted": true}).to_string();
+                }
             }
         }
+        return json!({"outcome": "ambiguous", "submitted": true}).to_string();
     }
-    json!({"outcome": "ambiguous", "submitted": true}).to_string()
+
+    if let Some(variants) = pack["checkin"]["variants"].as_array() {
+        if variants.is_empty() || variants.len() > 8 {
+            return json!({"outcome": "blocked", "submitted": false, "error": "SP_NO_PIPELINE"}).to_string();
+        }
+        let mut last_absent = json!({"outcome": "absent", "submitted": false, "absentReason": "all-variants-absent"});
+        for variant in variants {
+            if variant["status"].is_object() {
+                match run_status_precheck(&pack, &variant["status"], &origin, &origins, &spec, &auth_values, &cookie, &proxy_spec).await {
+                    PrecheckVerdict::Proceed => {}
+                    PrecheckVerdict::Absent(v) => { last_absent = v; continue; }
+                    PrecheckVerdict::Done(v) => return v.to_string(),
+                }
+            }
+            let claim = &variant["claim"];
+            if !claim.is_object() { continue; }
+            let claim_method = claim["request"]["method"].as_str().unwrap_or("POST");
+            let (code, resp, _text, _is_json) = match do_req(
+                &pack, &claim["request"], &origin, &origins, &spec, &auth_values, &BTreeMap::new(), &cookie, &proxy_spec,
+            ).await {
+                Ok(r) => r,
+                Err(e) => {
+                    if e.contains("SP_") {
+                        return json!({"outcome": "blocked", "submitted": false, "error": e}).to_string();
+                    }
+                    return json!({"outcome": "ambiguous", "submitted": true, "error": "network-unknown"}).to_string();
+                }
+            };
+            let verdict = adjudicate_step_with_method(claim, &resp, code, &Map::new(), claim_method);
+            let outcome = verdict["outcome"].as_str().unwrap_or("ambiguous");
+            let submitted = verdict["submitted"].as_bool().unwrap_or(true);
+            if outcome == "absent" && !submitted {
+                last_absent = verdict;
+                continue;
+            }
+            return verdict.to_string();
+        }
+        return last_absent.to_string();
+    }
+
+    json!({"outcome": "blocked", "submitted": false, "error": "SP_NO_PIPELINE"}).to_string()
 }

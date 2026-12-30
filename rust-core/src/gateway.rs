@@ -1,4 +1,4 @@
-use crate::http::get_or_build_client_with_timeout;
+use crate::http::{check_proxy_dns_ssrf, get_or_build_client_with_timeout};
 use crate::protocol::{build_client_headers_json, CLAUDE_CLI_UA, CODEX_CLI_UA};
 use crate::security::{is_disallowed_host_literal, is_http_or_https_url};
 use crate::try_runtime;
@@ -28,7 +28,7 @@ const MAX_CHUNK_LINE_BYTES: usize = 256;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 24 * 1024 * 1024;
 const MAX_GLOBAL_BODY_BYTES: usize = 96 * 1024 * 1024;
-const MAX_LOGS: usize = 60;
+const MAX_LOGS: usize = 120;
 const MAX_CONCURRENT_CONNS: usize = 64;
 // P0 未鉴权慢连接隔离：pre-auth（读完请求头+鉴权+读完 body 之前）单独限流，
 // 不得占满全部并发池；单 IP 再加一层上限，慢连接超限立即 503。
@@ -48,8 +48,9 @@ const COOLDOWN_AUTH_MS: u64 = 90 * 1000;
 const COOLDOWN_QUOTA_MS: u64 = 180 * 1000;
 const COOLDOWN_NET_MS: u64 = 30 * 1000;
 const COOLDOWN_MAX_MS: u64 = 300 * 1000;
-const SSE_CHUNK_IDLE_SECS: u64 = 45;
-const SSE_REASONING_IDLE_SECS: u64 = 90;
+const SSE_CHUNK_IDLE_SECS: u64 = 60;
+const SSE_REASONING_IDLE_SECS: u64 = 120;
+const SSE_KEEPALIVE_INTERVAL_SECS: u64 = 15;
 const DOWNSTREAM_WRITE_TIMEOUT_SECS: u64 = 15;
 const MAX_SNIFF_BYTES: usize = 64 * 1024;
 const MAX_COLLECT_SSE_BYTES: usize = 8 * 1024 * 1024;
@@ -78,12 +79,14 @@ fn now_ms() -> u64 {
 fn now_secs() -> u64 { now_ms() / 1000 }
 
 fn const_time_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() || ab.is_empty() { return false; }
+    if a.is_empty() || b.is_empty() { return false; }
+    let ha = Sha256::digest(a.as_bytes());
+    let hb = Sha256::digest(b.as_bytes());
     let mut diff: u8 = 0;
-    for (x, y) in ab.iter().zip(bb.iter()) { diff |= x ^ y; }
-    diff == 0
+    for i in 0..32 {
+        diff |= ha[i] ^ hb[i];
+    }
+    std::hint::black_box(diff) == 0
 }
 
 fn slugify_provider(raw: &str, fallback_id: &str) -> String {
@@ -178,7 +181,7 @@ fn flagship_rank(model: &str) -> u32 {
     else { 80 }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayRouteEntry {
     pub st_id: String,
@@ -322,16 +325,49 @@ impl GatewayRouteEntry {
         !t.is_empty() && self.deleted_models.iter().any(|m| m.trim().eq_ignore_ascii_case(t))
     }
     fn is_verified_model(&self, model: &str) -> bool {
-        !self.is_deleted_model(model) && self.ok_models.iter().any(|m| m.eq_ignore_ascii_case(model))
+        !self.is_deleted_model(model) && (
+            self.ok_models.iter().any(|m| m.eq_ignore_ascii_case(model))
+            || is_live_verified(&self.st_id, &self.acct_id, model, now_ms())
+        )
     }
     fn is_fallback_model(&self, model: &str) -> bool {
         !self.is_deleted_model(model) && self.fallback_models.iter().any(|m| m.eq_ignore_ascii_case(model))
+    }
+    fn normalize_model_alias_key(name: &str) -> String {
+        let trimmed = name.trim().to_ascii_lowercase();
+        let base = trimmed.rsplit('/').next().unwrap_or(trimmed.as_str()).trim();
+        let bytes = base.as_bytes();
+        let mut out = String::with_capacity(base.len());
+        for i in 0..bytes.len() {
+            let b = bytes[i];
+            if b == b'.' && i > 0 && i + 1 < bytes.len()
+                && bytes[i - 1].is_ascii_digit() && bytes[i + 1].is_ascii_digit()
+            {
+                out.push('-');
+            } else {
+                out.push(b as char);
+            }
+        }
+        out
     }
     fn matched_model_name(&self, want: &str) -> Option<String> {
         if self.is_deleted_model(want) { return None; }
         for m in &self.models { if m == want && !self.is_deleted_model(m) { return Some(m.clone()); } }
         for m in &self.models { if m.eq_ignore_ascii_case(want) && !self.is_deleted_model(m) { return Some(m.clone()); } }
         for m in &self.fallback_models { if m.eq_ignore_ascii_case(want) && !self.is_deleted_model(m) { return Some(m.clone()); } }
+        let want_norm = Self::normalize_model_alias_key(want);
+        if !want_norm.is_empty() {
+            for m in &self.models {
+                if !self.is_deleted_model(m) && Self::normalize_model_alias_key(m) == want_norm {
+                    return Some(m.clone());
+                }
+            }
+            for m in &self.fallback_models {
+                if !self.is_deleted_model(m) && Self::normalize_model_alias_key(m) == want_norm {
+                    return Some(m.clone());
+                }
+            }
+        }
         None
     }
     fn is_probe_stream_only(&self, model: &str) -> bool {
@@ -490,6 +526,8 @@ pub struct GatewayLogItem {
     pub client_name: String,
     #[serde(default)]
     pub policy_used: String,
+    #[serde(default)]
+    pub error_summary: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -511,6 +549,8 @@ pub struct GatewayStationStat {
     pub acct_id: String,
     #[serde(default)]
     pub self_test: bool,
+    #[serde(default)]
+    pub last_error: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -573,16 +613,12 @@ tokio::task_local! {
 }
 fn is_loopback_origin(origin: &str) -> bool {
     let o = origin.trim();
-    let rest = match o.strip_prefix("http://").or_else(|| o.strip_prefix("https://")) {
-        Some(r) => r,
-        None => return false,
-    };
-    let host = if let Some(stripped) = rest.strip_prefix('[') {
-        match stripped.find(']') { Some(e) => &stripped[..e], None => return false }
-    } else {
-        rest.split(['/', ':']).next().unwrap_or("")
-    };
-    let low = host.trim_end_matches('.').to_ascii_lowercase();
+    let Ok(u) = url::Url::parse(o) else { return false; };
+    if u.scheme() != "http" && u.scheme() != "https" { return false; }
+    if !u.username().is_empty() || u.password().is_some() { return false; }
+    if u.path() != "/" || u.query().is_some() || u.fragment().is_some() { return false; }
+    let Some(host) = u.host_str() else { return false; };
+    let low = host.trim_matches(|c| c == '[' || c == ']').trim_end_matches('.').to_ascii_lowercase();
     low == "localhost" || low.ends_with(".localhost") || low == "::1"
         || low.parse::<IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
 }
@@ -647,6 +683,72 @@ static LEARNED_SHAPE_MAP: Lazy<DashMap<String, &'static str>> = Lazy::new(DashMa
 static STREAM_ONLY_MAP: Lazy<DashMap<String, bool>> = Lazy::new(DashMap::new);
 const MAX_REQUIRE_TOOLS_ENTRIES: usize = 256;
 static REQUIRE_TOOLS_MAP: Lazy<DashMap<String, u64>> = Lazy::new(DashMap::new);
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveVerifiedEntry {
+    st_id: String,
+    acct_id: String,
+    model: String,
+    at: u64,
+    ms: u64,
+}
+const MAX_LIVE_VERIFIED_ENTRIES: usize = 1024;
+const LIVE_VERIFIED_TTL_MS: u64 = 24 * 3600 * 1000;
+static LIVE_VERIFIED_MAP: Lazy<DashMap<String, LiveVerifiedEntry>> = Lazy::new(DashMap::new);
+
+fn live_verified_key(st_id: &str, acct_id: &str, model: &str) -> String {
+    let a = if acct_id.trim().is_empty() { "default" } else { acct_id.trim() };
+    format!("{}::{}::{}", st_id.trim(), a, model.trim().to_ascii_lowercase())
+}
+
+fn is_live_verified(st_id: &str, acct_id: &str, model: &str, now: u64) -> bool {
+    if st_id.trim().is_empty() || model.trim().is_empty() { return false; }
+    let key = live_verified_key(st_id, acct_id, model);
+    if let Some(ent) = LIVE_VERIFIED_MAP.get(&key) {
+        if now.saturating_sub(ent.at) <= LIVE_VERIFIED_TTL_MS {
+            return true;
+        }
+    }
+    false
+}
+
+fn record_live_verified(st_id: &str, acct_id: &str, model: &str, ms: u64) {
+    if st_id.trim().is_empty() || model.trim().is_empty() { return; }
+    let now = now_ms();
+    let eff_acct = if acct_id.trim().is_empty() { "default" } else { acct_id.trim() };
+    let key = live_verified_key(st_id, eff_acct, model);
+    LIVE_VERIFIED_MAP.insert(key, LiveVerifiedEntry {
+        st_id: st_id.trim().to_string(),
+        acct_id: eff_acct.to_string(),
+        model: model.trim().to_string(),
+        at: now,
+        ms: ms.clamp(1, 60_000),
+    });
+    if LIVE_VERIFIED_MAP.len() > MAX_LIVE_VERIFIED_ENTRIES {
+        LIVE_VERIFIED_MAP.retain(|_, v| now.saturating_sub(v.at) <= LIVE_VERIFIED_TTL_MS);
+        if LIVE_VERIFIED_MAP.len() > MAX_LIVE_VERIFIED_ENTRIES {
+            let mut entries: Vec<(String, u64)> = LIVE_VERIFIED_MAP
+                .iter()
+                .map(|e| (e.key().clone(), e.value().at))
+                .collect();
+            entries.sort_by_key(|(_, at)| *at);
+            let drop_n = entries.len().saturating_sub(MAX_LIVE_VERIFIED_ENTRIES);
+            for (k, _) in entries.into_iter().take(drop_n) {
+                LIVE_VERIFIED_MAP.remove(&k);
+            }
+        }
+    }
+}
+
+fn snapshot_live_verified() -> Vec<LiveVerifiedEntry> {
+    let now = now_ms();
+    LIVE_VERIFIED_MAP
+        .iter()
+        .filter(|e| now.saturating_sub(e.value().at) <= LIVE_VERIFIED_TTL_MS)
+        .map(|e| e.value().clone())
+        .collect()
+}
 
 fn require_tools_slot_key(rk: &str, actual_model: &str) -> String {
     format!("{}|@{}", rk, family_key_of(actual_model))
@@ -1225,26 +1327,52 @@ fn is_known_stream_only(route: &GatewayRouteEntry, rk: &str, ck: &str, actual_mo
     route.is_probe_stream_only(actual_model)
 }
 
-fn is_allowed_host_header(raw_host: &str) -> bool {
+fn is_allowed_host_header(raw_host: &str, allow_lan: bool) -> bool {
     let h = raw_host.trim();
     if h.is_empty() { return true; }
+    if h.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '@' | '/' | '\\')) {
+        return false;
+    }
     let host_only = if h.starts_with('[') {
         match h.find(']') {
-            Some(end) => &h[1..end],
+            Some(end) => {
+                let tail = &h[end + 1..];
+                if !tail.is_empty() && !(tail.starts_with(':') && tail[1..].chars().all(|c| c.is_ascii_digit()) && !tail[1..].is_empty()) {
+                    return false;
+                }
+                &h[1..end]
+            }
             None => return false,
         }
     } else {
         match h.rsplit_once(':') {
-            Some((left, right)) if right.chars().all(|c| c.is_ascii_digit()) => left,
+            Some((left, right)) if !right.is_empty() && right.chars().all(|c| c.is_ascii_digit()) => left,
             _ => h,
         }
     };
     let low = host_only.trim().trim_end_matches('.').to_ascii_lowercase();
     if low.is_empty() { return false; }
-    if low == "localhost" || low.ends_with(".localhost") || low.ends_with(".local") {
+    if low == "localhost" || low.ends_with(".localhost") {
         return true;
     }
-    low.parse::<IpAddr>().is_ok()
+    if allow_lan && low.ends_with(".local") {
+        return true;
+    }
+    match low.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback() || (allow_lan && is_allowed_lan_san_ip(ip)),
+        Err(_) => false,
+    }
+}
+
+fn has_malformed_request_path(path: &str) -> bool {
+    if path.is_empty() || path.contains('\0') || path.contains('\\') {
+        return true;
+    }
+    let low = path.to_ascii_lowercase();
+    if low.contains("%00") || low.contains("%2e%2e") || low.contains("%5c") {
+        return true;
+    }
+    path.split('/').any(|seg| seg == "..")
 }
 
 fn normalize_chat_messages_developer_role(body: &mut Value) {
@@ -1322,11 +1450,16 @@ fn sanitize_routes(mut routes: Vec<GatewayRouteEntry>) -> Vec<GatewayRouteEntry>
 }
 
 fn summarize_exposed_models(routes: &[GatewayRouteEntry], only_verified: bool) -> (usize, usize) {
-    // 与 build_models_list_json 同口径：onlyVerified 过滤、auto 需 >=2 不同路由
+    // 与 build_models_list_json 同口径：onlyVerified 过滤、auto 需 >=2 不同路由；
+    // 救援池模型实况 2xx 后经 LIVE_VERIFIED_MAP 立即晋升可见，无需等 JS 重刷。
+    let now = now_ms();
     let mut model_routes: HashMap<String, HashSet<String>> = HashMap::new();
     let mut pair_cnt = 0usize;
     for r in routes {
-        for m in &r.models {
+        let mut seen_r: HashSet<String> = HashSet::new();
+        for m in r.models.iter().chain(r.fallback_models.iter().filter(|fm| is_live_verified(&r.st_id, &r.acct_id, fm, now))) {
+            let ml = m.to_ascii_lowercase();
+            if !seen_r.insert(ml) { continue; }
             if only_verified && !r.is_verified_model(m) { continue; }
             model_routes.entry(m.clone()).or_default().insert(r.route_key());
             pair_cnt += 1;
@@ -1337,11 +1470,19 @@ fn summarize_exposed_models(routes: &[GatewayRouteEntry], only_verified: bool) -
 }
 
 fn record_station_stat(st_id: &str, acct_id: &str, st_name: &str, model: &str, status: u16, ms: u64, translated: bool, prompt_toks: u64, comp_toks: u64) {
+    record_station_stat_with_err(st_id, acct_id, st_name, model, status, ms, translated, prompt_toks, comp_toks, "");
+}
+
+fn record_station_stat_with_err(st_id: &str, acct_id: &str, st_name: &str, model: &str, status: u16, ms: u64, translated: bool, prompt_toks: u64, comp_toks: u64, err_summary: &str) {
     if st_id.trim().is_empty() { return; }
     let ok = (200..300).contains(&status);
+    if ok && !model.trim().is_empty() {
+        record_live_verified(st_id, acct_id, model, ms);
+    }
     let now = now_ms();
     let stat_key = format!("{}::{}", st_id, if acct_id.trim().is_empty() { "default" } else { acct_id.trim() });
     let is_self_test = SELF_TEST_ACTIVE.load(Ordering::Relaxed) > 0;
+    let clean_err = if ok { String::new() } else { err_summary.trim().to_string() };
     STATION_STATS
         .entry(stat_key)
         .and_modify(|s| {
@@ -1351,7 +1492,11 @@ fn record_station_stat(st_id: &str, acct_id: &str, st_name: &str, model: &str, s
                 s.ok_req = s.ok_req.saturating_add(1);
                 let cl = ms.clamp(20, 60_000);
                 s.ewma_ms = if s.ewma_ms == 0 { cl } else { (s.ewma_ms * 7 + cl * 3) / 10 };
-            } else { s.fail_req = s.fail_req.saturating_add(1); }
+                s.last_error.clear();
+            } else {
+                s.fail_req = s.fail_req.saturating_add(1);
+                if !clean_err.is_empty() { s.last_error = clean_err.clone(); }
+            }
             if translated { s.translated_req = s.translated_req.saturating_add(1); }
             s.prompt_tokens = s.prompt_tokens.saturating_add(prompt_toks);
             s.completion_tokens = s.completion_tokens.saturating_add(comp_toks);
@@ -1365,6 +1510,7 @@ fn record_station_stat(st_id: &str, acct_id: &str, st_name: &str, model: &str, s
             ewma_ms: if ok { ms.clamp(20, 60_000) } else { 0 },
             last_at: now, last_status: status, last_model: model.to_string(),
             acct_id: acct_id.to_string(), self_test: is_self_test,
+            last_error: clean_err,
         });
 }
 
@@ -1515,11 +1661,22 @@ async fn read_http_body(
         let cl: usize = cl_str.trim().parse().map_err(|_| (400, "Invalid Content-Length"))?;
         if cl > MAX_BODY_BYTES { return Err((413, "Payload Too Large")); }
         if cl > 0 {
-            body_guard = BodyBudgetGuard::try_reserve(cl).map_err(|_| (503, "Gateway Body Memory Budget Exhausted"))?;
-            body.resize(cl, 0);
-            let rem = body_deadline.saturating_duration_since(tokio::time::Instant::now());
-            if rem.is_zero() { return Err((408, "Body Timeout")); }
-            timeout(rem, reader.read_exact(&mut body)).await.map_err(|_| (408, "Body Timeout"))?.map_err(|_| (400, "Incomplete Body"))?;
+            // Read incrementally in bounded 64KB chunks, reserving global memory budget
+            // only as bytes actually arrive (prevents upfront Content-Length memory exhaustion).
+            let mut remaining = cl;
+            let mut tmp = [0u8; 64 * 1024];
+            while remaining > 0 {
+                let want = remaining.min(tmp.len());
+                let rem = body_deadline.saturating_duration_since(tokio::time::Instant::now());
+                if rem.is_zero() { return Err((408, "Body Timeout")); }
+                let n = timeout(rem, reader.read(&mut tmp[..want])).await
+                    .map_err(|_| (408, "Body Timeout"))?
+                    .map_err(|_| (400, "Incomplete Body"))?;
+                if n == 0 { return Err((400, "Incomplete Body")); }
+                body_guard.try_grow(n).map_err(|_| (503, "Gateway Body Memory Budget Exhausted"))?;
+                body.extend_from_slice(&tmp[..n]);
+                remaining -= n;
+            }
         }
     }
     Ok((body, body_guard))
@@ -1574,7 +1731,7 @@ async fn flush_bounded<W: AsyncWrite + Unpin>(stream: &mut W) -> bool {
 
 async fn write_bytes_response<W: AsyncWrite + Unpin>(stream: &mut W, status: u16, content_type: &str, extra_headers: &[(&str, String)], body: &[u8]) {
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n{}",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n{}",
         status, reason_phrase(status), content_type, body.len(), cors_header_lines()
     );
     for (k, v) in extra_headers { head.push_str(k); head.push_str(": "); head.push_str(&v.replace(['\r', '\n'], " ")); head.push_str("\r\n"); }
@@ -1689,10 +1846,14 @@ fn build_models_list_json_for_client(cfg: &RuntimeConfig, client: Option<&Gatewa
     let mut route_keys_seen: HashSet<String> = HashSet::new();
     let mut provider_pairs: Vec<(String, String, String)> = Vec::new();
     let mut seen_pairs: HashSet<String> = HashSet::new();
+    let now = now_ms();
     for r in &cfg.routes {
         let slug = r.effective_slug();
-        for m in &r.models {
-            // P1 onlyVerified 强制：模型清单也不暴露未验证模型
+        let mut seen_r: HashSet<String> = HashSet::new();
+        for m in r.models.iter().chain(r.fallback_models.iter().filter(|fm| is_live_verified(&r.st_id, &r.acct_id, fm, now))) {
+            let ml = m.to_ascii_lowercase();
+            if !seen_r.insert(ml) { continue; }
+            // P1 onlyVerified 强制：模型清单也不暴露未验证模型（实况 2xx 晋升的救援模型除外）
             if cfg.only_verified && !r.is_verified_model(m) { continue; }
             let full_id = format!("{}/{}", slug, m);
             if let Some(c) = client {
@@ -1747,10 +1908,23 @@ fn candidate_cooled_and_score(r: &GatewayRouteEntry, actual: &str, now: u64, ext
     let cooled = COOLDOWN_MAP.get(&ck).map(|v| *v > now).unwrap_or(false)
         || STATION_COOLDOWN_MAP.get(&rk).map(|v| *v > now).unwrap_or(false)
         || breaker_is_open(&ck, now);
-    let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 800).unwrap_or(0);
+    let fail_pen = FAIL_STREAK_MAP.get(&ck).map(|v| (*v as u64) * 900).unwrap_or(0);
+    let brk_pen = BREAKER_MAP.get(&ck).map(|b| (b.failures as u64).saturating_mul(400)).unwrap_or(0);
+    let err_rate_pen = STATION_STATS.get(&rk).map(|s| {
+        if s.total_req >= 3 {
+            let permille = s.fail_req.saturating_mul(1000) / s.total_req;
+            permille.saturating_mul(3)
+        } else {
+            0
+        }
+    }).unwrap_or(0);
     let rpm_pen = if rpm_count_in_window(&ck, now) >= SOFT_RPM_LIMIT { 15_000u64 } else { 0 };
     let fair_pen = fairness_use_count(&ck).saturating_mul(120).min(1_200);
-    let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 }).saturating_add(rpm_pen).saturating_add(fair_pen);
+    let ewma = LATENCY_MAP.get(&ck).map(|v| *v).unwrap_or_else(|| if r.latency_ms > 0 { r.latency_ms } else { 1800 })
+        .saturating_add(rpm_pen)
+        .saturating_add(fair_pen)
+        .saturating_add(brk_pen)
+        .saturating_add(err_rate_pen);
     (cooled, extra_ms.saturating_add(ewma).saturating_add(fail_pen))
 }
 
@@ -2523,9 +2697,48 @@ fn extract_usage_tokens(v: &Value) -> (u64, u64) {
     if let Some(u) = v.get("usage") {
         let p = u.get("prompt_tokens").or_else(|| u.get("input_tokens")).and_then(|x| x.as_u64()).unwrap_or(0);
         let c = u.get("completion_tokens").or_else(|| u.get("output_tokens")).and_then(|x| x.as_u64()).unwrap_or(0);
-        return (p, c);
+        if p > 0 || c > 0 { return (p, c); }
+    }
+    if let Some(u) = v.get("message").and_then(|m| m.get("usage")) {
+        let p = u.get("input_tokens").or_else(|| u.get("prompt_tokens")).and_then(|x| x.as_u64()).unwrap_or(0);
+        let c = u.get("output_tokens").or_else(|| u.get("completion_tokens")).and_then(|x| x.as_u64()).unwrap_or(0);
+        if p > 0 || c > 0 { return (p, c); }
+    }
+    if let Some(u) = v.get("response").and_then(|r| r.get("usage")) {
+        let p = u.get("input_tokens").or_else(|| u.get("prompt_tokens")).and_then(|x| x.as_u64()).unwrap_or(0);
+        let c = u.get("output_tokens").or_else(|| u.get("completion_tokens")).and_then(|x| x.as_u64()).unwrap_or(0);
+        if p > 0 || c > 0 { return (p, c); }
+    }
+    if let Some(u) = v.get("usageMetadata") {
+        let p = u.get("promptTokenCount").and_then(|x| x.as_u64()).unwrap_or(0);
+        let c = u.get("candidatesTokenCount").and_then(|x| x.as_u64()).unwrap_or(0);
+        if p > 0 || c > 0 { return (p, c); }
     }
     (0, 0)
+}
+
+fn extract_sse_usage_from_bytes(head: &[u8], tail: &[u8]) -> (u64, u64) {
+    let mut best_p = 0u64;
+    let mut best_c = 0u64;
+    for buf in [head, tail] {
+        if buf.is_empty() { continue; }
+        let txt = String::from_utf8_lossy(buf);
+        for line in txt.lines() {
+            let trimmed = line.trim();
+            let payload = match trimmed.strip_prefix("data:") {
+                Some(rest) => rest.trim(),
+                None => trimmed,
+            };
+            if !payload.starts_with('{') { continue; }
+            if !payload.contains("usage") { continue; }
+            if let Ok(v) = serde_json::from_str::<Value>(payload) {
+                let (p, c) = extract_usage_tokens(&v);
+                if p > best_p { best_p = p; }
+                if c > best_c { best_c = c; }
+            }
+        }
+    }
+    (best_p, best_c)
 }
 
 async fn emit_anthropic_json_as_sse<W: AsyncWrite + Unpin>(stream: &mut W, msg_json: &Value) {
@@ -4258,7 +4471,34 @@ fn parse_retry_after_ms(headers: &HeaderMap) -> Option<u64> {
 
 fn update_ewma_latency(key: &str, sample_ms: u64) {
     let clamped = sample_ms.clamp(20, 30_000);
-    LATENCY_MAP.entry(key.to_string()).and_modify(|prev| *prev = (*prev * 7 + clamped * 3) / 10).or_insert(clamped);
+    LATENCY_MAP.entry(key.to_string()).and_modify(|prev| *prev = (*prev * 6 + clamped * 4) / 10).or_insert(clamped);
+}
+
+fn is_stale_pool_or_pre_response_err(e: &reqwest::Error) -> bool {
+    if e.is_connect() || e.is_timeout() || e.is_request() {
+        return true;
+    }
+    if e.status().is_none() {
+        let low = transport_err_detail(e).to_ascii_lowercase();
+        if low.contains("connection closed before message completed")
+            || low.contains("incomplete message")
+            || low.contains("broken pipe")
+            || low.contains("connection reset")
+            || low.contains("unexpected eof")
+            || low.contains("channel closed")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn clear_affinity_for_route(session_fp: &str, rk: &str) {
+    if session_fp.is_empty() { return; }
+    let should_remove = AFFINITY_MAP.get(session_fp).map(|v| v.0 == rk).unwrap_or(false);
+    if should_remove {
+        AFFINITY_MAP.remove(session_fp);
+    }
 }
 
 fn record_failure_cooldown(route_key: &str, ck: &str, base_ms: u64, retry_after_ms: Option<u64>, station_wide: bool) {
@@ -4340,7 +4580,45 @@ fn redact_upstream_error(body: &[u8], cfg: &RuntimeConfig) -> Vec<u8> {
             }
         }
     }
-    out.into_bytes()
+    redact_generic_secret_tokens(&out).into_bytes()
+}
+
+fn redact_generic_secret_tokens(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0;
+    let is_tok = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+    while i < n {
+        let rest = &input[i..];
+        let matched_prefix = if rest.starts_with("sk-") {
+            Some(("sk-", 16usize))
+        } else if rest.starts_with("eyJ") {
+            Some(("eyJ", 24usize))
+        } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("bearer ") {
+            Some(("Bearer ", 16usize))
+        } else {
+            None
+        };
+        if let Some((pfx, min_len)) = matched_prefix {
+            let mut j = i + pfx.len();
+            while j < n && is_tok(bytes[j]) { j += 1; }
+            let tok_len = j - (i + pfx.len());
+            if tok_len >= min_len && (pfx != "eyJ" || input[i..j].matches('.').count() >= 2) {
+                if pfx == "Bearer " { out.push_str("Bearer "); }
+                out.push_str("[redacted]");
+                i = j;
+                continue;
+            }
+        }
+        if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 /// P1 Gemini 软错误：200 也可能是 error/success:false/安全拦截/无内容
 fn gemini_soft_error(v: &Value) -> bool {
@@ -4590,6 +4868,85 @@ fn failover_safe_class(cls: UpstreamErrClass) -> bool {
         | UpstreamErrClass::SoftRate)
 }
 
+fn extract_redacted_error_summary(body: &[u8], cfg: &RuntimeConfig) -> String {
+    if body.is_empty() { return String::new(); }
+    let redacted = redact_upstream_error(body, cfg);
+    let mut raw = String::new();
+    if let Ok(jv) = serde_json::from_slice::<Value>(&redacted) {
+        if let Some(err) = jv.get("error") {
+            if let Some(s) = err.as_str() {
+                raw = s.to_string();
+            } else if let Some(eo) = err.as_object() {
+                let msg = eo.get("message").or_else(|| eo.get("detail")).or_else(|| eo.get("msg"))
+                    .and_then(|v| v.as_str()).unwrap_or("").trim();
+                let code = eo.get("code").or_else(|| eo.get("type"))
+                    .and_then(|v| v.as_str()).unwrap_or("").trim();
+                if !msg.is_empty() {
+                    raw = if !code.is_empty() && !msg.to_ascii_lowercase().contains(&code.to_ascii_lowercase()) {
+                        format!("[{}] {}", code, msg)
+                    } else {
+                        msg.to_string()
+                    };
+                } else if !code.is_empty() {
+                    raw = code.to_string();
+                }
+            }
+        }
+        if raw.is_empty() {
+            for k in ["message", "detail", "msg", "reason"] {
+                if let Some(s) = jv.get(k).and_then(|v| v.as_str()).map(|x| x.trim()).filter(|x| !x.is_empty()) {
+                    raw = s.to_string();
+                    break;
+                }
+            }
+        }
+    }
+    if raw.is_empty() {
+        let s = String::from_utf8_lossy(&redacted[..redacted.len().min(512)]);
+        let t = s.trim();
+        let low = t.to_ascii_lowercase();
+        if low.starts_with("<!doctype") || low.starts_with("<html") || low.contains("<body") {
+            if low.contains("cloudflare") || low.contains("just a moment") {
+                raw = "上游返回 Cloudflare 拦截页".to_string();
+            } else {
+                raw = "上游返回 HTML 错误页".to_string();
+            }
+        } else if !t.starts_with('{') && !t.starts_with('[') {
+            raw = t.to_string();
+        }
+    }
+    let collapsed: String = raw.split_whitespace().collect::<Vec<&str>>().join(" ");
+    let mut out = String::new();
+    for (idx, ch) in collapsed.chars().enumerate() {
+        if idx >= 120 { out.push('…'); break; }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_pre_generation_500_failover(status: u16, body: &[u8], elapsed_ms: u64) -> bool {
+    if status != 500 { return false; }
+    let f = extract_error_fields(body);
+    if matches!(class_from_error_message(&f), Some(UpstreamErrClass::NonPenaltyClient)) {
+        return false;
+    }
+    if f.msg_contains_any(&[
+        "no available channel", "no_available_channel", "无可用渠道", "渠道不可用",
+        "model_not_found", "model not found", "channel not found", "distributor",
+        "bad gateway", "overloaded", "service unavailable", "temporarily unavailable",
+        "currently unavailable", "upstream", "empty response", "connection refused",
+        "reset by peer", "unexpected eof", "timeout", "failed to connect",
+        "not supported", "unsupported", "invalid_api_key", "分组", "未找到",
+        "不支持", "无法连接", "负载", "繁忙", "403", "502", "503", "504",
+    ]) {
+        return true;
+    }
+    let has_gen_payload = serde_json::from_slice::<Value>(body).ok().map(|v| {
+        v.get("choices").is_some() || v.get("content").is_some() || v.get("output").is_some() || v.get("candidates").is_some()
+    }).unwrap_or(false);
+    !has_gen_payload && elapsed_ms < 2500
+}
+
 fn explicit_auth_reject(body: &[u8]) -> bool {
     let f = extract_error_fields(body);
     if f.codes.iter().chain(f.types.iter())
@@ -4649,12 +5006,16 @@ impl SseVisibilityProbe {
     fn find_boundary(a: &[u8], from: usize) -> Option<usize> {
         let mut i = from;
         while i < a.len() {
-            if a[i] == b'\n' {
+            if a[i] == b'\r' {
+                if i + 3 < a.len() && a[i + 1] == b'\n' && a[i + 2] == b'\r' && a[i + 3] == b'\n' {
+                    return Some(i + 4);
+                }
+            } else if a[i] == b'\n' {
                 if i + 1 < a.len() && a[i + 1] == b'\n' {
                     return Some(i + 2);
                 }
-                if i + 3 < a.len() && a[i + 1] == b'\r' && a[i + 2] == b'\n' && a[i + 3] == b'\n' {
-                    return Some(i + 4);
+                if i + 2 < a.len() && a[i + 1] == b'\r' && a[i + 2] == b'\n' {
+                    return Some(i + 3);
                 }
             }
             i += 1;
@@ -4692,6 +5053,14 @@ impl SseVisibilityProbe {
     }
 
     fn finalize_on_eof(&mut self) -> SseProbeVerdict {
+        while let Some(end) = Self::find_boundary(&self.buf, self.scan_from) {
+            let ev_slice = &self.buf[self.scan_from..end];
+            self.scan_from = end;
+            match self.inspect_event(ev_slice) {
+                SseProbeVerdict::Pending => {}
+                verdict => return verdict,
+            }
+        }
         if self.scan_from < self.buf.len() {
             let tail = self.buf[self.scan_from..].to_vec();
             self.scan_from = self.buf.len();
@@ -4857,7 +5226,7 @@ fn transport_err_detail(e: &reqwest::Error) -> String {
 
 async fn handle_embeddings_proxy(stream: &mut GwStream, peer: SocketAddr, req: &ParsedHttpReq, cfg: &RuntimeConfig, auth_ctx: &ClientAuthContext) {
     let t0 = now_ms();
-    let (mut _rd, mut wr) = tokio::io::split(&mut *stream);
+    let (mut rd, mut wr) = tokio::io::split(&mut *stream);
     let body_json: Value = match serde_json::from_slice(&req.body) {
         Ok(v) => v,
         Err(e) => { write_json_error(&mut wr, 400, "invalid_request_error", &format!("请求体 JSON 格式错误: {}", e)).await; return; }
@@ -4880,8 +5249,13 @@ async fn handle_embeddings_proxy(stream: &mut GwStream, peer: SocketAddr, req: &
     if requested_model.eq_ignore_ascii_case("auto") {
         let now = now_ms();
         for (idx, r) in cfg.routes.iter().enumerate() {
+            let r_slug = r.effective_slug();
             for m in r.models.iter().chain(r.fallback_models.iter()) {
                 if !is_embedding_model(m) || r.is_deleted_model(m) { continue; }
+                if let Some(c) = auth_ctx.client.as_ref() {
+                    let fid = format!("{}/{}", r_slug, m);
+                    if !client_allows_model(c, m) && !client_allows_model(c, &fid) { continue; }
+                }
                 let ver = r.is_verified_model(m);
                 if cfg.only_verified && !ver && !r.is_fallback_model(m) { continue; }
                 let (cooled, score) = candidate_cooled_and_score(r, m, now, 0);
@@ -4908,7 +5282,29 @@ async fn handle_embeddings_proxy(stream: &mut GwStream, peer: SocketAddr, req: &
             _ => base.to_string(),
         };
         let mut target = format!("{}/embeddings", eff_base);
-        let keys = cand.route.ordered_active_keys(now_ms());
+        if !is_http_or_https_url(&target) {
+            trail.push(format!("{}(bad-url)", cand.route.st_name));
+            continue;
+        }
+        if let Ok(parsed_emb) = url::Url::parse(&target) {
+            let host_emb = parsed_emb.host_str().unwrap_or("");
+            if !parsed_emb.username().is_empty() || parsed_emb.password().is_some()
+                || (!cand.route.allow_private && is_disallowed_host_literal(host_emb))
+                || check_proxy_dns_ssrf(&cand.route.proxy_spec, &parsed_emb, cand.route.allow_private).await.is_err()
+            {
+                trail.push(format!("{}(blocked)", cand.route.st_name));
+                continue;
+            }
+        } else {
+            trail.push(format!("{}(bad-url)", cand.route.st_name));
+            continue;
+        }
+        let raw_keys = cand.route.ordered_active_keys(now_ms());
+        let keys: Vec<String> = if raw_keys.is_empty() {
+            if cand.route.allow_no_key { vec![String::new()] } else { vec![cand.route.api_key.clone()] }
+        } else {
+            raw_keys
+        };
         let mut done = false;
         for key in &keys {
             let client = match get_or_build_client_with_timeout(&cand.route.proxy_spec, cand.route.allow_private, cfg.connect_timeout_sec) {
@@ -4930,20 +5326,31 @@ async fn handle_embeddings_proxy(stream: &mut GwStream, peer: SocketAddr, req: &
                         rb = rb.header(name, val);
                     }
                 }
-                match timeout(Duration::from_secs(60), rb.send()).await {
+                let emb_send = tokio::select! {
+                    _ = wait_client_closed(&mut rd) => { return; }
+                    r = timeout(Duration::from_secs(60), rb.send()) => r,
+                };
+                match emb_send {
                     Ok(Ok(resp)) => {
                         let status = resp.status().as_u16();
                         if matches!(status, 301 | 302 | 303 | 307 | 308) && redirects < 2 {
                             let loc = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
                             if let Ok(b) = url::Url::parse(&target) {
                                 if let Ok(u) = b.join(&loc) {
-                                    if b.host_str() == u.host_str() && !(b.scheme() == "https" && u.scheme() == "http") {
+                                    let is_http_scheme = matches!(u.scheme(), "http" | "https");
+                                    let no_userinfo = u.username().is_empty() && u.password().is_none();
+                                    let port_ok = b.port_or_known_default() == u.port_or_known_default()
+                                        || (b.scheme() == "http" && u.scheme() == "https" && b.port().is_none() && u.port().is_none());
+                                    if is_http_scheme && no_userinfo && b.host_str() == u.host_str() && port_ok && !(b.scheme() == "https" && u.scheme() == "http") {
                                         target = u.to_string(); redirects += 1; continue;
                                     }
                                 }
                             }
                         }
-                        let bytes = read_resp_bytes_capped(resp, MAX_UPSTREAM_RESP_BYTES, Duration::from_secs(60)).await.unwrap_or_default();
+                        let bytes = tokio::select! {
+                            _ = wait_client_closed(&mut rd) => { return; }
+                            b = read_resp_bytes_capped(resp, MAX_UPSTREAM_RESP_BYTES, Duration::from_secs(60)) => b.unwrap_or_default(),
+                        };
                         if (200..300).contains(&status) {
                             let valid = serde_json::from_slice::<Value>(&bytes).ok()
                                 .map(|jv| jv.get("data").is_some()).unwrap_or(false);
@@ -5078,8 +5485,9 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
             let mut tools_retried = false;
             let mut redirect_override: Option<String> = None;
             let mut redirects_used: usize = 0;
+            let mut stale_conn_retried = false;
 
-            for _inner_try in 0..(6 + max_key_tries) {
+            for _inner_try in 0..(7 + max_key_tries) {
                 let active_key = key_pool.get(key_idx).map(|s| s.as_str()).unwrap_or(cand.route.api_key.as_str());
                 let eff_up_stream = want_stream || force_up_stream;
                 let mut out_body = if client_shape == "messages" && up_shape == "chat" {
@@ -5107,7 +5515,12 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                 apply_idempotency_key(&mut hmap, req, &crate::security::origin_of_url(&target_url));
                 if let Ok(parsed) = url::Url::parse(&target_url) {
                     let host = parsed.host_str().unwrap_or("");
-                    if !cand.route.allow_private && is_disallowed_host_literal(host) { attempt_trail.push(format!("{}(blocked)", cand.route.st_name)); break; }
+                    if (!cand.route.allow_private && is_disallowed_host_literal(host))
+                        || check_proxy_dns_ssrf(&cand.route.proxy_spec, &parsed, cand.route.allow_private).await.is_err()
+                    {
+                        attempt_trail.push(format!("{}(blocked)", cand.route.st_name));
+                        break;
+                    }
                 }
                 let client = match get_or_build_client_with_timeout(&cand.route.proxy_spec, cand.route.allow_private, cfg.connect_timeout_sec) {
                     Ok(c) => c,
@@ -5115,16 +5528,19 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                 };
                 let out_bytes = serde_json::to_vec(&out_body).unwrap_or_else(|_| req.body.clone());
                 let req_t0 = now_ms();
+                if stale_conn_retried {
+                    hmap.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
+                }
                 let head_timeout_secs = if cfg.first_byte_timeout_sec > 0 {
                     cfg.first_byte_timeout_sec
                 } else if is_img_model {
                     180
-                } else if cfg.connect_timeout_sec > 0 && cfg.connect_timeout_sec > 22 && eff_up_stream && has_backup {
+                } else if cfg.connect_timeout_sec > 0 && cfg.connect_timeout_sec > 30 && eff_up_stream && has_backup {
                     cfg.connect_timeout_sec
                 } else if eff_up_stream {
-                    if has_backup { if is_reasoning { 40 } else { 22 } } else if is_reasoning { 90 } else { 60 }
+                    if has_backup { if is_reasoning { 55 } else { 30 } } else if is_reasoning { 110 } else { 75 }
                 } else if has_backup {
-                    if is_reasoning { 75 } else { 45 }
+                    if is_reasoning { 90 } else { 55 }
                 } else if is_reasoning {
                     180
                 } else {
@@ -5143,17 +5559,26 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                 let resp = match send_res {
                     Ok(Ok(r)) => r,
                     Ok(Err(e)) => {
+                        let pre_resp_err = is_stale_pool_or_pre_response_err(&e);
+                        if pre_resp_err && !stale_conn_retried && !e.is_timeout() {
+                            stale_conn_retried = true;
+                            let _ = crate::http::reset_http_client_pool();
+                            attempt_trail.push(format!("{}(stale-retry)", cand.route.st_name));
+                            continue;
+                        }
+                        clear_affinity_for_route(&session_fp, &rk);
                         record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
                         breaker_record_fail(&ck, "net", BREAKER_OPEN_MS, false);
                         attempt_trail.push(format!("{}(net)", cand.route.st_name));
                         last_err_status = 502;
-                        // Only a connection that never established is safe to fail over.
-                        last_failover_ok = e.is_connect() || e.is_timeout() || e.is_request();
+                        // Connection never established or half-open stale keep-alive dropped pre-response: safe to fail over.
+                        last_failover_ok = pre_resp_err;
                         last_err_body = json!({"error": {"message": format!("上游站点 {} 连接失败: {}", cand.route.st_name, transport_err_detail(&e)), "type": "upstream_error"}}).to_string().into_bytes();
                         record_station_stat(&cand.route.st_id, &cand.route.acct_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), !translated_tag.is_empty(), 0, 0);
                         break;
                     }
                     Err(_) => {
+                        clear_affinity_for_route(&session_fp, &rk);
                         record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
                         breaker_record_fail(&ck, "timeout", BREAKER_OPEN_MS, false);
                         attempt_trail.push(format!("{}(timeout)", cand.route.st_name));
@@ -5175,8 +5600,14 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                     let loc = resp_hdrs.get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
                     let resolved = url::Url::parse(&target_url).ok().and_then(|b| b.join(&loc).ok());
                     let same_host = match (url::Url::parse(&target_url), &resolved) {
-                        (Ok(a), Some(b)) => a.host_str() == b.host_str()
-                            && !(a.scheme() == "https" && b.scheme() == "http"),
+                        (Ok(a), Some(b)) => {
+                            let is_http_scheme = matches!(b.scheme(), "http" | "https");
+                            let no_userinfo = b.username().is_empty() && b.password().is_none();
+                            let port_ok = a.port_or_known_default() == b.port_or_known_default()
+                                || (a.scheme() == "http" && b.scheme() == "https" && a.port().is_none() && b.port().is_none());
+                            is_http_scheme && no_userinfo && a.host_str() == b.host_str() && port_ok
+                                && !(a.scheme() == "https" && b.scheme() == "http")
+                        }
                         _ => false,
                     };
                     if same_host && redirects_used < 2 {
@@ -5212,7 +5643,7 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                         tools_retried = true;
                         continue;
                     }
-                    if sp_i + 1 < shape_plan.len() && is_wrong_endpoint_error(status, &err_bytes) {
+                    if sp_i + 1 < shape_plan.len() && (is_wrong_endpoint_error(status, &err_bytes) || (status == 500 && is_wrong_endpoint_error(400, &err_bytes))) {
                         attempt_trail.push(format!("{}({}->{})", cand.route.st_name, status, shape_plan[sp_i + 1]));
                         switch_next_shape = true;
                         break;
@@ -5314,13 +5745,16 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                             last_failover_ok = true;
                         }
                         UpstreamErrClass::ServerError => {
+                            let err_ms = now_ms().saturating_sub(req_t0);
+                            clear_affinity_for_route(&session_fp, &rk);
                             breaker_record_fail(&ck, "5xx", BREAKER_OPEN_MS, false);
                             record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, retry_after_ms, false);
                             attempt_trail.push(format!("{}({})", cand.route.st_name, status));
                             last_err_status = status;
-                            // 最终包C：502/503/504 是网关型上游不可用（未生成），自动转移换可用；
-                            // 500/408 可能已处理计费，仍不重发。
-                            last_failover_ok = matches!(status, 502 | 503 | 504);
+                            // 502/503/504、Cloudflare 520..=529 及中转站明确的预生成 500（无可用渠道/秒拒等）自动转移换可用；
+                            // 慢 500/408 仍保守不重发，避免重复计费。
+                            last_failover_ok = matches!(status, 502 | 503 | 504 | 520..=529)
+                                || is_pre_generation_500_failover(status, &err_bytes, err_ms);
                         }
                         UpstreamErrClass::NonPenaltyClient => {
                             attempt_trail.push(format!("{}({})", cand.route.st_name, status));
@@ -5328,8 +5762,9 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                             last_failover_ok = is_retryable_error_body(status, &err_bytes);
                         }
                     }
+                    let err_sum = extract_redacted_error_summary(&err_bytes, cfg);
                     last_err_ct = ct; last_err_body = err_bytes;
-                    record_station_stat(&cand.route.st_id, &cand.route.acct_id, &cand.route.st_name, &cand.actual_model, status, now_ms().saturating_sub(req_t0), !translated_tag.is_empty(), 0, 0);
+                    record_station_stat_with_err(&cand.route.st_id, &cand.route.acct_id, &cand.route.st_name, &cand.actual_model, status, now_ms().saturating_sub(req_t0), !translated_tag.is_empty(), 0, 0, &err_sum);
                     break;
                 }
 
@@ -5345,11 +5780,11 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                     let first_timeout_secs = if cfg.first_byte_timeout_sec > 0 {
                         cfg.first_byte_timeout_sec
                     } else if has_backup {
-                        if is_reasoning { 45 } else { 25 }
+                        if is_reasoning { 65 } else { 35 }
                     } else if is_reasoning {
-                        90
+                        110
                     } else {
-                        60
+                        75
                     };
                     let mut probe = SseVisibilityProbe::new(up_shape);
                     let mut sniff_fail_tag: Option<&'static str> = None;
@@ -5420,11 +5855,12 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                         }
                         attempt_trail.push(format!("{}({})", cand.route.st_name, ftag));
                         last_err_status = fcode;
-                        // Refusal/empty/timeout/net after upstream accepted the
-                        // request are ambiguous: only an explicit pre-generation
-                        // error payload may fail over.
-                        last_failover_ok = ftag == "sse-err"
-                            && failover_safe_class(classify_sse_error(&sniff_err_payload));
+                        // 尚无任何可见输出发给客户端：首包超时/空流/断流可自动转移至健康备站；
+                        // sse-refusal（内容拒答）仍严格不切站。
+                        clear_affinity_for_route(&session_fp, &rk);
+                        last_failover_ok = matches!(ftag, "ttft-timeout" | "empty-sse" | "sse-net")
+                            || (ftag == "sse-err"
+                                && failover_safe_class(classify_sse_error(&sniff_err_payload)));
                         last_err_ct = "application/json; charset=utf-8".to_string();
                         last_err_body = if !sniff_err_payload.is_empty() {
                             sniff_err_payload
@@ -5487,11 +5923,16 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                                     let pump_deadline = std::time::Instant::now() + Duration::from_secs(SSE_TOTAL_DEADLINE_SECS);
                                     if first_bytes.is_empty() || write_chunk(&mut wr, &first_bytes).await {
                                         if !sniff_eof {
+                                            let mut idle_deadline = std::time::Instant::now() + Duration::from_secs(eff_idle_secs);
                                             loop {
-                                                let pump_remain = pump_deadline.saturating_duration_since(std::time::Instant::now());
-                                                if pump_remain.is_zero() { abnormal = true; break; }
-                                                match timeout(Duration::from_secs(eff_idle_secs).min(pump_remain), byte_stream.next()).await {
+                                                let now_i = std::time::Instant::now();
+                                                let pump_remain = pump_deadline.saturating_duration_since(now_i);
+                                                let idle_remain = idle_deadline.saturating_duration_since(now_i);
+                                                if pump_remain.is_zero() || idle_remain.is_zero() { abnormal = true; break; }
+                                                let step = Duration::from_secs(SSE_KEEPALIVE_INTERVAL_SECS).min(idle_remain).min(pump_remain);
+                                                match timeout(step, byte_stream.next()).await {
                                                     Ok(Some(Ok(bytes))) if !bytes.is_empty() => {
+                                                        idle_deadline = std::time::Instant::now() + Duration::from_secs(eff_idle_secs);
                                                         tail.extend_from_slice(&bytes);
                                                         if tail.len() > 16384 { tail.drain(..tail.len() - 16384); }
                                                         if !write_chunk(&mut wr, &bytes).await { abnormal = true; break; }
@@ -5499,7 +5940,12 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                                                     Ok(Some(Ok(_))) => {}
                                                     Ok(Some(Err(_))) => { abnormal = true; break; }
                                                     Ok(None) => break,
-                                                    Err(_) => { abnormal = true; break; }
+                                                    Err(_) => {
+                                                        if std::time::Instant::now() >= idle_deadline || std::time::Instant::now() >= pump_deadline {
+                                                            abnormal = true; break;
+                                                        }
+                                                        if !write_chunk(&mut wr, b": keepalive\n\n").await { abnormal = true; break; }
+                                                    }
                                                 }
                                             }
                                         }
@@ -5509,7 +5955,8 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                                         let err_ev = if client_shape == "messages" { sse_trunc_error_anthropic() } else { sse_trunc_error_openai() };
                                         let _ = write_chunk(&mut wr, &err_ev).await;
                                     }
-                                    (0u64, 0u64, stream_complete)
+                                    let (pt_pass, ct_pass) = extract_sse_usage_from_bytes(&first_bytes, &tail);
+                                    (pt_pass, ct_pass, stream_complete)
                                 }
                             } => Some(toks),
                         };
@@ -5542,14 +5989,26 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                     } else if client_aborted_after_head {
                         if let Some(g) = budget_guard.take() { g.settle_on_client_abort(); }
                     }
+                    if !stream_ok {
+                        let fail_suf = if client_aborted_after_head { "client-abort" } else { "sse-truncated" };
+                        if let Some(last_t) = attempt_trail.last_mut() {
+                            if !last_t.contains(fail_suf) {
+                                last_t.push_str(&format!(",{}", fail_suf));
+                            }
+                        } else {
+                            attempt_trail.push(format!("{}({})", cand.route.st_name, fail_suf));
+                        }
+                    }
+                    let log_trail_str = attempt_trail.join(" -> ");
                     let fo_reason = failover_reason_from_trail(&attempt_trail, stream_ok);
                     record_station_stat(&cand.route.st_id, &cand.route.acct_id, &cand.route.st_name, &cand.actual_model, if stream_ok { status } else { 502 }, total_ms, is_translated, prompt_toks, comp_toks);
                     push_log(GatewayLogItem {
                         at: now_ms(), path: req.path.clone(), requested_model, actual_model: cand.actual_model.clone(),
-                        station_name: cand.route.st_name.clone(), status: if stream_ok { status } else { 502 }, ms: total_ms, attempts: trail_str,
+                        station_name: cand.route.st_name.clone(), status: if stream_ok { status } else { 502 }, ms: total_ms, attempts: log_trail_str,
                         failover_used, affinity_hit: used_affinity, stream: true, translated: translated_tag, client_ip: peer.ip().to_string(),
                         ttft_ms, prompt_tokens: prompt_toks, completion_tokens: comp_toks, total_tokens: total_toks,
                         failover_reason: fo_reason, client_name: auth_ctx.client_name.clone(), policy_used: policy_used.clone(),
+                        error_summary: if stream_ok { String::new() } else if client_aborted_after_head { "客户端主动中断流式连接".to_string() } else { "上游流式响应中途截断（未收到终局事件）".to_string() },
                     }).await;
                     return;
                 }
@@ -5560,11 +6019,11 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                     let first_timeout_secs = if cfg.first_byte_timeout_sec > 0 {
                         cfg.first_byte_timeout_sec
                     } else if has_backup {
-                        if is_reasoning { 45 } else { 25 }
+                        if is_reasoning { 65 } else { 35 }
                     } else if is_reasoning {
-                        90
+                        110
                     } else {
-                        60
+                        75
                     };
                     let mut probe = SseVisibilityProbe::new(up_shape);
                     let mut sniff_fail_tag: Option<&'static str> = None;
@@ -5612,11 +6071,12 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                         }
                         attempt_trail.push(format!("{}({})", cand.route.st_name, ftag));
                         last_err_status = fcode;
-                        // Refusal/empty/timeout/net after upstream accepted the
-                        // request are ambiguous: only an explicit pre-generation
-                        // error payload may fail over.
-                        last_failover_ok = ftag == "sse-err"
-                            && failover_safe_class(classify_sse_error(&sniff_err_payload));
+                        // 尚无任何可见输出发给客户端：首包超时/空流/断流可自动转移至健康备站；
+                        // sse-refusal（内容拒答）仍严格不切站。
+                        clear_affinity_for_route(&session_fp, &rk);
+                        last_failover_ok = matches!(ftag, "ttft-timeout" | "empty-sse" | "sse-net")
+                            || (ftag == "sse-err"
+                                && failover_safe_class(classify_sse_error(&sniff_err_payload)));
                         last_err_ct = "application/json; charset=utf-8".to_string();
                         last_err_body = if !sniff_err_payload.is_empty() {
                             sniff_err_payload
@@ -5997,6 +6457,7 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
                     failover_used, affinity_hit: used_affinity, stream: want_stream, translated: translated_tag, client_ip: peer.ip().to_string(),
                     ttft_ms: elapsed_first, prompt_tokens: prompt_toks, completion_tokens: comp_toks, total_tokens: total_toks,
                     failover_reason: fo_reason, client_name: auth_ctx.client_name.clone(), policy_used: policy_used.clone(),
+                    error_summary: String::new(),
                 }).await;
                 return;
             }
@@ -6021,6 +6482,7 @@ async fn handle_proxy_post(stream: &mut GwStream, peer: SocketAddr, req: &Parsed
         stream: want_stream, translated: String::new(), client_ip: peer.ip().to_string(),
         ttft_ms: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
         failover_reason: fo_reason, client_name: auth_ctx.client_name.clone(), policy_used: policy_used.clone(),
+        error_summary: extract_redacted_error_summary(&last_err_body, cfg),
     }).await;
 }
 
@@ -6222,7 +6684,9 @@ async fn handle_images_proxy(stream: &mut GwStream, peer: SocketAddr, req: &Pars
         let target_url = if op == "edits" { format!("{}/images/edits", base) } else { format!("{}/images/generations", base) };
         if let Ok(parsed) = url::Url::parse(&target_url) {
             let host = parsed.host_str().unwrap_or("");
-            if !cand.route.allow_private && is_disallowed_host_literal(host) {
+            if (!cand.route.allow_private && is_disallowed_host_literal(host))
+                || check_proxy_dns_ssrf(&cand.route.proxy_spec, &parsed, cand.route.allow_private).await.is_err()
+            {
                 attempt_trail.push(format!("{}(blocked)", cand.route.st_name));
                 continue;
             }
@@ -6394,6 +6858,7 @@ async fn handle_images_proxy(stream: &mut GwStream, peer: SocketAddr, req: &Pars
                 failover_used, affinity_hit: false, stream: false, translated: String::new(), client_ip: peer.ip().to_string(),
                 ttft_ms: elapsed, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
                 failover_reason: fo_reason, client_name: auth_ctx.client_name.clone(), policy_used: policy_used.clone(),
+                error_summary: String::new(),
             }).await;
             return;
         }
@@ -6416,6 +6881,7 @@ async fn handle_images_proxy(stream: &mut GwStream, peer: SocketAddr, req: &Pars
         stream: false, translated: String::new(), client_ip: peer.ip().to_string(),
         ttft_ms: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
         failover_reason: fo_reason, client_name: auth_ctx.client_name.clone(), policy_used: policy_used.clone(),
+        error_summary: extract_redacted_error_summary(&last_err_body, cfg),
     }).await;
 }
 
@@ -6468,7 +6934,9 @@ async fn handle_gemini_native_proxy(stream: &mut GwStream, peer: SocketAddr, req
         }
         if let Ok(parsed) = url::Url::parse(&target_url) {
             let host = parsed.host_str().unwrap_or("");
-            if !cand.route.allow_private && is_disallowed_host_literal(host) {
+            if (!cand.route.allow_private && is_disallowed_host_literal(host))
+                || check_proxy_dns_ssrf(&cand.route.proxy_spec, &parsed, cand.route.allow_private).await.is_err()
+            {
                 attempt_trail.push(format!("{}(blocked)", cand.route.st_name));
                 continue;
             }
@@ -6495,29 +6963,46 @@ async fn handle_gemini_native_proxy(stream: &mut GwStream, peer: SocketAddr, req
 
             let req_t0 = now_ms();
             record_rpm_hit(&ck);
-            let send_fut = timeout(
-                Duration::from_secs(req_timeout_secs),
-                client.request(Method::POST, &target_url).headers(hmap).body(req.body.clone()).send(),
-            );
-            let send_res = tokio::select! {
+            let mut send_res = tokio::select! {
                 _ = wait_client_closed(&mut rd) => { return; }
-                r = send_fut => r,
+                r = timeout(
+                    Duration::from_secs(req_timeout_secs),
+                    client.request(Method::POST, &target_url).headers(hmap.clone()).body(req.body.clone()).send(),
+                ) => r,
             };
+            if let Ok(Err(ref e0)) = send_res {
+                if is_stale_pool_or_pre_response_err(e0) && !e0.is_timeout() {
+                    let _ = crate::http::reset_http_client_pool();
+                    let retry_client = get_or_build_client_with_timeout(&cand.route.proxy_spec, cand.route.allow_private, cfg.connect_timeout_sec).unwrap_or_else(|_| client.clone());
+                    let mut hmap_retry = hmap.clone();
+                    hmap_retry.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
+                    attempt_trail.push(format!("{}(stale-retry)", cand.route.st_name));
+                    send_res = tokio::select! {
+                        _ = wait_client_closed(&mut rd) => { return; }
+                        r = timeout(
+                            Duration::from_secs(req_timeout_secs),
+                            retry_client.request(Method::POST, &target_url).headers(hmap_retry).body(req.body.clone()).send(),
+                        ) => r,
+                    };
+                }
+            }
             let resp = match send_res {
                 Ok(Ok(r)) => r,
                 Ok(Err(e)) => {
                     record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+                    breaker_record_fail(&ck, "net", BREAKER_OPEN_MS, false);
                     attempt_trail.push(format!("{}(net)", cand.route.st_name));
                     last_err_status = 502;
-                    last_failover_ok = e.is_connect() || e.is_timeout() || e.is_request();
+                    last_failover_ok = is_stale_pool_or_pre_response_err(&e);
                     last_err_body = json!({"error": {"message": format!("上游站点 {} 连接失败: {}", cand.route.st_name, e.without_url()), "type": "upstream_error"}}).to_string().into_bytes();
                     break;
                 }
                 Err(_) => {
                     record_failure_cooldown(&rk, &ck, COOLDOWN_NET_MS, None, false);
+                    breaker_record_fail(&ck, "timeout", BREAKER_OPEN_MS, false);
                     attempt_trail.push(format!("{}(timeout)", cand.route.st_name));
                     last_err_status = 504;
-                    last_failover_ok = false;
+                    last_failover_ok = true;
                     last_err_body = json!({"error": {"message": format!("上游站点 {} 响应超时", cand.route.st_name), "type": "timeout_error"}}).to_string().into_bytes();
                     break;
                 }
@@ -6547,8 +7032,12 @@ async fn handle_gemini_native_proxy(stream: &mut GwStream, peer: SocketAddr, req
                 last_err_status = status;
                 last_err_ct = ct;
                 last_err_body = err_bytes;
-                last_failover_ok = failover_safe_class(err_cls);
-                record_station_stat(&cand.route.st_id, &cand.route.acct_id, &cand.route.st_name, &cand.actual_model, status, now_ms().saturating_sub(req_t0), false, 0, 0);
+                let gem_err_ms = now_ms().saturating_sub(req_t0);
+                let gem_err_sum = extract_redacted_error_summary(&last_err_body, cfg);
+                last_failover_ok = failover_safe_class(err_cls)
+                    || matches!(status, 502 | 503 | 504 | 520..=529)
+                    || is_pre_generation_500_failover(status, &last_err_body, gem_err_ms);
+                record_station_stat_with_err(&cand.route.st_id, &cand.route.acct_id, &cand.route.st_name, &cand.actual_model, status, gem_err_ms, false, 0, 0, &gem_err_sum);
                 break;
             }
 
@@ -6563,6 +7052,8 @@ async fn handle_gemini_native_proxy(stream: &mut GwStream, peer: SocketAddr, req
             // P1 Gemini 软错误 + 健康误记：200 先验内容/终局，确认真成功才记健康
             let mut gemini_ok = false;
             let mut client_aborted_after_head = false;
+            let mut gem_prompt_toks: u64 = 0;
+            let mut gem_comp_toks: u64 = 0;
             if is_stream && ct.to_ascii_lowercase().contains("text/event-stream") {
                 let mut byte_stream = resp.bytes_stream();
                 let mut head = format!(
@@ -6576,15 +7067,25 @@ async fn handle_gemini_native_proxy(stream: &mut GwStream, peer: SocketAddr, req
                     let completed = tokio::select! {
                         _ = wait_client_closed(&mut rd) => None,
                         v = async {
+                            let mut head_bytes: Vec<u8> = Vec::new();
                             let mut tail: Vec<u8> = Vec::new();
                             let mut abnormal = false;
-                            // P1 滴灌总截止
+                            // P1 滴灌总截止 + SSE 保活心跳防客户端静默断联
                             let pump_deadline = std::time::Instant::now() + Duration::from_secs(SSE_TOTAL_DEADLINE_SECS);
+                            let mut idle_deadline = std::time::Instant::now() + Duration::from_secs(eff_idle_secs);
                             loop {
-                                let pump_remain = pump_deadline.saturating_duration_since(std::time::Instant::now());
-                                if pump_remain.is_zero() { abnormal = true; break; }
-                                match timeout(Duration::from_secs(eff_idle_secs).min(pump_remain), byte_stream.next()).await {
+                                let now_i = std::time::Instant::now();
+                                let pump_remain = pump_deadline.saturating_duration_since(now_i);
+                                let idle_remain = idle_deadline.saturating_duration_since(now_i);
+                                if pump_remain.is_zero() || idle_remain.is_zero() { abnormal = true; break; }
+                                let step = Duration::from_secs(SSE_KEEPALIVE_INTERVAL_SECS).min(idle_remain).min(pump_remain);
+                                match timeout(step, byte_stream.next()).await {
                                     Ok(Some(Ok(bytes))) if !bytes.is_empty() => {
+                                        idle_deadline = std::time::Instant::now() + Duration::from_secs(eff_idle_secs);
+                                        if head_bytes.len() < 4096 {
+                                            let take = (4096 - head_bytes.len()).min(bytes.len());
+                                            head_bytes.extend_from_slice(&bytes[..take]);
+                                        }
                                         tail.extend_from_slice(&bytes);
                                         if tail.len() > 16384 { tail.drain(..tail.len() - 16384); }
                                         if !write_chunk(&mut wr, &bytes).await { abnormal = true; break; }
@@ -6592,18 +7093,26 @@ async fn handle_gemini_native_proxy(stream: &mut GwStream, peer: SocketAddr, req
                                     Ok(Some(Ok(_))) => {}
                                     Ok(Some(Err(_))) => { abnormal = true; break; }
                                     Ok(None) => break,
-                                    Err(_) => { abnormal = true; break; }
+                                    Err(_) => {
+                                        if std::time::Instant::now() >= idle_deadline || std::time::Instant::now() >= pump_deadline {
+                                            abnormal = true; break;
+                                        }
+                                        if !write_chunk(&mut wr, b": keepalive\n\n").await { abnormal = true; break; }
+                                    }
                                 }
                             }
                             let complete = !abnormal && sse_bytes_has_terminal(&tail) && !gemini_sse_tail_soft(&tail);
                             if !complete {
                                 let _ = write_chunk(&mut wr, &sse_trunc_error_gemini()).await;
                             }
-                            complete
+                            let (pt, ct_u) = extract_sse_usage_from_bytes(&head_bytes, &tail);
+                            (complete, pt, ct_u)
                         } => Some(v),
                     };
-                    if let Some(complete) = completed {
+                    if let Some((complete, pt, ct_u)) = completed {
                         gemini_ok = complete;
+                        gem_prompt_toks = pt;
+                        gem_comp_toks = ct_u;
                         let _ = write_all_bounded(&mut wr, b"0\r\n\r\n").await;
                         let _ = flush_bounded(&mut wr).await;
                     } else {
@@ -6631,6 +7140,11 @@ async fn handle_gemini_native_proxy(stream: &mut GwStream, peer: SocketAddr, req
                             record_station_stat(&cand.route.st_id, &cand.route.acct_id, &cand.route.st_name, &cand.actual_model, 502, now_ms().saturating_sub(req_t0), false, 0, 0);
                             break;
                         }
+                        if let Some(ref pv) = parsed {
+                            let (pt, ct_u) = extract_usage_tokens(pv);
+                            gem_prompt_toks = pt;
+                            gem_comp_toks = ct_u;
+                        }
                         gemini_ok = true;
                         let mut extra2 = extra.clone();
                         extra2.push(("X-Mirror-Attempts", attempt_trail.join(" -> ")));
@@ -6656,19 +7170,24 @@ async fn handle_gemini_native_proxy(stream: &mut GwStream, peer: SocketAddr, req
             attempt_trail.push(format!("{}({})", cand.route.st_name, if gemini_ok { "200,gemini" } else { "gemini-incomplete" }));
             let trail_str = attempt_trail.join(" -> ");
             let total_ms = now_ms().saturating_sub(t0);
+            let gem_total_toks = gem_prompt_toks.saturating_add(gem_comp_toks);
             if gemini_ok {
-                if let Some(g) = budget_guard.take() { g.settle(0); }
+                if let Some(g) = budget_guard.take() {
+                    let settle_toks = if gem_total_toks > 0 { gem_total_toks } else { g.res_toks };
+                    g.settle(settle_toks);
+                }
             } else if client_aborted_after_head {
                 if let Some(g) = budget_guard.take() { g.settle_on_client_abort(); }
             }
             let fo_reason = failover_reason_from_trail(&attempt_trail, gemini_ok);
-            record_station_stat(&cand.route.st_id, &cand.route.acct_id, &cand.route.st_name, &cand.actual_model, if gemini_ok { status } else { 502 }, total_ms, false, 0, 0);
+            record_station_stat(&cand.route.st_id, &cand.route.acct_id, &cand.route.st_name, &cand.actual_model, if gemini_ok { status } else { 502 }, total_ms, false, gem_prompt_toks, gem_comp_toks);
             push_log(GatewayLogItem {
                 at: now_ms(), path: req.path.clone(), requested_model: requested_model.to_string(), actual_model: cand.actual_model.clone(),
                 station_name: cand.route.st_name.clone(), status: if gemini_ok { status } else { 502 }, ms: total_ms, attempts: trail_str,
                 failover_used, affinity_hit: false, stream: is_stream, translated: String::new(), client_ip: peer.ip().to_string(),
-                ttft_ms: elapsed, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
+                ttft_ms: elapsed, prompt_tokens: gem_prompt_toks, completion_tokens: gem_comp_toks, total_tokens: gem_total_toks,
                 failover_reason: fo_reason, client_name: auth_ctx.client_name.clone(), policy_used: policy_used.clone(),
+                error_summary: String::new(),
             }).await;
             return;
         }
@@ -6691,6 +7210,7 @@ async fn handle_gemini_native_proxy(stream: &mut GwStream, peer: SocketAddr, req
         stream: is_stream, translated: String::new(), client_ip: peer.ip().to_string(),
         ttft_ms: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
         failover_reason: fo_reason, client_name: auth_ctx.client_name.clone(), policy_used: policy_used.clone(),
+        error_summary: extract_redacted_error_summary(&last_err_body, cfg),
     }).await;
 }
 
@@ -6936,11 +7456,17 @@ fn load_or_gen_tls_acceptor(state_file: &str, lan_ips: &[String], reset_tls_cert
     if let Some(path) = &tls_path {
         let body = json!({"v": 2, "certB64": B64.encode(&cert), "keyB64": B64.encode(&key), "sanIps": want_ips}).to_string();
         let tmp_path = path.with_extension(format!("json.tmp.{}", now_ms()));
-        fs::write(&tmp_path, body).map_err(|e| format!("TLS 证书落盘失败: {}", e))?;
-        #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+            use std::io::Write;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp_path).map_err(|e| format!("TLS 证书落盘失败: {}", e))?;
+            f.write_all(body.as_bytes()).map_err(|e| format!("TLS 证书落盘失败: {}", e))?;
         }
         if let Err(e) = fs::rename(&tmp_path, path) {
             let _ = fs::remove_file(&tmp_path);
@@ -6990,10 +7516,14 @@ async fn preauth_gate(head: &ParsedHttpHead, peer: SocketAddr, stream: &mut GwSt
         return false;
     }
     if let Some(host_hdr) = head.headers.get("host") {
-        if !is_allowed_host_header(host_hdr) {
+        if !is_allowed_host_header(host_hdr, cfg.allow_lan) {
             write_json_error(stream, 403, "forbidden", "安全拦截：禁止非本机/非IP域名 Host 访问本地网关（防 DNS Rebinding）").await;
             return false;
         }
+    }
+    if has_malformed_request_path(&head.path) {
+        write_json_error(stream, 400, "invalid_request_error", "安全拦截：非法请求路径").await;
+        return false;
     }
     let clean_path = head.path.trim_end_matches('/');
     if head.method == "OPTIONS" {
@@ -7010,7 +7540,16 @@ async fn preauth_gate(head: &ParsedHttpHead, peer: SocketAddr, stream: &mut GwSt
     if !cfg.api_key.is_empty() || !cfg.checkin_ack_key.is_empty() || !cfg.clients.is_empty() {
         let peer_ip = peer.ip().to_string();
         let now = now_ms();
-        // P1 限速锁主人：先验主密钥与客户端独立密钥，有效密钥直接放行，撤销密钥 403
+        // Enforce brute-force lockout BEFORE evaluating credentials for non-loopback peers
+        // (prevents valid-guess bypass oracle while still protecting local owner on loopback).
+        if !peer.ip().is_loopback() {
+            if let Some(until) = auth_blocked_until(&peer_ip, now) {
+                let retry_s = ((until - now) / 1000).max(1).to_string();
+                let body = json!({"error": {"message": "鉴权失败次数过多，已临时限速", "type": "rate_limit_error", "code": 429}}).to_string();
+                write_bytes_response(stream, 429, "application/json; charset=utf-8", &[("Retry-After", retry_s)], body.as_bytes()).await;
+                return false;
+            }
+        }
         let provided = extract_client_key_from_headers(&head.headers).unwrap_or_default();
         match resolve_client_auth(&cfg, &provided) {
             ClientAuthVerdict::Master | ClientAuthVerdict::Client(_) => {
@@ -7066,9 +7605,23 @@ async fn handle_client_conn(
         Err((code, msg)) => { write_json_error(&mut *reader.get_mut(), code, "invalid_request_error", msg).await; return; }
     };
     if !preauth_gate(&head, peer, &mut *reader.get_mut()).await { return; }
-    let (body, body_guard) = match read_http_body(&mut reader, &head.headers).await {
-        Ok(v) => v,
-        Err((code, msg)) => { write_json_error(&mut *reader.get_mut(), code, "invalid_request_error", msg).await; return; }
+    let bodyless_method = matches!(head.method.as_str(), "GET" | "HEAD" | "OPTIONS");
+    let (body, body_guard) = if bodyless_method {
+        let has_nonzero_cl = head.headers.get("content-length")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        let has_te = head.headers.contains_key("transfer-encoding");
+        if has_nonzero_cl || has_te {
+            write_json_error(&mut *reader.get_mut(), 400, "invalid_request_error", "GET/HEAD/OPTIONS 请求不允许携带非空请求体").await;
+            return;
+        }
+        (Vec::new(), BodyBudgetGuard::default())
+    } else {
+        match read_http_body(&mut reader, &head.headers).await {
+            Ok(v) => v,
+            Err((code, msg)) => { write_json_error(&mut *reader.get_mut(), code, "invalid_request_error", msg).await; return; }
+        }
     };
     let cors_origin = head.headers.get("origin").cloned().unwrap_or_default();
     drop(reader);
@@ -7100,7 +7653,7 @@ async fn handle_client_req(stream: &mut GwStream, peer: SocketAddr, req: ParsedH
         return;
     }
     if let Some(host_hdr) = req.headers.get("host") {
-        if !is_allowed_host_header(host_hdr) {
+        if !is_allowed_host_header(host_hdr, cfg.allow_lan) {
             write_json_error(stream, 403, "forbidden", "安全拦截：禁止非本机/非IP域名 Host 访问本地网关（防 DNS Rebinding）").await;
             return;
         }
@@ -7117,8 +7670,10 @@ async fn handle_client_req(stream: &mut GwStream, peer: SocketAddr, req: ParsedH
     { let st = GW_STATE.read().await; st.total_requests.fetch_add(1, Ordering::Relaxed); }
     let clean_path = req.path.trim_end_matches('/');
     if req.method == "GET" && (clean_path == "/health" || clean_path == "/v1/health" || clean_path.is_empty()) {
-        // P1 health 泄露：未鉴权只回 ok，版本/策略/路由规模需正确网关密钥才给
-        let authed = !cfg.api_key.is_empty()
+        // Security: never expose an unthrottled master-key oracle on /health to remote/LAN peers.
+        // Only loopback requests with valid master key receive detailed metadata; all others get {"ok":true}.
+        let authed = peer.ip().is_loopback()
+            && !cfg.api_key.is_empty()
             && extract_client_key(&req).map(|k| const_time_eq(&k, &cfg.api_key)).unwrap_or(false);
         let body = if authed {
             let (auto_cnt, pair_cnt) = summarize_exposed_models(&cfg.routes, cfg.only_verified);
@@ -7132,7 +7687,14 @@ async fn handle_client_req(stream: &mut GwStream, peer: SocketAddr, req: ParsedH
     let auth_ctx = if !cfg.api_key.is_empty() || !cfg.checkin_ack_key.is_empty() || !cfg.clients.is_empty() {
         let peer_ip = peer.ip().to_string();
         let now = now_ms();
-        // P1 限速锁主人：先验主密钥与客户端独立密钥，撤销密钥立即 403
+        if !peer.ip().is_loopback() {
+            if let Some(until) = auth_blocked_until(&peer_ip, now) {
+                let retry_s = ((until - now) / 1000).max(1).to_string();
+                let body = json!({"error": {"message": "鉴权失败次数过多，已临时限速", "type": "rate_limit_error", "code": 429}}).to_string();
+                write_bytes_response(stream, 429, "application/json; charset=utf-8", &[("Retry-After", retry_s)], body.as_bytes()).await;
+                return;
+            }
+        }
         let provided = extract_client_key(&req).unwrap_or_default();
         match resolve_client_auth(&cfg, &provided) {
             ClientAuthVerdict::Master => {
@@ -7516,6 +8078,47 @@ pub fn gateway_sync_routes_json(req_json: &str) -> String {
     })
 }
 
+/// Read-only single-source-of-truth route dry-run inspector (returns exact Rust candidate order & breaker state, zero secrets).
+pub fn gateway_dry_run_route_json(payload_json: &str) -> String {
+    if is_app_locked() {
+        return json!({"ok": false, "error": "app_locked"}).to_string();
+    }
+    let req: Value = serde_json::from_str(payload_json).unwrap_or_else(|_| json!({}));
+    let model = req.get("model").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if model.is_empty() {
+        return json!({"ok": false, "error": "empty_model"}).to_string();
+    }
+    let rt = match try_runtime() { Ok(r) => r, Err(e) => return json!({"ok": false, "error": e}).to_string() };
+    rt.block_on(async {
+        let st = GW_STATE.read().await;
+        let now = now_ms();
+        let (cands, _aff) = resolve_candidates(&st.config, model, "");
+        let (pol_used, _) = effective_policy_for_model(&st.config, model);
+        let items: Vec<Value> = cands.iter().enumerate().map(|(idx, c)| {
+            let ck = format!("{}|{}", c.route.route_key(), c.actual_model);
+            let brk_open = breaker_is_open(&ck, now);
+            json!({
+                "rank": idx + 1,
+                "stId": c.route.st_id,
+                "acctId": c.route.acct_id,
+                "stName": c.route.st_name,
+                "actualModel": c.actual_model,
+                "verified": c.verified,
+                "latencyMs": c.route.latency_ms,
+                "breakerOpen": brk_open,
+            })
+        }).collect();
+        json!({
+            "ok": true,
+            "model": model,
+            "policyUsed": pol_used,
+            "strategy": st.config.strategy,
+            "candidates": items,
+            "routeCount": st.config.routes.len(),
+        }).to_string()
+    })
+}
+
 pub fn gateway_status_json() -> String {
     let rt = match try_runtime() { Ok(r) => r, Err(e) => return json!({"ok": false, "error": e}).to_string() };
     rt.block_on(async {
@@ -7544,7 +8147,7 @@ pub fn gateway_status_json() -> String {
             "bodyTimeoutSec": st.config.body_timeout_sec,
             "breakerOpenCount": breaker_open_count(),
             "learnedCount": LEARNED_SHAPE_MAP.len(),
-            "stationStats": Value::Object(st_stats), "clientUsage": Value::Object(client_usage_map), "logs": logs,
+            "stationStats": Value::Object(st_stats), "liveVerified": snapshot_live_verified(), "clientUsage": Value::Object(client_usage_map), "logs": logs,
             "externalCheckinAcks": snapshot_external_checkin_acks()
         }).to_string()
     })
@@ -7554,7 +8157,7 @@ pub fn gateway_clear_logs_json() -> String {
     let rt = match try_runtime() { Ok(r) => r, Err(e) => return json!({"ok": false, "error": e}).to_string() };
     rt.block_on(async {
         let mut st = GW_STATE.write().await;
-        st.logs.clear(); COOLDOWN_MAP.clear(); STATION_COOLDOWN_MAP.clear(); FAIL_STREAK_MAP.clear(); AFFINITY_MAP.clear(); STATION_STATS.clear(); LEARNED_SHAPE_MAP.clear(); STREAM_ONLY_MAP.clear(); REQUIRE_TOOLS_MAP.clear(); BREAKER_MAP.clear(); RPM_MAP.clear(); KEY_COOLDOWN_MAP.clear(); FAIRNESS_MAP.clear();
+        st.logs.clear(); COOLDOWN_MAP.clear(); STATION_COOLDOWN_MAP.clear(); FAIL_STREAK_MAP.clear(); AFFINITY_MAP.clear(); STATION_STATS.clear(); LIVE_VERIFIED_MAP.clear(); LEARNED_SHAPE_MAP.clear(); STREAM_ONLY_MAP.clear(); REQUIRE_TOOLS_MAP.clear(); BREAKER_MAP.clear(); RPM_MAP.clear(); KEY_COOLDOWN_MAP.clear(); FAIRNESS_MAP.clear();
         if let Ok(mut q) = EXTERNAL_CK_ACKS.lock() { q.clear(); }
         STATE_FILE_CORRUPT.store(false, Ordering::Release);
         persist_gateway_state(true);
@@ -8489,12 +9092,12 @@ mod tests {
         assert_eq!((pt, ct), (5, 3));
 
         // 2. NetGuard DNS rebinding check
-        assert!(is_allowed_host_header("127.0.0.1:18080"));
-        assert!(is_allowed_host_header("localhost:18080"));
-        assert!(is_allowed_host_header("192.168.1.10:18080"));
-        assert!(is_allowed_host_header("[::1]:18080"));
-        assert!(is_allowed_host_header("myphone.local:18080"));
-        assert!(!is_allowed_host_header("evil-rebind.example.com:18080"));
+        assert!(is_allowed_host_header("127.0.0.1:18080", true));
+        assert!(is_allowed_host_header("localhost:18080", true));
+        assert!(is_allowed_host_header("192.168.1.10:18080", true));
+        assert!(is_allowed_host_header("[::1]:18080", true));
+        assert!(is_allowed_host_header("myphone.local:18080", true));
+        assert!(!is_allowed_host_header("evil-rebind.example.com:18080", true));
 
         // 3. developer -> system normalization
         let mut chat_b = json!({"model": "gpt-5", "messages": [{"role": "developer", "content": "sys"}, {"role": "user", "content": "hi"}]});
@@ -9334,6 +9937,7 @@ mod tests {
             affinity_hit: false, stream: true, translated: String::new(), client_ip: "127.0.0.1".to_string(),
             ttft_ms: 210, prompt_tokens: 120, completion_tokens: 80, total_tokens: 200,
             failover_reason: "SiteA(429)".to_string(), client_name: "Cursor".to_string(), policy_used: "cost".to_string(),
+            error_summary: String::new(),
         }).unwrap();
         assert_eq!(log_val["ttftMs"], 210);
         assert_eq!(log_val["totalTokens"], 200);
@@ -9411,4 +10015,186 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 
+    #[test]
+    fn test_421_gateway_security_hardening() {
+        // 1. Loopback-only mode rejects non-loopback IP / .local Host headers; LAN mode accepts private IP
+        assert!(is_allowed_host_header("127.0.0.1:18080", false));
+        assert!(is_allowed_host_header("localhost:18080", false));
+        assert!(!is_allowed_host_header("192.168.1.50:18080", false));
+        assert!(!is_allowed_host_header("8.8.8.8:18080", true));
+        assert!(is_allowed_host_header("192.168.1.50:18080", true));
+        assert!(!is_allowed_host_header("127.0.0.1@evil.com", true));
+
+        // 2. Path traversal & null-byte rejection
+        assert!(!has_malformed_request_path("/v1/chat/completions"));
+        assert!(has_malformed_request_path("/v1/../admin"));
+        assert!(has_malformed_request_path("/v1/%2e%2e/secret"));
+        assert!(has_malformed_request_path("/v1/models%00.json"));
+
+        // 3. Generic secret fallback redaction in upstream errors
+        let cfg = RuntimeConfig::default();
+        let leaked = b"upstream failed with Bearer secret_token_abcdefghijklmnop and sk-live-1234567890abcdefghij";
+        let red = String::from_utf8(redact_upstream_error(leaked, &cfg)).unwrap();
+        assert!(!red.contains("secret_token_abcdefghijklmnop"), "Bearer leaked: {}", red);
+        assert!(!red.contains("1234567890abcdefghij"), "sk- key leaked: {}", red);
+        assert!(red.contains("[redacted]"), "{}", red);
+    }
+
+    #[test]
+    fn test_421_sse_probe_crlf_lf_and_chunk_split() {
+        // 1. Standard CRLF short stream with trailing [DONE] must be recognized as Visible (not empty-sse)
+        let mut p1 = SseVisibilityProbe::new("chat");
+        let crlf_stream = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+        assert!(matches!(p1.feed_and_check(crlf_stream), SseProbeVerdict::Visible));
+
+        // 2. CRLF boundary split across network chunks (\r\n | \r\n)
+        let mut p2 = SseVisibilityProbe::new("chat");
+        assert!(matches!(p2.feed_and_check(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\r\n"), SseProbeVerdict::Pending));
+        assert!(matches!(p2.feed_and_check(b"\r\ndata: [DONE]\r\n\r\n"), SseProbeVerdict::Visible));
+
+        // 3. Standard LF stream still works
+        let mut p3 = SseVisibilityProbe::new("chat");
+        assert!(matches!(p3.feed_and_check(b"data: {\"choices\":[{\"delta\":{\"content\":\"lf\"}}]}\n\ndata: [DONE]\n\n"), SseProbeVerdict::Visible));
+    }
+
+
+    #[test]
+    fn test_421_gateway_stability_alias_match_and_scoring() {
+        let mut r = GatewayRouteEntry::default();
+        r.st_id = "st-alias".to_string();
+        r.acct_id = "default".to_string();
+        r.st_name = "AliasSite".to_string();
+        r.models = vec![
+            "anthropic/claude-3.5-sonnet".to_string(),
+            "Pro/deepseek-ai/DeepSeek-V3".to_string(),
+            "gpt-4o-mini".to_string(),
+        ];
+        r.deleted_models = vec!["deepseek-r1".to_string()];
+        assert_eq!(r.matched_model_name("claude-3-5-sonnet").as_deref(), Some("anthropic/claude-3.5-sonnet"));
+        assert_eq!(r.matched_model_name("deepseek-v3").as_deref(), Some("Pro/deepseek-ai/DeepSeek-V3"));
+        assert_eq!(r.matched_model_name("gpt-4o"), None);
+        assert_eq!(r.matched_model_name("deepseek-r1"), None);
+
+        let mut r_good = GatewayRouteEntry::default();
+        r_good.st_id = "st-stab-good".to_string(); r_good.acct_id = "default".to_string(); r_good.latency_ms = 300;
+        let mut r_flaky = GatewayRouteEntry::default();
+        r_flaky.st_id = "st-stab-flaky".to_string(); r_flaky.acct_id = "default".to_string(); r_flaky.latency_ms = 200;
+        let rk_flaky = r_flaky.route_key();
+        STATION_STATS.insert(rk_flaky.clone(), GatewayStationStat {
+            st_id: r_flaky.st_id.clone(), acct_id: r_flaky.acct_id.clone(), st_name: "Flaky".to_string(),
+            total_req: 10, ok_req: 3, fail_req: 7, ewma_ms: 200, last_status: 502, last_at: now_ms(),
+            last_model: "m".to_string(), ..GatewayStationStat::default()
+        });
+        let (_, score_good) = candidate_cooled_and_score(&r_good, "m", now_ms(), 0);
+        let (_, score_flaky) = candidate_cooled_and_score(&r_flaky, "m", now_ms(), 0);
+        assert!(score_good < score_flaky, "good={} should beat flaky={}", score_good, score_flaky);
+        STATION_STATS.remove(&rk_flaky);
+    }
+
+    #[test]
+    fn test_421_sse_passthrough_usage_extraction() {
+        // OpenAI trailing usage chunk
+        let oai_tail = b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":340}}\n\ndata: [DONE]\n\n";
+        assert_eq!(extract_sse_usage_from_bytes(b"", oai_tail), (1200, 340));
+        // Anthropic split: input_tokens in message_start (head), output_tokens in message_delta (tail)
+        let ant_head = b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":880,\"output_tokens\":1}}}\n\n";
+        let ant_tail = b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":265}}\n\n";
+        assert_eq!(extract_sse_usage_from_bytes(ant_head, ant_tail), (880, 265));
+        // Responses API response.completed usage
+        let resp_tail = b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":512,\"output_tokens\":128}}}\n\n";
+        assert_eq!(extract_sse_usage_from_bytes(b"", resp_tail), (512, 128));
+        // Gemini usageMetadata
+        let gem_tail = b"data: {\"usageMetadata\":{\"promptTokenCount\":640,\"candidatesTokenCount\":190}}\n\n";
+        assert_eq!(extract_sse_usage_from_bytes(b"", gem_tail), (640, 190));
+    }
+
+    #[test]
+    fn test_421_audit_security_fixes() {
+        // 1. Strict loopback Origin parsing (blocks [::1].evil.com and userinfo)
+        assert!(is_loopback_origin("http://127.0.0.1:8080"));
+        assert!(is_loopback_origin("http://localhost:3000"));
+        assert!(is_loopback_origin("http://[::1]:18080"));
+        assert!(!is_loopback_origin("http://[::1].evil.com"));
+        assert!(!is_loopback_origin("https://localhost:80@evil.com"));
+        assert!(!is_loopback_origin("http://127.0.0.1/extra"));
+
+        // 2. Constant-time compare handles equal & unequal lengths cleanly
+        assert!(const_time_eq("sk-jz-secret-1234", "sk-jz-secret-1234"));
+        assert!(!const_time_eq("sk-jz-secret-1234", "sk-jz-secret-123"));
+        assert!(!const_time_eq("", ""));
+
+        // 3. Literal fake-IP SSRF ranges blocked on raw IP literals; /64 mask on mihomo IPv6
+        assert!(crate::security::is_disallowed_host_literal("198.18.0.1"));
+        assert!(crate::security::is_disallowed_host_literal("[fc00::1]"));
+        assert!(crate::security::is_fake_ip("fdfe:dcba:9876::1".parse().unwrap()));
+        assert!(!crate::security::is_fake_ip("fdfe:dcba:9876:1::1".parse().unwrap()));
+
+        // 4. WebDAV path traversal segments stripped
+        assert_eq!(crate::webdav::join_webdav_url("https://dav.example.com/root/", "../../etc/passwd"), "https://dav.example.com/root/etc/passwd");
+
+        // 5. StationPack canonical_json aligns with ECMAScript for 0.000002 & integer floats
+        assert_eq!(crate::stationpack::canonical_json(&json!({"scale": 0.000002, "n": 1.0})), r#"{"n":1,"scale":0.000002}"#);
+
+        // 6. rewardExtract blocks sensitive field paths
+        let step = json!({"okWhen": "status == 200", "rewardExtract": "data.api_token"});
+        let adj = crate::stationpack::adjudicate_step(&step, &json!({"data": {"api_token": "sk-secret"}}), 200, &Map::new());
+        assert!(adj["reward"].is_null());
+    }
+
+    #[test]
+    fn test_421_live_verified_promotes_fallback_model() {
+        let mut r = GatewayRouteEntry::default();
+        r.st_id = "st-live-prom".to_string();
+        r.acct_id = "acct-main".to_string();
+        r.st_name = "LivePromSite".to_string();
+        r.models = vec![];
+        r.ok_models = vec![];
+        r.fallback_models = vec!["claude-sonnet-4".to_string()];
+        let mut cfg = RuntimeConfig::default();
+        cfg.only_verified = true;
+        cfg.routes = vec![r.clone()];
+
+        // Before live 2xx: fallback model is routable with verified=false, not exposed in /v1/models
+        let (cands0, _) = resolve_candidates_for_client(&cfg, "claude-sonnet-4", "", ResolvePurpose::Chat, None);
+        assert_eq!(cands0.len(), 1);
+        assert!(!cands0[0].verified);
+        assert_eq!(summarize_exposed_models(&cfg.routes, true), (0, 0));
+
+        // After real 2xx via gateway: immediately promoted in LIVE_VERIFIED_MAP & exposed in /v1/models
+        record_station_stat("st-live-prom", "acct-main", "LivePromSite", "claude-sonnet-4", 200, 120, false, 10, 20);
+        let (cands1, _) = resolve_candidates_for_client(&cfg, "claude-sonnet-4", "", ResolvePurpose::Chat, None);
+        assert_eq!(cands1.len(), 1);
+        assert!(cands1[0].verified, "live 2xx must immediately promote fallback model to verified");
+        assert_eq!(summarize_exposed_models(&cfg.routes, true), (0, 1));
+        let listed = build_models_list_json_for_client(&cfg, None);
+        let ids: Vec<&str> = listed["data"].as_array().unwrap().iter().filter_map(|v| v["id"].as_str()).collect();
+        assert!(ids.iter().any(|id| id.ends_with("/claude-sonnet-4")), "promoted model must appear in /v1/models: {:?}", ids);
+
+        // Cleanup global state so parallel tests remain isolated
+        LIVE_VERIFIED_MAP.remove(&live_verified_key("st-live-prom", "acct-main", "claude-sonnet-4"));
+        STATION_STATS.remove(&r.route_key());
+    }
+
+    #[test]
+    fn test_421_proxy_ssrf_and_dry_run_lock_guard() {
+        let _g = gw_test_guard();
+        set_app_locked(true);
+        let locked_res: Value = serde_json::from_str(&gateway_dry_run_route_json(r#"{"model":"gpt-4o"}"#)).unwrap();
+        set_app_locked(false);
+        assert_eq!(locked_res["ok"], false);
+        assert_eq!(locked_res["error"], "app_locked");
+    }
+
+    #[test]
+    fn test_421_pre_generation_500_failover_and_error_summary() {
+        assert!(is_pre_generation_500_failover(500, br#"{"error":{"message":"No available channel for model gemini-4-neon"}}"#, 4200));
+        assert!(is_pre_generation_500_failover(500, "{\"error\":{\"message\":\"当前分组无可用渠道\"}}".as_bytes(), 3500));
+        assert!(is_pre_generation_500_failover(500, br#"{"error":{"message":"internal server error"}}"#, 429));
+        assert!(!is_pre_generation_500_failover(500, br#"{"error":{"message":"internal server error"}}"#, 6500));
+        assert!(!is_pre_generation_500_failover(500, br#"{"error":{"message":"content_filter triggered"}}"#, 300));
+        assert!(!is_pre_generation_500_failover(500, br#"{"error":{"message":"maximum context length exceeded"}}"#, 200));
+        let cfg = RuntimeConfig { api_key: "sk-jz-secret1234567890".to_string(), ..RuntimeConfig::default() };
+        let sum = extract_redacted_error_summary(br#"{"error":{"code":"no_channel","message":"key sk-jz-secret1234567890 has no available channel"}}"#, &cfg);
+        assert!(sum.contains("no_channel") && sum.contains("no available channel") && !sum.contains("sk-jz-secret1234567890"), "sum={}", sum);
+    }
 }

@@ -269,7 +269,7 @@
   .exp-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.375rem; margin-bottom: 0.625rem; }
   .exp-tab { height: 2.125rem; border-radius: 0.5625rem; border: 1px solid var(--hair); background: var(--bg-sub); color: var(--sub); font-family: inherit; font-size: calc(0.75rem * var(--chrome-font-scale, 1)); font-weight: 650; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 0.25rem; }
   .exp-tab.on { background: var(--blue-soft); border-color: var(--blue); color: var(--blue); }
-  .exp-pre { margin: 0; padding: 0.6875rem 0.75rem; border-radius: 0.6875rem; border: 1px solid var(--hair); background: var(--bg-sub); color: var(--ink); font-family: var(--mono); font-size: calc(0.7188rem * var(--font-scale, 1)); line-height: 1.48; white-space: pre-wrap; word-break: break-all; max-height: 15.5rem; overflow: auto; }
+  .exp-pre { margin: 0; padding: 0.6875rem 0.75rem; border-radius: 0.6875rem; border: 1px solid var(--hair); background: var(--bg-sub); color: var(--ink); font-family: var(--mono); font-size: calc(0.7188rem * var(--font-scale, 1)); line-height: 1.48; white-space: pre-wrap; word-break: break-all; max-height: none; overflow-y: visible; overflow-x: auto; }
   html.dark .exp-pre { background: #0f1420; }
   .prompt-lib-item { padding: 0.5625rem 0.25rem; border-bottom: 1px solid var(--hair2); display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
   .prompt-lib-item:last-child { border-bottom: none; }

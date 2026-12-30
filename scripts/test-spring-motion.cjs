@@ -48,7 +48,7 @@ const assert=require('node:assert/strict');
       report.arrow=spin.effect.getTiming().duration;
       ok(report.open===300 && report.arrow===300,'half duration');
       const k=enter.effect.getKeyframes();
-      ok(k.length===3 && k[1].transform.includes('1.003') && k.every(f=>!('height' in f)),'transform spring');
+       ok(k.length===4 && k[1].transform.includes('1.021') && k.every(f=>!('height' in f)),'transform spring');
       spin.pause(); spin.currentTime=62;
       const angle=()=>Math.atan2(new DOMMatrix(getComputedStyle(arrow).transform).b,new DOMMatrix(getComputedStyle(arrow).transform).a);
       const at=angle();

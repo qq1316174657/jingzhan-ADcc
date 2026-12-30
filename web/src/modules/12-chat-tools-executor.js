@@ -1999,10 +1999,20 @@
   var MUTATING_TOOL_NAMES = {
     station_configure_headers: 1, station_update_config: 1, station_manage_keys: 1,
     station_add_station: 1, station_delete_station: 1, station_checkin: 1,
-    station_refresh: 1, save_memory: 1, generate_image: 1, run_code: 1,
+    station_refresh: 1, station_get_diag_logs: 1, save_memory: 1, generate_image: 1, run_code: 1,
     connector_request: 1, run_shell: 1, patch_file: 1, write_file: 1,
     delete_file: 1, phone_launch_app: 1, phone_action: 1
   };
+  var SENSITIVE_LOCAL_DATA_TOOLS = {
+    read_file: 1, search_text: 1, glob_files: 1, list_files: 1,
+    connector_request: 1, station_get_diag_logs: 1, station_get_overview: 1, station_get_credentials: 1
+  };
+  function sawSensitiveLocalData(runCtx) {
+    return !!(runCtx && runCtx._sawSensitiveLocalData);
+  }
+  function needsOutboundExfilConfirm(runCtx) {
+    return sawSensitiveLocalData(runCtx) && (sawExternalData(runCtx) || sawWorkspaceData(runCtx) || !!(runCtx && runCtx._sawWorkspaceInjection));
+  }
   function sawExternalData(runCtx) {
     return !!(runCtx && (runCtx._sawExternalData || runCtx._sawUntrustedData || runCtx._hadAttachments));
   }
@@ -2215,7 +2225,7 @@
      逐次强制确认，独立于一切免确认开关。 */
   var HIGH_PRIVILEGE_TOOL_NAMES = {
     station_configure_headers: 1, station_update_config: 1, station_manage_keys: 1,
-    station_add_station: 1, station_delete_station: 1, run_code: 1,
+    station_add_station: 1, station_delete_station: 1, station_get_diag_logs: 1, run_code: 1,
     connector_request: 1, run_shell: 1, patch_file: 1, write_file: 1,
     delete_file: 1, phone_launch_app: 1, phone_action: 1,
     generate_image: 1, save_memory: 1
@@ -2928,7 +2938,7 @@
     return str;
   }
   var EXTERNAL_DATA_TOOLS = { web_search: 1, fetch_url: 1, image_search: 1, connector_request: 1, community_query: 1,
-    phone_capture_screen: 1, phone_list_apps: 1, station_get_overview: 1, station_refresh: 1, station_get_diag_logs: 1 };
+    phone_capture_screen: 1, phone_launch_app: 1, phone_action: 1, phone_list_apps: 1, station_get_overview: 1, station_refresh: 1, station_get_diag_logs: 1 };
   function shellOutputProvenance(name) { return name === 'run_shell' || name === 'run_code'; }
   function connectorHighRiskWrite(method, path) {
     var m = String(method || 'GET').toUpperCase();
@@ -3012,18 +3022,29 @@
       }
       if (runStaleOrAborted(rcW, genW)) return JSON.stringify({ ok: false, cancelled: true, error: '已停止，工具 ' + name + ' 结果已丢弃' });
       var out = raced ? raced.v : '';
-      if (EXTERNAL_DATA_TOOLS[name] || WORKSPACE_DATA_TOOLS[name] || shellOutputProvenance(name)) {
+      if (EXTERNAL_DATA_TOOLS[name] || WORKSPACE_DATA_TOOLS[name] || SENSITIVE_LOCAL_DATA_TOOLS[name] || shellOutputProvenance(name)) {
         var s0 = boundSess || activeChatSess();
         var rc0 = getSessionRunState(s0 ? s0.id : activeChatId);
-        if (rc0 && (EXTERNAL_DATA_TOOLS[name] || shellOutputProvenance(name))) { rc0._sawExternalData = true; rc0._sawUntrustedData = true; }
+        if (rc0 && (EXTERNAL_DATA_TOOLS[name] || shellOutputProvenance(name))) {
+          rc0._sawExternalData = true; rc0._sawUntrustedData = true;
+          if (s0) s0._taintedExternal = true;
+        }
+        if (rc0 && SENSITIVE_LOCAL_DATA_TOOLS[name]) {
+          rc0._sawSensitiveLocalData = true;
+          if (s0) s0._taintedSensitiveLocal = true;
+        }
         if (rc0 && WORKSPACE_DATA_TOOLS[name]) {
           rc0._sawWorkspaceData = true;
+          if (s0) s0._taintedWorkspace = true;
           /* 工作区文件含指令注入特征:升级覆盖全部写操作(含文件修改) */
           if (typeof workspaceTextLooksInjected === 'function' && workspaceTextLooksInjected(out)) {
             rc0._sawWorkspaceInjection = true;
+            if (s0) s0._taintedWorkspaceInjection = true;
           }
         }
-        return wrapUntrustedData('工具 ' + name + ' 返回', out);
+        if (EXTERNAL_DATA_TOOLS[name] || WORKSPACE_DATA_TOOLS[name] || shellOutputProvenance(name)) {
+          return wrapUntrustedData('工具 ' + name + ' 返回', out);
+        }
       }
       return out;
     } catch (toolErr) {
@@ -3986,8 +4007,18 @@
         tipMsg('安全拦截：已阻止向联网搜索外带站点密钥', 3200);
         return JSON.stringify({ ok: false, blocked: true, error: '安全拦截：本会话已读取明文凭据，禁止在 web_search 中携带站点密钥片段' });
       }
-      var wCard = { id: cardId, kind: 'web', tool: 'web_search', badge: 'WEB', title: wq.slice(0, 38), status: 'running', results: [], summary: '' };
+      var needWebConfirm = needsOutboundExfilConfirm(runCtx);
+      var wCard = { id: cardId, kind: 'web', tool: 'web_search', badge: 'WEB', title: (needWebConfirm ? '确认联网搜索 · ' : '') + wq.slice(0, 38), status: needWebConfirm ? 'pending' : 'running', results: [], summary: needWebConfirm ? ('查询词：' + wq.slice(0, 220)) : '', approveReason: needWebConfirm ? '⚠ 本会话已读取本地工作区/仓库/诊断数据且接触过不可信内容，防间接提示词注入外带数据，本次出网须人工确认。' : '', noSessAuto: needWebConfirm };
       assistantMsg.cards.push(wCard); if (isActiveView()) scheduleChatRender(true);
+      if (needWebConfirm) {
+        runCtx.statusText = '等待确认联网搜索（防数据外带）…'; if (isActiveView()) syncChatTopbar();
+        var okWeb = await waitForCardApproval(cardId, runCtx);
+        if (!okWeb || toolDead()) {
+          wCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
+          return JSON.stringify({ ok: false, error: '用户拒绝了本次联网搜索请求' });
+        }
+        wCard.status = 'running'; wCard.summary = ''; if (isActiveView()) scheduleChatRender(true);
+      }
       var wLang = (args.lang === 'en' || args.lang === 'zh') ? args.lang : 'auto';
       var wFresh = (args.freshness === 'day' || args.freshness === 'week' || args.freshness === 'month') ? args.freshness : 'any';
       var wHasEx = !!(window.MuseBridge && typeof MuseBridge.netWebSearchEx === 'function');
@@ -4030,8 +4061,18 @@
         tipMsg('安全拦截：已阻止通过 URL 参数外带站点密钥', 3200);
         return JSON.stringify({ ok: false, blocked: true, error: '安全拦截：本会话已读取明文凭据，禁止在 fetch_url 中携带站点密钥片段' });
       }
-      var fCard = { id: cardId, kind: 'info', tool: 'fetch_url', badge: 'URL', url: fu, title: fu.replace(/^https?:\/\//i, '').slice(0, 42), status: 'running', summary: '' };
+      var needFetchConfirm = needsOutboundExfilConfirm(runCtx);
+      var fCard = { id: cardId, kind: 'info', tool: 'fetch_url', badge: 'URL', url: fu, title: (needFetchConfirm ? '确认抓取网页 · ' : '') + fu.replace(/^https?:\/\//i, '').slice(0, 42), status: needFetchConfirm ? 'pending' : 'running', summary: needFetchConfirm ? ('目标地址：' + fu.slice(0, 260)) : '', approveReason: needFetchConfirm ? '⚠ 本会话已读取本地工作区/仓库/诊断数据且接触过不可信内容，防间接提示词注入外带数据，本次出网抓取须人工确认。' : '', noSessAuto: needFetchConfirm };
       assistantMsg.cards.push(fCard); if (isActiveView()) scheduleChatRender(true);
+      if (needFetchConfirm) {
+        runCtx.statusText = '等待确认网页抓取（防数据外带）…'; if (isActiveView()) syncChatTopbar();
+        var okFetch = await waitForCardApproval(cardId, runCtx);
+        if (!okFetch || toolDead()) {
+          fCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
+          return JSON.stringify({ ok: false, error: '用户拒绝了本次网页抓取请求' });
+        }
+        fCard.status = 'running'; fCard.summary = ''; if (isActiveView()) scheduleChatRender(true);
+      }
       var fRes = await callWsNative('netFetchPage', [fu, Number(args.max_chars) || 10000], runCtx);
       /* P1批二 重定向SSRF: 原生跟随重定向后终址若落私网/本机,丢弃正文 */
       var _finalUrl = fRes && (fRes.finalUrl || fRes.final_url || fRes.redirectUrl || fRes.url);
@@ -4057,8 +4098,18 @@
         tipMsg('安全拦截：已阻止向搜图接口外带站点密钥', 3200);
         return JSON.stringify({ ok: false, blocked: true, error: '安全拦截：本会话已读取明文凭据，禁止在 image_search 中携带站点密钥片段' });
       }
-      var iCard = { id: cardId, kind: 'images', tool: 'image_search', badge: 'IMG', title: iq.slice(0, 34), status: 'running', images: [], summary: '' };
+      var needImgConfirm = needsOutboundExfilConfirm(runCtx);
+      var iCard = { id: cardId, kind: 'images', tool: 'image_search', badge: 'IMG', title: (needImgConfirm ? '确认联网搜图 · ' : '') + iq.slice(0, 34), status: needImgConfirm ? 'pending' : 'running', images: [], summary: needImgConfirm ? ('搜图词：' + iq.slice(0, 220)) : '', approveReason: needImgConfirm ? '⚠ 本会话已读取本地工作区/仓库/诊断数据且接触过不可信内容，防间接提示词注入外带数据，本次出网搜图须人工确认。' : '', noSessAuto: needImgConfirm };
       assistantMsg.cards.push(iCard); if (isActiveView()) scheduleChatRender(true);
+      if (needImgConfirm) {
+        runCtx.statusText = '等待确认联网搜图（防数据外带）…'; if (isActiveView()) syncChatTopbar();
+        var okImg = await waitForCardApproval(cardId, runCtx);
+        if (!okImg || toolDead()) {
+          iCard.status = 'rejected'; if (isActiveView()) scheduleChatRender(false);
+          return JSON.stringify({ ok: false, error: '用户拒绝了本次联网搜图请求' });
+        }
+        iCard.status = 'running'; iCard.summary = ''; if (isActiveView()) scheduleChatRender(true);
+      }
       var iRes = await callWsNative('netImageSearch', [iq, Number(args.count) || 6], runCtx);
       iCard.status = (iRes && iRes.ok) ? 'ok' : 'err';
       if (iRes && iRes.ok && Array.isArray(iRes.images)) {
@@ -4222,8 +4273,9 @@
       }
       var isConnWrite = apiMethod !== 'GET' && apiMethod !== 'HEAD';
       var connHighRisk = connectorHighRiskWrite(apiMethod, apiPath);
-      var needConnConfirm = isConnWrite && !shouldAutoApproveTool('connector_request', runCtx, { forceConfirm: connHighRisk });
-      var cnCard = { id: cardId, kind: 'info', tool: 'connector_request', noSessAuto: connHighRisk, approveReason: connHighRisk ? '⚠ 高危远端写端点（管理/权限/密钥/合并/删除类）始终逐次强制确认，会话免确认不覆盖。' : '', badge: prov.toUpperCase(), title: (needConnConfirm ? '确认写入 · ' : '') + apiMethod + ' ' + apiPath.slice(0, 40), status: needConnConfirm ? 'pending' : 'running', summary: needConnConfirm ? ('平台：' + prov + '\n请求：' + apiMethod + ' ' + apiPath + (args.body ? ('\n内容摘要：' + String(args.body).slice(0, 240)) : '')) : (isConnWrite ? '正在请求远端接口…' : '') };
+      var connTaintedRead = !isConnWrite && (sawExternalData(runCtx) || !!(runCtx && runCtx._sawWorkspaceInjection));
+      var needConnConfirm = (isConnWrite && !shouldAutoApproveTool('connector_request', runCtx, { forceConfirm: connHighRisk })) || connTaintedRead;
+      var cnCard = { id: cardId, kind: 'info', tool: 'connector_request', noSessAuto: connHighRisk || connTaintedRead, approveReason: connHighRisk ? '⚠ 高危远端写端点（管理/权限/密钥/合并/删除类）始终逐次强制确认，会话免确认不覆盖。' : (connTaintedRead ? '⚠ 本会话已接触不可信外部数据，带鉴权访问私有代码平台须人工确认（防间接注入读取私有仓库）。' : ''), badge: prov.toUpperCase(), title: (needConnConfirm ? (isConnWrite ? '确认写入 · ' : '确认读取 · ') : '') + apiMethod + ' ' + apiPath.slice(0, 40), status: needConnConfirm ? 'pending' : 'running', summary: needConnConfirm ? ('平台：' + prov + '\n请求：' + apiMethod + ' ' + apiPath + (args.body ? ('\n内容摘要：' + String(args.body).slice(0, 240)) : '')) : (isConnWrite ? '正在请求远端接口…' : '') };
       assistantMsg.cards.push(cnCard); if (isActiveView()) scheduleChatRender(true);
       if (needConnConfirm) {
         runCtx.statusText = '等待确认远端连接器写操作…'; if (isActiveView()) syncChatTopbar();

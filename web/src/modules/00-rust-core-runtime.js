@@ -35,7 +35,7 @@
       var direct = parseSafe(MuseBridge.getEngineInfo());
       if (direct && typeof direct === 'object') return direct;
     }
-    return { engine: 'java-fallback', phase: 8, version: '4.2.0' };
+    return { engine: 'java-fallback', phase: 8, version: '4.2.1' };
   }
   function parseCheckinResponse(family, httpStatus, rawBody) {
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
@@ -132,13 +132,33 @@
 
   function dbSync(cmd, payload) {
     if (!hasDbBridge()) return null;
+    payload = payload || {};
+    var sendPayload = payload;
+    var isW = !!DB_WRITE_CMDS[cmd];
+    var wKeyS = '';
+    var prevSeqS = 0;
+    var wSeqS = 0;
+    if (isW) {
+      wKeyS = dbWriteKey(cmd, payload);
+      prevSeqS = _dbWriteSeqByKey[wKeyS] || 0;
+      wSeqS = (_dbWriteSeqByKey[wKeyS] = prevSeqS + 1);
+      if (cmd === 'db.syncChatSessions' || cmd === 'db.syncStations' || cmd === 'db.syncLedger' || cmd === 'db.clearLedger') {
+        sendPayload = Object.assign({}, payload, { pageEpoch: currentDbPageEpoch(), writeSeq: wSeqS });
+      }
+    }
+    var outRes = null;
     try {
       var started = window.mirrorPerf ? mirrorPerf.begin() : null;
-      try { return parseSafe(MuseBridge.dbInvokeSync(String(cmd), JSON.stringify(payload || {}))); }
+      try { outRes = parseSafe(MuseBridge.dbInvokeSync(String(cmd), JSON.stringify(sendPayload))); }
       finally { if (started !== null) mirrorPerf.part('数据库同步调用', started); }
     } catch (e) {
-      return null;
+      outRes = null;
     }
+    /* B5 修复：同步写失败（如应用锁定/桥异常）且无更新写入推进时回退序号，避免误杀在途异步写与应急日志 */
+    if (isW && !(outRes && outRes.ok && !outRes.skipped)) {
+      if (_dbWriteSeqByKey[wKeyS] === wSeqS) _dbWriteSeqByKey[wKeyS] = prevSeqS;
+    }
+    return outRes;
   }
 
   /* 批一真机形状: SQLite 保存此前 fire-and-forget, 写失败(磁盘满/只读/
@@ -147,15 +167,22 @@
      仍失败写入应急日志(localStorage)并提示用户, 下次启动在读库前
      同步回放日志再重新 bootstrap, 不让失败静默丢数据。 */
   var DB_WRITE_CMDS = {
-    'db.syncStations': 1, 'db.syncLedger': 1, 'db.syncChatSessions': 1,
+    'db.syncStations': 1, 'db.syncLedger': 1, 'db.clearLedger': 1, 'db.syncChatSessions': 1,
     'db.putKv': 1, 'db.putKvBatch': 1, 'db.syncTelemetry': 1,
     'db.putDraft': 1, 'db.setStorageMode': 1, 'db.syncAfterRestore': 1
   };
   var _dbWriteSeqByKey = {};
+  var _dbPageEpoch = 0;
+  var _dbChatSessionsTruncated = false;
+  function currentDbPageEpoch() {
+    if (!_dbPageEpoch) _dbPageEpoch = Date.now();
+    return _dbPageEpoch;
+  }
   var _dbPendingWrites = 0;
   var _dbLastWriteError = '';
   var _dbWriteFailTipAt = 0;
   function dbWriteKey(cmd, payload) {
+    if (cmd === 'db.syncLedger' || cmd === 'db.clearLedger') return 'db.ledger|';
     var sub = '';
     if (payload && payload.key) sub = String(payload.key);
     else if (payload && payload.sessionId) sub = String(payload.sessionId);
@@ -225,7 +252,7 @@
       }, 300);
     }
   }
-  function dbAsync(cmd, payload, cb, attempt) {
+  function dbAsync(cmd, payload, cb, attempt, origSeq) {
     payload = payload || {};
     var isWrite = !!DB_WRITE_CMDS[cmd];
     attempt = attempt || 0;
@@ -240,17 +267,38 @@
     if (isWrite && attempt === 0) {
       wSeq = (_dbWriteSeqByKey[wKey] = (_dbWriteSeqByKey[wKey] || 0) + 1);
     } else if (isWrite) {
-      wSeq = _dbWriteSeqByKey[wKey] || 0;
+      wSeq = Number(origSeq) || 0;
+      if (!wSeq || (_dbWriteSeqByKey[wKey] || 0) !== wSeq) {
+        if (typeof cb === 'function') cb({ ok: false, superseded: true, error: 'superseded_before_retry' });
+        return;
+      }
     }
+    var sendPayload = (isWrite && (cmd === 'db.syncChatSessions' || cmd === 'db.syncStations' || cmd === 'db.syncLedger' || cmd === 'db.clearLedger'))
+      ? Object.assign({}, payload, { pageEpoch: currentDbPageEpoch(), writeSeq: wSeq })
+      : payload;
     var cbId = 'db_' + (++_dbCbSeq);
     if (isWrite) _dbPendingWrites++;
+    var _dbTimeoutT = setTimeout(function () {
+      var fnTo = _dbCbs[cbId];
+      if (!fnTo) return;
+      delete _dbCbs[cbId];
+      fnTo({ ok: false, error: 'db_bridge_timeout' });
+    }, 20000);
     _dbCbs[cbId] = function (res) {
+      clearTimeout(_dbTimeoutT);
       if (isWrite) _dbPendingWrites = Math.max(0, _dbPendingWrites - 1);
-      var okRes = !!(res && res.ok);
+      var skippedStale = !!(res && (res.superseded || res.skipped === 'stale_write_seq' || res.skipped === 'stale_page_epoch'));
+      var okRes = !!(res && res.ok && !skippedStale);
       if (isWrite && !okRes) {
-        var superseded = (_dbWriteSeqByKey[wKey] || 0) !== wSeq;
+        var superseded = skippedStale || ((_dbWriteSeqByKey[wKey] || 0) !== wSeq);
         if (!superseded && attempt < 2) {
-          setTimeout(function () { dbAsync(cmd, payload, cb, attempt + 1); }, attempt === 0 ? 800 : 2500);
+          setTimeout(function () {
+            if ((_dbWriteSeqByKey[wKey] || 0) !== wSeq) {
+              if (typeof cb === 'function') cb({ ok: false, superseded: true, error: 'superseded_in_backoff' });
+              return;
+            }
+            dbAsync(cmd, payload, cb, attempt + 1, wSeq);
+          }, attempt === 0 ? 800 : 2500);
           return;
         }
         if (!superseded) dbWriteFailedFinal(cmd, payload, (res && res.error) || 'db write failed');
@@ -265,7 +313,7 @@
       if (typeof cb === 'function') cb(res || { ok: false, error: 'empty' });
     };
     try {
-      MuseBridge.dbInvokeAsync(String(cmd), JSON.stringify(payload), cbId);
+      MuseBridge.dbInvokeAsync(String(cmd), JSON.stringify(sendPayload), cbId);
     } catch (e) {
       var fn = _dbCbs[cbId];
       delete _dbCbs[cbId];
@@ -280,8 +328,11 @@
     keys.forEach(function (k) {
       var ent = j[k];
       if (!ent || !ent.cmd) { delete j[k]; return; }
-      var res = dbSync(ent.cmd, ent.payload || {});
-      if (res && res.ok) { delete j[k]; done++; }
+      var replayPayload = Object.assign({}, ent.payload || {});
+      delete replayPayload.pageEpoch;
+      delete replayPayload.writeSeq;
+      var res = dbSync(ent.cmd, replayPayload);
+      if (res && res.ok && !res.skipped) { delete j[k]; done++; }
     });
     dbJournalSave(j);
     return done;
@@ -305,7 +356,7 @@
   }
 
   function collectLocalStorageSnapshot() {
-    var snap = { appVersion: 'v4.2.0', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    var snap = { appVersion: 'v4.2.1', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
     try {
       var stRaw = localStorage.getItem('relayStations');
       if (stRaw) {
@@ -450,6 +501,8 @@
     var boot = dbSync('db.bootstrap', {});
     if (boot && boot.readOnly) _dbReadOnly = true;
     if (boot && boot.storageMode) _dbStorageMode = String(boot.storageMode);
+    if (boot && Number(boot.pageEpoch) > 0) _dbPageEpoch = Number(boot.pageEpoch);
+    if (boot && boot.chatSessionsTruncated) _dbChatSessionsTruncated = true;
     if (boot && boot.ok && boot.migrated) {
       _dbReady = true;
       _dbBootCache = boot;
@@ -483,7 +536,11 @@
       installKvAutoWriteThrough();
       if (dbReplayJournal() > 0) {
         var boot2 = dbSync('db.bootstrap', {});
-        if (boot2 && boot2.ok && boot2.migrated) { _dbBootCache = boot2; boot = boot2; }
+        if (boot2 && boot2.ok && boot2.migrated) {
+          if (Number(boot2.pageEpoch) > 0) _dbPageEpoch = Number(boot2.pageEpoch);
+          _dbChatSessionsTruncated = !!boot2.chatSessionsTruncated;
+          _dbBootCache = boot2; boot = boot2;
+        }
       }
       autoPurgeLegacyShadowsIfSafe(boot);
       return _dbBootCache;
@@ -495,6 +552,8 @@
         _dbReady = true;
         _dbStorageMode = 'sqlite_only';
         _dbBootCache = dbSync('db.bootstrap', {}) || { ok: true, migrated: true };
+        if (_dbBootCache && Number(_dbBootCache.pageEpoch) > 0) _dbPageEpoch = Number(_dbBootCache.pageEpoch);
+        _dbChatSessionsTruncated = !!(_dbBootCache && _dbBootCache.chatSessionsTruncated);
         installKvAutoWriteThrough();
         autoPurgeLegacyShadowsIfSafe(_dbBootCache);
         return _dbBootCache;
@@ -508,11 +567,32 @@
 
   ensureInitialized();
 
+  function dispatchPendingChatSync() {
+    if (_dbChatSyncTimer) { clearTimeout(_dbChatSyncTimer); _dbChatSyncTimer = null; }
+    var pending = _dbChatPending;
+    _dbChatPending = null;
+    if (!pending) return false;
+    var cbs = Array.isArray(pending._cbs) ? pending._cbs : [];
+    var sendObj = {
+      sessions: pending.sessions,
+      prune: pending.prune,
+      deletedIds: pending.deletedIds,
+      deletedWsIds: pending.deletedWsIds
+    };
+    dbAsync('db.syncChatSessions', sendObj, function (res) {
+      var ok = !!(res && res.ok && !res.skipped);
+      cbs.forEach(function (fn) { try { fn(ok, res, sendObj); } catch (eCb) { typeof diagSwallow === 'function' && diagSwallow('00:chatCb', eCb); } });
+    });
+    return true;
+  }
+
   var MirrorDb = {
     isReady: function () { return _dbReady; },
     isReadOnly: function () { return _dbReadOnly; },
     getStorageMode: function () { return _dbStorageMode; },
     isSqliteOnly: function () { return _dbReady && !_dbReadOnly && _dbStorageMode === 'sqlite_only'; },
+    isChatSessionsTruncated: function () { return _dbChatSessionsTruncated; },
+    getPageEpoch: function () { return currentDbPageEpoch(); },
     getMigrationError: function () { return _dbMigErr; },
     getStatus: function () { return dbSync('db.status', {}); },
     getBootstrap: function () { return ensureInitialized(); },
@@ -548,6 +628,11 @@
     hydrateModelPricing: function () {
       var b = ensureInitialized();
       if (b && b.ok && b.migrated && b.modelPricing && typeof b.modelPricing === 'object' && Object.keys(b.modelPricing).length) return b.modelPricing;
+      return null;
+    },
+    hydrateModelHealth: function () {
+      var b = ensureInitialized();
+      if (b && b.ok && b.migrated && b.modelHealth && typeof b.modelHealth === 'object' && Object.keys(b.modelHealth).length) return b.modelHealth;
       return null;
     },
     setStorageModeAsync: function (mode, cb) {
@@ -598,22 +683,90 @@
         if (pending) dbAsync('db.syncLedger', pending);
       }, 800);
     },
-    syncChatSessionsAsync: function (sessionsArr, prune) {
-      if (!_dbReady || !Array.isArray(sessionsArr)) return;
-      if (_dbChatSyncTimer) clearTimeout(_dbChatSyncTimer);
-      _dbChatPending = { sessions: sessionsArr, prune: !!prune };
-      _dbChatSyncTimer = setTimeout(function () {
-        _dbChatSyncTimer = null;
-        var pending = _dbChatPending; _dbChatPending = null;
-        if (pending) dbAsync('db.syncChatSessions', pending);
-      }, 180);
+    clearLedgerNow: function (emptyAggObj) {
+      if (!_dbReady) return false;
+      var prevPending = _dbLedPending;
+      var hadTimer = !!_dbLedSyncTimer;
+      if (_dbLedSyncTimer) { clearTimeout(_dbLedSyncTimer); _dbLedSyncTimer = null; }
+      var res = dbSync('db.clearLedger', { aggJson: JSON.stringify(emptyAggObj || { days: {}, seen: {} }) });
+      if (res && res.ok && !res.skipped) {
+        _dbLedPending = null;
+        /* P1-02：清空成功后立刻清掉应急日志里残留的旧 syncLedger 条目，防止下次重启复活账本 */
+        try {
+          var jClr = dbJournalLoad();
+          var jDirty = false;
+          if (jClr['db.ledger|']) { delete jClr['db.ledger|']; jDirty = true; }
+          if (jClr['db.syncLedger|']) { delete jClr['db.syncLedger|']; jDirty = true; }
+          if (jDirty) dbJournalSave(jClr);
+        } catch (eClrJ) { typeof diagSwallow === 'function' && diagSwallow('00:clearLedJournal', eClrJ); }
+        return true;
+      }
+      /* B 修复：清空失败时保留此前尚未落库的缓冲明细并重排同步，防止丢数据 */
+      if (prevPending) {
+        _dbLedPending = prevPending;
+        if (hadTimer && !_dbLedSyncTimer) {
+          _dbLedSyncTimer = setTimeout(function () {
+            _dbLedSyncTimer = null;
+            var pRest = _dbLedPending; _dbLedPending = null;
+            if (pRest) dbAsync('db.syncLedger', pRest);
+          }, 800);
+        }
+      }
+      return false;
     },
-    syncChatSessionsNow: function (sessionsArr, prune) {
+    syncChatSessionsAsync: function (sessionsArr, prune, deletedIds, extraOpts) {
+      if (!_dbReady || !Array.isArray(sessionsArr)) return;
+      extraOpts = extraOpts || {};
+      if (_dbChatSyncTimer) clearTimeout(_dbChatSyncTimer);
+      var prevDel = (_dbChatPending && Array.isArray(_dbChatPending.deletedIds)) ? _dbChatPending.deletedIds : [];
+      var prevDelWs = (_dbChatPending && Array.isArray(_dbChatPending.deletedWsIds)) ? _dbChatPending.deletedWsIds : [];
+      var prevCbs = (_dbChatPending && Array.isArray(_dbChatPending._cbs)) ? _dbChatPending._cbs : [];
+      var mergedDel = [], delSeen = {};
+      prevDel.concat(Array.isArray(deletedIds) ? deletedIds : []).forEach(function (did) {
+        var s = String(did || '').trim();
+        if (s && !delSeen[s]) { delSeen[s] = true; mergedDel.push(s); }
+      });
+      var mergedDelWs = [], delWsSeen = {};
+      prevDelWs.concat(Array.isArray(extraOpts.deletedWsIds) ? extraOpts.deletedWsIds : []).forEach(function (wid) {
+        var sw = String(wid || '').trim();
+        if (sw && !delWsSeen[sw]) { delWsSeen[sw] = true; mergedDelWs.push(sw); }
+      });
+      var nextCbs = prevCbs.slice();
+      if (typeof extraOpts.onDone === 'function') nextCbs.push(extraOpts.onDone);
+      var effPrune = !!prune && !_dbChatSessionsTruncated;
+      _dbChatPending = { sessions: sessionsArr, prune: effPrune, deletedIds: mergedDel, deletedWsIds: mergedDelWs, _cbs: nextCbs };
+      _dbChatSyncTimer = setTimeout(dispatchPendingChatSync, 180);
+    },
+    syncChatSessionsNow: function (sessionsArr, prune, deletedIds, extraOpts) {
       if (!_dbReady || !Array.isArray(sessionsArr)) return false;
+      extraOpts = extraOpts || {};
+      var prevDel = (_dbChatPending && Array.isArray(_dbChatPending.deletedIds)) ? _dbChatPending.deletedIds : [];
+      var prevDelWs = (_dbChatPending && Array.isArray(_dbChatPending.deletedWsIds)) ? _dbChatPending.deletedWsIds : [];
+      var prevCbs = (_dbChatPending && Array.isArray(_dbChatPending._cbs)) ? _dbChatPending._cbs : [];
       if (_dbChatSyncTimer) { clearTimeout(_dbChatSyncTimer); _dbChatSyncTimer = null; }
       _dbChatPending = null;
-      var res = dbSync('db.syncChatSessions', { sessions: sessionsArr, prune: !!prune });
-      return !!(res && res.ok);
+      var mergedDel = [], delSeen = {};
+      prevDel.concat(Array.isArray(deletedIds) ? deletedIds : []).forEach(function (did) {
+        var s = String(did || '').trim();
+        if (s && !delSeen[s]) { delSeen[s] = true; mergedDel.push(s); }
+      });
+      var mergedDelWs = [], delWsSeen = {};
+      prevDelWs.concat(Array.isArray(extraOpts.deletedWsIds) ? extraOpts.deletedWsIds : []).forEach(function (wid) {
+        var sw = String(wid || '').trim();
+        if (sw && !delWsSeen[sw]) { delWsSeen[sw] = true; mergedDelWs.push(sw); }
+      });
+      var effPrune = !!prune && !_dbChatSessionsTruncated;
+      var sendObj = { sessions: sessionsArr, prune: effPrune, deletedIds: mergedDel, deletedWsIds: mergedDelWs };
+      var res = dbSync('db.syncChatSessions', sendObj);
+      var ok = !!(res && res.ok && !res.skipped);
+      if (!ok) {
+        dbWriteFailedFinal('db.syncChatSessions', sendObj, (res && res.error) || 'sync_chat_failed');
+      }
+      prevCbs.forEach(function (fn) { try { fn(ok, res, sendObj); } catch (eCb) { typeof diagSwallow === 'function' && diagSwallow('00:chatNowCb', eCb); } });
+      if (typeof extraOpts.onDone === 'function') {
+        try { extraOpts.onDone(ok, res, sendObj); } catch (eCb2) { typeof diagSwallow === 'function' && diagSwallow('00:chatNowCb2', eCb2); }
+      }
+      return ok;
     },
     syncTelemetryNow: function (partial) {
       if (!_dbReady || !partial || typeof partial !== 'object') return false;
@@ -711,10 +864,8 @@
         var ledPending = _dbLedPending; _dbLedPending = null;
         if (ledPending) dbAsync('db.syncLedger', ledPending);
       }
-      if (_dbChatSyncTimer) {
-        clearTimeout(_dbChatSyncTimer); _dbChatSyncTimer = null;
-        var chatPending = _dbChatPending; _dbChatPending = null;
-        if (chatPending) dbAsync('db.syncChatSessions', chatPending);
+      if (_dbChatSyncTimer || _dbChatPending) {
+        dispatchPendingChatSync();
       }
       if (_dbTelSyncTimer) {
         clearTimeout(_dbTelSyncTimer); _dbTelSyncTimer = null;

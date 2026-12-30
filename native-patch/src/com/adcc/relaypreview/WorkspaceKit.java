@@ -3643,17 +3643,28 @@ public final class WorkspaceKit {
             }
         }
         ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(os, 16384));
+        Throwable primaryErr = null;
         try {
             if ("saf".equals(meta.optString("kind", ""))) {
                 Uri treeUri = Uri.parse(meta.getString("treeUri"));
-                zipSafDir(ctx.getContentResolver(), treeUri, DocumentsContract.getTreeDocumentId(treeUri), "", zos, 0, new int[]{0});
+                zipSafDir(ctx.getContentResolver(), treeUri, DocumentsContract.getTreeDocumentId(treeUri), "", zos, 0, new int[]{0}, new long[]{0L});
             }
             zos.finish(); zos.flush();
-        } finally { zos.close(); }
+        } catch (Throwable t) {
+            primaryErr = t;
+            if (t instanceof Exception) throw (Exception) t;
+            throw new Exception(t);
+        } finally {
+            try { zos.close(); } catch (Exception closeErr) {
+                if (primaryErr == null) throw closeErr;
+            }
+        }
     }
 
-    private static void zipSafDir(ContentResolver cr, Uri treeUri, String parentDocId, String prefix, ZipOutputStream zos, int depth, int[] fileCounter) throws Exception {
-        if (depth > 32 || fileCounter[0] >= MAX_ZIP_IMPORT_FILES) return;
+    private static void zipSafDir(ContentResolver cr, Uri treeUri, String parentDocId, String prefix, ZipOutputStream zos, int depth, int[] fileCounter, long[] byteCounter) throws Exception {
+        if (depth > 32) {
+            throw new Exception("SAF 工作区目录层级超过安全上限（32 层），已中止导出");
+        }
         Cursor c = cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId), new String[]{
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE
         }, null, null, null);
@@ -3661,20 +3672,30 @@ public final class WorkspaceKit {
         byte[] buf = new byte[8192];
         try {
             while (c.moveToNext()) {
-                if (fileCounter[0] >= MAX_ZIP_IMPORT_FILES) break;
                 String docId = c.getString(0), name = c.getString(1), mime = c.getString(2);
                 if (name == null || name.length() == 0) continue;
                 String rel = prefix.length() == 0 ? name : (prefix + "/" + name);
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     if (SNAPSHOT_DIR_NAME.equals(name) || ".git".equals(name)) continue;
-                    zipSafDir(cr, treeUri, docId, rel, zos, depth + 1, fileCounter);
+                    zipSafDir(cr, treeUri, docId, rel, zos, depth + 1, fileCounter, byteCounter);
                 } else {
+                    if (fileCounter[0] >= MAX_ZIP_IMPORT_FILES) {
+                        throw new Exception("SAF 工作区文件数超过导出上限 (" + MAX_ZIP_IMPORT_FILES + ")，已中止导出以防静默截断");
+                    }
                     fileCounter[0]++;
                     zos.putNextEntry(new ZipEntry(rel));
                     InputStream is = cr.openInputStream(DocumentsContract.buildDocumentUriUsingTree(treeUri, docId));
                     if (is != null) {
-                        try { int n; while ((n = is.read(buf)) != -1) zos.write(buf, 0, n); }
-                        finally { try { is.close(); } catch (Exception ignored) {} }
+                        try {
+                            int n;
+                            while ((n = is.read(buf)) != -1) {
+                                byteCounter[0] += n;
+                                if (byteCounter[0] > MAX_ZIP_IMPORT_BYTES) {
+                                    throw new Exception("SAF 工作区打包体积超过安全上限 (256MB)，已中止导出");
+                                }
+                                zos.write(buf, 0, n);
+                            }
+                        } finally { try { is.close(); } catch (Exception ignored) {} }
                     }
                     zos.closeEntry();
                 }
@@ -4011,9 +4032,9 @@ public final class WorkspaceKit {
         try {
             String norm = normalizeRelPath(relPath);
             if (norm.length() == 0) throw new Exception("文件路径不能为空");
-            String oldText = readWholeTextInternal(ctx, wsId, norm);
-            boolean existed = oldText != null;
-            if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChange(ctx, wsId, snapshotId, norm, existed, oldText);
+            byte[] oldBytes = readWholeBytesInternal(ctx, wsId, norm);
+            boolean existed = oldBytes != null;
+            if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChangeBytes(ctx, wsId, snapshotId, norm, existed, oldBytes);
             if (RustCoreBridge.isAvailable()) {
                 JSONObject metaW = findWorkspaceMeta(ctx, wsId);
                 if (metaW != null && "local".equals(metaW.optString("kind", ""))) {
@@ -4038,8 +4059,20 @@ public final class WorkspaceKit {
             String norm = normalizeRelPath(relPath);
             if (norm.length() == 0) throw new Exception("文件路径不能为空");
             if (searchStr == null || searchStr.length() == 0) throw new Exception("SEARCH 匹配内容不能为空");
-            String oldText = readWholeTextInternal(ctx, wsId, norm);
-            if (oldText == null) throw new Exception("目标文件不存在: " + norm);
+            byte[] oldBytes = readWholeBytesInternal(ctx, wsId, norm);
+            if (oldBytes == null) throw new Exception("目标文件不存在: " + norm);
+            for (int bi = 0; bi < oldBytes.length; bi++) {
+                if (oldBytes[bi] == 0) throw new Exception("目标文件为二进制文件（含 NUL 字节），不支持文本补丁: " + norm);
+            }
+            String oldText;
+            try {
+                java.nio.charset.CharsetDecoder dec = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+                oldText = dec.decode(java.nio.ByteBuffer.wrap(oldBytes)).toString();
+            } catch (Exception eUtf) {
+                throw new Exception("目标文件非有效 UTF-8 文本编码，不支持文本补丁: " + norm);
+            }
             String rep = replaceStr == null ? "" : replaceStr;
             boolean useCrlf = oldText.contains("\r\n");
             String normOld = oldText.replace("\r\n", "\n");
@@ -4050,7 +4083,7 @@ public final class WorkspaceKit {
             if (occurrences > 1 && !replaceAll) throw new Exception("在 " + norm + " 中匹配到 " + occurrences + " 处相同片段，请补充更多上下文行以精确定位");
             String updatedNorm = replaceAll ? normOld.replace(normNeedle, normRep) : replaceFirstLiteral(normOld, normNeedle, normRep);
             String updated = useCrlf ? updatedNorm.replace("\n", "\r\n") : updatedNorm;
-            if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChange(ctx, wsId, snapshotId, norm, true, oldText);
+            if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChangeBytes(ctx, wsId, snapshotId, norm, true, oldBytes);
             if (RustCoreBridge.isAvailable()) {
                 JSONObject metaP = findWorkspaceMeta(ctx, wsId);
                 if (metaP != null && "local".equals(metaP.optString("kind", ""))) {
@@ -4072,9 +4105,9 @@ public final class WorkspaceKit {
         try {
             String norm = normalizeRelPath(relPath);
             if (norm.length() == 0) throw new Exception("文件路径不能为空");
-            String oldText = readWholeTextInternal(ctx, wsId, norm);
-            if (oldText == null) throw new Exception("文件不存在: " + norm);
-            if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChange(ctx, wsId, snapshotId, norm, true, oldText);
+            byte[] oldBytes = readWholeBytesInternal(ctx, wsId, norm);
+            if (oldBytes == null) throw new Exception("文件不存在: " + norm);
+            if (snapshotId != null && snapshotId.length() > 0) recordSnapshotBeforeChangeBytes(ctx, wsId, snapshotId, norm, true, oldBytes);
             if (RustCoreBridge.isAvailable()) {
                 JSONObject metaD = findWorkspaceMeta(ctx, wsId);
                 if (metaD != null && "local".equals(metaD.optString("kind", ""))) {
@@ -4128,8 +4161,15 @@ public final class WorkspaceKit {
                             if (!blob.exists() || !blob.isFile()) {
                                 throw new Exception("备份文件缺失: " + safeRel);
                             }
-                            String origData = readFileBytesUtf8(blob);
-                            writeWholeTextInternal(ctx, wsId, safeRel, origData);
+                            byte[] origBytes = readFileBytesRaw(blob);
+                            String expectedSha = ent.optString("sha256", "");
+                            if (expectedSha.length() > 0) {
+                                String actualSha = sha256Hex(origBytes);
+                                if (!expectedSha.equalsIgnoreCase(actualSha)) {
+                                    throw new Exception("快照校验失败（SHA-256 不一致）: " + safeRel);
+                                }
+                            }
+                            writeWholeBytesInternal(ctx, wsId, safeRel, origBytes);
                             restored++;
                         } else {
                             deleteFileInternal(ctx, wsId, safeRel);
@@ -4189,6 +4229,11 @@ public final class WorkspaceKit {
     }
 
     private static void recordSnapshotBeforeChange(Context ctx, String wsId, String snapshotId, String relPath, boolean existed, String oldText) throws Exception {
+        byte[] raw = (existed && oldText != null) ? oldText.getBytes("UTF-8") : null;
+        recordSnapshotBeforeChangeBytes(ctx, wsId, snapshotId, relPath, existed, raw);
+    }
+
+    private static void recordSnapshotBeforeChangeBytes(Context ctx, String wsId, String snapshotId, String relPath, boolean existed, byte[] oldBytes) throws Exception {
         synchronized (WS_LOCK) {
         File snapDir = getSnapshotDir(ctx, wsId, snapshotId);
         File manifestFile = new File(snapDir, "manifest.json");
@@ -4197,10 +4242,82 @@ public final class WorkspaceKit {
         if (entries == null) entries = new JSONArray();
         for (int i = 0; i < entries.length(); i++) { JSONObject e = entries.optJSONObject(i); if (e != null && relPath.equals(e.optString("path", ""))) return; }
         String blobName = "b_" + entries.length() + ".bak";
-        if (existed && oldText != null) writeFileBytesUtf8(new File(snapDir, blobName), oldText);
-        JSONObject item = new JSONObject(); item.put("path", relPath); item.put("existed", existed); item.put("blob", blobName);
+        JSONObject item = new JSONObject();
+        item.put("path", relPath);
+        item.put("existed", existed);
+        item.put("blob", blobName);
+        if (existed && oldBytes != null) {
+            writeFileBytesRaw(new File(snapDir, blobName), oldBytes);
+            item.put("sha256", sha256Hex(oldBytes));
+            item.put("size", oldBytes.length);
+            item.put("rawBytes", true);
+        }
         entries.put(item); manifest.put("entries", entries); manifest.put("at", System.currentTimeMillis());
         writeFileBytesUtf8(manifestFile, manifest.toString());
+        }
+    }
+
+    private static String sha256Hex(byte[] data) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] dig = md.digest(data != null ? data : new byte[0]);
+        StringBuilder sb = new StringBuilder(dig.length * 2);
+        for (byte b : dig) sb.append(String.format(java.util.Locale.US, "%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private static byte[] readWholeBytesInternal(Context ctx, String wsId, String normRel) throws Exception {
+        JSONObject meta = findWorkspaceMeta(ctx, wsId);
+        if (meta == null) throw new Exception("工作区不存在");
+        if ("local".equals(meta.optString("kind", ""))) {
+            File f = resolveLocalFile(ctx, wsId, normRel);
+            if (!f.exists() || !f.isFile()) return null;
+            if (f.length() > MAX_READ_FILE_BYTES) throw new Exception("文件超过 4MB 读取上限");
+            return readFileBytesRaw(f);
+        } else if ("saf".equals(meta.optString("kind", ""))) {
+            Uri treeUri = Uri.parse(meta.getString("treeUri"));
+            ContentResolver cr = ctx.getContentResolver();
+            String docId = findSafDocId(cr, treeUri, normRel, false);
+            if (docId == null) return null;
+            InputStream is = cr.openInputStream(DocumentsContract.buildDocumentUriUsingTree(treeUri, docId));
+            if (is == null) return null;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            try {
+                byte[] buf = new byte[8192]; int n; long total = 0L;
+                while ((n = is.read(buf)) != -1) { total += n; if (total > MAX_READ_FILE_BYTES) throw new Exception("文件超过 4MB 读取上限"); bos.write(buf, 0, n); }
+            } finally { try { is.close(); } catch (Exception ignored) {} }
+            return bos.toByteArray();
+        }
+        return null;
+    }
+
+    private static void writeWholeBytesInternal(Context ctx, String wsId, String normRel, byte[] data) throws Exception {
+        byte[] safeData = data != null ? data : new byte[0];
+        JSONObject meta = findWorkspaceMeta(ctx, wsId);
+        if (meta == null) throw new Exception("工作区不存在");
+        if ("local".equals(meta.optString("kind", ""))) {
+            File f = resolveLocalFile(ctx, wsId, normRel);
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            writeFileBytesRaw(f, safeData);
+        } else if ("saf".equals(meta.optString("kind", ""))) {
+            Uri treeUri = Uri.parse(meta.getString("treeUri"));
+            ContentResolver cr = ctx.getContentResolver();
+            String docId = findSafDocId(cr, treeUri, normRel, false);
+            Uri docUri;
+            if (docId != null) docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            else {
+                int slash = normRel.lastIndexOf('/');
+                String parentPath = slash > 0 ? normRel.substring(0, slash) : "";
+                String fileName = slash >= 0 ? normRel.substring(slash + 1) : normRel;
+                String parentDocId = parentPath.length() == 0 ? DocumentsContract.getTreeDocumentId(treeUri) : findSafDocId(cr, treeUri, parentPath, true);
+                if (parentDocId == null) throw new Exception("无法创建父目录: " + parentPath);
+                docUri = DocumentsContract.createDocument(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId), "application/octet-stream", fileName);
+                if (docUri == null) throw new Exception("无法在 SAF 目录创建文件: " + normRel);
+            }
+            OutputStream os = cr.openOutputStream(docUri, "wt");
+            if (os == null) os = cr.openOutputStream(docUri, "w");
+            if (os == null) throw new Exception("无法写入 SAF 文件: " + normRel);
+            try { os.write(safeData); os.flush(); } finally { try { os.close(); } catch (Exception ignored) {} }
         }
     }
 
@@ -4298,22 +4415,23 @@ public final class WorkspaceKit {
         return curDocId;
     }
 
-    private static String readFileBytesUtf8(File f) throws Exception {
+    private static byte[] readFileBytesRaw(File f) throws Exception {
         FileInputStream fis = new FileInputStream(f);
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         try { byte[] buf = new byte[8192]; int n; while ((n = fis.read(buf)) != -1) bos.write(buf, 0, n); }
         finally { try { fis.close(); } catch (Exception ignored) {} }
-        return new String(bos.toByteArray(), "UTF-8");
+        return bos.toByteArray();
     }
 
-    private static void writeFileBytesUtf8(File f, String s) throws Exception {
+    private static void writeFileBytesRaw(File f, byte[] data) throws Exception {
+        byte[] safeData = data != null ? data : new byte[0];
         File parent = f.getParentFile();
         if (parent != null && !parent.exists()) parent.mkdirs();
         File tmp = new File(parent != null ? parent : f.getAbsoluteFile().getParentFile(),
                 "." + f.getName() + ".tmp." + System.nanoTime());
         FileOutputStream fos = new FileOutputStream(tmp);
         try {
-            fos.write(s.getBytes("UTF-8"));
+            fos.write(safeData);
             fos.flush();
             try { fos.getFD().sync(); } catch (Exception ignoredSync) {}
         } catch (Exception e) {
@@ -4324,12 +4442,20 @@ public final class WorkspaceKit {
         fos.close();
         if (!tmp.renameTo(f)) {
             FileOutputStream fallback = new FileOutputStream(f);
-            try { fallback.write(s.getBytes("UTF-8")); fallback.flush(); }
+            try { fallback.write(safeData); fallback.flush(); }
             finally {
                 try { fallback.close(); } catch (Exception ignored) {}
                 try { tmp.delete(); } catch (Exception ignored) {}
             }
         }
+    }
+
+    private static String readFileBytesUtf8(File f) throws Exception {
+        return new String(readFileBytesRaw(f), "UTF-8");
+    }
+
+    private static void writeFileBytesUtf8(File f, String s) throws Exception {
+        writeFileBytesRaw(f, (s != null ? s : "").getBytes("UTF-8"));
     }
 
     private static void deleteRecursive(File f) {
@@ -5274,9 +5400,23 @@ public final class WorkspaceKit {
     private static JSONObject saveStreamToDownloads(Context ctx, String filename, String mimeType, InputStream is, long maxBytes) {
         JSONObject out = new JSONObject();
         try {
-            String safeName = (filename == null ? "" : filename.trim()).replaceAll("[\\/:*?\"<>|]", "_");
-            if (safeName.length() == 0) safeName = "jingzhan-export-" + System.currentTimeMillis() + ".bin";
-            String effMime = (mimeType != null && mimeType.trim().length() > 0) ? mimeType.trim() : "application/octet-stream";
+            String safeName = sanitizeDownloadName(filename, ".bin");
+            String lowSafeName = safeName.toLowerCase(Locale.US);
+            if (lowSafeName.endsWith(".apk") || lowSafeName.endsWith(".dex") || lowSafeName.endsWith(".so")
+                    || lowSafeName.endsWith(".exe") || lowSafeName.endsWith(".sh") || lowSafeName.endsWith(".bat")) {
+                safeName = safeName + ".txt";
+                lowSafeName = safeName.toLowerCase(Locale.US);
+            }
+            String guessedMime = guessMimeByExt(safeName);
+            String reqMime = (mimeType != null && mimeType.trim().length() > 0) ? mimeType.trim().toLowerCase(Locale.US) : "";
+            boolean dangerousMime = reqMime.contains("android.package-archive") || reqMime.contains("x-msdownload")
+                    || reqMime.contains("x-executable") || reqMime.contains("x-sh")
+                    || (reqMime.contains("html") && !(lowSafeName.endsWith(".html") || lowSafeName.endsWith(".htm")))
+                    || (reqMime.contains("svg") && !lowSafeName.endsWith(".svg"));
+            String effMime = (reqMime.length() > 0 && !dangerousMime && !"application/octet-stream".equals(reqMime)) ? reqMime : guessedMime;
+            if (lowSafeName.endsWith(".html") || lowSafeName.endsWith(".htm") || lowSafeName.endsWith(".svg")) {
+                effMime = "text/plain";
+            }
             if (Build.VERSION.SDK_INT >= 29) {
                 android.content.ContentValues values = new android.content.ContentValues();
                 values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, safeName);

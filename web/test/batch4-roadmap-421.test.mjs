@@ -119,7 +119,7 @@ check(/learnedOnce=0,alreadySeen=0/.test(lgJava) && /alreadySeen\|\|postN>12/.te
   'CK-ManualSync-1: LoginActivity post-click alreadyStrong polling continues even after learnedOnce=1');
 check(/var bres = await openWebNative\(uSite, 'browse'/.test(m03) && /taughtBrowse/.test(m03),
   'CK-ManualSync-2: builtin browser login-state viewer saves learned checkin & syncs status/balance');
-check(/var _taughtManual = saveTaughtCkPage\(st, wres\)/.test(m04) && /var _taughtM2 = saveTaughtCkPage\(st, res\)/.test(m04) && /签到成功（状态已核实）/.test(m04),
+check(/var _taughtManual = saveTaughtCkPage\(st, wres,\s*\{\s*skipAcctState:\s*true\s*\}\)/.test(m04) && /var _taughtM2 = saveTaughtCkPage\(st, res\)/.test(m04) && /签到成功（状态已核实）/.test(m04),
   'CK-ManualSync-3: manual checkin after learning runs refresh+status sync & page/relay verify read-only status before unconfirmed');
 
 check(/var _acctLsSyncedSig = Object\.create\(null\)/.test(m04) && /function invalidateAcctLsSyncCache\(/.test(m04) && /invalidateAcctLsSyncCache\(siteOrigin\(st\), acctKeyOf\(st\)\)/.test(m06),
@@ -148,7 +148,7 @@ check(/else if\(!lc\.preStrong\)/.test(lgJava) && /未到账\|失败\|未成功\
 
 check(/var _parStatusAborted = false/.test(m04) && /var isRoAborted = function/.test(m04) && /_ckRoSub2CrAbsentDay/.test(m04),
   'AuditFix2-P1-A: parallel pre-status honors abort flag & Sub2 credits uses separate negative cache');
-check(/var vstPost = makeAcctRunner\(st, actA\)/.test(m04) && /skipShared: _taughtManual/.test(m04) && /skipShared: true/.test(m04),
+check(/var vstPost = makeAcctRunner\(st, actA\)/.test(m04) && /commitAcctRunner\(vstPost,\s*\{\s*saveNow:\s*true,\s*skipShared:\s*true\s*\}\)/.test(m04) && /skipShared: false/.test(m04),
   'AuditFix2-P1-B: manual taught checkin rebuilds fresh runner & preserves newly taught shared fields');
 check(/36 \* 3600 \* 1000/.test(m17) && /prevSeenDay === stToday/.test(m17) && /onload: \(res\) =>/.test(m17) && /function schedScan\(\)/.test(m17),
   'AuditFix2-P1-C+P2-B: cross-tz 36h dedup TTL & Tampermonkey 2xx-only mark with debounced observer');
@@ -274,6 +274,7 @@ function extractFn(src, name) {
 {
   const evalCode = [
     'var _CK_CAPTCHA_PRECHECK_RE = /turnstile|captcha|cf-turnstile|人机验证|安全验证/i;',
+    extractFn(m04, 'ckHasExplicitNotChecked'),
     extractFn(m04, 'ckIsCaptchaPrecheck'),
     extractFn(m04, 'ckEvalStdPostRes'),
   ].join('\n');

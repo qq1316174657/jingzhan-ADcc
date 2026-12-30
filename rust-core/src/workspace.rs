@@ -155,6 +155,21 @@ fn read_text_internal(root_dir: &str, rel_path: &str) -> Result<(String, String)
     Ok((String::from_utf8_lossy(&bytes).into_owned(), norm))
 }
 
+fn read_strict_utf8_internal(root_dir: &str, rel_path: &str) -> Result<(String, String), String> {
+    let (target, norm) = resolve_safe_path(root_dir, rel_path)?;
+    if norm.is_empty() { return Err("文件路径不能为空".to_string()); }
+    if !target.exists() || !target.is_file() { return Err(format!("文件不存在: {}", norm)); }
+    let meta = fs::metadata(&target).map_err(|e| format!("读取文件信息失败: {}", e))?;
+    if meta.len() > MAX_READ_FILE_BYTES { return Err(format!("文件超过 4MB 读取上限: {}", norm)); }
+    let bytes = fs::read(&target).map_err(|e| format!("读取文件失败: {}", e))?;
+    if bytes.contains(&0u8) {
+        return Err(format!("目标文件为二进制文件（含 NUL 字节），不支持文本补丁: {}", norm));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("目标文件非有效 UTF-8 文本编码，不支持文本补丁: {}", norm))?;
+    Ok((text, norm))
+}
+
 pub fn ws_read_file_lines(root_dir: &str, rel_path: &str, start_line: i32, end_line: i32) -> String {
     match read_text_internal(root_dir, rel_path) {
         Ok((text, norm)) => {
@@ -202,11 +217,31 @@ pub fn ws_read_bundle(root_dir: &str, max_files: i32, max_total_chars: i32) -> S
 }
 
 fn workspace_total_bytes(root_dir: &str) -> u64 {
-    // Bounded scan (list cap) so quota check itself cannot run away.
-    match list_files_vec(root_dir, "", 10_000) {
-        Ok((files, _)) => files.iter().map(|(_, s, _)| *s).sum(),
-        Err(_) => 0,
+    // Bounded walk that also counts files inside IGNORED_DIRS so writing into
+    // `node_modules`/`dist`/`.git` cannot bypass the 256MB workspace quota.
+    let canon_root = match fs::canonicalize(Path::new(root_dir)) {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let mut stack = vec![canon_root];
+    let mut total: u64 = 0;
+    let mut seen: usize = 0;
+    while let Some(dir) = stack.pop() {
+        let rd = match fs::read_dir(&dir) { Ok(r) => r, Err(_) => continue };
+        for ent in rd.flatten() {
+            if seen >= 20_000 { return total; }
+            let p = ent.path();
+            let meta = match fs::symlink_metadata(&p) { Ok(m) => m, Err(_) => continue };
+            if meta.file_type().is_symlink() { continue; }
+            if meta.is_dir() {
+                stack.push(p);
+            } else if meta.is_file() {
+                seen += 1;
+                total = total.saturating_add(meta.len());
+            }
+        }
     }
+    total
 }
 pub fn ws_write_file(root_dir: &str, rel_path: &str, content: &str) -> String {
     if content.len() > MAX_WRITE_FILE_BYTES {
@@ -227,7 +262,7 @@ pub fn ws_write_file(root_dir: &str, rel_path: &str, content: &str) -> String {
 
 pub fn ws_patch_file(root_dir: &str, rel_path: &str, search_str: &str, replace_str: &str, replace_all: bool) -> String {
     if search_str.is_empty() { return err_json("SEARCH 匹配内容不能为空"); }
-    let (old_text, norm) = match read_text_internal(root_dir, rel_path) { Ok(v) => v, Err(e) => return err_json(e) };
+    let (old_text, norm) = match read_strict_utf8_internal(root_dir, rel_path) { Ok(v) => v, Err(e) => return err_json(e) };
     let updated = if old_text.contains(search_str) {
         let occ = old_text.matches(search_str).count();
         if occ > 1 && !replace_all { return err_json(format!("在 {} 中匹配到 {} 处相同片段，请补充更多上下文行以精确定位", norm, occ)); }
@@ -249,6 +284,11 @@ pub fn ws_patch_file(root_dir: &str, rel_path: &str, search_str: &str, replace_s
     };
     if updated.0.len() > MAX_WRITE_FILE_BYTES { return err_json("补丁结果超过 4MB 上限，拒绝写入"); }
     let (target, _) = match resolve_safe_path(root_dir, &norm) { Ok(p) => p, Err(e) => return err_json(e) };
+    let old_len = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+    let projected = workspace_total_bytes(root_dir).saturating_sub(old_len).saturating_add(updated.0.len() as u64);
+    if projected > MAX_WORKSPACE_TOTAL_BYTES {
+        return err_json("工作区总体积超过 256MB 配额，拒绝写入补丁");
+    }
     if let Err(e) = write_file_atomic(&target, updated.0.as_bytes()) { return err_json(format!("写入补丁失败: {}", e)); }
     json!({"ok": true, "path": norm, "replacedCount": updated.1}).to_string()
 }

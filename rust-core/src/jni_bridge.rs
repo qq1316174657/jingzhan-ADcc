@@ -151,13 +151,19 @@ fn dispatch_invoke_inner(cmd: &str, payload_json: &str) -> String {
         // R24: foreground manual checkin enters the same per-account lock
         // as background sync (single Rust entry point).
         "bg_sync_account" => run_async_json(run_bg_account_sync_json(payload_json)),
-        // Phase2 站型包：官方信封验签（Rust ring Ed25519）+ TierB api pipeline
+        // Phase2 站型包：官方信封验签（Rust ring Ed25519）+ 索引验签防回滚 + TierB api pipeline
         "stationpack_verify" => crate::stationpack::verify_pack_envelope_json(payload_json),
+        "stationpack_verify_index" => {
+            let current_seq = val.get("currentSeq").and_then(|v| v.as_u64()).unwrap_or(0);
+            let env_val = val.get("envelope").unwrap_or(&val);
+            crate::stationpack::verify_index_envelope(env_val, current_seq).to_string()
+        }
         "stationpack_run_api" => run_async_json(crate::stationpack::run_api_pipeline_json(payload_json)),
         "gateway_start" => gateway_start_json(payload_json),
         "gateway_stop" => gateway_stop_json(),
         "gateway_sync_routes" => gateway_sync_routes_json(payload_json),
         "gateway_status" => gateway_status_json(),
+        "gateway_dry_run_route" => crate::gateway::gateway_dry_run_route_json(payload_json),
         "gateway_clear_logs" => gateway_clear_logs_json(),
         "gateway_self_test" => gateway_self_test_json(),
         "gateway_self_test_cancel" => gateway_self_test_cancel_json(),
@@ -337,6 +343,9 @@ pub extern "system" fn Java_com_adcc_relaypreview_RustCoreBridge_nativeStreamSta
     callback: JObject,
 ) -> jboolean {
     jni_guard_bool(|| {
+        if callback.is_null() {
+            return false;
+        }
         let raw = get_str(&mut env, req_json);
         let req: StreamStartRequest = match serde_json::from_str(&raw) {
             Ok(r) => r,

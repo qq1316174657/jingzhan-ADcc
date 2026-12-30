@@ -504,7 +504,7 @@ final class BgReloginExecutor {
                         }
                         @Override
                         public void onPageFinished(WebView v, String u) {
-                            if (sink.finished.get() || u == null || u.startsWith("about:")) return;
+                            if (sink.finished.get() || u == null || u.startsWith("about:") || u.contains("/__muse_ls_sandbox")) return;
                             String hostU = MirrorNativeKit.hostOfUrl(u);
                             // 身份核实前不存 OAuth 快照：登录中途可能是
                             // 错误账号，提前落槽会串号。核实后统一保存。
@@ -538,10 +538,13 @@ final class BgReloginExecutor {
                             if (!sink.finished.get()) sink.finish(human("net-error"));
                         }
                     });
-                    int wSpec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY);
-                    int hSpec = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY);
+                    android.util.DisplayMetrics dm = appCtx.getResources().getDisplayMetrics();
+                    int vpW = (dm != null && dm.widthPixels > 0) ? dm.widthPixels : 1080;
+                    int vpH = (dm != null && dm.heightPixels > 0) ? dm.heightPixels : 1920;
+                    int wSpec = View.MeasureSpec.makeMeasureSpec(vpW, View.MeasureSpec.EXACTLY);
+                    int hSpec = View.MeasureSpec.makeMeasureSpec(vpH, View.MeasureSpec.EXACTLY);
                     wv.measure(wSpec, hSpec);
-                    wv.layout(0, 0, 1080, 1920);
+                    wv.layout(0, 0, vpW, vpH);
                     wv.setVisibility(View.VISIBLE);
                     wv.onResume();
                     try { wv.resumeTimers(); } catch (Exception ignoredTimers) {}
@@ -581,11 +584,12 @@ final class BgReloginExecutor {
         };
         sink.mainHandler.postDelayed(genWatchdog, 1000L);
         boolean completed;
+        boolean interruptedWait = false;
         try {
             completed = sink.latch.await(budget, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ie) {
             completed = false;
-            Thread.currentThread().interrupt();
+            interruptedWait = true;
         }
         if (!completed) {
             sink.mainHandler.post(new Runnable() {
@@ -594,9 +598,10 @@ final class BgReloginExecutor {
             long destroyDeadline = System.currentTimeMillis() + 30000L;
             while (sink.latch.getCount() > 0 && System.currentTimeMillis() < destroyDeadline) {
                 try { sink.latch.await(5L, TimeUnit.SECONDS); }
-                catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                catch (InterruptedException ie) { interruptedWait = true; }
             }
         }
+        if (interruptedWait) Thread.currentThread().interrupt();
         sink.mainHandler.removeCallbacks(genWatchdog);
         result = sink.resultRef[0] != null ? sink.resultRef[0] : human("unknown");
         String execUid = result.optString("userId", "").trim();

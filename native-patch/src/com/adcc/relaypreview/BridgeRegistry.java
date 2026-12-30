@@ -43,6 +43,7 @@ public final class BridgeRegistry {
         put("LoginActivity.pickedFull", INTERNAL_NONCE);
         put("LoginActivity.pickedRegion", INTERNAL_NONCE);
         put("LoginActivity.regionPicked", INTERNAL_NONCE);
+        put("LoginActivity.reportPagePoints", INTERNAL_NONCE);
         put("LoginActivity.report", INTERNAL_NONCE);
         put("LoginActivity.reportBatch", INTERNAL_NONCE);
         put("LoginActivity.reportKey", INTERNAL_NONCE);

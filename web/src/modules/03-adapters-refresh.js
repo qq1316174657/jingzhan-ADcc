@@ -2563,16 +2563,18 @@
   /* v4.1.15：New API / Veloera 登录后自动申请并保存「系统访问令牌」(GET /api/user/token)，
      参照 all-api-hub 思路实现免 Cookie 长效保活；已有令牌绝不重复生成（避免轮换顶掉），
      不支持或已退役旧令牌的站点自动记 sysTokenUnsupported 静默跳过 */
-  async function autoFetchNewApiSystemToken(st) {
+  async function autoFetchNewApiSystemToken(st, opts) {
+    var force = !!(opts && opts.force);
     if (!st || !st.webLogin) return false;
     var fam = stationFamily(st);
-    if (fam !== 'newapi' && st.type !== 'newapi') return false;
+    if (!force && fam !== 'newapi' && st.type !== 'newapi') return false;
+    if (force && (fam === 'sub2' || fam === 'voapi')) return false;
     var cred = getCred(st) || {};
-    if (cred.token || cred.sysTokenUnsupported) return false;
+    if (!force && (cred.token || cred.sysTokenUnsupported)) return false;
     var uid = cred.userId || cred.webUserId;
     if (!uid) return false;
     var lastTry = Number(cred.sysTokenTriedAt) || 0;
-    if (lastTry && Date.now() - lastTry < 6 * 3600 * 1000) return false;
+    if (!force && lastTry && Date.now() - lastTry < 6 * 3600 * 1000) return false;
     cred.sysTokenTriedAt = Date.now();
     setCred(st, cred);
     try {
@@ -2595,7 +2597,7 @@
       var tok = (j && j.success !== false && typeof j.data === 'string') ? j.data.trim() : '';
       if (tok.length >= 16 && tok.length <= 256 && !/\s/.test(tok)) {
         var cOk = getCred(st) || {};
-        if (!cOk.token) {
+        if (!cOk.token || force) {
           cOk.token = tok;
           cOk.tokenAuto = true;
           if (!cOk.userId) cOk.userId = String(uid);
@@ -3009,6 +3011,10 @@ function renderKeysList() {
       live.keyQuota = prev.keyQuota;
       live.keyQuotaStale = true;
     }
+    if (live.points == null && prev.points != null && isFinite(Number(prev.points))) {
+      live.points = Number(prev.points);
+      if (prev.pointsAt) live.pointsAt = prev.pointsAt;
+    }
     return live;
   }
   function stampLiveUpdated(live, prev) {
@@ -3058,7 +3064,9 @@ function renderKeysList() {
     var dnsAborted = false;
     /* 1) New API / Veloera 系统访问令牌（手动填写或登录后自动绑定，免 Cookie 长期保活） */
     var tokUid0 = cred.userId || cred.webUserId;
-    var canUseSysTok = !verifySession && !!(cred.token && tokUid0 && (st.type === 'newapi' || stationFamily(st) === 'newapi'));
+    var _famTok = stationFamily(st);
+    var _manualSysTok = !!(cred.token && !cred.tokenAuto && _famTok !== 'sub2' && _famTok !== 'voapi');
+    var canUseSysTok = !verifySession && !!(cred.token && ((tokUid0 && (st.type === 'newapi' || _famTok === 'newapi')) || _manualSysTok));
     if (canUseSysTok) {
       attempted = true;
       try {
@@ -3303,6 +3311,10 @@ function renderKeysList() {
        发；没读过就补一枪公开 status（失败静默、币种维持旧缓存）。
        Sub2/VoAPI 不走 status 口径（Sub2 恒 USD、VoAPI 读其
        currency 字段），不发这枪 */
+    var _wantCkRo = !!(okData && !isAborted() && !(opts && (opts.skipCheckinMark || opts.verifySession || opts.fast)) && typeof syncCheckinStatusReadOnlyOnRefresh === 'function');
+    var _ckRoP = _wantCkRo
+      ? Promise.resolve().then(function () { return syncCheckinStatusReadOnlyOnRefresh(st, opts); }).catch(function (eCkRoRef) { typeof diagSwallow === 'function' && diagSwallow('03:ckRoSync', eCkRoRef); })
+      : null;
     if (statusP) { try { await Promise.race([statusP, sleepMs(2500)]); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('03:3121', e); } }
     if (isAborted()) return 'skip';
     if (okData && st.live && st.live.todayCost != null && isFinite(Number(st.live.todayCost)) && Number(st.live.todayCost) > 0.0001) {
@@ -3314,9 +3326,7 @@ function renderKeysList() {
       var cW = getCred(st) || {};
       noteDailyBalanceWitness(st, st.live.balance, { fromAuthenticatedRefresh: !!(st.webLogin && hasAnyAuth(st, cW)), skipCheckinMark: !!(opts && opts.skipCheckinMark) });
     }
-    if (okData && !isAborted() && !(opts && (opts.skipCheckinMark || opts.verifySession || opts.fast)) && typeof syncCheckinStatusReadOnlyOnRefresh === 'function') {
-      try { await syncCheckinStatusReadOnlyOnRefresh(st, opts); } catch (eCkRoRef) { typeof diagSwallow === 'function' && diagSwallow('03:ckRoSync', eCkRoRef); }
-    }
+    if (_ckRoP) { await _ckRoP; }
     st.hasCred = computeHasCred(st);
     if (!st._isRunner) saveStations();
     if (!(opts && opts.batchRefresh)) recomputeDailySummary();
@@ -3380,20 +3390,25 @@ function renderKeysList() {
     return anyOk ? 'ok' : (anyNeed ? 'needlogin' : lastR);
   }
 
-  async function refreshOne(id) {
+  async function refreshOneAcct(id, acctId, extraOpts) {
+    doHaptic('tick');
+    return await refreshOne(id, Object.assign({ acctId: acctId }, extraOpts || {}));
+  }
+  async function refreshOne(id, opts) {
+    opts = opts || {};
     var st = byId(id);
     if (!st) return;
     clearNewApiRefreshCooldown(st);
-    var actA = activeAcctOf(st);
+    var actA = (opts.acctId && typeof acctById === 'function' ? acctById(st, opts.acctId) : null) || activeAcctOf(st);
     var ak = acctKeyOf(st, actA);
-    if (refreshOnes[ak]) return;
-    if (isAcctCheckinBusy(st, actA)) { tipMsg('当前账号正在签到中 · 稍等再刷新'); return; }
+    if (refreshOnes[ak]) return 'busy';
+    if (isAcctCheckinBusy(st, actA)) { if (!opts.silentTip) tipMsg('当前账号正在签到中 · 稍等再刷新'); return 'busy'; }
     var vst = makeAcctRunner(st, actA);
     var cred = getCred(vst) || {};
     var canToken = (vst.type === 'newapi' || stationFamily(vst) === 'newapi') && cred.token && (cred.userId || cred.webUserId);
     if (!canToken && !callKeysOf(cred, vst).length && !vst.webLogin) {
-      tipMsg('尚未接入 · 请在「编辑站点」填凭据或开启网页登录');
-      return;
+      if (!opts.silentTip) tipMsg('尚未接入 · 请在「编辑站点」填凭据或开启网页登录');
+      return 'skip';
     }
     if (window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') {
       try { MuseBridge.clearDnsCache(); } catch (eDns1) { typeof diagSwallow === 'function' && diagSwallow('03:3198', eDns1); }
@@ -3410,9 +3425,11 @@ function renderKeysList() {
             syncDetailInPlace(id);
             syncOverviewInPlace(true);
           }
-          tipMsg(vst.reloginBlock ? (st.name + ' · 需本人重新登录')
-            : (st.name + ' · 先点「登录」即可自动读取'));
-          return;
+          if (!opts.silentTip) {
+            tipMsg(vst.reloginBlock ? (st.name + ' · 需本人重新登录')
+              : (st.name + ' · 先点「登录」即可自动读取'));
+          }
+          return 'needlogin';
         }
         vst = makeAcctRunner(st, actA);
       }
@@ -3444,14 +3461,17 @@ function renderKeysList() {
         }
       }
     }
-    if (!byId(id)) return;
+    if (!byId(id)) return 'error';
     if (r === 'ok' && typeof touchAutoRefOk === 'function') touchAutoRefOk();
     clearStaleCkBatchEntry(st);
     syncStationBgUi(id);
     var pfx = acctDisplayName(st, actA) + ' · ';
-    tipMsg(r === 'ok' ? (pfx + '已更新 · ' + fmtTime(Date.now()))
-      : r === 'needlogin' ? (pfx + (vst.reloginBlock ? '需本人重新登录' : '登录已失效'))
-      : (pfx + '接口异常 · 请稍后再试'));
+    if (!opts.silentTip) {
+      tipMsg(r === 'ok' ? (pfx + '已更新 · ' + fmtTime(Date.now()))
+        : r === 'needlogin' ? (pfx + (vst.reloginBlock ? '需本人重新登录' : '登录已失效'))
+        : (pfx + '接口异常 · 请稍后再试'));
+    }
+    return r;
   }
 
 
@@ -4388,7 +4408,10 @@ function renderKeysList() {
     if (!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h)) return null;
     if (w < 0.02 || h < 0.015 || x < -0.01 || y < -0.01 || x > 1 || y > 1 || x + w > 1.01 || y + h > 1.01) return null;
     function r3(n) { return Math.round(Math.max(0, Math.min(1, n)) * 1000) / 1000; }
-    return { x: r3(x), y: r3(y), w: r3(w), h: r3(h) };
+    var outR = { x: r3(x), y: r3(y), w: r3(w), h: r3(h) };
+    var sy = Number(raw.sy);
+    if (isFinite(sy) && sy >= 0 && sy < 100000) outR.sy = Math.round(sy);
+    return outR;
   }
   /* iframe 层级路径：[{sel,src}] 自顶层向内，最多 4 层。只记同源相对
      src 路径与稳定选择器，消歧同名按钮在不同 frame；危险 scheme/超长拒绝。 */
@@ -4447,7 +4470,7 @@ function renderKeysList() {
   function hasCustomCheckinPage(st) {
     if (!st) return false;
     var customPage = !!(st.ckPage && !st.ckPageDefault);
-    return !!(customPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor));
+    return !!(customPage || st.ckBtnText || st.ckBtnSelector || hasCkSteps(st) || normalizeCkAnchor(st.ckBtnAnchor) || normalizeCkRegion(st.ckBtnRegion));
   }
   function normalizeCkSteps(raw) {
     if (!Array.isArray(raw)) return [];
@@ -4720,7 +4743,7 @@ function renderKeysList() {
       return u.toString();
     } catch (e) { return ''; }
   }
-  function saveTaughtCkPage(st, res) {
+  function saveTaughtCkPage(st, res, opts) {
     var cleanAnchor = res ? normalizeCkAnchor(res.ckAnchor) : null;
     /* P1 学到签到 API 方法白名单：页面观察学到的接口只许 GET/POST 回放，
        PUT/PATCH/DELETE 可能是删钥/改设置等破坏性操作，绝不学、绝不重放；
@@ -4742,7 +4765,17 @@ function renderKeysList() {
       : null;
     var cleanRegion = res ? normalizeCkRegion(res.ckBtnRegion) : null;
     var cleanFramePath = (res && typeof normalizeCkFramePath === 'function') ? normalizeCkFramePath(res.ckFramePath) : null;
-    if (!res || (!res.ckUrl && !res.ckBtnSelector && !res.ckBtnText && !cleanAnchor && !cleanRegion && !res.ckRegionCleared && !learnedApi && !cleanFramePath && !res.ckAlreadyStrong && !(Array.isArray(res.ckSteps) && res.ckSteps.length))) return false;
+    var hasPagePts = !!(res && res.pagePoints != null && isFinite(Number(res.pagePoints)) && Number(res.pagePoints) >= 0);
+    if (hasPagePts && !(opts && opts.skipAcctState)) {
+      st.live = Object.assign({ balance: null, updatedAt: Date.now() }, st.live || {}, {
+        points: Number(res.pagePoints),
+        pointsAt: Date.now()
+      });
+    }
+    if (!res || (!res.ckUrl && !res.ckBtnSelector && !res.ckBtnText && !cleanAnchor && !cleanRegion && !res.ckRegionCleared && !learnedApi && !cleanFramePath && !res.ckAlreadyStrong && !(Array.isArray(res.ckSteps) && res.ckSteps.length))) {
+      if (hasPagePts && !(opts && opts.skipAcctState)) { saveStations(); }
+      return false;
+    }
     /* R5：teach 覆盖旧配置事后明示（事前确认会打断定位流程，改为覆盖清单提示） */
     var _teachBefore = {
       btn: st.ckBtnText || st.ckBtnSelector || '',
@@ -4750,7 +4783,14 @@ function renderKeysList() {
       api: (st.ckApi && st.ckApi.url) || '',
       kw: (normalizeCkAnchor(st.ckBtnAnchor) || {}).kw || ''
     };
-    if (cleanRegion) st.ckBtnRegion = cleanRegion;
+    if (cleanRegion) {
+      st.ckBtnRegion = cleanRegion;
+      /* 显式纯圈选时清掉陈旧学到的词/选择器，避免旧词压制新圈选区域；手填自定义词仍保留 */
+      if (res.ckPicked && !(res.ckBtnSelector || res.ckBtnText || cleanAnchor)) {
+        if (st.ckBtnTextSrc === 'learned') { delete st.ckBtnSelector; delete st.ckBtnText; delete st.ckBtnTextSrc; }
+        if (st.ckAnchorKwSrc === 'learned') { delete st.ckBtnAnchor; delete st.ckAnchorKwSrc; }
+      }
+    }
     else if (res.ckRegionCleared || res.ckPicked) delete st.ckBtnRegion; /* ckRegionCleared/显式重学不留旧 region */
     if (cleanFramePath) st.ckFramePath = cleanFramePath;
     else if (res.ckPicked || res.ckRegionCleared) delete st.ckFramePath;
@@ -4762,6 +4802,7 @@ function renderKeysList() {
       var ckU = String(res.ckUrl);
       if (orgT && originOf(ckU) === orgT) {
         try { var _ckClean = (typeof stripSensitiveLearnedUrl === 'function') ? (stripSensitiveLearnedUrl(ckU) || ckU) : ckU; var _ckU=new URL(_ckClean); st.ckPage=(_ckU.pathname||'/')+_ckU.search+_ckU.hash; } catch(eCkU) { st.ckPage='/'; }
+        st.ckPageDefault = false;
         st.ckFound = null;
         st.ckTriedAt = null;
       }
@@ -4834,7 +4875,7 @@ function renderKeysList() {
        签到钮才回传 ckAlreadyStrong；重登型不吃页面文案单源，仍认
        delta/流水/OAuth 回调。学习成功即视为首次手动完成，后台静默
        自动开启（用户明确关闭过则尊重，见 enableBgCheckinAfterManual）。 */
-    if (res.ckAlreadyStrong && !(typeof isReloginCk === 'function' && isReloginCk(st))
+    if (!(opts && opts.skipAcctState) && res.ckAlreadyStrong && !(typeof isReloginCk === 'function' && isReloginCk(st))
         && typeof markCheckinDone === 'function') {
       try { markCheckinDone(st); } catch (eStrong) { typeof diagSwallow === 'function' && diagSwallow('03:strong-already', eStrong); }
     }

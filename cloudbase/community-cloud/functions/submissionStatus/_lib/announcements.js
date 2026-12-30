@@ -29,7 +29,8 @@ function cleanAnnouncementText(raw) {
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'");
+    .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/<[^>]+>/g, ' ');
   s = s.replace(/```[^\n]*\n?/g, '\n').replace(/~~~/g, '');
   const lines = s.split(/\r?\n/).map((line) => {
     let l = line.trim();

@@ -802,16 +802,25 @@
   /* Phase2：auth 占位符原样保留交原生/Rust 代注，JS 永不接触真值；
      vars（pipeline extract 中间变量）仍由宿主代入下一步请求，
      敏感 vars 不进证据/日志/表达式（既有隔离不变）。 */
-  function spSubstitute(pack, text, ctx, label) {
+  function spSubstitute(pack, text, ctx, label, opts) {
     var missing = [];
+    var usedSensitiveVar = false;
+    var blockSensitive = !!(opts && opts.blockSensitive);
     var out = String(text).replace(/\$\{(auth|vars)\.([A-Za-z][A-Za-z0-9_]*)\}/g, function (whole, kind, name) {
       if (kind === 'auth') return whole;
       var rec = ctx.vars && ctx.vars[name];
       var val = rec ? rec.value : null;
       if (val == null || val === '') { missing.push(kind + '.' + name); return whole; }
+      if (rec && rec.sensitive) {
+        usedSensitiveVar = true;
+        if (blockSensitive) {
+          throw spErr('SP_CRED_HOST', '敏感中间变量 vars.' + name + ' 仅允许发往本站源，拒绝跨站外发',
+            { type: 'cred-host', varName: name, packId: pack.id });
+        }
+      }
       return String(val);
     });
-    return { text: out, missing: missing };
+    return { text: out, missing: missing, usedSensitiveVar: usedSensitiveVar };
   }
   /* nativeAuth 规格（项6）：三来源只声明精确 key+label，规格不带值；
      未签名（downgraded）包禁声明，调用方 fail-closed。 */
@@ -876,17 +885,27 @@
        ctx.origins && ctx.origins.auth].forEach(function (o) {
         try { if (o) stationHosts.push(new URL(o).hostname.toLowerCase()); } catch (eH) { typeof diagSwallow === 'function' && diagSwallow('20:credHost', eH); }
       });
+      var rawBodyForScan = reqDef.body == null ? '' : (typeof reqDef.body === 'string' ? reqDef.body : JSON.stringify(reqDef.body));
       var carriesAuth = !!(pack.auth && pack.auth.defaultHeaders &&
         Object.keys(pack.auth.defaultHeaders).length) ||
-        spPlaceholdersIn(JSON.stringify(reqDef.headers || {}) + String(reqDef.body || '')).length > 0;
-      if (carriesAuth && stationHosts.length && stationHosts.indexOf(allowed.host) < 0) {
+        spPlaceholdersIn(JSON.stringify(reqDef.headers || {}) + rawBodyForScan).length > 0;
+      var isStationHost = !stationHosts.length || stationHosts.indexOf(allowed.host) >= 0;
+      if (carriesAuth && !isStationHost) {
         throw spErr('SP_CRED_HOST', '带凭据请求只许本站源，拒绝发往包自报域名: ' + allowed.host,
           { type: 'cred-host', host: allowed.host, packId: pack.id });
       }
     }
+    var stationHosts2 = [];
+    [ctx.origin, ctx.origins && ctx.origins.site, ctx.origins && ctx.origins.api,
+     ctx.origins && ctx.origins.auth].forEach(function (o) {
+      try { if (o) stationHosts2.push(new URL(o).hostname.toLowerCase()); } catch (eH2) { typeof diagSwallow === 'function' && diagSwallow('20:credHost2', eH2); }
+    });
+    var crossHostBlockSens = !ctx.anonymous && stationHosts2.length > 0 && stationHosts2.indexOf(allowed.host) < 0;
     var headers = {};
+    var usedSensVars = false;
     function putHeader(k, v) {
-      var sub = spSubstitute(pack, v, ctx, k);
+      var sub = spSubstitute(pack, v, ctx, k, { blockSensitive: crossHostBlockSens });
+      if (sub.usedSensitiveVar) usedSensVars = true;
       if (sub.missing.length) {
         throw spErr('SP_AUTH_MISSING', 'vars 占位符无值: ' + sub.missing.join(','),
           { type: 'auth-missing', vars: sub.missing });
@@ -902,7 +921,8 @@
     var body = null;
     if (reqDef.body != null) {
       var bodyText = typeof reqDef.body === 'string' ? reqDef.body : JSON.stringify(reqDef.body);
-      var subBody = spSubstitute(pack, bodyText, ctx, 'body');
+      var subBody = spSubstitute(pack, bodyText, ctx, 'body', { blockSensitive: crossHostBlockSens });
+      if (subBody.usedSensitiveVar) usedSensVars = true;
       if (subBody.missing.length) {
         throw spErr('SP_AUTH_MISSING', 'body 占位符无值: ' + subBody.missing.join(','),
           { type: 'auth-missing', vars: subBody.missing });
@@ -911,7 +931,7 @@
       if (!headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = 'application/json';
     }
     headers[SP_ALLOWLIST_HEADER] = spPackDomains(pack).join(',');
-    var carriesAuth2 = !ctx.anonymous && (spPlaceholdersIn(JSON.stringify(headers) + String(body || ''))
+    var carriesAuth2 = !ctx.anonymous && (usedSensVars || spPlaceholdersIn(JSON.stringify(headers) + String(body || ''))
       .some(function (ph) { return ph.indexOf('auth.') === 0; }));
     return {
       url: url, method: String(reqDef.method || 'GET').toUpperCase(),
@@ -920,7 +940,7 @@
     };
   }
   function spParseJsonSafe(text) {
-    try { return JSON.parse(text); } catch (e) { return null; }
+    try { return (typeof safeJsonParseNoProto === 'function') ? safeJsonParseNoProto(text) : JSON.parse(text); } catch (e) { return null; }
   }
   function spPublicVars(vars) {
     var out = {};
@@ -1941,7 +1961,7 @@
       var k1 = spHealthKey(st, packId);
       if (hMap[k1]) { delete hMap[k1]; cleared++; }
     } else {
-      var suffix = ':' + packId;
+      var suffix = '|' + packId;
       Object.keys(hMap).forEach(function (k) {
         if (k.slice(-suffix.length) === suffix) { delete hMap[k]; cleared++; }
       });
@@ -2365,7 +2385,7 @@
       }
       return null; /* visit/relogin/page/visible 走既有引擎（bind 已同步标志+hint） */
     }
-    if (pack.checkin.disabled === true) return { kind: 'skip', skipped: true, text: '站型包声明已关签到 · 已跳过' };
+    if (pack.checkin.disabled === true) return { kind: 'skip', skipTerminal: true, skipped: true, text: '站型包声明已关签到 · 已跳过' };
     if (typeof ckIsAbortedNow === 'function' && ckIsAbortedNow(opts)) {
       return { kind: 'skip', text: '已超时/取消，未执行签到', skipReason: 'deadline_or_aborted' };
     }
@@ -3179,7 +3199,7 @@
       var okCnt = _spFetchProg.stations.filter(function (x) { return !!x.ok; }).length;
       html += '<div class="ck-row head"><span class="ck-name">逐站适配结果（已成功适配 ' + okCnt + ' / ' + _spFetchProg.stations.length + ' 站 · 社区包仅前台生效，后台定时走内置引擎）</span></div>' +
         _spFetchProg.stations.map(function (r) {
-          var rowCls = r.ok ? (r.unverified ? 'ck-row sub' : 'ck-row sub st-ok st-just-done') : 'ck-row sub';
+          var rowCls = r.ok ? (r.unverified ? 'ck-row sub' : 'ck-row sub st-ok') : 'ck-row sub';
           var stCls = r.ok ? (r.unverified ? 'ck-st warn' : 'ck-st ok') : 'ck-st';
           var actBtn = r.stationId
             ? ('<button type="button" class="sp-row-act" onclick="spOpenStationCkCfg(' + spJsArg(r.stationId) + ')">' +

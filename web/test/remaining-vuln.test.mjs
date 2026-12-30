@@ -253,7 +253,7 @@ has(m09, "'lanTls'", '74 backup restore keeps LAN TLS');
 has(m17, 'gwRuntime.allowLan', '75 UI uses runtime LAN state');
 has(m17, 'await syncGatewayRoutesNow()', '76 reset/timeout await sync');
 has(javaMain, '__jzOnNetworkChanged', '77 network/VPN change resyncs gateway');
-ok(/r\.put\("allowPrivate", r\.optBoolean\("allowPrivate", false\)\s*\|\| WorkspaceKit\.isUserConfiguredStationUrl\(MainActivity\.this, apiBase\)\s*\|\| WorkspaceKit\.isVpnConfiguredStationAllowed\(MainActivity\.this, apiBase\)\)/.test(javaMain), '77 gateway allowPrivate native recheck (JS opt-in || configured || VPN-configured)');
+ok(/r\.put\("allowPrivate", WorkspaceKit\.isUserConfiguredStationUrl\(MainActivity\.this, apiBase\)\s*\|\| WorkspaceKit\.isVpnConfiguredStationAllowed\(MainActivity\.this, apiBase\)\)/.test(javaMain), '77 gateway allowPrivate native-only authority (configured || VPN-configured, never caller-supplied)');
 has(javaMain, 'gatewayStillRunning', '78 start/stop failure keeps keep-alive if running');
 has(m17, 'gwStatusStaleAt', '79 refresh failure marks stale state');
 has(m07, 'syncGatewayRoutesNow()', '80 delete station immediate gateway sync');

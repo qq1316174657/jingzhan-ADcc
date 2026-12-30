@@ -152,6 +152,10 @@
     delete st.reloginBlockCount;
     delete st.reloginRiskDay;
     delete st.reloginBackoffUntil;
+    if (typeof autoClearIgnoredAlertForStation === 'function') {
+      var _rAid = (typeof activeAcctOf === 'function' && activeAcctOf(st)) ? activeAcctOf(st).id : '';
+      autoClearIgnoredAlertForStation(st.id, _rAid);
+    }
   }
   async function prepareCleanRelogin(st, opts) {
     var soft = !!(opts && opts.soft);
@@ -236,7 +240,7 @@
     var hasVaultAuto = !!(window.MuseBridge && typeof MuseBridge.acctSessionPrepareBlank === 'function');
     delete st._oauthCheckedInDay; delete st._oauthCheckedInAcct;
     var lockRes = await withOriginWebLock(siteOrigin(st), async function () {
-      if (cleanRelogin) {
+      if (cleanRelogin && !(opts && opts.alreadyPrepared)) {
         /* 退出重登模式优先于 preserveSession：严禁回填旧站 Cookie，仅清站点 Cookie 并保留 OAuth 快照 */
         if (isPeer) {
           prepareBlankNativeAcctSession(st);
@@ -262,7 +266,9 @@
         else switchNativeAcctSession(st);
       }
       if (restoreOAuthCookieSnapshot(st) === false) return { stage: 'fail', reason: 'oauth_restore_failed', text: '第三方登录态恢复失败' };
-      var oauthPref = (st.reloginMode === 'linuxdo') ? 'linuxdo' : ((st.reloginMode === 'github') ? 'github' : 'auto');
+      var oauthPref = (opts && (opts.oauthPrefOverride === 'linuxdo' || opts.oauthPrefOverride === 'github'))
+        ? opts.oauthPrefOverride
+        : ((st.reloginMode === 'linuxdo') ? 'linuxdo' : ((st.reloginMode === 'github') ? 'github' : 'auto'));
       var loginOptsEff = (opts && opts.loginOpts) || null;
       if (loginOptsEff && loginOptsEff.budgetMs && loginOptsEff.budgetMs < 90000) loginOptsEff = Object.assign({}, loginOptsEff, { budgetMs: 90000 }); /* OAuth跳转链长:后台90s,密码路45s */
       var res = await webLoginNative(stationLoginUrl(st), oauthPref, acctKeyOf(st), loginOptsEff);
@@ -367,7 +373,12 @@
         runPostLoginChain(st); /* v2.5.2：静默重登成功后整链自动跑 */
         clearReloginBlock(st);
         saveStations('now');
-        if (typeof autoFetchNewApiSystemToken === 'function') { try { await autoFetchNewApiSystemToken(st); } catch (eSysA) { typeof diagSwallow === 'function' && diagSwallow('06:288', eSysA); } }
+        /* 后台异步补采系统令牌，不阻塞重登签到主流程返回 */
+        if (typeof autoFetchNewApiSystemToken === 'function') {
+          setTimeout(function () {
+            Promise.resolve().then(function () { return autoFetchNewApiSystemToken(st); }).catch(function (eSysA) { typeof diagSwallow === 'function' && diagSwallow('06:288', eSysA); });
+          }, 0);
+        }
         return { ok: true, oauth: !!res.oauth };
       }
       mergeProbeDiag(st);
@@ -815,7 +826,7 @@
     var credBeforePw = (!cleanRelogin && hasSessionCred(_cPrePw)) ? Object.assign({}, _cPrePw) : null;
     var hasVaultPw = !!(window.MuseBridge && typeof MuseBridge.acctSessionPrepareBlank === 'function');
     var lockRes = await withOriginWebLock(siteOrigin(st), async function () {
-      if (cleanRelogin) {
+      if (cleanRelogin && !(opts && opts.alreadyPrepared)) {
         if (isPeer) {
           prepareBlankNativeAcctSession(st);
           await clearWebStorage(st, { shared: true, preserveRefresh: true });
@@ -1082,6 +1093,19 @@
       var prReason = (pr0 && pr0.reason) || 'password';
       var prDetail = (pr0 && pr0.detail) ? String(pr0.detail).trim() : '';
       if (prReason === 'banned' || prReason === 'cross-account' || prReason === 'verify') return pr0;
+      var _allowMultiFbPw = st.reloginMultiFallback !== false;
+      if (prReason === 'bad_credentials' && _allowMultiFbPw && typeof getOAuthCookieStatus === 'function') {
+        var _oaFb0 = getOAuthCookieStatus(st) || {};
+        var _savedOaFb = (_oaFb0.github || _oaFb0.githubLive || _oaFb0.githubSaved) ? 'github'
+          : ((_oaFb0.linuxdo || _oaFb0.linuxdoLive || _oaFb0.linuxdoSaved || _oaFb0.linuxdoConnect) ? 'linuxdo' : '');
+        if (_savedOaFb) {
+          var _rOaFb = await autoReloginStation(st, Object.assign({}, opts || {}, { oauthPrefOverride: _savedOaFb }));
+          if (typeof isRunnerSlotStale === 'function' && isRunnerSlotStale(st)) return { ok: false, stale: true, reason: 'account_replaced' };
+          if (_rOaFb && _rOaFb.ok) return { ok: true, via: 'oauth-fallback' };
+          if (_rOaFb && (_rOaFb.skipped || isReloginAcctSkipped(st))) return { ok: false, skipped: true, reason: 'skipped' };
+          if (_rOaFb && ['banned', 'cross-account', 'storage-error'].indexOf(_rOaFb.reason) >= 0) return _rOaFb;
+        }
+      }
       if (prReason === 'bad_credentials') {
         st.reloginBlock = 'bad_credentials';
         st.reloginBlockText = prDetail ? ('账密校验失败：' + prDetail) : RELOGIN_REASON_TEXT.bad_credentials;
@@ -1133,9 +1157,22 @@
     if (typeof isRunnerSlotStale === 'function' && isRunnerSlotStale(st)) return { ok: false, stale: true, reason: 'account_replaced' };
     if (r && r.ok) return { ok: true, via: 'page' };
     if ((r && r.skipped) || isReloginAcctSkipped(st)) return { ok: false, skipped: true, reason: 'skipped' };
-    /* 三模式互为备份：GitHub/L站撞人工环节且存了站点密码时，
-       自动改走账号密码填表，不等人工（封禁/串号除外）。 */
-    if (st.hasPw && hasWebLoginPw() && r && ['banned','cross-account','verify','storage-error','queue_timeout','queue_full','session_switched'].indexOf(r.reason) < 0) {
+    /* 四层多路互为备份：先尝试另一套已保存的 OAuth 快照（GitHub ⇄ L站），再自动改走账号密码填表，不等人工（封禁/串号除外）。 */
+    var _allowMultiFbOa = st.reloginMultiFallback !== false;
+    var _canFallbackAfterOa = _allowMultiFbOa && r && ['banned','cross-account','verify','storage-error','queue_timeout','queue_full','session_switched'].indexOf(r.reason) < 0;
+    if (_canFallbackAfterOa && (st.reloginMode === 'github' || st.reloginMode === 'linuxdo') && typeof getOAuthCookieStatus === 'function') {
+      var _oaAltSt = getOAuthCookieStatus(st) || {};
+      var _altOa = (st.reloginMode === 'github' && (_oaAltSt.linuxdo || _oaAltSt.linuxdoLive || _oaAltSt.linuxdoSaved || _oaAltSt.linuxdoConnect)) ? 'linuxdo'
+        : ((st.reloginMode === 'linuxdo' && (_oaAltSt.github || _oaAltSt.githubLive || _oaAltSt.githubSaved)) ? 'github' : '');
+      if (_altOa) {
+        var _rAltOa = await autoReloginStation(st, Object.assign({}, opts || {}, { oauthPrefOverride: _altOa }));
+        if (typeof isRunnerSlotStale === 'function' && isRunnerSlotStale(st)) return { ok: false, stale: true, reason: 'account_replaced' };
+        if (_rAltOa && _rAltOa.ok) return { ok: true, via: 'oauth-alt-fallback' };
+        if (_rAltOa && (_rAltOa.skipped || isReloginAcctSkipped(st))) return { ok: false, skipped: true, reason: 'skipped' };
+        if (_rAltOa && ['banned', 'cross-account', 'storage-error'].indexOf(_rAltOa.reason) >= 0) return _rAltOa;
+      }
+    }
+    if (_canFallbackAfterOa && st.hasPw && hasWebLoginPw()) {
       var prFb = await pwReloginStation(st, opts);
       if (typeof isRunnerSlotStale === 'function' && isRunnerSlotStale(st)) return { ok: false, stale: true, reason: 'account_replaced' };
       if (prFb && prFb.ok) return { ok: true, via: 'password-fallback' };
@@ -1757,8 +1794,8 @@
       try {
         var cSelfHeal = getCred(st);
         if (cSelfHeal && Number(cSelfHeal.sessionAt || 0) > at && cSelfHeal.sessionOk) return 0;
-        var oStat = (typeof getOAuthCookieStatusCached === 'function')
-          ? getOAuthCookieStatusCached(st)
+        var oStat = (typeof getOAuthCookieStatus === 'function')
+          ? getOAuthCookieStatus(st)
           : ((window.MuseBridge && typeof MuseBridge.oauthCookieStatus === 'function') ? parseJsonSafe(MuseBridge.oauthCookieStatus(acctKeyOf(st))) : null);
         var ghTs = Number((oStat && (oStat.githubTs || oStat.ts || (oStat.github && oStat.github.ts))) || 0);
         if (ghTs > at) return 0;
@@ -2116,23 +2153,27 @@
     if (complete === undefined) {
       var rows0 = buildBatchAcctRows().filter(function (r) { return !r.head; });
       complete = rows0.length > 0 && rows0.every(function (r) {
-        return per[r.key] === 'done' || per[r.key] === 'already' || per[r.key] === 'skip';
+        return per[r.key] === 'done' || per[r.key] === 'already' || per[r.key] === 'skip' || per[r.key] === 'site_disabled';
       });
     }
     dailyCk = { day: day, source: source, at: Date.now(), summary: summary || '', per: per, complete: !!complete };
     saveDailyCk();
   }
   function dailySummaryText() {
-    var doneN = 0, badNames = [];
+    var doneN = 0, badNames = [], deferNames = [];
     var rows = buildBatchAcctRows().filter(function (r) { return !r.head; });
     rows.forEach(function (r) {
       var e = ckBatch.per[r.key];
       if (!e || e.phase !== 'done') return;
       if (e.kind === 'done' || e.kind === 'already') doneN++;
+      else if (e.kind === 'skip_deferred' || e.deferred) deferNames.push(r.fullName);
       else if (e.kind === 'manual' || e.kind === 'expired' || e.kind === 'nologin') badNames.push(r.fullName);
     });
     if (badNames.length) {
       return '今日自动签到 · ' + doneN + '/' + rows.length + ' · ' + badNames.join('、') + ' 需本人';
+    }
+    if (deferNames.length) {
+      return '今日自动签到 · ' + doneN + '/' + rows.length + ' · ' + deferNames.join('、') + ' 待补跑';
     }
     return '今日自动签到完成 · ' + doneN + '/' + rows.length;
   }
@@ -2142,23 +2183,26 @@
     var rows = buildBatchAcctRows().filter(function (r) { return !r.head; });
     rows.forEach(function (r) {
       var kind = dailyCk.per[r.key];
-      if (kind === 'manual' || kind === 'expired' || kind === 'nologin') {
+      if (kind === 'manual' || kind === 'expired' || kind === 'nologin' || kind === 'skip_deferred') {
         if (acctCheckinToday(r.st, r.acct)) { dailyCk.per[r.key] = 'done'; changed = true; }
       }
     });
     if (!changed) return;
-    var doneN = 0, badNames = [];
+    var doneN = 0, badNames = [], deferNames = [];
     rows.forEach(function (r) {
       var kind = dailyCk.per[r.key];
       if (kind === 'done' || kind === 'already') doneN++;
+      else if (kind === 'skip_deferred') deferNames.push(r.fullName);
       else if (kind === 'manual' || kind === 'expired' || kind === 'nologin') badNames.push(r.fullName);
     });
     dailyCk.summary = badNames.length
       ? ('今日自动签到 · ' + doneN + '/' + rows.length + ' · ' + badNames.join('、') + ' 需本人')
-      : ('今日自动签到完成 · ' + doneN + '/' + rows.length);
-    if (!badNames.length && rows.length && rows.every(function (r) {
+      : (deferNames.length
+        ? ('今日自动签到 · ' + doneN + '/' + rows.length + ' · ' + deferNames.join('、') + ' 待补跑')
+        : ('今日自动签到完成 · ' + doneN + '/' + rows.length));
+    if (!badNames.length && !deferNames.length && rows.length && rows.every(function (r) {
       var k2 = dailyCk.per[r.key];
-      return k2 === 'done' || k2 === 'already' || k2 === 'skip';
+      return k2 === 'done' || k2 === 'already' || k2 === 'skip' || k2 === 'site_disabled';
     })) dailyCk.complete = true;
     saveDailyCk();
   }
@@ -2197,8 +2241,14 @@
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
       var kind = dailyCk.per[row.key];
-      /* 未完成类与戳后新增账号都补跑，不只 fail */
-      if (kind === 'done' || kind === 'already' || kind === 'skip') continue;
+      /* 未完成类（含 skip_deferred 避让/时间窗外）与戳后新增账号都补跑，不只 fail */
+      if (kind === 'done' || kind === 'already' || kind === 'skip' || kind === 'site_disabled') continue;
+      if (typeof isCheckinDisabled === 'function' && isCheckinDisabled(row.st, row.acct)) continue;
+      if (typeof isSiteCheckinDisabledToday === 'function' && isSiteCheckinDisabledToday(row.st)) continue;
+      if (typeof isWithinStationCheckinWindow === 'function') {
+        var _wCu = isWithinStationCheckinWindow(row.st);
+        if (_wCu && _wCu.configured && !_wCu.ok) continue;
+      }
       if (acctCheckinToday(row.st, row.acct)) continue;
       var c = getCredFor(row.st, row.acct) || {};
       if (hasAnyAuth(null, c) || (c.token && c.userId)) return true;
