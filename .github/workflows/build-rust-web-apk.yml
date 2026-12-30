@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup JDK 17
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -54,15 +56,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/src
             rust-core/target
-          key: ${{ runner.os }}-cargo-ndk-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-ndk-3.5.4-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock') }}
 
       - name: Run Rust Core Unit Tests (cargo test --locked)
         run: cargo test --locked --manifest-path rust-core/Cargo.toml
 
-      - name: Install cargo-ndk
+      - name: Install cargo-ndk (pinned)
         run: |
           if ! command -v cargo-ndk >/dev/null 2>&1; then
-            cargo install cargo-ndk --locked
+            cargo install cargo-ndk --version 3.5.4 --locked
           fi
 
       - name: Setup Node & Typecheck Web TS core
@@ -80,7 +82,7 @@ jobs:
       - name: Verify Release Tag Matches Android versionName
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          VER="$(sed -nE 's/.*android:versionName="([^"]+)".*/\1/p' native-patch/AndroidManifest.xml | head -1)"
+          VER="$(python3 -c 'import xml.etree.ElementTree as ET; r=ET.parse("native-patch/AndroidManifest.xml").getroot(); print(r.attrib.get("{http://schemas.android.com/apk/res/android}versionName", ""))')"
           if [ "v${VER}" != "${GITHUB_REF_NAME}" ]; then
             echo "ERROR: tag (${GITHUB_REF_NAME}) != AndroidManifest versionName (v${VER})" >&2
             exit 1
@@ -92,8 +94,11 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
+            umask 077
             mkdir -p signing
+            chmod 700 signing
             echo "$KEYSTORE_BASE64" | base64 -d > signing/release.keystore
+            chmod 600 signing/release.keystore
           fi
 
       - name: Run Full Prebuild Verification Gate
@@ -111,6 +116,10 @@ jobs:
         run: |
           chmod +x build-rust-web-apk.sh build-native-apk.sh scripts/build-web.py scripts/impeccable-ui-audit.py scripts/prebuild-verify.sh
           ./build-rust-web-apk.sh
+
+      - name: Cleanup Signing Keystore
+        if: always()
+        run: rm -rf signing
 
       - name: Prepare Release Notes with Embedded SHA-256
         run: |
