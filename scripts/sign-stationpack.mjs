@@ -21,7 +21,8 @@
  */
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { resolve, relative } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const SP_DOMAIN = 'jingzhan-stationpack-v1\n';
 export const SP_INDEX_DOMAIN = 'jingzhan-stationpack-index-v1\n';
@@ -38,9 +39,10 @@ export function canonicalJson(value) {
 
 export function signPack(pack, privateKeyPem, keyId) {
   const key = createPrivateKey(privateKeyPem);
-  const msg = Buffer.from(SP_DOMAIN + canonicalJson(pack), 'utf8');
+  const payloadRaw = canonicalJson(pack);
+  const msg = Buffer.from(SP_DOMAIN + payloadRaw, 'utf8');
   const sig = sign(null, msg, key);
-  return { pack, sig: sig.toString('base64'), keyId };
+  return { pack, payloadRaw, sig: sig.toString('base64'), keyId };
 }
 
 export function signIndex(index, privateKeyPem, keyId) {
@@ -48,9 +50,10 @@ export function signIndex(index, privateKeyPem, keyId) {
     throw new Error('索引须 {seq: 正整数, packs: []}');
   }
   const key = createPrivateKey(privateKeyPem);
-  const msg = Buffer.from(SP_INDEX_DOMAIN + canonicalJson(index), 'utf8');
+  const payloadRaw = canonicalJson(index);
+  const msg = Buffer.from(SP_INDEX_DOMAIN + payloadRaw, 'utf8');
   const sig = sign(null, msg, key);
-  return { index, sig: sig.toString('base64'), keyId };
+  return { index, payloadRaw, sig: sig.toString('base64'), keyId };
 }
 
 export function publicKeyHex(privateKeyPem) {
@@ -67,7 +70,13 @@ export function verifyEnvelope(envelope, pubkeyHex) {
     Buffer.from(pubkeyHex, 'hex'),
   ]);
   const pub = createPublicKey({ key: der, format: 'der', type: 'spki' });
-  const msg = Buffer.from(SP_DOMAIN + canonicalJson(envelope.pack), 'utf8');
+  const bodyStr = typeof envelope.payloadRaw === 'string' ? envelope.payloadRaw : canonicalJson(envelope.pack);
+  if (typeof envelope.payloadRaw === 'string') {
+    try {
+      if (canonicalJson(JSON.parse(envelope.payloadRaw)) !== canonicalJson(envelope.pack)) return false;
+    } catch (_) { return false; }
+  }
+  const msg = Buffer.from(SP_DOMAIN + bodyStr, 'utf8');
   return verify(null, msg, pub, Buffer.from(envelope.sig, 'base64'));
 }
 
@@ -76,11 +85,15 @@ function arg(name) {
   return i >= 0 ? process.argv[i + 1] : null;
 }
 
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+function isInsideDir(baseDir, targetAbs) {
+  const rel = relative(baseDir, targetAbs);
+  return rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel));
+}
 function assertOutsideRepo(path) {
   const abs = resolve(path);
-  const rel = relative(process.cwd(), abs);
-  if (rel && !rel.startsWith('..')) {
-    throw new Error('私钥路径在当前工作目录内，拒绝：请放到仓外安全位置（如加密盘/密码管理器导出目录）');
+  if (isInsideDir(REPO_ROOT, abs) || isInsideDir(process.cwd(), abs)) {
+    throw new Error('私钥路径在仓库或当前工作目录内，拒绝：请放到仓外安全位置（如加密盘/密码管理器导出目录）');
   }
   return abs;
 }

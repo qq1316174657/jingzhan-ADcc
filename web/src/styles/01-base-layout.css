@@ -131,7 +131,7 @@
   /* ================= v4.0.32 三 Tab 横滑轨道（站点 ↔ 助手 ↔ 工具） ================= */
   #tabViewport { position: fixed; inset: 0; z-index: 1; overflow: hidden; background: var(--bg); touch-action: pan-y; }
   #tabTrack { display: flex; width: 300%; height: 100%; transform: translate3d(0, 0, 0); backface-visibility: hidden; -webkit-backface-visibility: hidden; transition: transform .28s var(--page-tab); }
-  #tabTrack.dragging, body.tab-sliding #tabTrack, body.detail-sliding #tabTrack { will-change: transform; }
+  #tabTrack.dragging, body.tab-sliding #tabTrack { will-change: transform; }
   #tabTrack.at-chat { transform: translate3d(-33.333333%, 0, 0); }
   #tabTrack.at-tools { transform: translate3d(-66.666667%, 0, 0); }
   #tabTrack.dragging { transition: none !important; }
@@ -878,7 +878,6 @@
     position: fixed; left: 50%; top: 50%; right: auto; bottom: auto; z-index: 65;
     width: min(92vw, 23.25rem); max-height: 82dvh;
     background: var(--glass-modal-bg);
-    backdrop-filter: blur(var(--bf10)) saturate(160%);
     border-radius: 1.375rem;
     border: 1px solid var(--glass-border);
     box-shadow: inset 0 1px 0 var(--glass-inset-top), var(--modal-shadow);
@@ -1043,7 +1042,6 @@
   .pop-card {
     position: relative; width: min(92vw, 23.25rem); max-height: 82dvh;
     background: var(--glass-modal-bg);
-    backdrop-filter: blur(var(--bf10)) saturate(160%);
     border-radius: 1.375rem; border: 1px solid var(--glass-border);
     box-shadow: inset 0 1px 0 var(--glass-inset-top), var(--modal-shadow);
     display: flex; flex-direction: column; overflow: hidden;

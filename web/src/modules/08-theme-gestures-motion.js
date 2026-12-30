@@ -187,6 +187,7 @@
           : (displayScaleCfg.dpiMode === 'custom' && Number(v) === displayScaleCfg.dpiPct);
         b.classList.toggle('on', on);
       });
+      if (typeof syncPillThumb === 'function') syncPillThumb(dpWrap, !!(document.getElementById('prefSheet') && document.getElementById('prefSheet').classList.contains('open')));
     }
     var fpWrap = document.getElementById('fontPresets');
     if (fpWrap) {
@@ -196,6 +197,7 @@
           : (displayScaleCfg.fontMode === 'custom' && Number(v) === displayScaleCfg.fontPct);
         b.classList.toggle('on', on);
       });
+      if (typeof syncPillThumb === 'function') syncPillThumb(fpWrap, !!(document.getElementById('prefSheet') && document.getElementById('prefSheet').classList.contains('open')));
     }
   }
   var _dispSaveT = null;
@@ -299,6 +301,7 @@
   function goPage(i) {
   if (drag) return;
   if (i < 0 || i > stations.length || i === current) return;
+  var prevPage = current;
   var finishSwitch = switchTiming.begin(i ? 'detail' : 'stations');
   pressRelease();
   hideSwipeHint();
@@ -328,7 +331,17 @@
     scrim.classList.toggle('active', i > 0);
     scrim.style.opacity = '';
   }
-  if (window.MirrorSpringFold) MirrorSpringFold.enterPage(i ? host : document.getElementById('pagesRoot'), i ? 1 : -1);
+  /* 统一单一合成层动效：
+     - 从总览进详情（0→i）或退出详情（i→0）：由 #detailHost CSS transform 独自滑入/滑出，不叠 WAAPI 抢轨、不造全屏 opacity FBO；
+     - 详情页内左右切换站点（prev>0 && i>0）：仅让内层 #detailWrap 沿真实滑动方向轻滑入，顶栏/底栏玻璃静止不抖动。 */
+  if (window.MirrorSpringFold) {
+    if (prevPage > 0 && i > 0) {
+      var dwEnter = document.getElementById('detailWrap');
+      if (dwEnter) MirrorSpringFold.enterPage(dwEnter, i > prevPage ? 1 : -1);
+    } else {
+      MirrorSpringFold.cancelPage();
+    }
+  }
   if (!i && _ovDirty) afterTabFrame('stations', flushDeferredUiSyncs);
   finishSwitch();
 }
@@ -361,6 +374,7 @@ function goHome() { if (current !== 0) goPage(0); }
     '.disp-preset-btn, .disp-reset-btn, .tool-tile, .tool-pair-card, .tool-ver-row, .gw-card-foot, .gw-card-off-desc, .gw-mini-btn, .gw-seg-btn, .gw-tab-btn, .gw-act-btn, .gw-mdl-row, .ov-mode-btn, .ov-mode-chip, .ov-grp-preset, .ov-lh-pts, .ov-search-clr';
   var pressEl = null, pressX = 0, pressY = 0;
   var tabSwiping = false;
+  var dockScrubActive = false;
   var ptrActiveFlag = false;
   function clearPressEl(el) {
     if (!el) return;
@@ -392,6 +406,7 @@ function goHome() { if (current !== 0) goPage(0); }
     var t = e.target && e.target.closest ? e.target.closest(PRESS_SEL) : null;
     if (t && !t.disabled && t.getAttribute('aria-disabled') !== 'true') {
       pressRelease(true);
+      if (window.MirrorJelly) MirrorJelly.cancel(t);
       clearTimeout(t._prRelT);
       t._prRelT = null;
       pressEl = t;
@@ -410,8 +425,37 @@ function goHome() { if (current !== 0) goPage(0); }
     if (!pressEl) return;
     if (Math.abs(e.clientX - pressX) > 8 || Math.abs(e.clientY - pressY) > 8) pressRelease(true);
   }, { capture: true, passive: true });
-  document.addEventListener('pointerup', function () { pressRelease(); }, { capture: true, passive: true });
+  document.addEventListener('pointerup', function (e) {
+    if (!e.isPrimary) return;
+    var hit = pressEl;
+    pressRelease();
+    if (hit && window.MirrorJelly && !dockScrubActive && !dragSortActive &&
+        Math.abs(e.clientX - pressX) <= 8 && Math.abs(e.clientY - pressY) <= 8) MirrorJelly.button(hit);
+  }, { capture: true, passive: true });
   document.addEventListener('pointercancel', function () { pressRelease(true); }, { capture: true, passive: true });
+
+  /* v4.2.1 GPU 合成层自动回收：一次性入场/弹出动画结束后立即卸类，杜绝 Android WebView 滚动瓦片丢失 */
+  (function bindTransientAnimCleanup() {
+    var TRANSIENT_BY_ANIM = {
+      jzRowPop05x: 'st-just-done',
+      morphIn: 'morph-enter',
+      cmMineIn: 'cm-mine-enter',
+      chatMsgPop: 'msg-enter',
+      stampPop: 'stamp-pop'
+    };
+    function handleTransientDone(ev) {
+      var cls = ev && ev.animationName ? TRANSIENT_BY_ANIM[ev.animationName] : '';
+      if (!cls) return;
+      var t = ev.target;
+      if (!t || !t.classList) return;
+      /* III-4 修复：仅在父元素自身 chatMsgPop 结束/取消时卸 msg-enter，不被子元素 ymInkIn (0.22s) 提前打断 */
+      if (t.classList.contains(cls)) {
+        t.classList.remove(cls);
+      }
+    }
+    document.addEventListener('animationend', handleTransientDone, true);
+    document.addEventListener('animationcancel', handleTransientDone, true);
+  })();
 
   /* v4.0.13 列表纵向滚动期临时挂 body.scrolling，自动卸载底栏重型 SVG 折射滤镜保满帧 */
   document.addEventListener('change', function (e) {
@@ -426,12 +470,35 @@ function goHome() { if (current !== 0) goPage(0); }
     }
   }, true);
 
+  function glasmioScrollCompactNext(prevCompact, scrollTop, lastTop, accumDelta) {
+    var st = Math.max(0, Number(scrollTop) || 0);
+    var delta = st - (Number(lastTop) || 0);
+    if (st <= 40) return { compact: false, lastTop: st, accum: 0 };
+    var sameDir = (delta > 0 && accumDelta >= 0) || (delta < 0 && accumDelta <= 0);
+    var nextAccum = sameDir ? (accumDelta + delta) : delta;
+    var nextCompact = !!prevCompact;
+    if (!nextCompact && st > 76 && nextAccum > 38) { nextCompact = true; nextAccum = 0; }
+    else if (nextCompact && nextAccum < -14) { nextCompact = false; nextAccum = 0; }
+    return { compact: nextCompact, lastTop: st, accum: nextAccum };
+  }
+  window.glasmioScrollCompactNext = glasmioScrollCompactNext;
+
   (function bindScrollMotionGate() {
     var scrollEndT = null, _lastScrollAt = 0;
-    document.addEventListener('scroll', function () {
+    var _dockTrackEl = null, _dockLastTop = 0, _dockAccum = 0;
+    document.addEventListener('scroll', function (ev) {
+      if (drag && drag.locked) return;
       _lastScrollAt = Date.now();
       if (!document.body.classList.contains('scrolling')) {
         document.body.classList.add('scrolling');
+      }
+      var tgt = ev && ev.target;
+      if (tgt && (tgt.id === 'overviewWrap' || tgt.id === 'toolsView') && !dockScrubActive && fxMode !== 'simple' && !reduceMotion.matches) {
+        if (_dockTrackEl !== tgt) { _dockTrackEl = tgt; _dockLastTop = tgt.scrollTop || 0; _dockAccum = 0; }
+        var nxt = glasmioScrollCompactNext(document.body.classList.contains('dock-compact'), tgt.scrollTop || 0, _dockLastTop, _dockAccum);
+        _dockLastTop = nxt.lastTop;
+        _dockAccum = nxt.accum;
+        document.body.classList.toggle('dock-compact', nxt.compact);
       }
       if (scrollEndT) return;
       scrollEndT = setTimeout(function checkScrollEnd() {
@@ -554,12 +621,12 @@ function goHome() { if (current !== 0) goPage(0); }
     }
   }, { passive: true });
 
-  function edgeDragAbort() {
+  function edgeDragAbort(keepSliding) {
     if (_detailDragRaf) { cancelAnimationFrame(_detailDragRaf); _detailDragRaf = null; }
     if (!drag) return;
     var d = drag; drag = null;
     hideSwipeHint();
-    document.body.classList.remove('detail-sliding');
+    if (!keepSliding) document.body.classList.remove('detail-sliding');
     if (d.mode === 'edge' || d.mode === 'edge-manage') {
       if (d.host) { d.host.classList.remove('dragging'); d.host.style.transform = ''; }
       if (d.track) { d.track.classList.remove('dragging'); d.track.style.transition = ''; d.track.style.transform = ''; }
@@ -578,7 +645,7 @@ function goHome() { if (current !== 0) goPage(0); }
       var velE = d.dx / dtE;
       var commit = d.dx > 84 || (d.dx > 28 && velE > 0.45);
       var isMg = d.mode === 'edge-manage';
-      edgeDragAbort();
+      edgeDragAbort(commit && !isMg);
       if (d.dx > 10) { suppressClick = true; setTimeout(function () { suppressClick = false; }, 320); }
       if (commit) { if (isMg) { if (manageMode) toggleManage(); } else goHome(); }
       else if (!isMg && d.host) {
@@ -591,7 +658,8 @@ function goHome() { if (current !== 0) goPage(0); }
       var vel = Math.abs(d.dx) / dt;
       var target = d.target;
       var commitSw = d.locked && target != null && (Math.abs(d.dx) > 58 || vel > 0.36);
-      edgeDragAbort();
+      /* 命中切站时保持 body.detail-sliding 连续不断开，避免 backdrop-filter 与全页样式反复重建抖动 */
+      edgeDragAbort(commitSw);
       if (d.locked) { suppressClick = true; setTimeout(function () { suppressClick = false; }, 280); }
       if (commitSw) goPage(target);
     }
@@ -610,7 +678,10 @@ function goHome() { if (current !== 0) goPage(0); }
       if (swipeRaf) { cancelAnimationFrame(swipeRaf); swipeRaf = null; }
       tabSwiping = false; ts = null;
       var tr = document.getElementById('tabTrack'), bar = document.getElementById('liquidTabbar');
-      if (tr) { tr.classList.remove('dragging'); tr.style.transform = ''; }
+      var cmH0 = document.getElementById('communityHost'), vp0 = document.getElementById('tabViewport');
+      if (tr) { tr.classList.remove('dragging', 'cm-snap'); tr.style.transform = ''; }
+      if (cmH0) { cmH0.classList.remove('dragging'); cmH0.style.transform = ''; }
+      if (vp0) { vp0.classList.remove('dragging'); vp0.style.transform = ''; }
       if (bar) { bar.classList.remove('dragging', 'bar-pressing', 'bar-jelly'); var pill = bar.querySelector('.tab-liquid-pill'); if (pill) pill.style.transform = ''; }
       var _cmHost = document.getElementById('communityHost');
       if (_cmHost && _cmHost.classList.contains('open')) {
@@ -626,8 +697,21 @@ function goHome() { if (current !== 0) goPage(0); }
       var _cmH = document.getElementById('communityHost');
       var _cmOpen = !!(_cmH && _cmH.classList.contains('open'));
       if (_cmOpen) {
-        /* 分享是覆盖层：轨道不动，胶囊以分享格(2)为起点向助手(1)/工具(3)跟手 */
-        if (ts.tr) ts.tr.style.transform = '';
+        /* 分享与底层视口 1:1 跟手同步平移，与 #tabTrack 手感完全一致 */
+        var _vp = document.getElementById('tabViewport');
+        _cmH.classList.add('dragging');
+        _cmH.style.transform = 'translate3d(' + dx.toFixed(1) + 'px, 0, 0)';
+        if (ts.tr) {
+          ts.tr.classList.add('cm-snap');
+          ts.tr.classList.toggle('at-tools', dx < 0);
+          ts.tr.classList.toggle('at-chat', dx >= 0);
+          ts.tr.style.transform = '';
+        }
+        if (_vp) {
+          _vp.classList.add('dragging');
+          var vpDx = (dx < 0 ? w : -w) + dx;
+          _vp.style.transform = 'translate3d(' + vpDx.toFixed(1) + 'px, 0, 0)';
+        }
         if (ts.pill) { var _tgt2 = dx < 0 ? 3 : 1; var _f2 = Math.max(0, Math.min(1, Math.abs(dx) / w)); ts.pill.style.transform = 'translate3d(' + ((2 + (_tgt2 - 2) * _f2) * 100).toFixed(2) + '%, 0, 0)'; }
         return;
       }
@@ -637,7 +721,10 @@ function goHome() { if (current !== 0) goPage(0); }
     }
     function cleanupTabSwipeVisual(d) {
       document.body.classList.remove('tab-sliding');
-      if (d.tr) { d.tr.classList.remove('dragging'); d.tr.style.transform = ''; }
+      var cmHC = document.getElementById('communityHost'), vpC = document.getElementById('tabViewport');
+      if (cmHC) { cmHC.classList.remove('dragging'); cmHC.style.transform = ''; }
+      if (vpC) { vpC.classList.remove('dragging'); vpC.style.transform = ''; }
+      if (d.tr) { d.tr.classList.remove('dragging', 'cm-snap'); d.tr.style.transform = ''; }
       if (d.bar) {
         d.bar.classList.remove('dragging', 'bar-pressing');
         var pill = d.bar.querySelector('.tab-liquid-pill'); if (pill) pill.style.transform = '';
@@ -650,7 +737,7 @@ function goHome() { if (current !== 0) goPage(0); }
       if (layerStack.length && (!_cmOpen || layerStack.length > 1 || layerStack[0] !== 'community')) return;
       /* 分享页内正文滑动切四栏目（19 模块 touch 处理），底栏区域滑动切主页面 */
       if (_cmOpen && e.touches[0].clientY < (window.innerHeight || 844) - 84) return;
-      if (e.target && e.target.closest && e.target.closest('.acct-strip, .chat-preset-row, .det-remark-tags, .sketch-row, .chat-code-body, .chat-diff-body, .chat-shell-out, .chat-chips-row, .chat-comp-left, .conn-tabs, .md-tbl-wrap, .md-table-wrap, textarea, input')) return;
+      if (dockScrubActive || (e.target && e.target.closest && e.target.closest('#liquidTabbar, .seg-wrap, .ov-mode-seg, .theme-seg, .gw-seg, .gw-tab-mini, .ledger-chart-sw, .disp-presets, .auto-mode-bar, .acct-strip, .chat-preset-row, .det-remark-tags, .sketch-row, .chat-code-body, .chat-diff-body, .chat-shell-out, .chat-chips-row, .chat-comp-left, .conn-tabs, .md-tbl-wrap, .md-table-wrap, textarea, input'))) return;
       var t = e.touches[0];
       if (t.clientX < 18) return;
       var bar = document.getElementById('liquidTabbar');
@@ -678,6 +765,7 @@ function goHome() { if (current !== 0) goPage(0); }
         document.body.classList.add('tab-sliding');
         pressRelease();
         if (ts.tr) ts.tr.classList.add('dragging');
+        if (ts.bar && window.MirrorJelly) MirrorJelly.cancel(ts.bar.querySelector('.tab-liquid-pill'));
         if (ts.bar) ts.bar.classList.add('dragging');
       }
       ts.dx = dx;
@@ -722,6 +810,432 @@ function goHome() { if (current !== 0) goPage(0); }
     document.addEventListener('touchend', endTabSwipe, { passive: true });
     document.addEventListener('touchcancel', abortTabSwipe, { passive: true });
   })();
+
+  /* ---------- Glasmio 液态玻璃底栏按住拖选（Navigation Selection Drag） ---------- */
+  function glasmioDockMetrics(localX, innerW, velPxPerMs) {
+    var w = Math.max(4, Number(innerW) || 320);
+    var slotW = w / 4;
+    var maxX = slotW * 3;
+    var rawX = (Number(localX) || 0) - slotW * 0.5;
+    var clampedX = rawX;
+    if (rawX < 0) clampedX = rawX * 0.22;
+    else if (rawX > maxX) clampedX = maxX + (rawX - maxX) * 0.22;
+    var slot = Math.max(0, Math.min(3, Math.round(Math.max(0, Math.min(maxX, rawX)) / slotW)));
+    var vAbs = Math.min(2.2, Math.abs(Number(velPxPerMs) || 0));
+    var stretch = Math.min(0.14, vAbs * 0.085);
+    var sx = +(1.07 + stretch).toFixed(3);
+    var sy = +(Math.max(1.05, 1.15 - stretch * 0.45)).toFixed(3);
+    var slotCenter = (slot + 0.5) * slotW;
+    var sheenX = Math.max(-slotW * 0.35, Math.min(slotW * 0.35, (Number(localX) || slotCenter) - slotCenter));
+    return { x: +clampedX.toFixed(2), slot: slot, sx: sx, sy: sy, sheenX: +sheenX.toFixed(1) };
+  }
+  window.glasmioDockMetrics = glasmioDockMetrics;
+
+  (function bindGlasmioDockScrub() {
+    var bar = document.getElementById('liquidTabbar');
+    if (!bar) return;
+    var navIds = ['navStations', 'navChat', 'navCommunity', 'navTools'];
+    var sc = null, scRaf = null, liftTimer = null;
+
+    function currentDockSlot() {
+      var cmH = document.getElementById('communityHost');
+      if (cmH && cmH.classList.contains('open')) return 2;
+      if (activeTab === 'tools') return 3;
+      if (activeTab === 'chat') return 1;
+      return 0;
+    }
+
+    function setHoverSlot(slot) {
+      for (var i = 0; i < navIds.length; i++) {
+        var b = document.getElementById(navIds[i]);
+        if (b) b.classList.toggle('scrub-hover', i === slot);
+      }
+    }
+
+    function clearHoverSlots() {
+      for (var i = 0; i < navIds.length; i++) {
+        var b = document.getElementById(navIds[i]);
+        if (b) b.classList.remove('scrub-hover');
+      }
+    }
+
+    function applyScrubFrame() {
+      scRaf = null;
+      if (!sc || !sc.engaged || !sc.pill) return;
+      var m = glasmioDockMetrics(sc.curX - sc.innerLeft, sc.innerW, sc.vel);
+      sc.hoverSlot = m.slot;
+      if (m.slot !== sc.lastHapticSlot) {
+        sc.lastHapticSlot = m.slot;
+        setHoverSlot(m.slot);
+        if (typeof doHaptic === 'function') doHaptic('tick');
+      }
+      if (!reduceMotion.matches && fxMode !== 'simple') {
+        sc.pill.style.transform = 'translate3d(' + m.x + 'px, 0, 0) scale3d(' + m.sx + ', ' + m.sy + ', 1)';
+        sc.pill.style.setProperty('--gl-sheen-x', m.sheenX + 'px');
+      } else {
+        sc.pill.style.transform = 'translate3d(' + (m.slot * 100) + '%, 0, 0)';
+      }
+    }
+
+    function engageScrub() {
+      if (!sc || sc.engaged) return;
+      sc.engaged = true;
+      dockScrubActive = true;
+      document.body.classList.remove('dock-compact');
+      pressRelease();
+      bar.classList.remove('bar-pressing', 'bar-jelly');
+      bar.classList.add('dragging', 'dock-scrubbing');
+      setHoverSlot(sc.hoverSlot);
+      if (typeof doHaptic === 'function') doHaptic('tick');
+      if (!scRaf) scRaf = requestAnimationFrame(applyScrubFrame);
+    }
+
+    function finishScrub(commit, finalX) {
+      if (liftTimer) { clearTimeout(liftTimer); liftTimer = null; }
+      if (scRaf) { cancelAnimationFrame(scRaf); scRaf = null; }
+      if (!sc) return;
+      var d = sc;
+      sc = null;
+      var wasEngaged = d.engaged;
+      dockScrubActive = false;
+      clearHoverSlots();
+      bar.classList.remove('dragging', 'dock-scrubbing', 'bar-pressing');
+      if (d.pill) {
+        d.pill.style.transform = '';
+        d.pill.style.removeProperty('--gl-sheen-x');
+      }
+      if (!wasEngaged) return;
+      suppressClick = true;
+      setTimeout(function () { suppressClick = false; }, 320);
+      if (!commit) return;
+      var endX = (typeof finalX === 'number' && isFinite(finalX)) ? finalX : d.curX;
+      var tgtSlot = glasmioDockMetrics(endX - d.innerLeft, d.innerW, d.vel).slot;
+      if (tgtSlot === 2) {
+        if (typeof openCommunity === 'function') openCommunity();
+      } else {
+        var tabName = tgtSlot === 3 ? 'tools' : (tgtSlot === 1 ? 'chat' : 'stations');
+        if (typeof switchTab === 'function') switchTab(tabName);
+      }
+      if (window.MirrorJelly && currentDockSlot() === tgtSlot) {
+        var v = Date.now() - d.lastT < 90 ? d.vel : 0;
+        MirrorJelly.dock(d.pill, tgtSlot, glasmioDockMetrics(endX - d.innerLeft, d.innerW, v), v);
+      }
+    }
+
+    bar.addEventListener('pointerdown', function (e) {
+      if (!e.isPrimary || e.button !== 0) return;
+      if (current !== 0 || manageMode || dragSortActive || renameOpen) return;
+      var cmH = document.getElementById('communityHost');
+      var cmOpen = !!(cmH && cmH.classList.contains('open'));
+      if (layerStack.length && (!cmOpen || layerStack.length > 1 || layerStack[0] !== 'community')) return;
+      document.body.classList.remove('dock-compact');
+      var rect = bar.getBoundingClientRect();
+      if (!rect || rect.width < 40) return;
+      var pad = 5;
+      var innerW = Math.max(40, rect.width - pad * 2);
+      var startSlot = currentDockSlot();
+      if (window.MirrorJelly) MirrorJelly.cancel(bar.querySelector('.tab-liquid-pill'));
+      sc = {
+        pid: e.pointerId,
+        sx: e.clientX,
+        sy: e.clientY,
+        curX: e.clientX,
+        lastX: e.clientX,
+        lastT: Date.now(),
+        vel: 0,
+        innerLeft: rect.left + pad,
+        innerW: innerW,
+        engaged: false,
+        hoverSlot: startSlot,
+        lastHapticSlot: startSlot,
+        pill: bar.querySelector('.tab-liquid-pill')
+      };
+      if (!reduceMotion.matches && fxMode !== 'simple') {
+        liftTimer = setTimeout(function () {
+          liftTimer = null;
+          if (sc && !sc.engaged) engageScrub();
+        }, 160);
+      }
+    }, { passive: true });
+
+    bar.addEventListener('pointermove', function (e) {
+      if (!sc || e.pointerId !== sc.pid) return;
+      var now = Date.now();
+      var dx = e.clientX - sc.sx;
+      var dy = e.clientY - sc.sy;
+      if (!sc.engaged) {
+        if (Math.abs(dy) > 22 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+          finishScrub(false);
+          return;
+        }
+        if (Math.abs(dx) >= 7) {
+          try { bar.setPointerCapture(e.pointerId); } catch (eCap) { typeof diagSwallow === 'function' && diagSwallow('08:dockCap', eCap); }
+          engageScrub();
+        } else {
+          return;
+        }
+      }
+      var dt = Math.max(8, now - sc.lastT);
+      var instV = (e.clientX - sc.lastX) / dt;
+      sc.vel = sc.vel * 0.55 + instV * 0.45;
+      sc.lastX = e.clientX;
+      sc.lastT = now;
+      sc.curX = e.clientX;
+      if (!scRaf) scRaf = requestAnimationFrame(applyScrubFrame);
+    }, { passive: true });
+
+    bar.addEventListener('pointerup', function (e) {
+      if (!sc || e.pointerId !== sc.pid) return;
+      finishScrub(true, e.clientX);
+    }, { passive: true });
+
+    bar.addEventListener('pointercancel', function (e) {
+      if (!sc || e.pointerId !== sc.pid) return;
+      finishScrub(false);
+    }, { passive: true });
+
+    window.addEventListener('blur', function () {
+      if (sc) finishScrub(false);
+    }, { passive: true });
+  })();
+
+  /* ---------- Glasmio 全局可调节分段胶囊拖选引擎（复用底栏水滴折射与橡皮筋手感） ---------- */
+  function glasmioSegMetrics(clientX, clientY, btnRects, baseLeft, baseTop, velPxPerMs) {
+    if (!Array.isArray(btnRects) || !btnRects.length) {
+      return { idx: 0, tx: 0, ty: 0, w: 0, h: 0, sx: 1.06, sy: 1.12, sheenX: 0 };
+    }
+    var n = btnRects.length;
+    var bestIdx = 0, bestDist = Infinity;
+    var multiRow = false;
+    var row0Top = btnRects[0].top;
+    for (var k = 1; k < n; k++) {
+      if (Math.abs(btnRects[k].top - row0Top) > Math.max(8, btnRects[k].height * 0.45)) {
+        multiRow = true;
+        break;
+      }
+    }
+    for (var i = 0; i < n; i++) {
+      var r = btnRects[i];
+      var cx = r.left + r.width * 0.5;
+      var cy = r.top + r.height * 0.5;
+      var d = multiRow ? Math.hypot(clientX - cx, clientY - cy) : Math.abs(clientX - cx);
+      if (d < bestDist) { bestDist = d; bestIdx = i; }
+    }
+    var targetR = btnRects[bestIdx];
+    var tx, ty;
+    if (multiRow) {
+      tx = targetR.left - baseLeft;
+      ty = targetR.top - baseTop;
+    } else {
+      var minTx = btnRects[0].left - baseLeft;
+      var maxTx = btnRects[n - 1].left - baseLeft;
+      var rawTx = (clientX - targetR.width * 0.5) - baseLeft;
+      if (rawTx < minTx) tx = minTx + (rawTx - minTx) * 0.22;
+      else if (rawTx > maxTx) tx = maxTx + (rawTx - maxTx) * 0.22;
+      else tx = rawTx;
+      ty = 0;
+    }
+    var vAbs = Math.min(2.2, Math.abs(Number(velPxPerMs) || 0));
+    var stretch = Math.min(0.13, vAbs * 0.08);
+    var sx = +(1.06 + stretch).toFixed(3);
+    var sy = +(Math.max(1.04, 1.13 - stretch * 0.42)).toFixed(3);
+    var centerX = targetR.left + targetR.width * 0.5;
+    var sheenX = Math.max(-targetR.width * 0.35, Math.min(targetR.width * 0.35, clientX - centerX));
+    return {
+      idx: bestIdx,
+      tx: +tx.toFixed(2),
+      ty: +ty.toFixed(2),
+      w: +targetR.width.toFixed(2),
+      h: +targetR.height.toFixed(2),
+      sx: sx,
+      sy: sy,
+      sheenX: +sheenX.toFixed(1)
+    };
+  }
+  window.glasmioSegMetrics = glasmioSegMetrics;
+
+  (function bindGlasmioSegScrub() {
+    var SEG_WRAP_SEL = '.seg-wrap, .ov-mode-seg, .theme-seg, .gw-seg, .gw-tab-mini, .gw-an-seg, .pw-mode-seg, .ck-quick-pills, .ledger-chart-sw, .disp-presets, .auto-mode-bar';
+    var SEG_BTN_SEL = '.seg-btn, .ov-mode-btn, .theme-btn, .gw-seg-btn, .gw-tab-btn, .gw-an-btn, .pw-mode-btn, .ck-qpill, .ledger-chart-btn, .disp-preset-btn, .auto-mode-btn';
+    var sg = null, sgRaf = null, sgLiftT = null;
+
+    function getSegThumb(wrap) {
+      return wrap ? wrap.querySelector('.seg-thumb, .pill-seg-thumb') : null;
+    }
+    function ensureSegSheen(thumb) {
+      if (!thumb) return;
+      if (!thumb.querySelector('.gl-seg-sheen')) {
+        var sp = document.createElement('span');
+        sp.className = 'gl-seg-sheen';
+        sp.setAttribute('aria-hidden', 'true');
+        thumb.appendChild(sp);
+      }
+    }
+    function setSegHover(btns, idx) {
+      for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('scrub-hover', i === idx);
+    }
+    function clearSegHover(btns) {
+      for (var i = 0; i < btns.length; i++) btns[i].classList.remove('scrub-hover');
+    }
+
+    function applySegFrame() {
+      sgRaf = null;
+      if (!sg || !sg.engaged || !sg.thumb) return;
+      var m = glasmioSegMetrics(sg.curX, sg.curY, sg.rects, sg.baseLeft, sg.baseTop, sg.vel);
+      sg.hoverIdx = m.idx;
+      if (m.idx !== sg.lastHapticIdx) {
+        sg.lastHapticIdx = m.idx;
+        setSegHover(sg.btns, m.idx);
+        if (typeof doHaptic === 'function') doHaptic('tick');
+      }
+      if (!reduceMotion.matches && fxMode !== 'simple') {
+        if (!sg.isGridSeg) sg.thumb.style.width = m.w + 'px';
+        sg.thumb.style.transform = 'translate3d(' + m.tx + 'px, ' + m.ty + 'px, 0) scale3d(' + m.sx + ', ' + m.sy + ', 1)';
+        sg.thumb.style.setProperty('--gl-sheen-x', m.sheenX + 'px');
+      } else {
+        if (!sg.isGridSeg) sg.thumb.style.width = m.w + 'px';
+        sg.thumb.style.transform = 'translate3d(' + (sg.rects[m.idx].left - sg.baseLeft).toFixed(1) + 'px, ' + (sg.rects[m.idx].top - sg.baseTop).toFixed(1) + 'px, 0)';
+      }
+    }
+
+    function engageSeg() {
+      if (!sg || sg.engaged) return;
+      sg.engaged = true;
+      dockScrubActive = true;
+      pressRelease();
+      ensureSegSheen(sg.thumb);
+      sg.wrap.classList.add('seg-scrubbing');
+      sg.thumb.classList.remove('anim');
+      setSegHover(sg.btns, sg.hoverIdx);
+      if (typeof doHaptic === 'function') doHaptic('tick');
+      if (!sgRaf) sgRaf = requestAnimationFrame(applySegFrame);
+    }
+
+    function finishSeg(commit, finalX, finalY) {
+      if (sgLiftT) { clearTimeout(sgLiftT); sgLiftT = null; }
+      if (sgRaf) { cancelAnimationFrame(sgRaf); sgRaf = null; }
+      if (!sg) return;
+      var d = sg;
+      sg = null;
+      var wasEngaged = d.engaged;
+      dockScrubActive = false;
+      clearSegHover(d.btns);
+      d.wrap.classList.remove('seg-scrubbing');
+      if (d.thumb) {
+        d.thumb.style.removeProperty('--gl-sheen-x');
+        if (d.isGridSeg) {
+          d.thumb.style.transform = '';
+          d.thumb.style.width = '';
+        }
+      }
+      if (!wasEngaged) return;
+      suppressClick = true;
+      setTimeout(function () { suppressClick = false; }, 320);
+      var endIdx = d.hoverIdx;
+      if (commit) {
+        var endX = (typeof finalX === 'number' && isFinite(finalX)) ? finalX : d.curX;
+        var endY = (typeof finalY === 'number' && isFinite(finalY)) ? finalY : d.curY;
+        endIdx = glasmioSegMetrics(endX, endY, d.rects, d.baseLeft, d.baseTop, d.vel).idx;
+      }
+      var targetBtn = commit ? d.btns[endIdx] : null;
+      if (targetBtn && !targetBtn.classList.contains('on')) {
+        suppressClick = false;
+        targetBtn.click();
+        return;
+      }
+      if (d.wrap.id === 'segWrap' && typeof syncSegThumb === 'function') syncSegThumb(true);
+      else if (d.wrap.id === 'cmSegWrap' && typeof communitySyncSegThumb === 'function') communitySyncSegThumb(false);
+      else if (typeof syncPillThumb === 'function') syncPillThumb(d.wrap, true);
+    }
+
+    document.addEventListener('pointerdown', function (e) {
+      if (!e.isPrimary || e.button !== 0 || dragSortActive || dockScrubActive) return;
+      var wrap = e.target && e.target.closest ? e.target.closest(SEG_WRAP_SEL) : null;
+      if (!wrap) return;
+      var thumb = getSegThumb(wrap);
+      if (!thumb) return;
+      var btns = Array.prototype.slice.call(wrap.querySelectorAll(SEG_BTN_SEL)).filter(function (b) { return b.offsetWidth > 0; });
+      if (btns.length < 2) return;
+      var rects = btns.map(function (b) { return b.getBoundingClientRect(); });
+      var activeIdx = 0;
+      for (var i = 0; i < btns.length; i++) {
+        if (btns[i].classList.contains('on')) { activeIdx = i; break; }
+      }
+      var isGridSeg = wrap.id === 'segWrap';
+      var wrapRect = wrap.getBoundingClientRect();
+      var baseLeft = isGridSeg ? rects[0].left : (wrap.id === 'cmSegWrap' ? (wrapRect.left + 3) : wrapRect.left);
+      var baseTop = isGridSeg ? rects[0].top : wrapRect.top;
+      sg = {
+        pid: e.pointerId,
+        wrap: wrap,
+        thumb: thumb,
+        btns: btns,
+        rects: rects,
+        isGridSeg: isGridSeg,
+        baseLeft: baseLeft,
+        baseTop: baseTop,
+        sx: e.clientX,
+        sy: e.clientY,
+        curX: e.clientX,
+        curY: e.clientY,
+        lastX: e.clientX,
+        lastT: Date.now(),
+        vel: 0,
+        engaged: false,
+        hoverIdx: activeIdx,
+        lastHapticIdx: activeIdx
+      };
+      if (!reduceMotion.matches && fxMode !== 'simple') {
+        sgLiftT = setTimeout(function () {
+          sgLiftT = null;
+          if (sg && !sg.engaged) engageSeg();
+        }, 160);
+      }
+    }, { capture: true, passive: true });
+
+    document.addEventListener('pointermove', function (e) {
+      if (!sg || e.pointerId !== sg.pid) return;
+      var now = Date.now();
+      var dx = e.clientX - sg.sx;
+      var dy = e.clientY - sg.sy;
+      if (!sg.engaged) {
+        if (Math.abs(dy) > 20 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+          finishSeg(false);
+          return;
+        }
+        if (Math.abs(dx) >= 6) {
+          try { sg.wrap.setPointerCapture(e.pointerId); } catch (eScap) { typeof diagSwallow === 'function' && diagSwallow('08:segCap', eScap); }
+          engageSeg();
+        } else {
+          return;
+        }
+      }
+      var dt = Math.max(8, now - sg.lastT);
+      var instV = (e.clientX - sg.lastX) / dt;
+      sg.vel = sg.vel * 0.55 + instV * 0.45;
+      sg.lastX = e.clientX;
+      sg.lastT = now;
+      sg.curX = e.clientX;
+      sg.curY = e.clientY;
+      if (!sgRaf) sgRaf = requestAnimationFrame(applySegFrame);
+    }, { capture: true, passive: true });
+
+    document.addEventListener('pointerup', function (e) {
+      if (!sg || e.pointerId !== sg.pid) return;
+      finishSeg(true, e.clientX, e.clientY);
+    }, { capture: true, passive: true });
+
+    document.addEventListener('pointercancel', function (e) {
+      if (!sg || e.pointerId !== sg.pid) return;
+      finishSeg(false);
+    }, { capture: true, passive: true });
+
+    window.addEventListener('blur', function () {
+      if (sg) finishSeg(false);
+    }, { passive: true });
+  })();
+
+
 
   var resetRubberBand = function () {};
   (function bindGlobalRubberBand() {
@@ -920,7 +1434,10 @@ function goHome() { if (current !== 0) goPage(0); }
       document.body.classList.remove('ptr-pulling');
     }
     function resetPtrVisual() {
+      var dirty = !!ptrMoveRaf || pulling || engaged || dist > 0 || ptrActiveFlag
+        || (document.body && document.body.classList.contains('ptr-pulling'));
       if (ptrMoveRaf) { cancelAnimationFrame(ptrMoveRaf); ptrMoveRaf = null; }
+      if (!dirty) return;
       resetOne('ov');
       resetOne('cm');
       dist = 0; pulling = false; engaged = false; crossed = false; ptrActiveFlag = false;
@@ -1048,5 +1565,131 @@ function goHome() { if (current !== 0) goPage(0); }
   document.addEventListener('contextmenu', function (e) {
     if (e.target && e.target.closest && e.target.closest('.mini')) e.preventDefault();
   });
+/* ===== v4.2.1 全站日常交互打磨：密码明暗文切换 / 搜索一键清空 / IME 安全回车提交 ===== */
+  (function initEverydayUxPolish() {
+    var EYE_OPEN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+    var EYE_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a21.8 21.8 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c6.5 0 10 7 10 7a21.8 21.8 0 0 1-2.16 3.19"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
 
+    var PWD_IDS = ['fApiKey', 'fToken', 'kKey', 'acctNewToken', 'pwPass', 'pwSysToken', 'bkEncPass', 'wdPass', 'wdEncPass', 'connTokInput', 'customConnTok', 'chatSearchKeyInput'];
+    var pwdInputs = [];
+    PWD_IDS.forEach(function (id) {
+      var inp = document.getElementById(id);
+      if (!inp || !inp.parentNode || inp.dataset.pwdEnhanced) return;
+      inp.dataset.pwdEnhanced = '1';
+      var wrap = document.createElement('div');
+      wrap.className = 'ux-inp-wrap';
+      if (inp.style.flex) { wrap.style.flex = inp.style.flex; inp.style.flex = ''; }
+      inp.parentNode.insertBefore(wrap, inp);
+      wrap.appendChild(inp);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ux-inp-act pwd-eye-btn';
+      btn.setAttribute('aria-label', '显示密码');
+      btn.setAttribute('aria-pressed', 'false');
+      btn.innerHTML = EYE_OPEN_SVG;
+      btn.addEventListener('click', function () {
+        var reveal = inp.type === 'password';
+        inp.type = reveal ? 'text' : 'password';
+        btn.setAttribute('aria-label', reveal ? '隐藏密码' : '显示密码');
+        btn.setAttribute('aria-pressed', reveal ? 'true' : 'false');
+        btn.classList.toggle('on', reveal);
+        btn.innerHTML = reveal ? EYE_OFF_SVG : EYE_OPEN_SVG;
+        if (typeof doHaptic === 'function') doHaptic('tick');
+      });
+      wrap.appendChild(btn);
+      pwdInputs.push({ inp: inp, btn: btn });
+    });
 
+    function remaskAllPasswords() {
+      for (var i = 0; i < pwdInputs.length; i++) {
+        var pair = pwdInputs[i];
+        if (pair.inp.type === 'password') continue;
+        pair.inp.type = 'password';
+        pair.btn.setAttribute('aria-label', '显示密码');
+        pair.btn.setAttribute('aria-pressed', 'false');
+        pair.btn.classList.remove('on');
+        pair.btn.innerHTML = EYE_OPEN_SVG;
+      }
+    }
+    function remaskClosedModalPasswords() {
+      for (var i = 0; i < pwdInputs.length; i++) {
+        var pair = pwdInputs[i];
+        if (pair.inp.type === 'password') continue;
+        var host = pair.inp.closest('.sheet2, .pop-root');
+        if (!host || !host.classList.contains('open')) {
+          pair.inp.type = 'password';
+          pair.btn.setAttribute('aria-label', '显示密码');
+          pair.btn.setAttribute('aria-pressed', 'false');
+          pair.btn.classList.remove('on');
+          pair.btn.innerHTML = EYE_OPEN_SVG;
+        }
+      }
+    }
+    if (pwdInputs.length) {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) remaskAllPasswords();
+      });
+    }
+    if (typeof MutationObserver === 'function' && pwdInputs.length) {
+      var seenHosts = [];
+      pwdInputs.forEach(function (pair) {
+        var host = pair.inp.closest('.sheet2, .pop-root');
+        if (host && seenHosts.indexOf(host) < 0) seenHosts.push(host);
+      });
+      var pwdObs = new MutationObserver(remaskClosedModalPasswords);
+      seenHosts.forEach(function (h) {
+        pwdObs.observe(h, { attributes: true, attributeFilter: ['class'] });
+      });
+    }
+
+    var SEARCH_IDS = ['modelSearch', 'chatModelSearch', 'chatSessSearch', 'deskSearch', 'connRepoFilter', 'chatFilesSearch', 'gwModelSearch'];
+    SEARCH_IDS.forEach(function (id) {
+      var inp = document.getElementById(id);
+      if (!inp || !inp.parentNode || inp.dataset.clrEnhanced) return;
+      inp.dataset.clrEnhanced = '1';
+      var wrap = document.createElement('div');
+      wrap.className = 'ux-inp-wrap ux-search-wrap';
+      if (inp.style.flex) { wrap.style.flex = inp.style.flex; inp.style.flex = ''; }
+      if (inp.style.minWidth) { wrap.style.minWidth = inp.style.minWidth; inp.style.minWidth = ''; }
+      inp.parentNode.insertBefore(wrap, inp);
+      wrap.appendChild(inp);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ux-inp-act inp-clr-btn';
+      btn.setAttribute('aria-label', '清空搜索');
+      btn.textContent = '✕';
+      btn.hidden = !inp.value;
+      var syncClr = function () { btn.hidden = !inp.value; };
+      inp.addEventListener('input', syncClr);
+      inp.addEventListener('change', syncClr);
+      btn.addEventListener('click', function () {
+        inp.value = '';
+        btn.hidden = true;
+        try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch (eEv) { typeof diagSwallow === 'function' && diagSwallow('08:clrEvt', eEv); }
+        try { inp.focus(); } catch (eFc) { typeof diagSwallow === 'function' && diagSwallow('08:clrFoc', eFc); }
+      });
+      wrap.appendChild(btn);
+    });
+
+    var ENTER_ACTIONS = {
+      renameInput: function () { if (typeof saveRename === 'function') saveRename(); },
+      appConfirmInput: function () { if (typeof appConfirmResolve === 'function') appConfirmResolve(true); },
+      routeName: function () { if (window.mirrorDesk && typeof mirrorDesk.inspectRoute === 'function') mirrorDesk.inspectRoute(); },
+      gwPolPattern: function () { if (typeof addGwModelPolicy === 'function') addGwModelPolicy(); },
+      gwPolPreferred: function () { if (typeof addGwModelPolicy === 'function') addGwModelPolicy(); },
+      gwCliName: function () { if (typeof addGwClient === 'function') addGwClient(); },
+      gwCliModels: function () { if (typeof addGwClient === 'function') addGwClient(); },
+      kKey: function () { if (typeof addKeyEdit === 'function') addKeyEdit(); },
+      pwPass: function () { if (typeof savePwEdit === 'function') savePwEdit(); },
+      chatMemAddInput: function () { if (typeof addManualWorkspaceMemory === 'function') addManualWorkspaceMemory(); },
+      chatNewWsNameInput: function () { if (typeof chatCreateEmptyWorkspace === 'function') chatCreateEmptyWorkspace(); },
+      acctNewLabel: function () { if (typeof addAccountFromSheet === 'function') addAccountFromSheet(false); }
+    };
+    document.addEventListener('keydown', function (e) {
+      if (!e || e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+      var t = e.target;
+      if (!t || !t.id || !ENTER_ACTIONS[t.id]) return;
+      e.preventDefault();
+      try { ENTER_ACTIONS[t.id](); } catch (eEnt) { typeof diagSwallow === 'function' && diagSwallow('08:enterAct', eEnt); }
+    });
+  })();

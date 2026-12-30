@@ -182,7 +182,7 @@ if(impFn){run(impFn);
 ok(kit.includes('"encrypt_failed"')||kit.includes('encrypt_failed'),'U20 原生 encrypt_failed 产生源');
 const metaSeg=seg(kit,'private static long syncNativeMetaNow','public static JSONObject getWidgetSnapshot');
 ok(metaSeg.includes('hasWidget')&&metaSeg.includes('hasMeta || hasWidget')&&metaSeg.includes('KEY_BG_META_HASH'),'U20 widget-only 分支同步维护哈希');
-const webPkg=JSON.parse(pkgSrc('web/package.json')); ok(webPkg.scripts.test.includes('unfixed-special'),'U20 web test 接 unfixed-special');
+const webPkg=JSON.parse(pkgSrc('web/package.json')); ok(webPkg.scripts.test.includes('run-web-tests.mjs') || webPkg.scripts.test.includes('unfixed-special'),'U20 web test 接 unfixed-special');
 const cloudPkg=JSON.parse(pkgSrc('cloudbase/community-cloud/package.json')); ok(cloudPkg.scripts.test.includes('c18-strong-signal'),'U20 cloud test 接 c18');
 ok(pkgSrc('cloudbase/community-cloud/test/c18-strong-signal.test.js').includes("COMMUNITY_DB = 'memory'"),'U20 c18 自设 COMMUNITY_DB=memory');
 

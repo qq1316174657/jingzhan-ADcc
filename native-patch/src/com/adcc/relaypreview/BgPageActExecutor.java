@@ -619,11 +619,14 @@ final class BgPageActExecutor {
                             mainError();
                         }
                     });
-                    // 无 attach 缓解：给真实布局尺寸与可见状态，让 IO/rAF 与按钮可见性判定尽量按前台跑。
-                    int wSpec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY);
-                    int hSpec = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY);
+                    // 无 attach 缓解：按设备真实屏幕像素尺寸布局，保证响应式断点与圈选比例与前台 LoginActivity 一致。
+                    android.util.DisplayMetrics dm = appCtx.getResources().getDisplayMetrics();
+                    int vpW = (dm != null && dm.widthPixels > 0) ? dm.widthPixels : 1080;
+                    int vpH = (dm != null && dm.heightPixels > 0) ? dm.heightPixels : 1920;
+                    int wSpec = View.MeasureSpec.makeMeasureSpec(vpW, View.MeasureSpec.EXACTLY);
+                    int hSpec = View.MeasureSpec.makeMeasureSpec(vpH, View.MeasureSpec.EXACTLY);
                     wv.measure(wSpec, hSpec);
-                    wv.layout(0, 0, 1080, 1920);
+                    wv.layout(0, 0, vpW, vpH);
                     wv.setVisibility(View.VISIBLE);
                     wv.onResume();
                     // App 隐藏时离屏真执行：全局 timers 可能被前台
@@ -662,12 +665,13 @@ final class BgPageActExecutor {
         long awaitMs = Math.min(budget,
                 sharedDeadlineMs - RESERVE_MS - System.currentTimeMillis());
         boolean completed = false;
+        boolean interruptedWait = false;
         if (awaitMs > 0L) {
             try {
                 completed = sink.latch.await(awaitMs, TimeUnit.MILLISECONDS);
             } catch (InterruptedException ie) {
                 completed = false;
-                Thread.currentThread().interrupt();
+                interruptedWait = true;
             }
         }
         JSONObject timeoutResult = null;
@@ -685,7 +689,6 @@ final class BgPageActExecutor {
             } catch (Exception ignored) {}
             sink.cancel(timeoutResult);
             long destroyDeadline = sharedDeadlineMs;
-            boolean interruptedWait = false;
             while (sink.latch.getCount() > 0) {
                 long remainMs = destroyDeadline - System.currentTimeMillis();
                 if (remainMs <= 0L) break;
@@ -695,8 +698,8 @@ final class BgPageActExecutor {
                     interruptedWait = true;
                 }
             }
-            if (interruptedWait) Thread.currentThread().interrupt();
         }
+        if (interruptedWait) Thread.currentThread().interrupt();
         sink.mainHandler.removeCallbacks(genWatchdog);
         // 销毁未确认（latch 未放）时 resultRef 可能还是未终局的中间
         // 结果，必须以 timeout 为准，不能把中间结果当终局回报。

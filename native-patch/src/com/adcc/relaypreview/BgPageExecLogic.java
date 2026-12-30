@@ -129,7 +129,8 @@ final class BgPageExecLogic {
             if (!Double.isNaN(rw) && rw > 0 && rw <= 1.2) out.put("rw", Math.round(rw * 1000) / 1000.0);
             if (!Double.isNaN(rh) && rh > 0 && rh <= 1.2) out.put("rh", Math.round(rh * 1000) / 1000.0);
             double py = raw.optDouble("py", Double.NaN);
-            if (!Double.isNaN(py) && py >= 0 && py <= 50000) out.put("py", Math.round(py));
+            if (!Double.isNaN(py) && py >= 0 && py <= 1.01) out.put("py", Math.round(Math.max(0.0, Math.min(1.0, py)) * 1000) / 1000.0);
+            else if (!Double.isNaN(py) && py > 1.01 && py <= 50000) out.put("py", Math.round(py));
             if (raw.optBoolean("fix", false) || raw.optInt("fix", 0) != 0) out.put("fix", 1);
             return out;
         } catch (Exception e) {
@@ -168,6 +169,8 @@ final class BgPageExecLogic {
             out.put("y", Math.round(Math.max(0.0, Math.min(1.0, y)) * 1000) / 1000.0);
             out.put("w", Math.round(Math.max(0.0, Math.min(1.0, w)) * 1000) / 1000.0);
             out.put("h", Math.round(Math.max(0.0, Math.min(1.0, h)) * 1000) / 1000.0);
+            double sy = raw.optDouble("sy", Double.NaN);
+            if (!Double.isNaN(sy) && sy >= 0.0 && sy < 100000.0) out.put("sy", Math.round(sy));
             return out;
         } catch (Exception e) {
             return null;
@@ -461,13 +464,20 @@ final class BgPageExecLogic {
             double qpu = quotaPerUnit > 0 ? quotaPerUnit : 500000.0;
             double netQuota = act.optDouble("netQuota", 0);
             double netAmt = act.optDouble("netAmt", 0);
+            double netPts = act.optDouble("netPts", 0);
+            boolean isPoints = false;
             double amount = netQuota > 0 ? netQuota / qpu : (netAmt > 0 ? netAmt : 0);
+            if (amount <= 0 && netPts > 0) {
+                amount = netPts;
+                isPoints = true;
+            }
             boolean netOk = act.optBoolean("netOk", false);
             boolean successHint = act.optBoolean("successHint", false);
             if ((netOk || successHint) && amount > 0) {
                 JSONObject m = verdict("done", "page_exec_done", false, false, true, amount);
                 try {
                     m.put("netOk", netOk);
+                    if (isPoints) m.put("isPoints", true);
                     // successHint 单独证据弱于前台：调用方须余额 delta 核验后才落戳。
                     if (!netOk) m.put("needsBalanceVerify", true);
                 } catch (Exception ignored) {}
@@ -475,11 +485,17 @@ final class BgPageExecLogic {
             }
             if (act.optBoolean("netAlready", false) && !netOk && !successHint
                     && claimedText(act.optString("text", ""))) {
-                // already 须签到类接口回执（netReq 路径命中），防非签到接口误判。
+                // already 须签到类接口回执（优先读只读 netAlUrl，兼容 Turnstile 场景下 netReq 被有意清空），防非签到接口误判。
                 JSONObject nr = act.optJSONObject("netReq");
-                String nrUrl = nr != null ? nr.optString("url", "").toLowerCase(java.util.Locale.US) : "";
+                String nrUrl = act.optString("netAlUrl", "");
+                if (nrUrl == null || nrUrl.length() == 0) {
+                    nrUrl = nr != null ? nr.optString("url", "") : "";
+                }
+                nrUrl = nrUrl != null ? nrUrl.toLowerCase(java.util.Locale.US) : "";
                 if (nrUrl.contains("check") || nrUrl.contains("sign") || nrUrl.contains("claim")
-                        || nrUrl.contains("reward") || nrUrl.contains("welfare")) {
+                        || nrUrl.contains("reward") || nrUrl.contains("welfare")
+                        || nrUrl.contains("attendance") || nrUrl.contains("daily")
+                        || nrUrl.contains("bonus") || nrUrl.contains("qiandao")) {
                     return verdict("already", "page_exec_already", false, false, true, 0);
                 }
                 JSONObject m = verdict("manual", "page_exec_unconfirmed", true, true, false, 0);

@@ -126,6 +126,7 @@ public class ContinuousTaskService extends Service {
     }
 
     private PowerManager.WakeLock wakeLock = null;
+    private android.net.wifi.WifiManager.WifiLock wifiLock = null;
     // J-09: WakeLock renewal is bounded: one activation holds at most 6h.
     private static final long WAKELOCK_MAX_TOTAL_MS = 6L * 60L * 60L * 1000L;
     private long wakeLockFirstAcquireAt = 0L;
@@ -383,8 +384,40 @@ public class ContinuousTaskService extends Service {
                 }
                 long remainMs = WAKELOCK_MAX_TOTAL_MS - heldMs;
                 wakeLock.acquire(Math.min(30L * 60L * 1000L, remainMs));
+                if (gatewayKeepAlive) {
+                    acquireWifiLockLocked();
+                } else {
+                    releaseWifiLockLocked();
+                }
             } catch (Throwable ignored) {}
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void acquireWifiLockLocked() {
+        try {
+            if (wifiLock == null) {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                        getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = (Build.VERSION.SDK_INT >= 29)
+                            ? android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "MirrorStation:GatewayWifi");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void releaseWifiLockLocked() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        } catch (Throwable ignored) {}
+        wifiLock = null;
     }
 
     private void releaseWakeLockLocked() {
@@ -393,6 +426,7 @@ public class ContinuousTaskService extends Service {
         } catch (Throwable ignored) {}
         wakeLock = null;
         wakeLockFirstAcquireAt = 0L;
+        releaseWifiLockLocked();
     }
 
     private void releaseWakeLock() {

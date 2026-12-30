@@ -49,7 +49,7 @@ ok((m09.match(/ckPageDefault/g) || []).length >= 4, 'R2 备份导入合并/新�
 
 /* diag 时区：按站服务器时钟判陈旧，未来远戳陈旧 */
 const stale = new Function(
-  extract(m01, 'fmtLocalDate') + extract(m01, 'todayStr') + extract(m01, 'stationExplicitTzOffsetMin') + extract(m01, 'stationClockOffsetMs')
+  extract(m01, 'fmtLocalDate') + extract(m01, 'fmtUtcDate') + extract(m01, 'stationExplicitTzOffsetMin') + extract(m01, 'todayStr') + extract(m01, 'stationClockOffsetMs')
   + extract(m01, 'stationDayAt') + extract(m01, 'stationTodayStr') + extract(m01, 'ckDiagStale')
   + ';return ckDiagStale;')();
 const now = Date.now();

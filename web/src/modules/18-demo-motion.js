@@ -335,25 +335,17 @@
     });
   }
 
-  function runDetailEntrance(host) {
+  function runDetailEntrance(host, isSwitch) {
     if (!host) return;
     ensureButtonShines(host);
     if (!canRunMotion()) return;
-    var parts = host.querySelectorAll('#detailHero, #detailAcctWrap, #detailUsageCard, #detailStatusCard, #detailAccessCard, #detailMore');
-    for (var i = 0; i < parts.length; i++) {
-      parts[i].classList.remove('jz-drise');
-      parts[i].style.setProperty('--i', Math.min(i, 3));
+    /* 120Hz 零卡顿：详情打开由 #detailHost CSS 平滑滑入、切站由 #detailWrap 沿手势方向滑入，
+       不再在下一帧给 6 张卡片叠 960ms .jz-drise（避免首帧闪烁消失、多 GPU 层互抢及 320ms 后 backdrop-filter 逐帧重模糊）；
+       仅对当前已展开的用量进度条播放轻量入场。 */
+    if (!isSwitch) {
+      var openUsage = host.querySelector('#detailUsageCard.open');
+      if (openUsage) animateProgressBars(openUsage, 80, true);
     }
-    requestAnimationFrame(function () {
-      for (var j = 0; j < parts.length; j++) {
-        (function (el) {
-          if (!el || !el.isConnected) return;
-          el.classList.add('jz-drise');
-          el.addEventListener('animationend', function () { el.classList.remove('jz-drise'); }, { once: true });
-        })(parts[j]);
-      }
-      animateProgressBars(host, 120, true);
-    });
   }
 
   function animateModelOverlayRows(overlay) {
@@ -365,12 +357,12 @@
       if (typeof el.animate !== 'function') continue;
       el.animate(
         [
-          { opacity: 0, transform: 'translate3d(0, 8px, 0) scale(.992)' },
-          { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' }
+          { opacity: 0.86, transform: 'translate3d(0, 6px, 0)' },
+          { opacity: 1, transform: 'translate3d(0, 0, 0)' }
         ],
         {
-          duration: 420,
-          delay: 30 + i * 32,
+          duration: 200,
+          delay: Math.min(i * 14, 96),
           easing: 'cubic-bezier(.22, 1, .36, 1)',
           fill: 'backwards'
         }
@@ -537,9 +529,10 @@
         var isOpen = detailHost.classList.contains('active');
         var stid = detailHost.getAttribute('data-stid') || '';
         if (isOpen && (!_detailWasOpen || stid !== _lastDetailStid)) {
+          var _wasOpenBefore = _detailWasOpen;
           _detailWasOpen = true;
           _lastDetailStid = stid;
-          runDetailEntrance(detailHost);
+          runDetailEntrance(detailHost, _wasOpenBefore);
         } else if (!isOpen) {
           _detailWasOpen = false;
           _lastDetailStid = '';

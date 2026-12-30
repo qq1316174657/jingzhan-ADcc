@@ -6,7 +6,7 @@
 // Muse patrolling listed content for takedown.
 const { safeGet } = require('./safeFetch');
 const keywords = require('./keywords');
-const { stripHtml, stationKey, sameSiteDomain } = require('./util');
+const { stripHtml, stationKey, sameSiteDomain, isMultiTenantHost } = require('./util');
 const { hasSecretText } = require('./validate');
 const { findProfanity } = require('./profanity');
 // Station-controlled strings (system_name/site_name) end up in the public
@@ -172,11 +172,24 @@ async function verifyStation(input, deps) {
       reasons: earlyReasons });
   }
 
-  // 2) Type fingerprinting
+  // 2) Type fingerprinting (enforce same-site redirect check on API probes to prevent
+  // cross-domain impersonation where an attacker redirects /api/status or /v1/models
+  // to a legitimate station).
   let newapiScore = 0; let sub2Score = 0; let systemName = ''; let systemNameFromTitleOnly = false;
   let statusData = null; let settingsData = null;
   let registerInfo = null; // C06 {state, methods} from public config
-  if (statusR.ok) {
+  let apiRedirectIssue = '';
+  const checkApiRedir = (r, label) => {
+    if (!r || !r.ok || !r.v || !r.v.finalUrl) return false;
+    const iss = redirectIssue(url, r.v.finalUrl);
+    if (iss) {
+      if (!apiRedirectIssue) apiRedirectIssue = label + ' ' + iss;
+      add(label + '_redirect_same_site', false, iss);
+      return true;
+    }
+    return false;
+  };
+  if (statusR.ok && !checkApiRedir(statusR, 'newapi_status')) {
     const stOkHttp = statusR.v.status >= 200 && statusR.v.status < 300;
     const j = stOkHttp ? tryJson(statusR.v.text) : null;
     if (j && j.success === true && j.data && typeof j.data === 'object') {
@@ -187,7 +200,7 @@ async function verifyStation(input, deps) {
       add('newapi_status', true, 'system_name=' + (systemName || '(空)'));
     } else add('newapi_status', false, 'HTTP ' + statusR.v.status);
   } else add('newapi_status', false, probeErrText(statusR.e));
-  if (settingsR.ok) {
+  if (settingsR.ok && !checkApiRedir(settingsR, 'sub2api_settings')) {
     const setOkHttp = settingsR.v.status >= 200 && settingsR.v.status < 300;
     const j = setOkHttp ? tryJson(settingsR.v.text) : null;
     if (j && (j.code === 0 || j.code === 200) && j.data && typeof j.data === 'object' &&
@@ -218,7 +231,7 @@ async function verifyStation(input, deps) {
       if (meR.v.status === 401 && j && 'code' in j && 'message' in j) { sub2Score += 25; add('sub2api_auth_me_401', true, ''); }
     }
   }
-  if (!systemName && publicSiteR && publicSiteR.ok) {
+  if (!systemName && publicSiteR && publicSiteR.ok && !checkApiRedir(publicSiteR, 'public_site')) {
     const j = tryJson(publicSiteR.v.text);
     const d = j && (j.data && typeof j.data === 'object' ? j.data : j);
     if (d && typeof d === 'object') {
@@ -260,9 +273,13 @@ async function verifyStation(input, deps) {
     dualStrongFingerprint ? 'NewAPI 与 Sub2API 双强指纹并存'
       : '公开配置已知字段 ' + configFieldRichness + ' 个');
 
+  if (apiRedirectIssue && !homeRedirect) {
+    homeRedirect = apiRedirectIssue;
+    score = Math.min(score, 40);
+  }
   // 3) /v1/models presence (probed in parallel above; no key sent, ever)
   let modelsOk = false; let modelCount = null;
-  if (modelsR.ok) {
+  if (modelsR.ok && !checkApiRedir(modelsR, 'models')) {
     const r = modelsR.v;
     const j = tryJson(r.text);
     // 空模型数组不算强信号：伪造站最容易回 {"data":[]}。
@@ -379,7 +396,8 @@ async function verifyStation(input, deps) {
       detectedType !== 'unknown' && typeConfidence >= 50 && modelsOk && systemName && !systemNameFromTitleOnly &&
       !typeMismatch && !dualStrongFingerprint && configRichEnough &&
       (!input.inviteUrl || inviteRegisterEvidence) &&
-      inviteDomainMatch !== false && !nonStandardPort && !homeRedirect &&
+      inviteDomainMatch !== false && !isMultiTenantHost(url) && !(input.inviteUrl && isMultiTenantHost(input.inviteUrl)) &&
+      !nonStandardPort && !homeRedirect &&
       !inviteRedirect && !inviteDead && !inviteLoginOnly && !inviteReferralStripped && !truncated && home.status < 400) {
     verdict = 'pass'; reasons.push('存活、强指纹、官方名与开放注册明示、/v1/models 存在、无关键词命中');
   } else {
@@ -391,6 +409,7 @@ async function verifyStation(input, deps) {
     else if (!registerOpenEvidence) reasons.push('注册开放状态未明示，须人工确认');
     if (!systemName) reasons.push('未取到官方名（system_name/site_name/标题），须人工核实官方名后上架');
     if (truncated) reasons.push('探测响应超限截断，判型依据不完整，须人工确认');
+    if (isMultiTenantHost(url) || (input.inviteUrl && isMultiTenantHost(input.inviteUrl))) reasons.push('使用多租户公共托管/动态域名后缀，按防钓鱼策略转人工复核');
     if (inviteRedirect) reasons.push(inviteRedirect + '，防钓鱼跳转，须人工确认');
     else if (inviteDomainMatch === false) reasons.push('邀请链接域名与站点不一致或为非标准端口，防钓鱼跳转，须人工确认');
     if (inviteLoginOnly) reasons.push('邀请链接落登录页，不是注册页，须人工确认');

@@ -660,42 +660,66 @@ var COMMUNITY_PAGE_SIZE = 100;
 var COMMUNITY_PAGE_ENDPOINTS = { stations: '/listStations', anns: '/listAnnouncements', activities: '/listActivities' };
 function communityPageFooterHtml(kind, loaded) {
   var pg = communityState._page && communityState._page[kind];
-  if (!pg || communityState.demo) return '';
+  var isTabReal = kind === 'stations' ? !!communityState._hasRealSt
+    : (kind === 'anns' ? !!communityState._hasRealAnn : !!communityState._hasRealAct);
+  if (!pg || !isTabReal) return '';
   if (!pg.hasMore && pg.total == null) return '';
   var totalTxt = pg.total != null ? ('共 ' + pg.total + ' 条') : '总数未知';
   if (!pg.hasMore) return '<p class="cm-hint">已显示 ' + loaded + ' / ' + totalTxt + '</p>';
+  var btnDis = !!(pg.loading || communityState.loading);
+  var btnTxt = communityState.loading ? '刷新中…' : (pg.loading ? '加载中…' : '加载更多');
   return '<div class="cm-actions"><span class="cm-hint">已显示 ' + loaded + ' / ' + totalTxt + '</span>' +
-    '<button type="button" class="btn btn-ghost" ' + (pg.loading ? 'disabled' : '') +
-    ' onclick="communityLoadMore(\'' + kind + '\')">' + (pg.loading ? '加载中…' : '加载更多') + '</button></div>';
+    '<button type="button" class="btn btn-ghost" ' + (btnDis ? 'disabled' : '') +
+    ' onclick="communityLoadMore(\'' + kind + '\')">' + btnTxt + '</button></div>';
+}
+function _cmBumpPageSeq(kind) {
+  if (!communityState._pageSeq) communityState._pageSeq = { stations: 0, anns: 0, activities: 0 };
+  communityState._pageSeq[kind] = (communityState._pageSeq[kind] || 0) + 1;
+  return communityState._pageSeq[kind];
+}
+function _cmInvalidateAllLoadMore() {
+  ['stations', 'anns', 'activities'].forEach(function (k) {
+    _cmBumpPageSeq(k);
+    if (communityState._page && communityState._page[k]) communityState._page[k].loading = false;
+  });
 }
 function communityLoadMore(kind) {
   var pg = communityState._page && communityState._page[kind];
   var endpoint = COMMUNITY_PAGE_ENDPOINTS[kind];
-  if (!pg || !endpoint || pg.loading || !pg.hasMore || !communityApiBase()) return Promise.resolve(false);
+  if (!pg || !endpoint || pg.loading || !pg.hasMore || !communityApiBase() || communityState.loading) return Promise.resolve(false);
   var loadSeq = communityState._loadSeq;
+  var pageSeq = _cmBumpPageSeq(kind);
   pg.loading = true;
   renderCommunity();
   var nextPage = (pg.page || 1) + 1;
   return communityFetch(endpoint + '?page=' + nextPage + '&pageSize=' + COMMUNITY_PAGE_SIZE, { timeoutMs: COMMUNITY_LIST_TIMEOUT_MS })
     .then(function (d) {
-      if (loadSeq !== communityState._loadSeq) return false;
+      var curPg = communityState._page && communityState._page[kind];
+      if (loadSeq !== communityState._loadSeq || !communityState._pageSeq || pageSeq !== communityState._pageSeq[kind]) {
+        return false;
+      }
       var items = (d && d.items) || [];
       var cur = communityState[kind] || [];
       var seen = {};
       cur.forEach(function (it) { if (it && it.id) seen[it.id] = true; });
       var added = items.filter(function (it) { return !(it && it.id && seen[it.id]); });
       communityState[kind] = cur.concat(added);
-      pg.page = nextPage;
-      var info = communityPageInfo(d, communityState[kind].length, COMMUNITY_PAGE_SIZE);
-      pg.total = info.total;
-      pg.hasMore = info.hasMore && added.length > 0;
-      pg.loading = false;
+      if (curPg) {
+        curPg.page = nextPage;
+        var info = communityPageInfo(d, communityState[kind].length, COMMUNITY_PAGE_SIZE);
+        curPg.total = info.total;
+        curPg.hasMore = info.hasMore && added.length > 0;
+        curPg.loading = false;
+      }
       renderCommunity();
       return true;
     })
     .catch(function (e) {
-      if (loadSeq !== communityState._loadSeq) return false;
-      pg.loading = false;
+      var curPg = communityState._page && communityState._page[kind];
+      if (loadSeq !== communityState._loadSeq || !communityState._pageSeq || pageSeq !== communityState._pageSeq[kind]) {
+        return false;
+      }
+      if (curPg) curPg.loading = false;
       typeof diagSwallow === 'function' && diagSwallow('19:loadMore:' + kind, e);
       tipMsg('加载更多失败，请重试', 3200, 'err');
       renderCommunity();
@@ -709,6 +733,12 @@ function communityLoad(opts) {
     return communityState._loadPromise;
   }
   var seq = ++communityState._loadSeq;
+  _cmInvalidateAllLoadMore();
+  var refreshPageSeqs = {
+    stations: communityState._pageSeq.stations,
+    anns: communityState._pageSeq.anns,
+    activities: communityState._pageSeq.activities
+  };
   /* 已有数据时刷新后台静默：保留旧画面原地更新，绝不先重渲染一帧
      制造空白/重影，只同步顶栏刷新钮，回来后 morph patch。 */
   var _host0 = document.getElementById('communityHost');
@@ -759,15 +789,18 @@ function communityLoad(opts) {
        即 _hasReal, 另一表首载失败留空冒充真实空列表; 活动失败被吞,
        陈旧活动冒充新鲜; 文案笼统「已保留上次数据」与实际更新不符。 */
     var failed = [], demoFilled = [], staleKept = [];
-    if (r[0].ok) { communityState.stations = r[0].v; if (!r[0].skipped) { communityState._hasRealSt = true; fa.stations = Date.now(); } }
+    if (r[0].ok) { if (communityState._pageSeq && communityState._pageSeq.stations === refreshPageSeqs.stations) communityState.stations = r[0].v; if (!r[0].skipped) { communityState._hasRealSt = true; fa.stations = Date.now(); } }
     else if (!communityState._hasRealSt) { communityState.stations = COMMUNITY_DEMO_STATIONS; demoFilled.push('新站分享'); failed.push('新站分享'); }
     else { staleKept.push('新站分享'); failed.push('新站分享'); }
-    if (r[1].ok) { communityState.anns = r[1].v; if (!r[1].skipped) { communityState._hasRealAnn = true; fa.anns = Date.now(); } }
+    if (r[1].ok) { if (communityState._pageSeq && communityState._pageSeq.anns === refreshPageSeqs.anns) communityState.anns = r[1].v; if (!r[1].skipped) { communityState._hasRealAnn = true; fa.anns = Date.now(); } }
     else if (!communityState._hasRealAnn) { communityState.anns = COMMUNITY_DEMO_ANNS; demoFilled.push('公告'); failed.push('公告'); }
     else { staleKept.push('公告'); failed.push('公告'); }
-    if (r[2].ok) { communityState.activities = r[2].v; communityState.actDemo = false; if (!r[2].skipped) { communityState._hasRealAct = true; fa.activities = Date.now(); } }
+    if (r[2].ok) { if (communityState._pageSeq && communityState._pageSeq.activities === refreshPageSeqs.activities) communityState.activities = r[2].v; communityState.actDemo = false; if (!r[2].skipped) { communityState._hasRealAct = true; fa.activities = Date.now(); } }
     else if (!communityState._hasRealAct) { communityState.activities = communityDemoActivities(); communityState.actDemo = true; demoFilled.push('活动'); failed.push('活动'); }
     else { staleKept.push('活动'); failed.push('活动'); }
+    if (!r[3] || !r[3].ok || r[3].v === 'fail') {
+      failed.push('投稿状态');
+    }
     communityState._hasReal = communityState._hasRealSt || communityState._hasRealAnn;
     communityState.demo = !(communityState._hasRealSt && communityState._hasRealAnn);
     var noApi = !communityApiBase();
@@ -822,22 +855,103 @@ function communitySyncNav(open) {
     if (bar && typeof applyTabTrackClasses === 'function') applyTabTrackClasses(document.getElementById('tabTrack'), bar, tab);
   }
 }
+function communityTrackSlidePlan(curTab, targetTab, isOpening) {
+  var curSlot = (curTab === 'tools') ? 3 : (curTab === 'chat' ? 1 : 0);
+  var tgtSlot = (targetTab === 'tools') ? 3 : (targetTab === 'chat' ? 1 : 0);
+  if (isOpening) {
+    var fromRight = curSlot > 2;
+    return {
+      hostFromLeft: fromRight,
+      vpShiftClass: fromRight ? 'cm-shift-right' : 'cm-shift-left'
+    };
+  }
+  var toRight = tgtSlot > 2;
+  return {
+    hostExitLeft: toRight,
+    vpStartX: toRight ? '100%' : '-100%'
+  };
+}
+window.communityTrackSlidePlan = communityTrackSlidePlan;
+
+function _cmCancelVpAnim(vp) {
+  if (vp && vp._cmSlideAnim) {
+    try { vp._cmSlideAnim.cancel(); } catch (eCmA) { typeof diagSwallow === 'function' && diagSwallow('19:vpAnim', eCmA); }
+    vp._cmSlideAnim = null;
+  }
+}
+
+function _cmCancelHostAnim(host) {
+  if (host && host._cmSlideAnim) {
+    try { host._cmSlideAnim.cancel(); } catch (eCmH) { typeof diagSwallow === 'function' && diagSwallow('19:hostAnim', eCmH); }
+    host._cmSlideAnim = null;
+  }
+}
+
 function openCommunity() {
   var host = document.getElementById('communityHost');
   if (!host) return;
   var finishSwitch = switchTiming.begin('community');
+  document.body.classList.remove('dock-compact');
   document.body.classList.add('cm-open');
   communityState._cmVisible = true;
   var wasOpen = host.classList.contains('open');
   if (!wasOpen && !communityState._enteredOnce) communityState._enter = 'open';
   /* 登记打开层栈：返回键关分享、横滑手势见层栈非空自动让行（07/08 模块） */
   if (typeof layerPush === 'function') layerPush('community');
-  host.classList.remove('no-anim', 'from-left');
-  host.classList.add('open');
+  var vp = document.getElementById('tabViewport');
+  var canAnim = !wasOpen && typeof communityCanMotion === 'function' && communityCanMotion();
+  var plan = communityTrackSlidePlan(typeof activeTab !== 'undefined' ? activeTab : 'stations', 'community', true);
+  if (canAnim && typeof markTabSliding === 'function') markTabSliding(650);
+  _cmCancelHostAnim(host);
+  _cmCancelVpAnim(vp);
+  host.classList.remove('dragging');
+  host.style.transform = '';
+  if (wasOpen) {
+    host.classList.remove('no-anim');
+    host.classList.add('open');
+  } else if (canAnim) {
+    /* 若预泊侧与目标来向不一致（例如曾向工具关页停在左侧，现从助手进入），用 WAAPI 从精确起点滑入，零强制回流 */
+    var alreadyParkedSide = host.classList.contains('from-left') === plan.hostFromLeft;
+    host.classList.toggle('from-left', plan.hostFromLeft);
+    if (alreadyParkedSide) {
+      host.classList.remove('no-anim');
+      host.classList.add('open');
+    } else {
+      host.classList.add('no-anim', 'open');
+      if (typeof host.animate === 'function') {
+        var fromH = plan.hostFromLeft ? 'translate3d(-100%, 0, 0)' : 'translate3d(100%, 0, 0)';
+        try {
+          host._cmSlideAnim = host.animate([{ transform: fromH }, { transform: 'translate3d(0, 0, 0)' }], {
+            duration: 640, easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+          });
+          host._cmSlideAnim.onfinish = function () { host._cmSlideAnim = null; host.classList.remove('no-anim'); };
+          host._cmSlideAnim.oncancel = function () { host._cmSlideAnim = null; host.classList.remove('no-anim'); };
+        } catch (eHa) { host.classList.remove('no-anim'); }
+      } else {
+        host.classList.remove('no-anim');
+      }
+    }
+    if (vp) {
+      vp.classList.remove('dragging', 'cm-no-anim', 'cm-shift-left', 'cm-shift-right');
+      vp.style.transform = '';
+      vp.classList.add(plan.vpShiftClass);
+    }
+  } else {
+    host.classList.add('no-anim');
+    host.classList.toggle('from-left', plan.hostFromLeft);
+    host.classList.add('open');
+    if (vp) {
+      vp.classList.add('cm-no-anim');
+      vp.classList.remove('dragging', 'cm-shift-left', 'cm-shift-right');
+      vp.style.transform = '';
+      vp.classList.add(plan.vpShiftClass);
+    }
+  }
   afterTabFrame('community', function () {
-    if (!wasOpen || !communityState.stations) communityLoad();
+    var hasDom = !!(host && host.querySelector('.cm-body'));
+    if (!communityState.stations) communityLoad();
     else if (communityState.tab === 'mine') communityRefreshMineStatus();
-    else renderCommunity();
+    else if (!hasDom || communityState._cmDirty || !wasOpen && !communityState._enteredOnce) renderCommunity();
   });
   if (typeof jzSetHostInert === 'function') jzSetHostInert(host, false); else { host.removeAttribute('inert'); host.setAttribute('aria-hidden', 'false'); }
   communitySyncNav(true);
@@ -881,10 +995,48 @@ function closeCommunity(restoreNav, targetTab) {
   }
   if (!host.classList.contains('open')) { if (typeof jzSetHostInert === 'function') jzSetHostInert(host, true); if (typeof layerPop === 'function') layerPop('community'); return; }
   if (typeof layerPop === 'function') layerPop('community');
-  /* 退场方向与目标页一致：去工具(右)则分享向左滑出，回站点/助手(左)则向右滑出，统一 400ms var(--page-ease) */
-  var toTools = targetTab === 'tools' || (restoreNav !== false && typeof activeTab !== 'undefined' && activeTab === 'tools');
-  host.classList.toggle('from-left', toTools);
+  /* 退场与 #tabViewport 等速同步横滑（640ms var(--spring-smooth)），去工具向右滑入工具、回站点/助手向左滑回，1:1 对齐 #tabTrack */
+  var effTarget = targetTab || (typeof activeTab !== 'undefined' ? activeTab : 'stations');
+  var planOut = communityTrackSlidePlan('community', effTarget, false);
+  var vp = document.getElementById('tabViewport');
+  var canAnimOut = typeof communityCanMotion === 'function' && communityCanMotion();
+  if (canAnimOut && typeof markTabSliding === 'function') markTabSliding(650);
+  _cmCancelHostAnim(host);
+  _cmCancelVpAnim(vp);
+  host.classList.remove('dragging', 'no-anim');
+  host.style.transform = '';
+  host.classList.toggle('from-left', planOut.hostExitLeft);
   host.classList.remove('open');
+  if (vp) {
+    vp.classList.remove('dragging');
+    vp.style.transform = '';
+    if (!canAnimOut) {
+      vp.classList.add('cm-no-anim');
+      vp.classList.remove('cm-shift-left', 'cm-shift-right');
+    } else {
+      var wantShift = planOut.hostExitLeft ? 'cm-shift-right' : 'cm-shift-left';
+      var alreadyOnSide = vp.classList.contains(wantShift);
+      if (alreadyOnSide) {
+        vp.classList.remove('cm-no-anim', 'cm-shift-left', 'cm-shift-right');
+      } else {
+        /* 跨侧离开（如助手->分享->工具）：屏外切到目标侧并用纯 GPU WAAPI 同步滑入，零强制回流 */
+        vp.classList.add('cm-no-anim');
+        vp.classList.remove('cm-shift-left', 'cm-shift-right');
+        if (typeof vp.animate === 'function') {
+          try {
+            vp._cmSlideAnim = vp.animate([
+              { transform: 'translate3d(' + planOut.vpStartX + ', 0, 0)' },
+              { transform: 'translate3d(0, 0, 0)' }
+            ], { duration: 640, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+            vp._cmSlideAnim.onfinish = function () { vp._cmSlideAnim = null; vp.classList.remove('cm-no-anim'); };
+            vp._cmSlideAnim.oncancel = function () { vp._cmSlideAnim = null; vp.classList.remove('cm-no-anim'); };
+          } catch (eVa) { vp.classList.remove('cm-no-anim'); }
+        } else {
+          vp.classList.remove('cm-no-anim');
+        }
+      }
+    }
+  }
   if (typeof jzSetHostInert === 'function') jzSetHostInert(host, true, document.getElementById(targetTab === 'tools' ? 'navTools' : (targetTab === 'chat' ? 'navChat' : (targetTab === 'stations' ? 'navStations' : 'navCommunity'))));
   else host.setAttribute('aria-hidden', 'true');
   if (restoreNav !== false) {
@@ -2351,7 +2503,7 @@ async function communityAutoFetchInvite(key, silent) {
       try { res = await fetcher(base + paths[pi], { method: 'GET', headers: headers, timeoutMs: 6500 }); } catch (eReq) { typeof diagSwallow === 'function' && diagSwallow('19:2096', eReq); }
       if (!res || !res.ok || !res.text) continue;
       var parsed = null;
-      try { parsed = JSON.parse(res.text); } catch (eJ) { typeof diagSwallow === 'function' && diagSwallow('19:2099', eJ); }
+      try { parsed = (typeof safeJsonParseNoProto === 'function') ? safeJsonParseNoProto(res.text) : JSON.parse(res.text); } catch (eJ) { typeof diagSwallow === 'function' && diagSwallow('19:2099', eJ); }
       if (!parsed || typeof parsed !== 'object') continue;
       found = communityExtractInviteFromObj(st, parsed, isNewApi);
       if (found) break;
@@ -2364,7 +2516,8 @@ async function communityAutoFetchInvite(key, silent) {
     communityState.shareInvite[key] = found;
     var crossDomainWarn = false;
     try {
-      var stHost = new URL(String(st.url || '')).hostname.toLowerCase();
+      var stRawUrl = String(st.siteUrl || st.url || (typeof siteOrigin === 'function' ? siteOrigin(st) : '') || '');
+      var stHost = stRawUrl ? new URL(stRawUrl).hostname.toLowerCase() : '';
       var invHost = new URL(String(found)).hostname.toLowerCase();
       if (stHost && invHost && stHost !== invHost && !invHost.endsWith('.' + stHost) && !stHost.endsWith('.' + invHost)) {
         crossDomainWarn = true;
@@ -2396,7 +2549,10 @@ function communityToggleShare(el) {
   communityState.shareSel[key] = el.checked;
   var fields = document.querySelector('[data-fields="' + key + '"]');
   if (fields) fields.classList.toggle('open', el.checked);
-  var n = Object.keys(communityState.shareSel).filter(function (k) { return communityState.shareSel[k]; }).length;
+  Object.keys(communityState.shareSel).forEach(function (k) {
+    if (communityState.shareSel[k] && communityCandidateShareStatus(k)) delete communityState.shareSel[k];
+  });
+  var n = Object.keys(communityState.shareSel).filter(function (k) { return communityState.shareSel[k] && !communityCandidateShareStatus(k); }).length;
   var btn = document.querySelector('.cm-share-submit');
   if (btn && !communityState.submittingShare) {
     btn.disabled = !n;

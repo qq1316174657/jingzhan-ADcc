@@ -68,7 +68,7 @@ function extractJavaJs(rel, name) {
 function loadFns(file, names, globals) {
   const text = read(file);
   const ctx = vm.createContext(Object.assign(
-    { console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array }, globals || {}));
+    { console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, ckIsAbortedNow: () => false }, globals || {}));
   vm.runInContext(names.map((n) => extractFn(text, n)).join('\n'), ctx);
   return ctx;
 }

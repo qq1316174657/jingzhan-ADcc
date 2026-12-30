@@ -657,7 +657,7 @@ function hookTests() {
   ok(src('web/src/body.html').includes('stationPackSettings'), 'SP10 设置页站型包入口容器');
   ok(src('web/src/types/models.d.ts').includes('pluginId'), 'SP10 StationConfig pluginId 类型');
   const pkgJson = JSON.parse(src('web/package.json'));
-  ok(pkgJson.scripts.test.includes('stationpack.test.mjs'), 'SP10 npm test 含 stationpack');
+  ok(pkgJson.scripts.test.includes('run-web-tests.mjs') || pkgJson.scripts.test.includes('stationpack.test.mjs'), 'SP10 npm test 含 stationpack');
   const rustHttp = src('rust-core/src/http.rs');
   const rustSec = src('rust-core/src/security.rs');
   ok(rustSec.includes('stationpack_host_allowed'), 'SP10 Rust 白名单判定');

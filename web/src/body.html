@@ -1,8 +1,12 @@
 <svg id="liquidGlassSvg" style="position:fixed;width:0;height:0;pointer-events:none;overflow:hidden" aria-hidden="true">
   <defs>
     <filter id="liquidGlassLens" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
-      <feImage href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAABUElEQVR42u3TMY0AIRRF0ZVCMyXVeKDAAg4oMDAJuSEZAxQ4wAIFHqgoab6UnawKNuHlGjjF+1GKS3ErjMIpguJRsGWvIiuqoiuGYilE8aM0l+bWGI3TBM2jYcteTdZUTdcMzdKI/gCWy3JbjMVZguWxsGWvJVuqpVuGZVnEfgDP5bk9xuM8wfN42LLXkz3V0z3DszziP0DkitwRE3GREHkibNkbyZEa6ZERWRGJHwAuuMGAgwAPm+6FDBU6DFggHMABHMABHMABHMABHMABHMABHMABHMD/BSSuxJ0wCZcIiSfBlr2JnKiJnhiJlZD0AQpX4S6YgiuEwlNgy95CLtRCL4zCKkj5AI2rcTdMwzVC42mwZW8jN2qjN0ZjNaR9gMk1uSdm4iZh8kzYsneSJ3XSJ2OyJjI/gHAJt2AEJwThkb937NcrZKEKXRjCEkT4BU8DALWUD+A6AAAAAElFTkSuQmCC" preserveAspectRatio="none" result="lensMap"/>
-      <feDisplacementMap in="SourceGraphic" in2="lensMap" scale="3" xChannelSelector="R" yChannelSelector="G"/>
+      <feImage href="data:image/png;base64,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" preserveAspectRatio="none" result="lensMap"/>
+      <feDisplacementMap in="SourceGraphic" in2="lensMap" scale="6" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="liquidPillLens" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feImage href="data:image/png;base64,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" preserveAspectRatio="none" result="pillMap"/>
+      <feDisplacementMap in="SourceGraphic" in2="pillMap" scale="8" xChannelSelector="R" yChannelSelector="G"/>
     </filter>
   </defs>
 </svg>
@@ -129,7 +133,7 @@
 <section id="communityHost" aria-hidden="true" aria-label="分享" inert></section>
 <div class="glass-dock-wrap">
   <nav class="liquid-tabbar" id="liquidTabbar" aria-label="主导航">
-    <div class="tab-liquid-pill"></div>
+    <div class="tab-liquid-pill"><span class="tab-pill-sheen" aria-hidden="true"></span></div>
     <button class="tab-item active" id="navStations" onclick="switchTab('stations')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1" fill="currentColor"/><circle cx="7" cy="17" r="1" fill="currentColor"/></svg>
       <span>站点</span>
@@ -154,12 +158,18 @@
 <div id="menuSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="更多操作">
   <div class="pop-head"><div class="rename-title">站点操作</div><button class="mo-close" onclick="closeDetailMenu()" aria-label="关闭">✕</button></div>
   <div class="sheet-body sheet-body-menu">
-    <button class="action-item" id="menuStarBtn" onclick="menuToggleStar()">☆ 收藏站点</button>
-    <button class="action-item" onclick="menuAccounts()">管理站点账号</button>
-    <button class="action-item" onclick="menuRename()">修改站点名称</button>
-    <button class="action-item" onclick="menuEdit()">编辑站点配置</button>
-    <button class="action-item" id="menuLogoutBtn" onclick="menuLogout()">退出登录</button>
-    <button class="action-item danger" onclick="menuDelete()">删除站点</button>
+    <div class="menu-grid">
+      <button type="button" class="action-item menu-tile" id="menuStarBtn" onclick="menuToggleStar()">☆ 收藏站点</button>
+      <button type="button" class="action-item menu-tile" onclick="menuAccounts()">多账号管理</button>
+      <button type="button" class="action-item menu-tile" onclick="menuCkCfg()">签到设置</button>
+      <button type="button" class="action-item menu-tile" onclick="menuPwEdit()">登录保活</button>
+      <button type="button" class="action-item menu-tile" onclick="menuRename()">修改站名</button>
+      <button type="button" class="action-item menu-tile" onclick="menuEdit()">站点配置</button>
+    </div>
+    <div class="menu-danger-row">
+      <button type="button" class="action-item menu-danger-btn" id="menuLogoutBtn" onclick="menuLogout()">退出登录</button>
+      <button type="button" class="action-item menu-danger-btn danger" onclick="menuDelete()">删除站点</button>
+    </div>
   </div>
   <div class="sheet-foot"><button class="btn" onclick="closeDetailMenu()">取消</button></div>
 </div>
@@ -309,7 +319,7 @@
       <div class="f-row">
         <div class="f-label lab">签到页地址</div>
         <input id="fCkPage" class="f-input" type="url" placeholder="可空，空＝按站型默认找" autocomplete="off" aria-label="签到页地址">
-        <div class="f-cred-hint">留空则自动识别</div>
+        <div class="f-cred-hint">留空自动识别 · 精细签到预设请在站点详情「签到页与按钮」中配置</div>
       </div>
       <div class="f-row">
         <div class="f-label lab">密钥页地址</div>
@@ -322,7 +332,7 @@
       </div>
       <div class="f-row" id="fHeadersRow">
         <div class="f-label lab">自定义请求头（JSON，选填）</div>
-        <textarea id="fCustomHeaders" class="f-textarea" style="min-height:3.6rem;font-family:var(--mono);font-size:12px" placeholder='{"User-Agent":"claude-cli/1.0","anthropic-beta":"..."}' aria-label="自定义请求头 JSON"></textarea>
+        <textarea id="fCustomHeaders" class="f-textarea mono" style="min-height:3.6rem" placeholder='{"User-Agent":"claude-cli/1.0","anthropic-beta":"..."}' aria-label="自定义请求头 JSON"></textarea>
         <div class="f-cred-hint">自动注入到 AI 助手对话、连通检测与模型拉取请求；也可直接让 AI 助手帮你配置并实测</div>
       </div>
       <div class="f-row" id="fProxyRow">
@@ -439,29 +449,62 @@
   <div class="pop-head"><div class="rename-title" id="ckCfgTitle">签到页与签到按钮</div><button class="mo-close" onclick="closeCkCfg()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
     <div class="f-row">
-      <label class="switch-row compact"><input type="checkbox" id="ckCfgEnabled" checked><span class="sw-tx">开启本站签到（不需要签到的站取消勾选即可关闭）</span></label>
+      <div class="f-label lab">签到方式（按站点类型选一项即可）</div>
+      <div class="ck-preset-grid" id="ckModePresets" role="group" aria-label="签到方式预设">
+        <button type="button" class="ck-preset-card on" data-mode="auto" onclick="selectCkCfgPreset('auto')">
+          <span class="ck-preset-t">自动识别</span>
+          <span class="ck-preset-s">标准接口 · 省心默认</span>
+        </button>
+        <button type="button" class="ck-preset-card" data-mode="page" onclick="selectCkCfgPreset('page')">
+          <span class="ck-preset-t">页面点一下</span>
+          <span class="ck-preset-s">可视化指认签到钮</span>
+        </button>
+        <button type="button" class="ck-preset-card" data-mode="relogin" onclick="selectCkCfgPreset('relogin')">
+          <span class="ck-preset-t">重登 / 首访即领</span>
+          <span class="ck-preset-s">登一次就发额度</span>
+        </button>
+        <button type="button" class="ck-preset-card" data-mode="off" onclick="selectCkCfgPreset('off')">
+          <span class="ck-preset-t">本站关闭签到</span>
+          <span class="ck-preset-s">不参与签到与待签</span>
+        </button>
+      </div>
+      <div style="display:none" aria-hidden="true">
+        <input type="checkbox" id="ckCfgEnabled" checked>
+        <input type="checkbox" id="ckCfgRelogin">
+        <input type="checkbox" id="ckCfgVisit">
+      </div>
     </div>
-    <div class="f-row">
-      <button type="button" class="btn btn-primary btn-block" onclick="pickCkPageManual()">打开站点 · 可视化定位签到按钮</button>
-      <div class="f-cred-hint">单页直接点签到按钮；多级菜单点底部「+ 标记第 1 步 / 第 2 步…」再点签到按钮</div>
+    <div id="ckCfgPageBox">
+      <div class="f-row">
+        <button type="button" class="btn btn-primary btn-block" onclick="pickCkPageManual()">打开站点 · 指一下签到按钮</button>
+        <div class="f-cred-hint">单页直接点签到按钮；多级菜单先点底部「+ 标记第 1 步」再点按钮</div>
+      </div>
+      <div class="f-row">
+        <div class="f-label lab">签到页地址（可留空自动找）</div>
+        <input id="ckCfgUrl" class="f-input" type="url" placeholder="可空＝自动发现，如 /welfare" autocomplete="off" aria-label="签到页地址">
+      </div>
     </div>
-    <div class="f-row">
-      <div class="f-label lab">签到页地址</div>
-      <input id="ckCfgUrl" class="f-input" type="url" placeholder="可空＝自动发现，如 /welfare" autocomplete="off" aria-label="签到页地址">
+    <div id="ckCfgReloginQuickBox" class="ck-quick-subbox" style="display:none">
+      <div class="f-label lab">选择触发方式</div>
+      <div class="ck-quick-pills" id="ckReloginQuickSeg" role="group" aria-label="重登与首访触发方式">
+        <div class="pill-seg-thumb"></div>
+        <button type="button" class="ck-qpill on" id="ckQuickReloginBtn" onclick="selectCkReloginSubMode('relogin')">退出重登领额度</button>
+        <button type="button" class="ck-qpill" id="ckQuickVisitBtn" onclick="selectCkReloginSubMode('visit')">每日首访即领</button>
+      </div>
     </div>
-    <div class="f-row">
-      <button type="button" class="btn btn-soft btn-block" id="ckCfgTestBtn" onclick="testCkCfgTrigger()">检测能否正常触发签到</button>
+    <div class="f-row" id="ckCfgTestWrap">
+      <button type="button" class="btn btn-soft btn-block" id="ckCfgTestBtn" onclick="testCkCfgTrigger()">测一下能否正常签到</button>
       <div class="ck-trig-box" id="ckCfgTestMsg"></div>
     </div>
     <div class="f-cred-hint" id="ckCfgPackInfo" style="margin:2px 0 4px"></div>
-    <div class="f-cred-hint" id="ckCfgModeHint" style="margin:2px 0 4px"></div>
-    <div class="f-cred-hint" style="margin:2px 0 8px">生效优先级：重登型 &gt; 页面按钮/自定义直调接口（配置了页面时页面优先，明确未触发才降级直调接口）&gt; 首登即领（无页面/接口配置时）&gt; 家族默认；首次手动签到后后台静默签到自动开启（设置里明确关闭则尊重），支持家族接口、直调接口、首登即领、页面按钮离屏真执行与重登型后台静默重登；人机/两步验证真过不了才通知打开 App，未签到会明示不假报。</div>
+    <div class="f-cred-hint" id="ckCfgModeHint" style="margin:2px 0 6px"></div>
     <details class="adv-details" id="ckCfgAdvDetails">
       <summary class="adv-summary">
-        <span>高级选项</span>
-        <span class="adv-sum-right"><span id="ckCfgAdvBadge">路径 · 按钮 · 接口 · 模式</span><span class="adv-chev">›</span></span>
+        <span>极客规则</span>
+        <span class="adv-sum-right"><span id="ckCfgAdvBadge">选择器 · 接口 · 时区时间窗</span><span class="adv-chev">›</span></span>
       </summary>
       <div class="adv-body">
+        <div class="f-cred-hint" style="margin:0 0 8px">生效优先级：重登型 &gt; 页面按钮/自定义直调接口（配置了页面时页面优先，明确未触发才降级直调接口）&gt; 首登即领（无页面/接口配置时）&gt; 家族默认；首次手动签到后后台静默签到自动开启（设置里明确关闭则尊重），人机/两步验证过不了时通知打开 App，未签到绝不假报。</div>
         <div class="f-row">
           <div class="f-label lab">前置菜单步骤（二级/多级菜单，可选）</div>
           <input id="ckCfgSteps" class="f-input" type="text" maxlength="600" placeholder="可空，如：福利中心 → 每日签到" autocomplete="off" aria-label="前置菜单步骤">
@@ -488,21 +531,12 @@
             </select>
             <input id="ckCfgApi" class="f-input" style="flex:1;min-width:0" type="url" placeholder="如 /api/user/checkin 或完整外部福利 URL" autocomplete="off" aria-label="直调签到接口地址">
           </div>
-          <textarea id="ckCfgApiHeaders" class="f-input mono" rows="2" style="margin-top:6px;font-size:12px" placeholder='可选请求头 JSON，如 {"Authorization":"Bearer ${access_token}"}' aria-label="自定义签到请求头 JSON"></textarea>
-          <textarea id="ckCfgApiBody" class="f-input mono" rows="2" style="margin-top:6px;font-size:12px" placeholder='可选请求体，如 {"user_id":"${user_id}"} 或 a=1&b=2（form 自动识别）' aria-label="自定义签到请求体"></textarea>
+          <textarea id="ckCfgApiHeaders" class="f-input mono" rows="2" style="margin-top:6px" placeholder='可选请求头 JSON，如 {"Authorization":"Bearer ${access_token}"}' aria-label="自定义签到请求头 JSON"></textarea>
+          <textarea id="ckCfgApiBody" class="f-input mono" rows="2" style="margin-top:6px" placeholder='可选请求体，如 {"user_id":"${user_id}"} 或 a=1&b=2（form 自动识别）' aria-label="自定义签到请求体"></textarea>
           <input id="ckCfgApiOk" class="f-input" style="margin-top:6px" type="text" maxlength="160" placeholder="可选成功判定：如 code=0 或 success|已签到" autocomplete="off" aria-label="自定义签到成功判定规则">
           <div class="f-cred-hint" id="ckCfgApiHint">支持变量 ${access_token} / ${user_id} / ${api_key} / ${origin}（仅同源生效）；同源自动带站内会话，跨站仅发送上方显式配置的请求头，配置了页面按钮时页面优先、明确未触发才降级到本接口；纯接口站明确未受理时降级回页面（超时/5xx 防重不重提）；请求体为 a=1&amp;b=2 形式时自动按 form 发送，JSON 形式按 JSON 发送</div>
         </div>
-        <div class="f-row">
-          <div class="f-label lab">重登型签到</div>
-          <label class="switch-row"><input type="checkbox" id="ckCfgRelogin"><span class="sw-tx">自动退出并重新登录 GitHub 完成签到</span></label>
-          <div class="f-cred-hint">适用于 AgentRouter 等需要重新登录 GitHub 才发放每日额度的中转站；前台自动重登；首次手动后后台静默重登签到，人机/两步验证过不了才通知打开 App</div>
-        </div>
-        <div class="f-row">
-          <div class="f-label lab">首登 / 访问即领型签到</div>
-          <label class="switch-row"><input type="checkbox" id="ckCfgVisit"><span class="sw-tx">每日首次登录或打开控制台即自动发放额度</span></label>
-          <div class="f-cred-hint">适用于 freegg 等登录/首访即自动到账的站点；检测到当日余额上涨或查到今日到账流水即记为已签，未见进账时再自动重登核验</div>
-        </div>
+        <div class="f-cred-hint" style="margin:0 0 8px">提示：「重登型」与「首访即领」已统一收口至上方「签到方式」卡片，无需在此重复勾选。</div>
         <div class="f-row">
           <div class="f-label lab">安全验证型签到</div>
           <label class="switch-row"><input type="checkbox" id="ckCfgVisible"><span class="sw-tx">签到时打开页面等待安全验证自动通过</span></label>
@@ -557,14 +591,36 @@
      原生 Keystore 加密凭据库，不进站点清单/localStorage/日志；
      v3.0：底部抽屉 ===== -->
 <div id="pwBackdrop" class="backdrop2" onclick="closePwEdit()"></div>
-<div id="pwSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="自动重登方式">
-  <div class="pop-head"><div class="rename-title" id="pwTitle">自动重登方式</div><button class="mo-close" onclick="closePwEdit()" aria-label="关闭">✕</button></div>
+<div id="pwSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="登录保活与多重登">
+  <div class="pop-head"><div class="rename-title" id="pwTitle">登录保活与多重登</div><button class="mo-close" onclick="closePwEdit()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
+  <div class="pw-layers-bar" id="pwLayersBar" aria-label="当前已生效登录保活方式"></div>
+  <div class="pw-systok-card" id="pwSysTokBox">
+    <div class="pw-systok-head">
+      <div class="f-label lab" style="margin:0">长效访问令牌（可与网页登录叠加）</div>
+      <span class="mini-pill" id="pwSysTokBadge">未绑定</span>
+    </div>
+    <div class="f-cred-hint" id="pwSysTokStatus" style="margin-top:4px">绑定后优先用访问令牌读余额，不会清除网页 Cookie 与登录态</div>
+    <div class="f-row" style="margin-top:8px;margin-bottom:6px">
+      <input id="pwSysToken" class="f-input" type="password" placeholder="粘贴站内「系统访问令牌」（非 sk- 模型密钥）" autocomplete="off" aria-label="叠加系统访问令牌">
+    </div>
+    <div class="f-row" style="margin-bottom:8px">
+      <input id="pwSysUid" class="f-input" type="text" inputmode="numeric" placeholder="用户 ID（留空自动沿用登录态 ID）" autocomplete="off" aria-label="叠加用户 ID">
+    </div>
+    <div class="pw-systok-ops">
+      <button type="button" class="btn btn-primary sm" id="pwSysTokSaveBtn" onclick="savePwSysToken()">叠加保存令牌</button>
+      <button type="button" class="btn btn-soft sm" id="pwSysTokAutoBtn" onclick="autoFetchPwSysToken()">自动拉取</button>
+      <button type="button" class="btn btn-danger-soft sm" id="pwSysTokDelBtn" style="display:none" onclick="clearPwSysToken()">解绑</button>
+    </div>
+  </div>
+  <div class="pw-sec-div"></div>
+  <div class="f-label lab" style="margin-bottom:6px">掉线自动重登方式（可同时存多种，互为兜底）</div>
   <div class="f-row" style="margin-bottom:12px">
-    <div class="seg" id="pwModeSeg" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--bg-sub)">
-      <button type="button" class="btn btn-ghost" id="pwModeGhBtn" onclick="setPwMode('github')" style="min-height:36px;font-size:12.5px;border-radius:9px">GitHub</button>
-      <button type="button" class="btn btn-ghost" id="pwModeLdBtn" onclick="setPwMode('linuxdo')" style="min-height:36px;font-size:12.5px;border-radius:9px">L站 (Linux.do)</button>
-      <button type="button" class="btn btn-ghost" id="pwModePwBtn" onclick="setPwMode('password')" style="min-height:36px;font-size:12.5px;border-radius:9px">账号密码</button>
+    <div class="pw-mode-seg" id="pwModeSeg" role="group" aria-label="自动重登方式">
+      <div class="pill-seg-thumb"></div>
+      <button type="button" class="pw-mode-btn" id="pwModeGhBtn" onclick="setPwMode('github')">GitHub</button>
+      <button type="button" class="pw-mode-btn" id="pwModeLdBtn" onclick="setPwMode('linuxdo')">L站 (Linux.do)</button>
+      <button type="button" class="pw-mode-btn on" id="pwModePwBtn" onclick="setPwMode('password')">账号密码</button>
     </div>
   </div>
   <div id="pwGhPane" style="display:none">
@@ -602,6 +658,9 @@
   <div class="f-row f-row-tight" id="pwDelRow" style="display:none">
     <button type="button" class="btn btn-danger-soft btn-block" id="pwDelBtn" onclick="delPwEdit()">删除已存密码</button>
   </div>
+  </div>
+  <div class="pw-fb-row">
+    <label class="switch-row"><input type="checkbox" id="pwMultiFbToggle" checked onchange="togglePwMultiFallback(this.checked)"><span class="sw-tx">主方式受阻时自动降级尝试其他已存重登方式（GitHub ⇄ L站 ⇄ 账密）</span></label>
   </div>
   </div>
   <div class="pop-foot">
@@ -679,7 +738,8 @@
     <label class="switch-row compact-center"><input type="checkbox" id="dupClearOAuth"><span class="sw-tx">登录新账号时清除第三方登录态</span></label>
   </div>
   <div class="sheet-actions">
-    <button type="button" class="action-item primary" onclick="addDupAsAccount()">添加为该站新账号</button>
+    <button type="button" class="action-item primary" id="dupMergeCredBtn" style="display:none" onclick="mergeDupCredToStation()">合并绑定到已有站点（保留原登录态）</button>
+    <button type="button" class="action-item primary" id="dupAddAcctBtn" onclick="addDupAsAccount()">添加为该站新账号</button>
     <button type="button" class="action-item" onclick="gotoDupStation()">去看看已有站点</button>
     <button type="button" class="action-item" onclick="addDupAnyway()">另建独立站点</button>
   </div>
@@ -832,6 +892,7 @@
     <div class="mo-list" id="ckList"></div>
     <div class="ck-foot show" id="ckFoot">
       <button type="button" class="btn btn-danger-soft" id="ckFootStopBtn" onclick="stopCheckinAll()">停止签到</button>
+      <button type="button" class="btn btn-primary" id="ckFootRetryBtn" style="display:none" onclick="retryFailedCheckinBatch()">重试失败项</button>
       <button type="button" class="btn btn-primary" id="ckFootReBtn" onclick="reRunCheckinFromOverlay()">重新签到</button>
     </div>
   </div>
@@ -966,7 +1027,8 @@
     <div class="ledger-chart-box" id="ckLedgerChartBox" style="display:none">
       <div class="ledger-chart-head">
         <span class="ledger-chart-title" id="ckLedgerChartTitle">近 7 天签到收益趋势</span>
-        <div class="ledger-chart-sw">
+        <div class="ledger-chart-sw" id="ckLedgerChartSw">
+          <div class="pill-seg-thumb"></div>
           <button type="button" class="ledger-chart-btn on" id="ckChartBtn7" onclick="setCkLedgerChartDays(7)">7天</button>
           <button type="button" class="ledger-chart-btn" id="ckChartBtn30" onclick="setCkLedgerChartDays(30)">30天</button>
         </div>
@@ -1137,35 +1199,41 @@
 
 <!-- ===== v4.1.10：本地聚合网关配置与路由抽屉（Rust 原生转发 · 本机/局域网 · auto/ 智能路由） ===== -->
 <div id="gatewayBackdrop" class="backdrop2" onclick="closeGatewaySheet()"></div>
-<div id="gatewaySheet" class="sheet2 gw-sheet" role="dialog" aria-modal="true" aria-label="本地聚合网关">
-  <div class="pop-head">
+<div id="gatewaySheet" class="sheet2 gw-sheet gw-sheet-paged" role="dialog" aria-modal="true" aria-label="本地聚合网关">
+  <div class="pop-head gw-sheet-head">
     <div>
       <div class="rename-title">本地聚合网关</div>
-      <div class="gw-head-sub">Rust 原生异步转发 · 多协议直通与 auto/ 智能路由</div>
+      <div class="gw-head-sub" id="gwHeadSubLine">Rust 转发 · auto/ 聚合路由</div>
     </div>
-    <button type="button" class="mo-close" onclick="closeGatewaySheet()" aria-label="关闭">✕</button>
+    <div class="gw-head-right">
+      <span class="mini-pill" id="gwHeadStatusPill">未启动</span>
+      <button type="button" class="mo-close" onclick="closeGatewaySheet()" aria-label="关闭">✕</button>
+    </div>
   </div>
-  <div class="pop-body" id="gwSheetBody">
-    <div class="gw-sec-card">
+  <div class="pop-body gw-pager-body" id="gwSheetBody">
+    <div class="gw-pager-track" id="gwPagerTrack" role="region" aria-label="网关分页内容">
+      <div class="gw-pane" id="gwPaneOverview" data-gw-page="0" role="region" aria-label="网关总控">
+<div id="gwHealthAlertBanner" class="gw-health-alert" style="display:none" role="alert" aria-live="polite"></div>
+<div class="gw-sec-card">
       <div class="gw-row">
         <div class="gw-row-main">
           <div class="gw-row-title">启用本地聚合网关</div>
-          <div class="gw-row-sub" id="gwRunHint">开启后由前台服务保活，统一对外提供 OpenAI / Responses / Messages 接口</div>
+          <div class="gw-row-sub" id="gwRunHint">前台保活 · 统一提供 OpenAI / Responses / Messages 接口</div>
         </div>
         <label class="ar-sw"><input type="checkbox" id="gwOptEnabled" onchange="onGwToggleEnabled(this.checked)" aria-label="启用本地聚合网关"></label>
       </div>
       <div class="gw-row">
         <div class="gw-row-main">
-          <div class="gw-row-title">允许局域网设备连接（0.0.0.0）</div>
-          <div class="gw-row-sub">同 Wi-Fi 下电脑或其他设备可直连；模型与转发接口校验下方密钥，健康检查仅返回 ok，不暴露配置</div>
+          <div class="gw-row-title">允许局域网连接（0.0.0.0）</div>
+          <div class="gw-row-sub">同 Wi-Fi 下电脑可直连，转发与模型接口强制校验下方密钥</div>
         </div>
         <label class="ar-sw"><input type="checkbox" id="gwOptLan" onchange="onGwToggleLan(this.checked)" aria-label="允许局域网设备连接"></label>
       </div>
-      <div class="gw-row">
+      <div class="gw-row" id="gwLanTlsRow" style="display:none">
         <div class="gw-row-main">
           <div class="gw-row-title">局域网 TLS 加密（自签证书）</div>
-          <div class="gw-row-sub">默认关，现有连接不变。开启后局域网只接受 https、明文拒绝；新建自签证书 SAN 包含当前私网局域网 IP，已有有效证书不会静默换证（避免破坏已 pinning 客户端），客户端须按下方指纹 pinning/手动信任；本机回环仍走 http 不受影响</div>
-          <div class="gw-row-sub mono" id="gwTlsFingerprint">证书指纹：开启并启动网关后显示</div>
+          <div class="gw-row-sub">仅局域网强制 https；新建自签证书 SAN 包含当前私网局域网 IP，客户端须按下方指纹 pinning，已有证书不静默换证；本机回环仍走 http</div>
+          <div class="gw-row-sub mono" id="gwTlsFingerprint" style="display:none">证书指纹：开启并启动网关后显示</div>
         </div>
         <label class="ar-sw"><input type="checkbox" id="gwOptLanTls" onchange="onGwToggleLanTls(this.checked)" aria-label="开启局域网 TLS 加密"></label>
       </div>
@@ -1206,7 +1274,7 @@
         <button type="button" class="btn btn-soft gw-act-btn" onclick="copyGwClientConfig()">复制连接配置</button>
         <button type="button" class="btn btn-primary gw-act-btn" id="gwSelfTestBtn" onclick="runGwSelfTest()">发起连通测试</button>
       </div>
-      <div class="gw-btn-pair" style="margin-top:8px">
+      <div class="gw-btn-pair" id="gwBrowserSyncWrap" hidden aria-hidden="true" style="display:none">
         <button type="button" class="btn btn-soft gw-act-btn" onclick="copyGwBrowserSyncScript()">复制 Chrome 签到同步脚本</button>
       </div>
       <div class="gw-test-echo" id="gwSelfTestEcho" style="display:none"></div>
@@ -1215,6 +1283,7 @@
     <div class="gw-sec-label">auto/ 智能路由策略</div>
     <div class="gw-sec-card">
       <div class="gw-seg gw-seg-4" id="gwStrategySeg" role="group" aria-label="路由策略">
+        <div class="pill-seg-thumb"></div>
         <button type="button" class="gw-seg-btn on" aria-pressed="true" data-st="smart" onclick="setGwStrategy('smart')">智能</button>
         <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="cost" onclick="setGwStrategy('cost')">省钱</button>
         <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="order" onclick="setGwStrategy('order')">顺延</button>
@@ -1283,6 +1352,7 @@
     <div class="gw-sec-head-row">
       <span class="gw-sec-label" style="margin:0">对外暴露模型清单</span>
       <div class="gw-tab-mini" id="gwModelViewSeg">
+        <div class="pill-seg-thumb"></div>
         <button type="button" class="gw-tab-btn on" data-mv="auto" onclick="setGwModelView('auto')">auto/ 聚合组</button>
         <button type="button" class="gw-tab-btn" data-mv="provider" onclick="setGwModelView('provider')">按站点</button>
       </div>
@@ -1324,22 +1394,109 @@
       <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="addGwClient()">签发独立密钥</button></div>
       <div id="gwClientList"></div>
     </details>
+    <div class="gw-mdl-search-row"><input id="gwModelSearch" class="f-input gw-mdl-search-inp" type="search" placeholder="筛选暴露模型或站点…" autocomplete="off" oninput="onGwModelSearchInput()" aria-label="筛选对外暴露模型或站点"></div>
     <div class="gw-sec-card gw-mdl-card" id="gwModelsPreviewList"></div>
-
-    <div class="gw-sec-head-row">
-      <span class="gw-sec-label" style="margin:0">实时转发日志</span>
-      <div class="gw-log-ops">
-        <span class="gw-stat-mini" id="gwStatSummary">0 请求</span>
-        <button type="button" class="gw-text-btn" onclick="refreshGwRuntimeStatusAsync(true)">刷新</button>
-        <button type="button" class="gw-text-btn warn" onclick="clearGwRuntimeLogs()">清空</button>
       </div>
+      <div class="gw-pane" id="gwPaneAnalytics" data-gw-page="1" role="region" aria-label="网关消耗分析">
+        <div class="gw-an-top-row">
+          <div class="gw-an-seg gw-an-range-seg" id="gwAnRangeSeg" role="group" aria-label="统计时间范围">
+            <div class="pill-seg-thumb"></div>
+            <button type="button" class="gw-an-btn on" data-range="today" aria-pressed="true" onclick="setGwAnRange('today')">今日</button>
+            <button type="button" class="gw-an-btn" data-range="7d" aria-pressed="false" onclick="setGwAnRange('7d')">7天</button>
+            <button type="button" class="gw-an-btn" data-range="30d" aria-pressed="false" onclick="setGwAnRange('30d')">30天</button>
+          </div>
+          <button type="button" class="gw-mini-btn" onclick="refreshGwRuntimeStatusAsync(true)" aria-label="刷新消耗数据">刷新</button>
+        </div>
+        <div class="gw-an-kpis" id="gwAnKpiGrid"></div>
+        <div class="gw-sec-card gw-an-chart-card">
+          <div class="gw-an-chart-head">
+            <div class="gw-an-chart-title" id="gwAnChartTitle">Token 消耗折线趋势</div>
+            <div class="gw-an-chart-meta" id="gwAnChartMeta">滑动图表查看明细</div>
+          </div>
+          <div class="gw-an-seg gw-an-metric-seg" id="gwAnMetricSeg" role="group" aria-label="折线图指标">
+            <div class="pill-seg-thumb"></div>
+            <button type="button" class="gw-an-btn on" data-metric="tokens" aria-pressed="true" onclick="setGwAnMetric('tokens')">Token量</button>
+            <button type="button" class="gw-an-btn" data-metric="ttft" aria-pressed="false" onclick="setGwAnMetric('ttft')">首字速度</button>
+            <button type="button" class="gw-an-btn" data-metric="cost" aria-pressed="false" onclick="setGwAnMetric('cost')">额度消耗</button>
+          </div>
+          <div class="gw-an-chart-box" id="gwAnChartBox">
+            <div class="gw-an-chart-svg" id="gwAnChartSvg"></div>
+            <div class="gw-an-chart-tip" id="gwAnChartTip" aria-live="polite"></div>
+          </div>
+        </div>
+        <div class="gw-sec-head-row" style="margin-top:0.25rem">
+          <span class="gw-sec-label" style="margin:0">模型消耗与首字速度</span>
+          <span class="gw-stat-mini" id="gwAnModelCount">0 模型</span>
+        </div>
+        <div class="gw-sec-card gw-an-list-card" id="gwAnModelList"></div>
+        <div class="gw-sec-head-row" style="margin-top:0.25rem">
+          <span class="gw-sec-label" style="margin:0">站点分摊与健康度</span>
+          <span class="gw-stat-mini" id="gwAnStationCount">0 站点</span>
+        </div>
+        <div class="gw-sec-card gw-an-list-card" id="gwAnStationList"></div>
+      </div>
+      <div class="gw-pane" id="gwPaneLogs" data-gw-page="2" role="region" aria-label="网关实时日志">
+        <div class="gw-an-seg gw-log-filter-seg" id="gwLogFilterSeg" role="group" aria-label="日志筛选">
+          <div class="pill-seg-thumb"></div>
+          <button type="button" class="gw-an-btn on" data-lf="all" aria-pressed="true" onclick="setGwLogFilter('all')">全部</button>
+          <button type="button" class="gw-an-btn" data-lf="ok" aria-pressed="false" onclick="setGwLogFilter('ok')">成功</button>
+          <button type="button" class="gw-an-btn" data-lf="failover" aria-pressed="false" onclick="setGwLogFilter('failover')">切站</button>
+          <button type="button" class="gw-an-btn" data-lf="err" aria-pressed="false" onclick="setGwLogFilter('err')">异常</button>
+        </div>
+<div class="gw-log-head-box">
+      <div class="gw-sec-head-row" style="margin:0">
+        <span class="gw-sec-label" style="margin:0">实时转发日志</span>
+        <div class="gw-log-ops">
+          <button type="button" class="gw-mini-btn" onclick="refreshGwRuntimeStatusAsync(true)">刷新</button>
+          <button type="button" class="gw-mini-btn gw-mini-btn-warn" onclick="clearGwRuntimeLogs()">清空</button>
+        </div>
+      </div>
+      <div class="gw-stat-strip" id="gwStatSummary">0 请求</div>
     </div>
     <div class="gw-sec-card gw-log-card" id="gwLogsList"></div>
+      </div>
+    </div>
+  </div>
+  <div class="gw-glass-dock-wrap" aria-label="网关页面导航">
+    <nav class="gw-glass-dock" id="gwGlassNav" role="group" aria-label="网关二级导航">
+      <div class="gw-glass-pill" id="gwGlassPill" aria-hidden="true"><span class="tab-pill-sheen" aria-hidden="true"></span></div>
+      <button type="button" class="gw-glass-tab on" aria-pressed="true" aria-current="page" data-gw-tab="0" onclick="setGwSheetPage(0, true)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3m-2.6-6.4-2.1 2.1m-6.6 6.6-2.1 2.1m0-10.8 2.1 2.1m6.6 6.6 2.1 2.1"/></svg>
+        <span>总控</span>
+      </button>
+      <button type="button" class="gw-glass-tab" aria-pressed="false" data-gw-tab="1" onclick="setGwSheetPage(1, true)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg>
+        <span>消耗</span>
+        <span class="gw-tab-dot" id="gwAnTabDot" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="gw-glass-tab" aria-pressed="false" data-gw-tab="2" onclick="setGwSheetPage(2, true)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+        <span>日志</span>
+        <span class="gw-tab-badge" id="gwLogTabBadge" hidden>0</span>
+      </button>
+    </nav>
+  </div>
+</div>
+<!-- ===== v4.1.10：全站多资产构成抽屉 ===== -->
+<!-- ===== v4.2.1：异常提醒中心抽屉（聚合站点与网关待处理异常，不挤占首页主屏） ===== -->
+<div id="alertCenterBackdrop" class="backdrop2" onclick="closeAlertCenterSheet()"></div>
+<div id="alertCenterSheet" class="sheet2 gw-sheet" role="dialog" aria-modal="true" aria-label="异常提醒中心">
+  <div class="pop-head">
+    <div>
+      <div class="rename-title" id="alertCenterTitle">异常提醒中心</div>
+      <div class="gw-head-sub" id="alertCenterSub">按紧急程度归类 · 点右侧按钮一键直达处理</div>
+    </div>
+    <button type="button" class="mo-close" onclick="closeAlertCenterSheet()" aria-label="关闭">✕</button>
+  </div>
+  <div class="pop-body" id="alertCenterBody"></div>
+  <div class="pop-foot">
+    <div class="rename-actions">
+      <button type="button" class="btn btn-ghost" onclick="closeAlertCenterSheet()">关闭</button>
+      <button type="button" class="btn btn-primary" onclick="closeAlertCenterSheet();if(typeof quickFixWarnStations==='function')quickFixWarnStations();">一键刷新异常站</button>
+    </div>
   </div>
 </div>
 
-
-<!-- ===== v4.1.10：全站多资产构成抽屉 ===== -->
 <div id="assetBreakdownBackdrop" class="backdrop2" onclick="closeAssetBreakdownSheet()"></div>
 <div id="assetBreakdownSheet" class="sheet2 gw-sheet" role="dialog" aria-modal="true" aria-label="全站资产构成">
   <div class="pop-head">
@@ -1366,7 +1523,8 @@
     <div class="ledger-chart-box" id="spendLedgerChartBox" style="display:none">
       <div class="ledger-chart-head">
         <span class="ledger-chart-title" id="spendLedgerChartTitle">近 7 天消耗趋势</span>
-        <div class="ledger-chart-sw">
+        <div class="ledger-chart-sw" id="spendLedgerChartSw">
+          <div class="pill-seg-thumb"></div>
           <button type="button" class="ledger-chart-btn on" id="spendChartBtn7" onclick="setSpendLedgerChartDays(7)">7天</button>
           <button type="button" class="ledger-chart-btn" id="spendChartBtn30" onclick="setSpendLedgerChartDays(30)">30天</button>
         </div>
@@ -1388,7 +1546,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.2.0</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.2.1</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -1482,23 +1640,6 @@
       <div id="vaultSecRow" class="auto-row"><div class="ar-main">
         <div class="ar-tx">凭据加密</div>
         <div class="ar-state" id="vaultSecState">凭据加密状态未确认（应用锁定或桥不可用）</div></div></div>
-      <details class="switch-stats" ontoggle="if(this.open) switchTiming.show()">
-        <summary>切换耗时</summary>
-        <p>最近 12 次，最新在前。单位为毫秒。</p>
-        <p>点击等待 / 切换处理 / 首帧估算 / 后续更新</p>
-        <div id="switchStats"></div>
-        <p>首帧估算从切换开始算起，包含切换处理。横线表示无记录。仅本次运行可见。</p>
-      </details>
-      <details class="mirror-panel" id="perfPanel">
-        <summary>卡顿录制</summary>
-        <p>只记录耗时和页面类别，不记录账号、网址或请求内容。</p>
-        <div class="perf-ops">
-          <button type="button" class="btn btn-primary" id="perfToggle" onclick="mirrorPerf.toggle()">录制 30 秒</button>
-          <button type="button" class="btn btn-ghost" id="perfCopy" onclick="mirrorPerf.copy()" disabled>复制报告</button>
-          <button type="button" class="btn btn-ghost" id="perfClear" onclick="mirrorPerf.clear()" disabled>清除</button>
-        </div>
-        <div id="perfReport" aria-live="polite">手动开始，随后复现切页或刷新卡顿。只保留本次运行的最近一份记录。</div>
-      </details>
       <details class="mirror-panel" id="uiCustomPanel" ontoggle="if(this.open && typeof syncUiCustomPanel==='function') syncUiCustomPanel()">
         <summary>首页与工具自定义 · 预警开关</summary>
         <p>调整列表密度、首页模块、工具快捷入口置顶/隐藏，以及异常消耗与套餐到期预警。</p>
@@ -1514,11 +1655,7 @@
         <div id="uiToolsCustomList" style="margin-top:8px"></div>
         <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="resetMirrorUiCustom()">恢复首页与工具默认</button></div>
       </details>
-      <div id="tradeoffFeatRow" class="auto-row"><div class="ar-main">
-        <div class="ar-tx">取舍特性（有优势保留）</div>
-        <div class="ar-state">未知字段兼容：良性只告警、敏感形状拒绝；重登冷却分级：GitHub/LinuxDo 首撞 30 分钟、复撞 2 小时，可点「立即重试」手动绕过；复制统一兜底：原生优先、剪贴板兜底；危险命令强制确认：shell 黑名单命中须人工确认、不硬禁；动画数值保持：详情/scrim 800ms 不动；自动续写明示：网关汇总 usage 并回 X-Mirror-Auto-Continue 头</div></div></div>
     </div>
-    <div id="stationPackSettings"></div>
     <div class="disp-sec-head">
       <span class="disp-sec-title">屏幕 DPI 与字号</span>
       <button type="button" class="disp-reset-btn" onclick="resetDisplayScale()">恢复默认</button>
@@ -1543,6 +1680,7 @@
         <span class="disp-ctrl-val" id="dpiRowState">自动 100% · 390dp</span>
       </div>
       <div class="disp-presets" id="dpiPresets">
+        <div class="pill-seg-thumb"></div>
         <button type="button" class="disp-preset-btn" data-dpi="auto" onclick="setDpiPreset('auto')">自动</button>
         <button type="button" class="disp-preset-btn" data-dpi="88" onclick="setDpiPreset(88)">紧凑</button>
         <button type="button" class="disp-preset-btn" data-dpi="100" onclick="setDpiPreset(100)">标准</button>
@@ -1561,6 +1699,7 @@
         <span class="disp-ctrl-val" id="fontRowState">标准 · 100%</span>
       </div>
       <div class="disp-presets" id="fontPresets">
+        <div class="pill-seg-thumb"></div>
         <button type="button" class="disp-preset-btn" data-font="system" onclick="setFontPreset('system')">系统</button>
         <button type="button" class="disp-preset-btn" data-font="90" onclick="setFontPreset(90)">偏小</button>
         <button type="button" class="disp-preset-btn" data-font="100" onclick="setFontPreset(100)">标准</button>
@@ -1572,6 +1711,33 @@
         <input type="range" class="disp-range" id="fontRange" min="85" max="125" step="5" value="100" aria-label="字体大小百分比" oninput="setFontSlider(this.value)">
         <span class="disp-range-edge r">125%</span>
       </div>
+    </div>
+    <div id="stationPackSettings"></div>
+    <div class="disp-sec-head" id="prefDevDiagHead">
+      <span class="disp-sec-title">开发者诊断与技术说明</span>
+    </div>
+    <div class="tool-group" id="prefDevDiagGroup">
+      <details class="switch-stats" ontoggle="if(this.open) switchTiming.show()">
+        <summary>切换耗时</summary>
+        <p>最近 12 次，最新在前。单位为毫秒。</p>
+        <p>点击等待 / 切换处理 / 首帧估算 / 后续更新</p>
+        <div id="switchStats"></div>
+        <p>首帧估算从切换开始算起，包含切换处理。横线表示无记录。仅本次运行可见。</p>
+      </details>
+      <details class="mirror-panel" id="perfPanel">
+        <summary>卡顿录制</summary>
+        <p>只记录耗时和页面类别，不记录账号、网址或请求内容。</p>
+        <div class="perf-ops">
+          <button type="button" class="btn btn-primary" id="perfToggle" onclick="mirrorPerf.toggle()">录制 30 秒</button>
+          <button type="button" class="btn btn-ghost" id="perfCopy" onclick="mirrorPerf.copy()" disabled>复制报告</button>
+          <button type="button" class="btn btn-ghost" id="perfClear" onclick="mirrorPerf.clear()" disabled>清除</button>
+        </div>
+        <div id="perfReport" aria-live="polite">手动开始，随后复现切页或刷新卡顿。只保留本次运行的最近一份记录。</div>
+      </details>
+      <details class="mirror-panel" id="tradeoffFeatRow">
+        <summary>取舍特性说明</summary>
+        <p>未知字段兼容：良性只告警、敏感形状拒绝；重登冷却分级：GitHub/LinuxDo 首撞 30 分钟、复撞 2 小时，可点「立即重试」手动绕过；复制统一兜底：原生优先、剪贴板兜底；危险命令强制确认：shell 黑名单命中须人工确认、不硬禁；动画数值保持：详情/scrim 800ms 不动；自动续写明示：网关汇总 usage 并回 X-Mirror-Auto-Continue 头</p>
+      </details>
     </div>
   </div>
   <div class="pop-foot">
@@ -1714,7 +1880,7 @@
             <span class="f-label lab" style="margin:0">我的仓库（点选挂载）</span>
             <input id="connRepoFilter" class="f-input" type="search" aria-label="筛选仓库" placeholder="筛选仓库…" oninput="onConnRepoFilterInput()">
           </div>
-          <div id="connReposList" style="max-height:11.5rem;overflow-y:auto;border:1px solid var(--hair2);border-radius:10px;padding:0 8px"></div>
+          <div id="connReposList" style="border:1px solid var(--hair2);border-radius:10px;padding:0 8px"></div>
         </div>
         <details class="adv-details" id="connManualDetails">
           <summary class="adv-summary"><span>手动输入仓库名 / 分支直连</span><span class="adv-sum-right"><span>快速指定</span><span class="adv-chev">›</span></span></summary>
@@ -1835,19 +2001,33 @@
       <input id="chatSearchKeyInput" class="f-input" type="password" placeholder="留空用内置搜索（Bing/DDG）" autocomplete="off" aria-label="Tavily 联网搜索增强密钥">
       <div class="f-cred-hint" id="chatSearchKeyHint">内置零密钥联网与搜图开箱即用；填 Tavily Key 可进一步提速</div>
     </div>
+    <div class="f-label lab" style="margin-top:0.25rem">常用自动化</div>
     <div class="bk-opt-box">
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoSelectModel" checked><span class="bk-opt-txt"><span class="bk-opt-title">✨ 智能自动选模（按提问类型自动路由）</span><span class="bk-opt-sub">发问时自动识别代码、识图、深度推理、长文本或日常快问，综合连通延迟挑选最佳模型；手动指定模型后自动暂停</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoCompact" checked><span class="bk-opt-txt"><span class="bk-opt-title">工作站滚动上下文压缩</span><span class="bk-opt-sub">保活任务目标、计划与近期操作，自动压缩早期工具日志，支撑长任务（步数仍受步数上限/硬帽约束）；关闭后看门狗也不强行压缩</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptToolAutoApprove" onchange="cycleToolAutoApproveCheckbox(this)"><span class="bk-opt-txt"><span class="bk-opt-title">⚡ 工具免确认自动执行</span><span class="bk-opt-sub">三态点击循环：半选＝默认策略 null（高权限工具逐次确认，含画图（可能产生站方费用）与写长期记忆；低风险刷新/签到/诊断自动）→勾选＝全部免确认连续执行（含控屏低/中风险）→不勾＝全部逐次确认→再点回半选默认。专项开关（控屏/Shell/文件自动应用）已开启时优先于本开关不勾，本开关不覆盖专项。删站、破坏性命令/代码、密钥移除、网址变更、控屏删除/支付/发送/回车确认类高风险动作始终强制确认，不受此开关影响</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoApply"><span class="bk-opt-txt"><span class="bk-opt-title">自动应用文件修改含删除文件（仍保留一键撤回快照）</span><span class="bk-opt-sub">单独控制改文件/删文件是否免 Diff 卡直接写盘；批量删除共用聚合快照可一键撤回（部分失败也可撤回已删除部分）。本轮接触外部联网/附件数据时免确认暂停并在卡面说明；仅读自有工作区文件时文件修改免确认不暂停——已知缺口：文件内指令注入仍可能驱动改文件，命中注入特征时文件修改免确认也会暂停并明示</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptShellEnable"><span class="bk-opt-txt"><span class="bk-opt-title">允许原生 Shell 终端工具<span class="bk-sens-tag">进阶</span></span><span class="bk-opt-sub">Python/JS 已默认内置免外部软件运行；此项仅在需执行系统/Termux 命令时开启</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptShellRoot"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 使用 Root（su）权限<span class="bk-sens-tag">高危</span></span><span class="bk-opt-sub">仅在已 Root 设备需要高权限调试时开启</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptShellAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 免确认自动执行（含 Root）</span><span class="bk-opt-sub">开启后普通 Shell/Root 命令免逐次确认连续执行；rm -rf 等破坏性命令始终强制确认。破坏性判定靠关键词黑名单，存在漏判局限（变量拼接/编码/别名等可能绕过），不能替代你的判断。关闭 Shell 总开关会立即中止在途 Shell 任务</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptCrossSessMemory"><span class="bk-opt-txt"><span class="bk-opt-title">跨会话记忆（总开关）<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭。开启后，同工作区长期记忆与近期其他会话问答要点会随请求发往所选站点（含故障转移站）；关闭时不注入任何跨会话原文。各工作区仍可在记忆弹窗单独开关</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptShareStationsCtx"><span class="bk-opt-txt"><span class="bk-opt-title">向模型发送全站实时余额/网址/账本明细<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭：每轮仅发站点名称，station_get_overview 也只返回名称，不发总余额/账本/网址；开启后每轮对话附带完整站点清单、余额与账本，station_get_overview 返回全量明细</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneEnable" onchange="onPhoneControlToggleImmediate(this.checked)"><span class="bk-opt-txt"><span class="bk-opt-title">允许 Root 视觉控屏<span class="bk-sens-tag">Root</span></span><span class="bk-opt-sub">开启后可实时看图操控 aicode 等应用；关闭后立即强制中止所有正在进行的控屏任务</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Root 控屏免确认自动执行</span><span class="bk-opt-sub">开启后打开应用/点击/滑动/输入/按键/批量等低中风险动作连续自动执行不逐步弹窗（工具免确认或本会话仅控屏免确认任一成立同样生效，会话授权按类别不扩散 Shell/删文件）；删除/支付/发送/卸载类目标、疑似密钥输入、电源键、回车/确认激活键与不确定目标始终逐次强制确认。目标判定合并模型自报标签与控件树文本，自报标签与控件文本不一致时强制确认重新验证（标签只能升风险不能降）；关键词黑名单存在漏判局限，归一化（去空白标点/全半角等）也不能消除同音字、拆字等变体绕过，不能替代你的判断。执行期间通知栏随时可暂停或急停，暂停后停止不会继续执行剩余子步</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoSelectModel" checked><span class="bk-opt-txt"><span class="bk-opt-title">✨ 智能自动选模（全局默认）</span><span class="bk-opt-sub">与选模弹窗联动；发问时按任务类型与实测延迟择优路由，手动指定模型后自动暂停</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoCompact" checked><span class="bk-opt-txt"><span class="bk-opt-title">工作站滚动上下文压缩</span><span class="bk-opt-sub">保活任务目标与近期操作，自动压缩早期工具日志以支撑长任务；关闭后不强行压缩</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptToolAutoApprove" onchange="cycleToolAutoApproveCheckbox(this)"><span class="bk-opt-txt"><span class="bk-opt-title">⚡ 工具免确认自动执行（三态）</span><span class="bk-opt-sub">三态点击循环：半选＝默认策略（高权限逐次确认、低风险自动）→ 开启＝全部免确认 → 关闭＝全部逐次确认。专项开关（控屏/Shell/文件）已开时优先于本开关不勾，本开关不覆盖专项；删站、破坏性命令、密钥移除、支付/发送类动作始终强制确认</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoApply"><span class="bk-opt-txt"><span class="bk-opt-title">自动应用文件修改（含删除文件 · 可撤回）</span><span class="bk-opt-sub">改文件/删文件免 Diff 卡直接写盘，保留聚合快照一键撤回；接触外部数据时自动暂停</span></span></label>
     </div>
+    <div class="f-label lab" style="margin-top:0.75rem">隐私与上下文</div>
+    <div class="bk-opt-box">
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptCrossSessMemory"><span class="bk-opt-txt"><span class="bk-opt-title">跨会话记忆（全局总开关）<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭；开启后同工作区长期记忆随请求发送，各工作区仍可在记忆弹窗单独开关</span></span></label>
+      <label class="bk-opt-row"><input type="checkbox" id="chatOptShareStationsCtx"><span class="bk-opt-txt"><span class="bk-opt-title">发送全站余额 / 网址 / 账本明细<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭：每轮仅发站点名称，station_get_overview 亦只返名称；开启后每轮附带完整余额、网址与账本明细</span></span></label>
+    </div>
+    <details class="adv-details" id="chatCfgDangerDetails" style="margin-top:0.75rem">
+      <summary class="adv-summary">
+        <span>高危极客能力（Shell / Root 控屏）</span>
+        <span class="adv-sum-right"><span>默认关闭</span><span class="adv-chev">›</span></span>
+      </summary>
+      <div class="adv-body" style="padding-top:0.25rem">
+        <div class="bk-opt-box">
+          <label class="bk-opt-row"><input type="checkbox" id="chatOptShellEnable"><span class="bk-opt-txt"><span class="bk-opt-title">允许原生 Shell 终端工具<span class="bk-sens-tag">进阶</span></span><span class="bk-opt-sub">Python/JS 已默认内置免外部软件运行；此项仅在需执行系统/Termux 命令时开启</span></span></label>
+          <label class="bk-opt-row"><input type="checkbox" id="chatOptShellRoot"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 使用 Root（su）权限<span class="bk-sens-tag">高危</span></span><span class="bk-opt-sub">仅在已 Root 设备需要高权限调试时开启</span></span></label>
+          <label class="bk-opt-row"><input type="checkbox" id="chatOptShellAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 免确认自动执行（含 Root）</span><span class="bk-opt-sub">普通 Shell/Root 命令免逐次确认连续执行；破坏性判定靠关键词黑名单，存在漏判局限（编码/拼接等可能绕过），关闭总开关立即中止</span></span></label>
+          <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneEnable" onchange="onPhoneControlToggleImmediate(this.checked)"><span class="bk-opt-txt"><span class="bk-opt-title">允许 Root 视觉控屏<span class="bk-sens-tag">Root</span></span><span class="bk-opt-sub">开启后可实时看图操控应用；关闭后立即强制中止所有在途控屏任务</span></span></label>
+          <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Root 控屏免确认自动执行</span><span class="bk-opt-sub">低中风险控屏动作连续自动执行；删除/支付/发送/卸载/疑似密钥与电源键始终强制确认。归一化不能消除同音字/拆字等变体绕过，通知栏随时可急停</span></span></label>
+        </div>
+      </div>
+    </details>
   </div>
   <div class="pop-foot"><div class="rename-actions"><button class="btn btn-ghost" onclick="closeChatCfgSheet()">取消</button><button class="btn btn-primary" onclick="saveChatCfgForm()">保存</button></div></div>
 </div>
@@ -1860,7 +2040,7 @@
       <button class="mo-close" onclick="closeChatRunModal()" aria-label="关闭">✕</button>
     </div>
     <div class="pop-body">
-      <div class="chat-shell-out" id="chatRunOut" style="min-height:11rem;max-height:22rem;border-radius:10px">准备运行…</div>
+      <div class="chat-shell-out" id="chatRunOut" style="min-height:11rem;border-radius:10px">准备运行…</div>
     </div>
     <div class="pop-foot">
       <div class="rename-actions">
@@ -1886,7 +2066,7 @@
   <div class="prev-console" id="chatPreviewConsole" style="display:none">
     <div class="prev-console-head">
       <span id="chatPreviewConTitle">运行控制台</span>
-      <button type="button" style="border:none;background:transparent;color:#94a3b8;font-size:11px;cursor:pointer" onclick="clearPreviewConsole()">清空</button>
+      <button type="button" class="gw-text-btn" onclick="clearPreviewConsole()">清空</button>
     </div>
     <div class="prev-console-log" id="chatPreviewConLog"></div>
   </div>

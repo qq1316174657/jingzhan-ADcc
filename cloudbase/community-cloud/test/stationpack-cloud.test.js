@@ -212,3 +212,69 @@ test('stationpack: semver 版本与 tombstone 带版本下发', async () => {
     { pack: demoPack('1.5.0'), deviceId: 'dev-a' }, { db });
   assert.strictEqual(r.ok, false, 'semver 回退拒绝');
 });
+
+test('stationpack: P1-7 倒序审核待审版本禁止回退已上架高版本', async () => {
+  const db = makeMemoryDb();
+  let r1 = await handlers.submitStationPack(
+    { pack: demoPack('1.0.0'), deviceId: 'dev-a' }, { db });
+  assert.strictEqual(r1.ok, true, 'v1 提交应成功');
+  let r2 = await handlers.submitStationPack(
+    { pack: demoPack('2.0.0'), deviceId: 'dev-a' }, { db });
+  assert.strictEqual(r2.ok, true, 'v2 提交应成功');
+  const q = await handlers.reviewQueue(admin({ action: 'pack_list', status: 'pending' }), { db });
+  const row1 = q.data.items.find((i) => String(i.version) === '1.0.0');
+  const row2 = q.data.items.find((i) => String(i.version) === '2.0.0');
+  assert.ok(row1 && row2, '两版均应处于待审');
+  // 先审 v2 通过
+  const app2 = await handlers.reviewQueue(
+    admin({ action: 'pack_approve', packRowId: row2.id, reviewer: 'muse' }), { db });
+  assert.strictEqual(app2.ok, true, 'v2 审核通过');
+  // 再审旧版 v1 必须返回 409 version_superseded，不得把 v2 下架回退成 v1
+  const app1 = await handlers.reviewQueue(
+    admin({ action: 'pack_approve', packRowId: row1.id, reviewer: 'muse' }), { db });
+  assert.strictEqual(app1.ok, false, '旧版 v1 倒序审核必须拒绝');
+  assert.strictEqual(app1.code, 'version_superseded', '错误码应为 version_superseded: ' + JSON.stringify(app1));
+  const list = await handlers.listStationPacks({}, { db });
+  assert.strictEqual(list.data.items.length, 1);
+  assert.strictEqual(String(list.data.items[0].version), '2.0.0', '公共列表必须保持 v2');
+  assert.strictEqual(list.data.tombstones.length, 0, 'v2 绝不得被记为 tombstone');
+});
+
+test('stationpack: D 同版本并发投稿与并发审核（2 与 2.0.0）严禁双上架', async () => {
+  const db = makeMemoryDb();
+  const [sA, sB] = await Promise.all([
+    handlers.submitStationPack({ pack: demoPack(2, { name: '版本A' }), deviceId: 'dev-a' }, { db }),
+    handlers.submitStationPack({ pack: demoPack('2.0.0', { name: '版本B' }), deviceId: 'dev-a' }, { db }),
+  ]);
+  const okSubs = [sA, sB].filter((x) => x && x.ok);
+  assert.strictEqual(okSubs.length, 1, '同规范版本并发投稿只允许成功 1 条: ' + JSON.stringify([sA, sB]));
+  const q = await handlers.reviewQueue(admin({ action: 'pack_list', status: 'pending' }), { db });
+  assert.strictEqual(q.data.items.length, 1, '待审队列应仅 1 条');
+  // 即使历史库里已存在两条同版本待审行，并发审核也只允许 1 条上架
+  await db.insert('stationpacks', {
+    _id: 'spk_legacy_dup_eq_v2',
+    packId: 'demo-pack',
+    version: '2.0.0',
+    name: '并发旧单B',
+    pack: demoPack('2.0.0', { name: '并发旧单B' }),
+    hash: handlers._internals.spPackHash(demoPack('2.0.0', { name: '并发旧单B' })),
+    risks: [],
+    requiresHuman: false,
+    status: 'pending',
+    ownerHash: 'h',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    listedAt: null,
+    reviewReason: '',
+  });
+  const [ap1, ap2] = await Promise.all([
+    handlers.reviewQueue(admin({ action: 'pack_approve', packRowId: q.data.items[0].id, reviewer: 'muse' }), { db }),
+    handlers.reviewQueue(admin({ action: 'pack_approve', packRowId: 'spk_legacy_dup_eq_v2', reviewer: 'muse' }), { db }),
+  ]);
+  const okApps = [ap1, ap2].filter((x) => x && x.ok);
+  assert.strictEqual(okApps.length, 1, '同版本并发审核只允许 1 条上架: ' + JSON.stringify([ap1, ap2]));
+  const list = await handlers.listStationPacks({}, { db });
+  assert.strictEqual(list.data.items.length, 1, '公开清单严禁出现两条同 packId 记录');
+  const conflictTomb = list.data.tombstones.find((t) => t.packId === 'demo-pack' && String(t.version) === String(list.data.items[0].version));
+  assert.strictEqual(conflictTomb, undefined, 'B2 同版本冲突落败行绝不可进 tombstones 反杀合法新版');
+});

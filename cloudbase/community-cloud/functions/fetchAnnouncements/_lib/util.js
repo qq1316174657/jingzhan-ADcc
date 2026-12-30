@@ -8,10 +8,12 @@ function hmac(salt, s) {
   return crypto.createHmac('sha256', String(salt || 'missing-salt')).update(String(s)).digest('hex');
 }
 function timingSafeEqualStr(a, b) {
-  const ba = Buffer.from(String(a || ''));
-  const bb = Buffer.from(String(b || ''));
-  if (ba.length !== bb.length || ba.length === 0) return false;
-  return crypto.timingSafeEqual(ba, bb);
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || !sb) return false;
+  const ha = crypto.createHash('sha256').update(sa).digest();
+  const hb = crypto.createHash('sha256').update(sb).digest();
+  return crypto.timingSafeEqual(ha, hb);
 }
 function stripHtml(s) {
   return String(s || '')
@@ -21,6 +23,9 @@ function stripHtml(s) {
     .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    // Re-strip any tags reconstituted by decoding &lt;...&gt; entities.
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[<>]/g, '')
     .replace(/\s+/g, ' ').trim();
 }
 function clampStr(s, max) {
@@ -118,59 +123,94 @@ const SECOND_LEVEL = new Set([
   'com.eg', 'com.sa', 'com.ae', 'com.qa', 'com.kw', 'com.ng', 'com.pk',
   'com.bd', 'com.np', 'com.lk', 'com.mm', 'com.kh',
 ]);
-const PRIVATE_SUFFIXES = new Set([
+const MULTI_TENANT_SUFFIXES = new Set([
   'github.io', 'gitlab.io', 'pages.dev', 'workers.dev', 'r2.dev',
   'vercel.app', 'netlify.app', 'herokuapp.com', 'appspot.com',
   'blogspot.com', 'wordpress.com', 'tumblr.com', 'ghost.io',
   's3.amazonaws.com', 'cloudfront.net', 'azurewebsites.net',
-  'cloudapp.net', 'firebaseapp.com', 'web.app', 'deno.dev', 'deno.net',
-  'fly.dev', 'railway.app', 'onrender.com', 'streamlit.app', 'hf.space',
+  'azurestaticapps.net', 'cloudapp.net', 'firebaseapp.com', 'web.app',
+  'deno.dev', 'deno.net', 'fly.dev', 'railway.app', 'up.railway.app',
+  'onrender.com', 'streamlit.app', 'hf.space', 'zeabur.app', 'koyeb.app',
+  'ondigitalocean.app', 'amplifyapp.com', 'run.app', 'cloudrun.app',
   'glitch.me', 'replit.app', 'repl.co', 'codesandbox.io', 'stackblitz.io',
   'surge.sh', 'bitbucket.io', 'sourceforge.io', 'readthedocs.io',
   'gitbook.io', 'notion.site', 'framer.website', 'webflow.io',
   'bubbleapps.io', 'softr.app', 'glide.page', 'carrd.co', 'typedream.app',
-  'ngrok.io', 'ngrok-free.app', 'trycloudflare.com', 'loca.lt',
+  'ngrok.io', 'ngrok-free.app', 'ngrok-free.dev', 'trycloudflare.com',
+  'cfargotunnel.com', 'loca.lt',
+  'tcloudbaseapp.com', 'app.tcloudbase.com', 'service.tcloudbase.com',
+  'myqcloud.com', 'aliyuncs.com', 'myhuaweicloud.com',
+  'web.core.windows.net', 'duckdns.org', 'ddns.net', 'no-ip.org', 'dynu.net',
+]);
+const INDEPENDENT_REGISTRIES = new Set([
   'eu.org', 'us.org', 'uk.net', 'gb.net', 'cn.com', 'hk.com', 'tw.com',
   'br.com', 'ru.com', 'de.com', 'jpn.com', 'kr.com', 'no.com', 'se.com',
   'za.com', 'gr.com', 'hu.com', 'qc.com', 'uy.com', 'ae.org',
 ]);
+const PRIVATE_SUFFIXES = new Set([...MULTI_TENANT_SUFFIXES, ...INDEPENDENT_REGISTRIES]);
+function _matchSuffixLabelCount(parts, suffixSet) {
+  for (let n = Math.min(4, parts.length - 1); n >= 2; n--) {
+    if (suffixSet.has(parts.slice(-n).join('.'))) return n;
+  }
+  return 0;
+}
+function _regionalCloudTenantDomain(parts) {
+  const len = parts.length;
+  if (len < 3) return '';
+  const last2 = parts.slice(-2).join('.');
+  // AWS regional S3 / S3-website / EC2 / execute-api
+  if (last2 === 'amazonaws.com') {
+    const svc = parts[len - 3] || '';
+    const svc2 = parts[len - 4] || '';
+    if (svc === 's3' || svc === 'compute' || /^s3[-.]/.test(svc) || /^s3-website[-.]/.test(svc) || /^execute-api$/.test(svc)) {
+      return parts.slice(len >= 5 ? -5 : -4).join('.');
+    }
+    if (svc2 === 's3' || svc2 === 's3-website' || svc2 === 'compute' || svc2 === 'execute-api') {
+      return parts.slice(-5).join('.');
+    }
+    if (len === 4 && (parts[0] === 's3' || parts[0] === 's3-website')) {
+      return parts.join('.');
+    }
+  }
+  // Tencent Cloud COS: <bucket>.cos.<region>.myqcloud.com (5+ labels)
+  if (last2 === 'myqcloud.com' && len >= 5 && parts[len - 4] === 'cos') {
+    return parts.slice(-5).join('.');
+  }
+  // Alibaba Cloud OSS: <bucket>.oss-<region>.aliyuncs.com (4+ labels)
+  if (last2 === 'aliyuncs.com' && len >= 4 && /^oss-/.test(parts[len - 3] || '')) {
+    return parts.slice(-4).join('.');
+  }
+  // Huawei Cloud OBS: <bucket>.obs.<region>.myhuaweicloud.com (5+ labels)
+  if (last2 === 'myhuaweicloud.com' && len >= 5 && parts[len - 4] === 'obs') {
+    return parts.slice(-5).join('.');
+  }
+  return '';
+}
 function isPublicSuffix(hostname) {
   const host = String(hostname || '').toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
   return PRIVATE_SUFFIXES.has(host) || SECOND_LEVEL.has(host);
+}
+function isMultiTenantHost(urlOrHost) {
+  try {
+    const raw = /^https?:\/\//i.test(String(urlOrHost || '')) ? new URL(String(urlOrHost)).hostname : String(urlOrHost || '');
+    const host = raw.toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
+    const parts = host.split('.').filter(Boolean);
+    if (parts.length < 3) return false;
+    if (_regionalCloudTenantDomain(parts)) return true;
+    return _matchSuffixLabelCount(parts, MULTI_TENANT_SUFFIXES) > 0;
+  } catch (e) { return false; }
 }
 function registrableDomain(hostname) {
   const host = String(hostname || '').toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
   if (!host || net.isIP(host)) return host;
   const parts = host.split('.').filter(Boolean);
   if (parts.length <= 2) return parts.join('.');
+  const regional = _regionalCloudTenantDomain(parts);
+  if (regional) return regional;
+  const privN = _matchSuffixLabelCount(parts, PRIVATE_SUFFIXES);
+  if (privN > 0) return parts.slice(-(privN + 1)).join('.');
   const last2 = parts.slice(-2).join('.');
-  // C23: AWS service suffixes are multi-tenant — every bucket/host is its
-  // own site. All s3 spellings must keep the tenant label:
-  //   bucket.s3.amazonaws.com / bucket.s3-<region>.amazonaws.com /
-  //   bucket.s3.<region>.amazonaws.com / bucket.s3-website[-.]<region>...
-  // The old code required >=5 labels for the s3-<region> form, so
-  // a.s3-us-east-1.amazonaws.com and b.s3-us-east-1.amazonaws.com both
-  // collapsed to amazonaws.com and passed as "same domain" (phishing hole),
-  // and the s3.<region> dotted form was not recognised at all.
-  if (last2 === 'amazonaws.com') {
-    const svc = parts[parts.length - 3] || '';
-    const svc2 = parts[parts.length - 4] || '';
-    if (svc === 's3' || svc === 'compute' || /^s3[-.]/.test(svc) || /^s3-website[-.]/.test(svc)) {
-      // bucket.<svc>.amazonaws.com (4 labels); deeper hosts keep the tenant
-      // label too (ec2-<ip>.<region>.compute.amazonaws.com is 5 labels).
-      return parts.slice(parts.length >= 5 ? -5 : -4).join('.');
-    }
-    if (svc2 === 's3' || svc2 === 's3-website' || svc2 === 'compute') {
-      // bucket.s3.<region>.amazonaws.com (5 labels): tenant is label -5.
-      // Bare s3.<region>.amazonaws.com is 4 labels and handled above via
-      // svc=<region>... no: svc would be the region, so check explicitly.
-      return parts.slice(-5).join('.');
-    }
-    if (parts.length === 4 && (parts[0] === 's3' || parts[0] === 's3-website')) {
-      return host; // bare service endpoint, distinct from every bucket
-    }
-  }
-  if (SECOND_LEVEL.has(last2) || PRIVATE_SUFFIXES.has(last2)) {
+  if (SECOND_LEVEL.has(last2)) {
     return parts.slice(-3).join('.');
   }
   return last2;
@@ -227,6 +267,6 @@ function titleKey(title) {
 module.exports = {
   nowIso, sha256, hmac, timingSafeEqualStr, stripHtml, clampStr, clampWithFlag,
   stationKey, normalizeStationUrl, normalizePath, parseSince, pageParams,
-  registrableDomain, sameSiteDomain, isPublicSuffix, activityKey, titleKey,
+  registrableDomain, sameSiteDomain, isPublicSuffix, isMultiTenantHost, activityKey, titleKey,
   MAX_SKIP,
 };

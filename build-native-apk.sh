@@ -143,6 +143,13 @@ echo "[4/5] Converting .class -> classes.dex via d8 (--min-api $ANDROID_MIN_API)
 mapfile -t CLASS_FILES < <(find "$WORK_DIR/classes" -name "*.class" | sort)
 "$D8_BIN" --min-api "$ANDROID_MIN_API" --lib "$ANDROID_JAR" --output "$WORK_DIR/dex" "${CLASS_FILES[@]}"
 zip -q -j "$WORK_DIR/unsigned.apk" "$WORK_DIR/dex/classes.dex"
+# Validate RUST_ABIS tokens against explicit allowlist before iteration.
+for _abi_chk in $RUST_ABIS; do
+  case "$_abi_chk" in
+    arm64-v8a|armeabi-v7a|x86_64) ;;
+    *) echo "ERROR: Invalid ABI in RUST_ABIS: $_abi_chk (allowed: arm64-v8a armeabi-v7a x86_64)" >&2; exit 1 ;;
+  esac
+done
 if [ "$REQUIRE_RUST_CORE" = "1" ]; then
   for abi in $RUST_ABIS; do
     if [ ! -s "native-patch/jniLibs/$abi/libmirror_core.so" ]; then
@@ -193,15 +200,16 @@ if [ "$SO_PACKED" = "1" ]; then
 fi
 "$ZIPALIGN_BIN" -f -p 4 "$WORK_DIR/unsigned.apk" "$WORK_DIR/aligned.apk"
 
-echo "[5/5] Signing & verifying APK (v1 + v2)..."
+echo "[5/5] Signing & verifying APK (v2 + v3; minSdk=24, v1 disabled)..."
 export STORE_PASS KEY_PASS
 "$APKSIGNER_BIN" sign \
   --ks "$KEYSTORE" \
   --ks-pass "env:STORE_PASS" \
   --ks-key-alias "$KEY_ALIAS" \
   --key-pass "env:KEY_PASS" \
-  --v1-signing-enabled true \
+  --v1-signing-enabled false \
   --v2-signing-enabled true \
+  --v3-signing-enabled true \
   --out "$OUT_APK" \
   "$WORK_DIR/aligned.apk"
 

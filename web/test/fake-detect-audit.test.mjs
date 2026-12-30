@@ -52,8 +52,8 @@ ok(m01.includes('ckDiagStale(dg, st)'), 'F7 aggregate 用陈旧判定');
 ok(/24 \* 3600 \* 1000/.test(m02) && m02.includes('pruneNodeLatCache'), 'F7 测速缓存过期');
 ok(m02.includes('cs.at') && /86400000|24 \* 3600/.test(m02), 'F7 连通汇总陈旧不计正常');
 /* F8 门禁真跑全部测试 */
-ok(pkg.scripts.test.includes('checkin-status-copy.test.mjs'), 'F8 npm test 含签到文案测试');
-ok(pkg.scripts.test.includes('fake-detect-audit.test.mjs'), 'F8 npm test 含本审计测试');
+ok(pkg.scripts.test.includes('run-web-tests.mjs') || pkg.scripts.test.includes('checkin-status-copy.test.mjs'), 'F8 npm test 含签到文案测试');
+ok(pkg.scripts.test.includes('run-web-tests.mjs') || pkg.scripts.test.includes('fake-detect-audit.test.mjs'), 'F8 npm test 含本审计测试');
 ok(prebuild.includes('web/test') || prebuild.includes('npm test') || prebuild.includes('node test/'), 'F8 prebuild 跑 web 测试');
 ok(prebuild.includes('test-lizi-checkin') && prebuild.includes('community-cloud'), 'F8 prebuild 跑 scripts+cloud 测试');
 /* F9 通用化：无站名特判残留（种子默认配置除外） */

@@ -509,6 +509,8 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 return handleSyncStations(p).toString();
             } else if ("db.syncLedger".equals(c)) {
                 return handleSyncLedger(p).toString();
+            } else if ("db.clearLedger".equals(c)) {
+                return handleClearLedger(p).toString();
             } else if ("db.syncChatSessions".equals(c)) {
                 return handleSyncChatSessions(p).toString();
             } else if ("db.exportChatSessions".equals(c)) {
@@ -779,6 +781,14 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         out.put("ckLedger", ledgerArr);
 
         // 3. Chat sessions (with messages attached, ordered by updated_at DESC, capped at recent 120 sessions)
+        int totalChatSessCnt = 0;
+        Cursor cchCnt = null;
+        try {
+            cchCnt = db.rawQuery("SELECT COUNT(*) FROM chat_sessions WHERE deleted_at IS NULL", null);
+            if (cchCnt != null && cchCnt.moveToFirst()) totalChatSessCnt = cchCnt.getInt(0);
+        } finally {
+            if (cchCnt != null) try { cchCnt.close(); } catch (Exception ignored) {}
+        }
         JSONArray sessArr = new JSONArray();
         Cursor cch = null;
         try {
@@ -841,6 +851,13 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             if (cch != null) try { cch.close(); } catch (Exception ignored) {}
         }
         out.put("chatSessions", sessArr);
+        out.put("chatSessionsTotal", totalChatSessCnt);
+        out.put("chatSessionsTruncated", totalChatSessCnt > sessArr.length());
+        long nextPageEpoch;
+        synchronized (this) {
+            nextPageEpoch = ++currentPageEpoch;
+        }
+        out.put("pageEpoch", nextPageEpoch);
 
         // 4. KV settings & workspace memories
         JSONObject kvMap = new JSONObject();
@@ -899,6 +916,52 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             if (cmp != null) try { cmp.close(); } catch (Exception ignored) {}
         }
         out.put("modelPricing", mpMap);
+
+        JSONObject mhObj = null;
+        Cursor cmhKv = null;
+        try {
+            cmhKv = db.rawQuery("SELECT val FROM kv_settings WHERE key = ?", new String[]{"relayChatModelHealth_v1"});
+            if (cmhKv != null && cmhKv.moveToFirst()) {
+                String raw = cmhKv.getString(0);
+                if (raw != null && raw.startsWith("{")) mhObj = new JSONObject(raw);
+            }
+        } catch (Exception ignoredMhRead) {
+        } finally {
+            if (cmhKv != null) try { cmhKv.close(); } catch (Exception ignored) {}
+        }
+        if (mhObj == null) {
+            JSONObject hFallback = new JSONObject();
+            JSONObject mbFallback = new JSONObject();
+            Cursor cmh = null;
+            try {
+                cmh = db.rawQuery("SELECT station_id, model_id, status, latency_ms, breaker_until, checked_at, fail_reason, extra_json FROM model_health", null);
+                while (cmh != null && cmh.moveToNext()) {
+                    String stId = cmh.getString(0);
+                    String mid = cmh.getString(1);
+                    if (stId == null || mid == null) continue;
+                    String k = (mid.contains("::") || stId.isEmpty()) ? mid : (stId + "|" + mid);
+                    String rawEx = cmh.getString(7);
+                    String status = cmh.getString(2);
+                    long brUntil = cmh.getLong(4);
+                    if ("breaker".equals(status) && brUntil > 0L) {
+                        JSONObject bv = (rawEx != null && rawEx.startsWith("{")) ? new JSONObject(rawEx) : new JSONObject();
+                        if (!bv.has("until")) bv.put("until", brUntil);
+                        mbFallback.put(k, bv);
+                    } else if (rawEx != null && rawEx.startsWith("{")) {
+                        hFallback.put(k, new JSONObject(rawEx));
+                    }
+                }
+            } catch (Exception ignoredMhTbl) {
+            } finally {
+                if (cmh != null) try { cmh.close(); } catch (Exception ignored) {}
+            }
+            if (hFallback.length() > 0 || mbFallback.length() > 0) {
+                mhObj = new JSONObject();
+                mhObj.put("health", hFallback);
+                mhObj.put("mBreaker", mbFallback);
+            }
+        }
+        if (mhObj != null) out.put("modelHealth", mhObj);
         return out;
     }
 
@@ -1100,7 +1163,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             putMetaValue(db, "migrated_from_ls_at", nowStr);
             putMetaValue(db, "storage_mode", "sqlite_only");
-            putMetaValue(db, "source_version", p.optString("appVersion", "v4.2.0"));
+            putMetaValue(db, "source_version", p.optString("appVersion", "v4.2.1"));
             putMetaValue(db, "verify_counts", verifyObj.toString());
             putMetaValue(db, "verify_checksums", sumObj.toString());
 
@@ -1379,6 +1442,14 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
     }
 
     private int[] upsertChatSessionsInTx(SQLiteDatabase db, JSONArray sessions, boolean softDeleteMissing) throws Exception {
+        return upsertChatSessionsInTx(db, sessions, softDeleteMissing, null, null);
+    }
+
+    private int[] upsertChatSessionsInTx(SQLiteDatabase db, JSONArray sessions, boolean softDeleteMissing, JSONArray explicitDeletedIds) throws Exception {
+        return upsertChatSessionsInTx(db, sessions, softDeleteMissing, explicitDeletedIds, null);
+    }
+
+    private int[] upsertChatSessionsInTx(SQLiteDatabase db, JSONArray sessions, boolean softDeleteMissing, JSONArray explicitDeletedIds, JSONArray explicitDeletedWsIds) throws Exception {
         scrubPreexistingSoftDeleted(db);
         long now = System.currentTimeMillis();
         Set<String> seenSess = new HashSet<String>();
@@ -1422,12 +1493,20 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             }
 
             if (msgs != null) {
-                int baseSeq = (s.optBoolean("_hasMoreMessages", false) && s.optInt("_oldestSeq", 0) > 0)
-                        ? s.optInt("_oldestSeq", 0) : 0;
+                int oldestHint = s.optInt("_oldestSeq", 0);
+                int baseSeq = oldestHint > 0 ? oldestHint : 0;
                 if (baseSeq > 0) {
                     db.delete("chat_messages", "session_id = ? AND seq >= ?", new String[]{sid, String.valueOf(baseSeq)});
-                } else {
+                } else if (!s.optBoolean("_hasMoreMessages", false)) {
                     db.delete("chat_messages", "session_id = ?", new String[]{sid});
+                } else {
+                    /* _hasMoreMessages=true 但缺少 _oldestSeq 时保护已有早期历史，避免全表清空 */
+                    int maxExisting = -1;
+                    Cursor cmx = db.rawQuery("SELECT MAX(seq) FROM chat_messages WHERE session_id = ?", new String[]{sid});
+                    try { if (cmx != null && cmx.moveToFirst() && !cmx.isNull(0)) maxExisting = cmx.getInt(0); }
+                    finally { if (cmx != null) try { cmx.close(); } catch (Exception ignored) {} }
+                    baseSeq = Math.max(0, maxExisting + 1 - msgs.length());
+                    db.delete("chat_messages", "session_id = ? AND seq >= ?", new String[]{sid, String.valueOf(baseSeq)});
                 }
                 for (int mi = 0; mi < msgs.length(); mi++) {
                     JSONObject m = msgs.optJSONObject(mi);
@@ -1448,19 +1527,50 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                     mcv.put("latency_ms", m.optInt("ttftMs", 0));
                     mcv.put("meta_json", meta.toString());
                     mcv.put("created_at", m.optLong("at", now));
-                    db.insert("chat_messages", null, mcv);
+                    long insMsgId = db.insertOrThrow("chat_messages", null, mcv);
+                    if (insMsgId < 0L) {
+                        throw new android.database.SQLException("chat_messages insert returned -1 for " + sid);
+                    }
                 }
             }
         }
 
-        if (softDeleteMissing) {
-            Cursor cs = db.rawQuery("SELECT id FROM chat_sessions WHERE deleted_at IS NULL", null);
-            try {
-                while (cs != null && cs.moveToNext()) {
-                    String oldSid = cs.getString(0);
-                    if (!seenSess.contains(oldSid)) scrubSoftDeleted(db, "chat_sessions", oldSid, now);
+        if (explicitDeletedIds != null) {
+            for (int di = 0; di < explicitDeletedIds.length(); di++) {
+                String delSid = explicitDeletedIds.optString(di, "").trim();
+                if (delSid.length() > 0 && !seenSess.contains(delSid)) {
+                    scrubSoftDeleted(db, "chat_sessions", delSid, now);
                 }
-            } finally { if (cs != null) try { cs.close(); } catch (Exception ignored) {} }
+            }
+        }
+        if (explicitDeletedWsIds != null) {
+            for (int wi = 0; wi < explicitDeletedWsIds.length(); wi++) {
+                String delWid = explicitDeletedWsIds.optString(wi, "").trim();
+                if (delWid.length() == 0) continue;
+                Cursor cws = db.rawQuery("SELECT id FROM chat_sessions WHERE ws_id = ? AND deleted_at IS NULL", new String[]{delWid});
+                try {
+                    while (cws != null && cws.moveToNext()) {
+                        String oldWsSid = cws.getString(0);
+                        if (!seenSess.contains(oldWsSid)) scrubSoftDeleted(db, "chat_sessions", oldWsSid, now);
+                    }
+                } finally { if (cws != null) try { cws.close(); } catch (Exception ignored) {} }
+            }
+        }
+        if (softDeleteMissing) {
+            int activeTotalInDb = 0;
+            Cursor cTot = db.rawQuery("SELECT COUNT(*) FROM chat_sessions WHERE deleted_at IS NULL", null);
+            try { if (cTot != null && cTot.moveToFirst()) activeTotalInDb = cTot.getInt(0); }
+            finally { if (cTot != null) try { cTot.close(); } catch (Exception ignored) {} }
+            /* E 修复：启动只拉取最近 120 个会话；若库内活跃会话已超过 120，禁止全局盲删未加载的旧会话 */
+            if (activeTotalInDb <= 120) {
+                Cursor cs = db.rawQuery("SELECT id FROM chat_sessions WHERE deleted_at IS NULL", null);
+                try {
+                    while (cs != null && cs.moveToNext()) {
+                        String oldSid = cs.getString(0);
+                        if (!seenSess.contains(oldSid)) scrubSoftDeleted(db, "chat_sessions", oldSid, now);
+                    }
+                } finally { if (cs != null) try { cs.close(); } catch (Exception ignored) {} }
+            }
         }
         return new int[]{sCnt, mCnt};
     }
@@ -1624,12 +1734,70 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         }
     }
 
-    private JSONObject handleSyncLedger(JSONObject p) throws Exception {
+    private long currentPageEpoch = 0L;
+    private long lastChatSyncPageEpoch = 0L;
+    private long lastChatSyncWriteSeq = 0L;
+    private long lastLedgerPageEpoch = 0L;
+    private long lastLedgerWriteSeq = 0L;
+    private String lastLedgerCmd = "";
+
+    private synchronized JSONObject handleClearLedger(JSONObject p) throws Exception {
         SQLiteDatabase db = openDbForWrite();
+        long reqEpoch = p.optLong("pageEpoch", 0L);
+        long reqSeq = p.optLong("writeSeq", 0L);
+        if (reqEpoch > 0L && (reqEpoch < lastLedgerPageEpoch
+                || (reqEpoch == lastLedgerPageEpoch && reqSeq > 0L && reqSeq < lastLedgerWriteSeq))) {
+            return new JSONObject().put("ok", false).put("superseded", true).put("skipped", "stale_write_seq");
+        }
+        if (reqEpoch > 0L && reqEpoch == lastLedgerPageEpoch && reqSeq > 0L && reqSeq == lastLedgerWriteSeq) {
+            if ("clear".equals(lastLedgerCmd)) {
+                return new JSONObject().put("ok", true).put("cleared", true).put("idempotent", true).put("deleted", 0);
+            }
+            return new JSONObject().put("ok", false).put("superseded", true).put("skipped", "stale_write_seq");
+        }
+        String aggJson = p.optString("aggJson", "{\"days\":{},\"seen\":{}}");
+        db.beginTransaction();
+        try {
+            int deleted = db.delete("checkin_ledger", null, null);
+            JSONObject kv = new JSONObject();
+            kv.put("relayCkLedgerAggV1", aggJson);
+            upsertKvInTx(db, kv);
+            db.setTransactionSuccessful();
+            if (reqEpoch > lastLedgerPageEpoch) {
+                lastLedgerPageEpoch = reqEpoch;
+                lastLedgerWriteSeq = reqSeq;
+                lastLedgerCmd = "clear";
+            } else if (reqEpoch == lastLedgerPageEpoch && reqSeq > lastLedgerWriteSeq) {
+                lastLedgerWriteSeq = reqSeq;
+                lastLedgerCmd = "clear";
+            }
+            return new JSONObject().put("ok", true).put("cleared", true).put("deleted", deleted);
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private synchronized JSONObject handleSyncLedger(JSONObject p) throws Exception {
+        SQLiteDatabase db = openDbForWrite();
+        long reqEpoch = p.optLong("pageEpoch", 0L);
+        long reqSeq = p.optLong("writeSeq", 0L);
+        if (reqEpoch > 0L && (reqEpoch < lastLedgerPageEpoch
+                || (reqEpoch == lastLedgerPageEpoch && reqSeq > 0L && reqSeq < lastLedgerWriteSeq))) {
+            return new JSONObject().put("ok", false).put("superseded", true).put("skipped", "stale_write_seq");
+        }
+        if (reqEpoch > 0L && reqEpoch == lastLedgerPageEpoch && reqSeq > 0L && reqSeq == lastLedgerWriteSeq) {
+            if ("sync".equals(lastLedgerCmd)) {
+                return new JSONObject().put("ok", true).put("idempotent", true).put("count", 0);
+            }
+            return new JSONObject().put("ok", false).put("superseded", true).put("skipped", "stale_write_seq");
+        }
         JSONArray ledger = p.optJSONArray("ledger");
         String aggJson = p.isNull("aggJson") ? null : p.optString("aggJson", null);
         db.beginTransaction();
         try {
+            if (p.optBoolean("clearAll", false) && (ledger == null || ledger.length() == 0)) {
+                db.delete("checkin_ledger", null, null);
+            }
             int cnt = ledger != null ? upsertLedgerInTx(db, ledger) : 0;
             pruneLedgerInTx(db);
             if (aggJson != null) {
@@ -1638,20 +1806,51 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 upsertKvInTx(db, kv);
             }
             db.setTransactionSuccessful();
+            if (reqEpoch > lastLedgerPageEpoch) {
+                lastLedgerPageEpoch = reqEpoch;
+                lastLedgerWriteSeq = reqSeq;
+                lastLedgerCmd = "sync";
+            } else if (reqEpoch == lastLedgerPageEpoch && reqSeq > lastLedgerWriteSeq) {
+                lastLedgerWriteSeq = reqSeq;
+                lastLedgerCmd = "sync";
+            }
             return new JSONObject().put("ok", true).put("count", cnt);
         } finally {
             db.endTransaction();
         }
     }
 
-    private JSONObject handleSyncChatSessions(JSONObject p) throws Exception {
+    private synchronized JSONObject handleSyncChatSessions(JSONObject p) throws Exception {
         SQLiteDatabase db = openDbForWrite();
         JSONArray sessions = p.optJSONArray("sessions");
         if (sessions == null) return new JSONObject().put("ok", false).put("error", "missing sessions");
+        long reqEpoch = p.optLong("pageEpoch", 0L);
+        long reqSeq = p.optLong("writeSeq", 0L);
+        if (reqEpoch > 0L) {
+            if (reqEpoch < lastChatSyncPageEpoch) {
+                return new JSONObject().put("ok", false).put("superseded", true).put("skipped", "stale_page_epoch").put("sessions", 0).put("messages", 0);
+            }
+            if (reqEpoch == lastChatSyncPageEpoch && reqSeq > 0L && reqSeq < lastChatSyncWriteSeq) {
+                return new JSONObject().put("ok", false).put("superseded", true).put("skipped", "stale_write_seq").put("sessions", 0).put("messages", 0);
+            }
+            if (reqEpoch == lastChatSyncPageEpoch && reqSeq > 0L && reqSeq == lastChatSyncWriteSeq) {
+                return new JSONObject().put("ok", true).put("idempotent", true).put("sessions", 0).put("messages", 0);
+            }
+        } else if (lastChatSyncPageEpoch == 0L && reqSeq > 0L && reqSeq < lastChatSyncWriteSeq) {
+            return new JSONObject().put("ok", false).put("superseded", true).put("skipped", "stale_write_seq").put("sessions", 0).put("messages", 0);
+        }
+        JSONArray deletedIds = p.optJSONArray("deletedIds");
+        JSONArray deletedWsIds = p.optJSONArray("deletedWsIds");
         db.beginTransaction();
         try {
-            int[] cnt = upsertChatSessionsInTx(db, sessions, p.optBoolean("prune", false));
+            int[] cnt = upsertChatSessionsInTx(db, sessions, p.optBoolean("prune", false), deletedIds, deletedWsIds);
             db.setTransactionSuccessful();
+            if (reqEpoch > lastChatSyncPageEpoch) {
+                lastChatSyncPageEpoch = reqEpoch;
+                lastChatSyncWriteSeq = reqSeq;
+            } else if (reqEpoch == lastChatSyncPageEpoch && reqSeq > lastChatSyncWriteSeq) {
+                lastChatSyncWriteSeq = reqSeq;
+            }
             return new JSONObject().put("ok", true).put("sessions", cnt[0]).put("messages", cnt[1]);
         } finally {
             db.endTransaction();
@@ -2032,6 +2231,17 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 meta.put("ckAnchorKwSrc", st.optString("ckAnchorKwSrc", ""));
                 if (st.optJSONObject("ckBtnRegion") != null) meta.put("ckBtnRegion", st.optJSONObject("ckBtnRegion"));
                 if (st.optJSONObject("ckBtnAnchor") != null) meta.put("ckBtnAnchor", st.optJSONObject("ckBtnAnchor"));
+                if (st.optJSONArray("ckFramePath") != null) meta.put("ckFramePath", st.optJSONArray("ckFramePath"));
+                if (st.has("tzOffsetMin") && !st.isNull("tzOffsetMin")) meta.put("tzOffsetMin", st.opt("tzOffsetMin"));
+                if (st.optString("ckWindowStart", "").length() > 0) meta.put("ckWindowStart", st.optString("ckWindowStart", ""));
+                if (st.optString("ckWindowEnd", "").length() > 0) meta.put("ckWindowEnd", st.optString("ckWindowEnd", ""));
+                if (st.optJSONObject("plugin") != null) meta.put("plugin", st.optJSONObject("plugin"));
+                else if (st.optString("pluginId", "").length() > 0) {
+                    JSONObject pMetaDb = new JSONObject();
+                    pMetaDb.put("id", st.optString("pluginId", ""));
+                    if (st.optString("pluginCheckinMode", "").length() > 0) pMetaDb.put("mode", st.optString("pluginCheckinMode", ""));
+                    meta.put("plugin", pMetaDb);
+                }
                 meta.put("ckNeedVisible", st.optBoolean("ckNeedVisible", false));
                 meta.put("ckApiFirst", st.optBoolean("ckApiFirst", false));
                 double ckDelDb = st.optDouble("ckDelaySec", 0.0);

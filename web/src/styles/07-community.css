@@ -36,7 +36,7 @@ html:not(.fx-simple) #communityHost {
 html:not(.fx-simple) #communityHost.open {
   transition: transform var(--dur-page, 400ms) var(--page-ease, cubic-bezier(0.22, 1, 0.36, 1)), visibility 0s linear 0s;
 }
-.cm-wrap { padding-top: calc(1rem + var(--safe-t)); }
+.cm-wrap { padding-top: calc(1rem + var(--safe-t)); padding-bottom: calc(7.5rem + var(--safe-b)); }
 .cm-wrap.ptr-snap { transition: transform .24s var(--ease-out); }
 #cmPtrIndicator {
   position: absolute; left: 0; right: 0; top: calc(0.5rem + var(--safe-t));
@@ -79,6 +79,10 @@ html:not(.fx-simple) #communityHost.open {
 .cm-invite-st.ok { color: var(--green); }
 .cm-invite-st:empty { display: none; }
 .cm-submit { width: 100%; flex: none; }
+/* 分享我的站点抽屉底部投稿按钮：在 .cm-share-inner (overflow:hidden BFC) 内保留 0.75rem 底边距，
+   与下方社区列表保持统一卡片间距且不被裁掉底部圆角与外阴影 */
+.cm-share-inner > .cm-share-submit { margin-bottom: 0.75rem; }
+html.dark .cm-share-inner > .cm-share-submit:disabled { opacity: .62; }
 
 .cm-share-entry { margin-bottom: 0.75rem; }
 .cm-share-bar { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
@@ -167,7 +171,7 @@ html:not(.fx-simple) .cm-share-drawer.open .cm-share-inner {
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 html:not(.fx-simple) .cm-mine-enter {
-  animation: cmMineIn 320ms cubic-bezier(.22,1,.36,1) both;
+  animation: cmMineIn 320ms cubic-bezier(.22,1,.36,1) backwards;
 }
 @media (prefers-reduced-motion: reduce) {
   #communityHost .cm-mine-row.cm-mine-leaving,

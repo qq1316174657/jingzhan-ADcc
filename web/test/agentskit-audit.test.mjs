@@ -52,8 +52,8 @@ function gwFixture(extra) {
     callKeysOf: () => ['k'], connSummaryFor: () => null, modelKindOf: kindOf,
     isDrawingCapableModel: (m) => /image/.test(m), orderGatewayKeys: () => ['k'], pickBestGatewayKey: () => 'k', isNoKeySentinel: () => false,
     stationCostTierOf: () => 1, normalizeKnownClientUa: (u) => u, gwSlugOf: () => 's1',
-    gatewayAllowPrivate: () => false, isAcctUsageDisabled: () => false, isAcctBanned: () => false, gwRuntime: {}, saveChatHealthStore: () => {} };
-  const fns = load(src17, ['buildGatewayRoutesPayload', 'applyGwStationStatsWriteback'], g);
+    gatewayAllowPrivate: () => false, isAcctUsageDisabled: () => false, isAcctBanned: () => false, gwRuntime: {}, saveChatHealthStore: () => {}, _gwScheduleVerifySave: () => {} };
+  const fns = load(src17, ['_gwRenewVerifyMapFromLive', '_gwRecordLiveModelOk', 'buildGatewayRoutesPayload', 'applyGwStationStatsWriteback'], g);
   return { st, g, fns };
 }
 {

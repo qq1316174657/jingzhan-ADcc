@@ -73,7 +73,14 @@ function isPrivateIp(ip) {
     if (g.slice(0, 5).every((n) => n === 0) && (g[5] === 0xffff || g[5] === 0)) {
       return isPrivateIpv4(embeddedV4(g));
     }
-    if (g[0] === 0x64 && g[1] === 0xff9b) return isPrivateIpv4(embeddedV4(g));
+    // RFC 6052 Well-Known Prefix is strictly 64:ff9b::/96; RFC 8215 64:ff9b:1::/48
+    // is Local-Use NAT64 (private/internal) and any other 64:ff9b::/32 prefix is non-global.
+    if (g[0] === 0x64 && g[1] === 0xff9b) {
+      if (g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+        return isPrivateIpv4(embeddedV4(g));
+      }
+      return true;
+    }
     if (g[0] === 0x2002) {
       return isPrivateIpv4([g[1] >> 8, g[1] & 0xff, g[2] >> 8, g[2] & 0xff]);
     }

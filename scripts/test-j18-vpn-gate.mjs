@@ -44,8 +44,8 @@ ok((ma.match(/isVpnConfiguredStationAllowed/g) || []).length >= 2,
 // Gateway route allowPrivate native recheck: JS explicit opt-in OR
 // user-configured station OR VPN+configured station. JS alone no longer
 // decides, and VPN alone never blanket-allows.
-ok(/r\.put\("allowPrivate", r\.optBoolean\("allowPrivate", false\)\s*\|\| WorkspaceKit\.isUserConfiguredStationUrl\(MainActivity\.this, apiBase\)\s*\|\| WorkspaceKit\.isVpnConfiguredStationAllowed\(MainActivity\.this, apiBase\)\)/.test(ma),
-  'gatewayInvoke allowPrivate = JS opt-in || isUserConfiguredStationUrl || isVpnConfiguredStationAllowed');
+ok(/r\.put\("allowPrivate", WorkspaceKit\.isUserConfiguredStationUrl\(MainActivity\.this, apiBase\)\s*\|\| WorkspaceKit\.isVpnConfiguredStationAllowed\(MainActivity\.this, apiBase\)\)/.test(ma),
+  'gatewayInvoke allowPrivate = native-only isUserConfiguredStationUrl || isVpnConfiguredStationAllowed');
 ok(!ma.includes('explicit JS opt-in only'), 'old JS-opt-in-only gateway allowPrivate removed');
 // http/socks proxySpec empty/invalid must never silently go direct
 // (Rust treats empty proxySpec as direct/no_proxy): route is removed

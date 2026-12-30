@@ -155,7 +155,7 @@
     var rootErr = document.getElementById('pagesRoot');
     if (rootErr && !rootErr.innerHTML) {
       rootErr.innerHTML = '<div style="padding:48px 20px;font-family:sans-serif;color:#d70015">' +
-        '<h3>初始化异常</h3><p style="margin-top:8px;font-size:13px">' +
+        '<h3>初始化异常</h3><p style="margin-top:8px;font-size:calc(0.8125rem * var(--font-scale, 1))">' +
         esc(String(bootErr && (bootErr.message || bootErr))) + '</p></div>';
     }
   }
@@ -569,33 +569,34 @@
   var chatRouteCache = {};
   var chatPersistCompatCache = {};
   try {
-    var _hlRaw = localStorage.getItem(CHAT_HEALTH_LS);
-    if (_hlRaw) {
-      var _hlP = JSON.parse(_hlRaw);
-      if (_hlP && typeof _hlP === 'object') {
-        var _nowHl = Date.now();
-        if (_hlP.stBreaker && typeof _hlP.stBreaker === 'object') {
-          Object.keys(_hlP.stBreaker).forEach(function (k) {
-            if (_hlP.stBreaker[k] && _hlP.stBreaker[k].until > _nowHl) chatCircuitBreaker[k] = _hlP.stBreaker[k];
-          });
-        }
-        if (_hlP.mBreaker && typeof _hlP.mBreaker === 'object') {
-          Object.keys(_hlP.mBreaker).forEach(function (k) {
-            if (_hlP.mBreaker[k] && _hlP.mBreaker[k].until > _nowHl) chatModelBreaker[k] = _hlP.mBreaker[k];
-          });
-        }
-        if (_hlP.health && typeof _hlP.health === 'object') {
-          Object.keys(_hlP.health).forEach(function (k) {
-            var rec = _hlP.health[k];
-            if (rec && rec.at && (_nowHl - rec.at < 7 * 24 * 3600 * 1000)) chatModelHealth[k] = rec;
-          });
-        }
-        if (_hlP.draw && typeof _hlP.draw === 'object') {
-          Object.keys(_hlP.draw).forEach(function (k) {
-            var drec = _hlP.draw[k];
-            if (drec && drec.at && (_nowHl - drec.at < 7 * 24 * 3600 * 1000)) drawModelHealth[k] = drec;
-          });
-        }
+    var _hlP = (window.MirrorDb && typeof window.MirrorDb.hydrateModelHealth === 'function') ? window.MirrorDb.hydrateModelHealth() : null;
+    if (!_hlP) {
+      var _hlRaw = localStorage.getItem(CHAT_HEALTH_LS);
+      if (_hlRaw) _hlP = JSON.parse(_hlRaw);
+    }
+    if (_hlP && typeof _hlP === 'object') {
+      var _nowHl = Date.now();
+      if (_hlP.stBreaker && typeof _hlP.stBreaker === 'object') {
+        Object.keys(_hlP.stBreaker).forEach(function (k) {
+          if (_hlP.stBreaker[k] && _hlP.stBreaker[k].until > _nowHl) chatCircuitBreaker[k] = _hlP.stBreaker[k];
+        });
+      }
+      if (_hlP.mBreaker && typeof _hlP.mBreaker === 'object') {
+        Object.keys(_hlP.mBreaker).forEach(function (k) {
+          if (_hlP.mBreaker[k] && _hlP.mBreaker[k].until > _nowHl) chatModelBreaker[k] = _hlP.mBreaker[k];
+        });
+      }
+      if (_hlP.health && typeof _hlP.health === 'object') {
+        Object.keys(_hlP.health).forEach(function (k) {
+          var rec = _hlP.health[k];
+          if (rec && rec.at && (_nowHl - rec.at < 7 * 24 * 3600 * 1000)) chatModelHealth[k] = rec;
+        });
+      }
+      if (_hlP.draw && typeof _hlP.draw === 'object') {
+        Object.keys(_hlP.draw).forEach(function (k) {
+          var drec = _hlP.draw[k];
+          if (drec && drec.at && (_nowHl - drec.at < 7 * 24 * 3600 * 1000)) drawModelHealth[k] = drec;
+        });
       }
     }
   } catch (eHl) { typeof diagSwallow === 'function' && diagSwallow('10:514', eHl); }
@@ -917,7 +918,7 @@
     if (cEl) cEl.checked = !!bucket.enabled;
     if (lEl) {
       if (!bucket.items.length) {
-        lEl.innerHTML = '<div class="mo-empty" style="padding:1.25rem 0">本工作区暂无长期记忆<br><span style="font-size:12px">对话中说「记住…」会自动沉淀，也可在上方手动添加</span></div>';
+        lEl.innerHTML = '<div class="mo-empty" style="padding:1.25rem 0">本工作区暂无长期记忆<br><span style="font-size:calc(0.75rem * var(--font-scale, 1))">对话中说「记住…」会自动沉淀，也可在上方手动添加</span></div>';
       } else {
         lEl.innerHTML = bucket.items.map(function (it, idx) {
           var srcTag = it.category === 'manual' ? '手动' : (it.category === 'ai' ? 'AI沉淀' : (it.category === 'import' ? '存档导入' : '自动提取'));
@@ -992,14 +993,29 @@
       })
       .map(function (r) { return r.s; });
   }
-  function buildWorkspaceArchivePayload(wsId) {
+  function buildWorkspaceArchivePayload(wsId, opts) {
+    opts = opts || {};
     var wid = String(wsId || getCurrentWsId());
     var wsObj = null;
     if (chatActiveWs && chatActiveWs.id === wid) wsObj = chatActiveWs;
     else if (Array.isArray(chatWorkspaces)) {
       for (var i = 0; i < chatWorkspaces.length; i++) if (chatWorkspaces[i] && chatWorkspaces[i].id === wid) { wsObj = chatWorkspaces[i]; break; }
     }
-    var sessions = sortSessionsByRecentStable(getSessionsInWorkspace(wid)).map(stripHeavyForStorage);
+    var wsSessList = getSessionsInWorkspace(wid);
+    /* B3 修复：仅在用户显式导出存档（fullExport:true）时走全库同步 SQLite 合并，绝不在高频聊天保存主线程卡死 */
+    if (opts.fullExport === true && window.MirrorDb && typeof window.MirrorDb.exportChatSessionsSync === 'function') {
+      try {
+        var expAll = window.MirrorDb.exportChatSessionsSync();
+        if (expAll && Array.isArray(expAll.chatSessions) && expAll.chatSessions.length) {
+          var dbWsSess = expAll.chatSessions.filter(function (s) { return s && (s.wsId || 'ws_workstation') === wid; });
+          if (dbWsSess.length) {
+            var delWsMap = (typeof _deletedSessIdsByWs !== 'undefined' && _deletedSessIdsByWs && _deletedSessIdsByWs[wid]) ? _deletedSessIdsByWs[wid] : null;
+            wsSessList = mergeSessionsByUpdatedAt(dbWsSess, wsSessList, delWsMap);
+          }
+        }
+      } catch (eExpArc) { typeof diagSwallow === 'function' && diagSwallow('10:buildArchiveFullExport', eExpArc); }
+    }
+    var sessions = sortSessionsByRecentStable(wsSessList).map(stripHeavyForStorage);
     var mem = ensureWsMemoryBucket(wid);
     return {
       schema: 'jingzhan-workspace-archive-v1',
@@ -1152,7 +1168,8 @@
         return true;
       }
       function gone() {
-        /* 工作区已删/代次失效：不重试、不弹、不复活，清标记收尾。 */
+        /* 工作区已删/代次失效：不重试、不弹、不复活，清标记并记已删防止后续重复触发。 */
+        _deletedWsIds[wid] = true;
         wsArchivePendingMark(wid, 0);
         if (!stale()) delete _wsArchiveInflight[wid];
         _wsArchiveDirty[wid] = false;
@@ -1245,10 +1262,10 @@
         } catch (e) { typeof diagSwallow === 'function' && diagSwallow('10:wsArchive:payload', e); }
         if (receipt.state === 'ok') return landed();
         var reason = bridgeReceiptReasonCode(receipt);
+        if (reason === 'workspace_gone') return gone();
         typeof diagSwallow === 'function' && diagSwallow('10:wsArchive:receipt',
           new Error(wid + ' state=' + receipt.state + ' reason=' + reason + ' retry=' + retryCount));
         if (reason === 'app_locked') return waitForUnlock(retryCount, hasAsync);
-        if (reason === 'workspace_gone') return gone();
         if (hasAsync && (receipt.state === 'unconfirmed' || reason === 'queued' || reason === 'timeout')) {
           /* 已入队：只轮询轻量状态，pending 在就绝不重复入队。 */
           var delays = [400, 800, 1500, 2500, 4000];
@@ -2157,11 +2174,14 @@
     (msgs || []).forEach(function (mm) { if (mm) delete mm._attachSnap; }); /* P1批二: 附件快照仅内存,防大文件进存储 */
     return _copy;
   }
-  function loadChatSessions() {
+  var _chatSessionsHydrated = false;
+  function hydrateChatSessionsReadOnly() {
+    if (_chatSessionsHydrated) return true;
     try {
-      var arr = null;
+      var arr = null, dbHydrateFailed = false;
       if (window.MirrorDb && typeof window.MirrorDb.hydrateChatSessions === 'function') {
-        try { arr = window.MirrorDb.hydrateChatSessions(); } catch (eDbCs) { typeof diagSwallow === 'function' && diagSwallow('10:1730', eDbCs); }
+        try { arr = window.MirrorDb.hydrateChatSessions(); }
+        catch (eDbCs) { dbHydrateFailed = true; typeof diagSwallow === 'function' && diagSwallow('10:1730', eDbCs); }
       }
       var lsArr = null;
       try {
@@ -2173,29 +2193,42 @@
       } else if (!Array.isArray(arr) || !arr.length) {
         arr = lsArr;
       }
-      if (arr) {
-        if (Array.isArray(arr)) {
-          chatSessions = arr.filter(Boolean).map(function (s) {
-            if (!s.wsId) s.wsId = 'ws_workstation';
-            if (!s.mode) s.mode = (s.agentMode === false) ? 'chat' : 'task';
-            s.agentMode = s.mode !== 'chat'; /* continuous 与 task 同为 agent */
-            s.drawMode = !!s.drawMode;
-            s.pkMode = !!s.pkMode;
-            if (!s.pkTargetB || typeof s.pkTargetB !== 'object' || !s.pkTargetB.model) s.pkTargetB = null;
-            if (CHAT_DRAW_RATIOS.indexOf(s.drawRatio) < 0) s.drawRatio = 'auto';
-            if (!s.lastDrawRatio || s.lastDrawRatio === 'auto' || CHAT_DRAW_RATIOS.indexOf(s.lastDrawRatio) < 0) s.lastDrawRatio = sessLastDrawRatio(s);
-            s.webSearch = !!s.webSearch;
-            if (CHAT_THINK_LEVELS.indexOf(s.thinkingLevel) < 0) s.thinkingLevel = 'auto';
-            if (Array.isArray(s.messages)) {
-              s.messages.forEach(function (m) {
-                if (m && m.streaming) { m.streaming = false; m.interrupted = true; if (!m.error) m.error = '上次生成未完成，可从断点继续'; }
-              });
-            }
-            return s;
-          });
-        }
+      if (Array.isArray(arr)) {
+        chatSessions = arr.filter(Boolean).map(function (s) {
+          if (!s.wsId) s.wsId = 'ws_workstation';
+          if (!s.mode) s.mode = (s.agentMode === false) ? 'chat' : 'task';
+          s.agentMode = s.mode !== 'chat'; /* continuous 与 task 同为 agent */
+          s.drawMode = !!s.drawMode;
+          s.pkMode = !!s.pkMode;
+          if (!s.pkTargetB || typeof s.pkTargetB !== 'object' || !s.pkTargetB.model) s.pkTargetB = null;
+          if (CHAT_DRAW_RATIOS.indexOf(s.drawRatio) < 0) s.drawRatio = 'auto';
+          if (!s.lastDrawRatio || s.lastDrawRatio === 'auto' || CHAT_DRAW_RATIOS.indexOf(s.lastDrawRatio) < 0) s.lastDrawRatio = sessLastDrawRatio(s);
+          s.webSearch = !!s.webSearch;
+          if (CHAT_THINK_LEVELS.indexOf(s.thinkingLevel) < 0) s.thinkingLevel = 'auto';
+          if (Array.isArray(s.messages)) {
+            s.messages.forEach(function (m) {
+              if (m && m.streaming) { m.streaming = false; m.interrupted = true; if (!m.error) m.error = '上次生成未完成，可从断点继续'; }
+            });
+          }
+          return s;
+        });
       }
-    } catch (e) { typeof diagSwallow === 'function' && diagSwallow('10:1758', e); }
+      if (!dbHydrateFailed) _chatSessionsHydrated = true;
+      return !dbHydrateFailed;
+    } catch (e) {
+      typeof diagSwallow === 'function' && diagSwallow('10:1758', e);
+      return false;
+    }
+  }
+  function ensureChatSessionsHydrated() {
+    return hydrateChatSessionsReadOnly();
+  }
+  window.hydrateChatSessionsReadOnly = hydrateChatSessionsReadOnly;
+  window.ensureChatSessionsHydrated = ensureChatSessionsHydrated;
+  window.isChatSessionsHydrated = function () { return _chatSessionsHydrated; };
+  window.setChatSessionsHydratedFlag = function (v) { _chatSessionsHydrated = !!v; };
+  function loadChatSessions() {
+    hydrateChatSessionsReadOnly();
     var wid = getCurrentWsId();
     hydrateWorkspaceFromNativeArchive(wid);
     var inWs = getSessionsInWorkspace(wid);
@@ -2208,19 +2241,60 @@
     }
     var cur = activeChatSess();
     if (cur) setChatModeInternal(cur.mode || (cur.agentMode === false ? 'chat' : 'task'), false);
+    _chatSessionsHydrated = true;
   }
-  function saveChatSessions(targetWsId, syncNow) {
+  function _peekPendingDeletedChatIds() {
+    return (window._pendingDeletedChatSessIds && typeof window._pendingDeletedChatSessIds === 'object')
+      ? Object.keys(window._pendingDeletedChatSessIds) : [];
+  }
+  function _peekPendingDeletedChatWsIds() {
+    return (window._pendingDeletedChatWsIds && typeof window._pendingDeletedChatWsIds === 'object')
+      ? Object.keys(window._pendingDeletedChatWsIds) : [];
+  }
+  function _ackPendingDeletedChatIds(confirmedIds, confirmedWsIds) {
+    if (window._pendingDeletedChatSessIds && Array.isArray(confirmedIds)) {
+      confirmedIds.forEach(function (id) { delete window._pendingDeletedChatSessIds[id]; });
+    }
+    if (window._pendingDeletedChatWsIds && Array.isArray(confirmedWsIds)) {
+      confirmedWsIds.forEach(function (wid) { delete window._pendingDeletedChatWsIds[wid]; });
+    }
+  }
+  function markChatSessionDeletedForDb(sid) {
+    if (!sid) return;
+    if (!window._pendingDeletedChatSessIds) window._pendingDeletedChatSessIds = {};
+    window._pendingDeletedChatSessIds[String(sid)] = true;
+  }
+  function markChatWorkspaceDeletedForDb(wid) {
+    if (!wid) return;
+    if (!window._pendingDeletedChatWsIds) window._pendingDeletedChatWsIds = {};
+    window._pendingDeletedChatWsIds[String(wid)] = true;
+  }
+  window.markChatSessionDeletedForDb = markChatSessionDeletedForDb;
+  window.markChatWorkspaceDeletedForDb = markChatWorkspaceDeletedForDb;
+  function saveChatSessions(targetWsId, syncNow, saveOpts) {
+    saveOpts = saveOpts || {};
     var archWsId = String(targetWsId || getCurrentWsId());
     var ordered = sortSessionsByRecentStable(chatSessions);
     scheduleSaveWorkspaceArchive(archWsId);
     var payload = ordered.map(stripHeavyForStorage);
     if (window.MirrorDb && typeof window.MirrorDb.syncChatSessionsAsync === 'function') {
+      var dbSyncOk = true;
       try {
+        var delIds = _peekPendingDeletedChatIds();
+        var delWsIds = _peekPendingDeletedChatWsIds();
+        var allowPrune = !saveOpts.noPrune && _chatSessionsHydrated
+          && !(typeof window.MirrorDb.isChatSessionsTruncated === 'function' && window.MirrorDb.isChatSessionsTruncated());
+        var syncExtra = {
+          deletedWsIds: delWsIds,
+          onDone: function (ok) { if (ok) _ackPendingDeletedChatIds(delIds, delWsIds); }
+        };
         if (syncNow && typeof window.MirrorDb.syncChatSessionsNow === 'function') {
-          window.MirrorDb.syncChatSessionsNow(payload, true);
-        } else window.MirrorDb.syncChatSessionsAsync(payload, true);
-      } catch (eDbCsW) { typeof diagSwallow === 'function' && diagSwallow('10:1778', eDbCsW); }
-      if (typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly()) return true;
+          dbSyncOk = window.MirrorDb.syncChatSessionsNow(payload, allowPrune, delIds, syncExtra);
+        } else {
+          window.MirrorDb.syncChatSessionsAsync(payload, allowPrune, delIds, syncExtra);
+        }
+      } catch (eDbCsW) { dbSyncOk = false; typeof diagSwallow === 'function' && diagSwallow('10:1778', eDbCsW); }
+      if (typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly()) return dbSyncOk;
     }
     try {
       localStorage.setItem(CHAT_SESS_LS, JSON.stringify(payload));
@@ -2949,10 +3023,10 @@
     var wrap = document.getElementById('chatBackupChainWrap'); if (!wrap) return;
     var arr = Array.isArray(chatCfg.backupModels) ? chatCfg.backupModels : [];
     if (!arr.length) {
-      wrap.innerHTML = '<span style="font-size:11px;color:var(--dim)">备用模型链：未设置（点下方模型右侧「+备用」按顺序添加）</span>';
+      wrap.innerHTML = '<span style="font-size:calc(0.6875rem * var(--font-scale, 1));color:var(--dim)">备用模型链：未设置（点下方模型右侧「+备用」按顺序添加）</span>';
       return;
     }
-    wrap.innerHTML = '<span style="font-size:11px;color:var(--sub);margin-right:2px">备用链:</span>' + arr.map(function (b, bi) {
+    wrap.innerHTML = '<span style="font-size:calc(0.6875rem * var(--font-scale, 1));color:var(--sub);margin-right:2px">备用链:</span>' + arr.map(function (b, bi) {
       var st = byId(b.stId);
       return '<button type="button" class="chat-backup-chip" onclick="removeChatBackupIdx(' + bi + ')" title="点击移除">' + (bi + 1) + '. ' + esc((st ? st.name + '·' : '') + b.model) + ' ✕</button>';
     }).join('');
@@ -3298,11 +3372,17 @@
     var hr = chatModelHealth[mKey] || null;
     var inStCool = isStationInCooldown(stId, aId);
     var inMCool = isModelInCooldown(stId, aId, model);
+    var now = Date.now();
     var vrAt = (vr && vr.at) ? Number(vr.at) : 0;
     var hrAt = (hr && hr.at) ? Number(hr.at) : 0;
-    var latest = (hr && (!vr || hrAt >= vrAt)) ? hr : vr;
+    var isTransientHr = !!(hr && hr.ok === false && (hr.transient === true || Number(hr.code) === 0 || Number(hr.code) === 429 || Number(hr.code) >= 500 || /50[0234]|429|超时|限流|timeout/i.test(String(hr.reason || ''))));
+    var hrFailWindow = isTransientHr ? (10 * 60 * 1000) : (30 * 60 * 1000);
+    var hrExpiredTransientFail = !!(isTransientHr && !inMCool && !inStCool && hrAt > 0 && (now - hrAt >= hrFailWindow));
+    var latest = (hr && !hrExpiredTransientFail && (!vr || hrAt >= vrAt)) ? hr : vr;
+    var isTransientLatest = !!(latest && latest.ok === false && (latest.transient === true || Number(latest.code) === 0 || Number(latest.code) === 429 || Number(latest.code) >= 500 || /50[0234]|429|超时|限流|timeout/i.test(String(latest.reason || latest.text || ''))));
+    var failWindowMs = isTransientLatest ? (10 * 60 * 1000) : (30 * 60 * 1000);
     var provenOk = !inStCool && !inMCool && !!(latest && latest.ok === true);
-    var knownBad = inStCool || inMCool || !!(latest && latest.ok === false && (Date.now() - (latest.at || 0) < 30 * 60 * 1000));
+    var knownBad = inStCool || inMCool || !!(latest && latest.ok === false && (now - (latest.at || 0) < failWindowMs));
     var ms = (latest && latest.ms > 0) ? latest.ms : ((vr && vr.ms > 0) ? vr.ms : 0);
     return { provenOk: provenOk, knownBad: knownBad, inStCool: inStCool, inMCool: inMCool, vr: vr, hr: hr, ms: ms, failCount: (hr && hr.failCount) || 0 };
   }
@@ -3597,8 +3677,9 @@
           var matchQ = !q || m.toLowerCase().indexOf(q) >= 0 || dispSt.toLowerCase().indexOf(q) >= 0;
           if (!matchQ) return false;
           if (_chatModelOnlyOk && !isDrawPick) {
-            var vr0 = vMap ? vMap[m] : null;
-            return !!(vr0 && vr0.ok);
+            var hs0 = getModelHealthState(st, a, m);
+            if (hs0 && hs0.provenOk) { anyVerified = true; return true; }
+            return false;
           }
           return true;
         });
@@ -3620,8 +3701,16 @@
           for (var bi = 0; bi < bkList.length; bi++) {
             if (bkList[bi].stId === st.id && (bkList[bi].acctId || 'default') === a.id && bkList[bi].model === m) { bkPos = bi + 1; break; }
           }
-          var vr = vMap ? vMap[m] : null, selfTag = modelKindSelfTestTag(m);
-          var vTag = selfTag ? '' : (vr ? (vr.skipped ? '<span class="mo-tag"> · ' + esc(vr.text || '画图模型自测') + '</span>' : (vr.ok ? '<span class="mo-tag ok"> · 畅通' + (vr.ms ? '(' + vr.ms + 'ms)' : '') + '</span>' : '<span class="mo-tag err"> · 不通</span>')) : '');
+          var vr = vMap ? vMap[m] : null, hs = getModelHealthState(st, a, m), selfTag = modelKindSelfTestTag(m);
+          var vTag = selfTag ? '' : (vr && vr.skipped
+            ? ('<span class="mo-tag"> · ' + esc(vr.text || '画图模型自测') + '</span>')
+            : (hs.inStCool || hs.inMCool)
+            ? '<span class="mo-tag err"> · 冷却中</span>'
+            : hs.provenOk
+            ? ('<span class="mo-tag ok"> · 畅通' + (hs.ms ? '(' + hs.ms + 'ms)' : '') + '</span>')
+            : (hs.knownBad || (vr && !vr.ok))
+            ? '<span class="mo-tag err"> · 不通</span>'
+            : '');
           var dTag = selfTag || ((typeof isDrawingCapableModel === 'function' && isDrawingCapableModel(m)) ? '<span class="mo-tag draw"> · 🎨画图</span>' : '');
           var prTag = (typeof formatModelPriceTagHtml === 'function') ? formatModelPriceTagHtml(st.id, m) : '';
           var spTag = (typeof formatModelSpeedTagHtml === 'function') ? formatModelSpeedTagHtml(st.id, a.id, m) : '';

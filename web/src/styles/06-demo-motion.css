@@ -199,8 +199,6 @@ html:not(.dark):not(.fx-simple) .doc-list-group:not(.grouped) {
     0 10px 26px -10px rgba(15, 38, 86, .12),
     inset 0 1px 0 rgba(255, 255, 255, .94) !important;
   backdrop-filter: none !important;
-  transform: translate3d(0, 0, 0);
-  backface-visibility: hidden;
   transition: transform 280ms var(--jz-spring), opacity 140ms ease;
 }
 html.dark:not(.fx-simple) .ov-cat-card,
@@ -213,8 +211,6 @@ html.dark:not(.fx-simple) .doc-list-group:not(.grouped) {
     0 12px 28px -8px rgba(0, 0, 0, .48),
     inset 0 1px 0 rgba(255, 255, 255, .16) !important;
   backdrop-filter: none !important;
-  transform: translate3d(0, 0, 0);
-  backface-visibility: hidden;
   transition: transform 280ms var(--jz-spring), opacity 140ms ease;
 }
 
@@ -573,14 +569,12 @@ html:not(.fx-simple) .gw-mdl-row.pressing {
 
 /* ==================== 8. 演示版克制 Q 弹弹簧动效体系 ==================== */
 html:not(.fx-simple) .jz-rise {
-  animation: jzRise .82s var(--jz-spring) both;
+  animation: jzRise .82s var(--jz-spring) backwards;
   animation-delay: calc(var(--i, 0) * 85ms);
-  backface-visibility: hidden;
 }
 html:not(.fx-simple) .jz-drise {
-  animation: jzRise .76s var(--jz-spring) both;
+  animation: jzRise .76s var(--jz-spring) backwards;
   animation-delay: calc(var(--i, 0) * 72ms);
-  backface-visibility: hidden;
 }
 @keyframes jzRise {
   from {
@@ -993,7 +987,7 @@ html.dark .chat-dh-play {
 
 /* ==================== 10. 详情页 stringers v5 结构融合（100% 沿用镜站原生配色体系） ==================== */
 #detailHost .wrap.det-s5-wrap {
-  padding-bottom: calc(6.5rem + var(--safe-b)) !important;
+  padding-bottom: calc(8.25rem + var(--safe-b)) !important;
   gap: 0.625rem;
 }
 .det-s5-hero {

@@ -191,10 +191,7 @@
   html:not(.fx-simple) #detailHost.settled .detail-dock,
   html:not(.fx-simple) .chat-topbar,
   html:not(.fx-simple) .chat-composer-card,
-  html:not(.fx-simple) .chat-up-pop,
-  html:not(.fx-simple) .pop-card,
-  html:not(.fx-simple) .sheet2,
-  html:not(.fx-simple) #renameSheet {
+  html:not(.fx-simple) .chat-up-pop {
     background: var(--glass-liquid-bg) !important;
     border: 1px solid var(--glass-liquid-border) !important;
     backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
@@ -204,10 +201,7 @@
   html.dark:not(.fx-simple) #detailHost.settled .detail-dock,
   html.dark:not(.fx-simple) .chat-topbar,
   html.dark:not(.fx-simple) .chat-composer-card,
-  html.dark:not(.fx-simple) .chat-up-pop,
-  html.dark:not(.fx-simple) .pop-card,
-  html.dark:not(.fx-simple) .sheet2,
-  html.dark:not(.fx-simple) #renameSheet {
+  html.dark:not(.fx-simple) .chat-up-pop {
     backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
   }
   /* 液态玻璃内嵌高亮胶囊 */
@@ -584,14 +578,26 @@
   html:not(.fx-simple) .chat-topbar,
   html:not(.fx-simple) .chat-composer-card,
   html:not(.fx-simple) .chat-up-pop,
-  html:not(.fx-simple) .pop-card,
-  html:not(.fx-simple) .sheet2,
-  html:not(.fx-simple) #renameSheet,
   html:not(.fx-simple) #toast {
     background: var(--mirror-glass-float) !important;
     border: 1px solid var(--mirror-rim) !important;
     box-shadow: var(--mirror-shadow-float) !important;
     backdrop-filter: blur(var(--bf12)) saturate(130%) !important;
+  }
+  html:not(.fx-simple) .pop-card,
+  html:not(.fx-simple) .sheet2,
+  html:not(.fx-simple) #renameSheet {
+    background: linear-gradient(165deg, #ffffff 0%, #f6f9fe 100%) !important;
+    border: 1px solid rgba(15, 28, 56, .08) !important;
+    box-shadow: var(--mirror-shadow-float) !important;
+    backdrop-filter: none !important;
+  }
+  html.dark:not(.fx-simple) .pop-card,
+  html.dark:not(.fx-simple) .sheet2,
+  html.dark:not(.fx-simple) #renameSheet {
+    background: linear-gradient(165deg, #1d2029 0%, #151821 100%) !important;
+    border: 1px solid rgba(255, 255, 255, .12) !important;
+    backdrop-filter: none !important;
   }
   html.dark:not(.fx-simple) .liquid-tabbar,
   html.dark:not(.fx-simple) .detail-dock,
@@ -602,9 +608,6 @@
   html.dark:not(.fx-simple) .chat-topbar,
   html.dark:not(.fx-simple) .chat-composer-card,
   html.dark:not(.fx-simple) .chat-up-pop,
-  html.dark:not(.fx-simple) .pop-card,
-  html.dark:not(.fx-simple) .sheet2,
-  html.dark:not(.fx-simple) #renameSheet,
   html.dark:not(.fx-simple) #toast {
     backdrop-filter: blur(var(--bf14)) saturate(130%) !important;
   }
@@ -1038,7 +1041,7 @@
     100% { transform: translate3d(120%, 0, 0); }
   }
   html:not(.fx-simple) .tab-item.active svg {
-    animation: jzTabIconPop 360ms var(--spring-bouncy) both;
+    animation: jzTabIconPop 360ms var(--spring-bouncy) backwards;
   }
   @keyframes jzTabIconPop {
     0% { transform: scale(0.84) translateY(1px); }
@@ -1127,12 +1130,12 @@
     border-color: var(--accent) !important;
     box-shadow: 0 0 0 3px rgba(0, 113, 227, .12) !important;
   }
-  /* 所有二级弹窗与底部抽屉：纯净高透白液态玻璃（零灰蒙、零深凹） */
+  /* 所有二级弹窗与底部抽屉：100% 不透明瓷白实底，彻底杜绝无模糊下的透底重影 */
   html:not(.dark):not(.fx-simple) .pop-card,
   html:not(.dark):not(.fx-simple) .sheet2,
   html:not(.dark):not(.fx-simple) #renameSheet {
-    background: linear-gradient(160deg, rgba(255, 255, 255, .94) 0%, rgba(250, 252, 255, .89) 100%) !important;
-    border: 1px solid rgba(255, 255, 255, .96) !important;
+    background: linear-gradient(165deg, #ffffff 0%, #f7faff 100%) !important;
+    border: 1px solid rgba(15, 28, 56, .09) !important;
   }
   html:not(.dark) .modal-prog-box {
     background: #F4F7FC !important;
@@ -1154,7 +1157,6 @@
   body.detail-sliding #detailHost {
     box-shadow: none !important;
   }
-  body.detail-sliding #tabTrack,
   body.detail-sliding #detailHost {
     will-change: transform;
   }
