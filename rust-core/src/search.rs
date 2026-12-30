@@ -129,7 +129,9 @@ pub fn strip_tags_clean(html: &str, single_line: bool) -> String {
 }
 
 fn balanced_tag_text(html: &str, tag: &str) -> Option<String> {
-    let low = html.to_lowercase();
+    // Use ASCII-only lowercasing so UTF-8 byte offsets stay 1:1 with `html`
+    // (full Unicode `to_lowercase()` expands chars like 'İ' and would panic on slice).
+    let low = html.to_ascii_lowercase();
     let open_pat = format!("<{}", tag);
     let close_pat = format!("</{}>", tag);
     let start = low.find(&open_pat)?;

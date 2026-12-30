@@ -1,6 +1,6 @@
 use crate::http::{execute_http_fetch, next_req_id, HttpFetchRequest};
 use crate::protocol::{
-    build_client_headers_json, parse_checkin_response_json,
+    build_client_headers_json, is_explicit_site_disabled_msg, parse_checkin_response_json,
     parse_station_snapshot_json, CLAUDE_CLI_UA, CODEX_CLI_UA, OPENCODE_UA,
 };
 use crate::security::{is_http_or_https_url, origin_of_url};
@@ -876,6 +876,22 @@ impl BgCtx {
                     hd.insert("Authorization".to_string(), format!("Bearer {}", self.req.web_token));
                 }
             }
+        }
+        if !self.req.user_id.is_empty() {
+            hd.insert("New-Api-User".to_string(), self.req.user_id.clone());
+            if self.req.veloera { hd.insert("Veloera-User".to_string(), self.req.user_id.clone()); }
+        }
+        hd
+    }
+    /// Web session headers without api_token (used for cookie/JWT fallback when api_token is rejected,
+    /// and after cookie-only refresh so we never emit an empty `Authorization: Bearer ` header).
+    fn web_session_headers(&self) -> BTreeMap<String, String> {
+        let mut hd = self.base_headers();
+        hd.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
+        if !self.req.web_access_token.is_empty() {
+            hd.insert("Authorization".to_string(), format!("Bearer {}", self.req.web_access_token));
+        } else if !self.req.web_token.is_empty() {
+            hd.insert("Authorization".to_string(), format!("Bearer {}", self.req.web_token));
         }
         if !self.req.user_id.is_empty() {
             hd.insert("New-Api-User".to_string(), self.req.user_id.clone());
@@ -1783,18 +1799,16 @@ async fn query_balance(ctx: &mut BgCtx) -> BalResult {
         if ctx.req.veloera { hd.insert("Veloera-User".to_string(), ctx.req.user_id.clone()); }
     }
     let url = format!("{}/api/user/self", site);
-    let (mut code, mut txt, _d, err) = ctx.http(&url, "GET", hd.clone(), None).await;
+    let (mut code, mut txt, _d, mut err) = ctx.http(&url, "GET", hd.clone(), None).await;
     if err.is_empty() && (code == 401 || code == 403) && !is_waf_shielded_java(code, &txt) {
         let can_cookie_refresh = !using_api_tok || !ctx.req.cookie.trim().is_empty() || !ctx.req.web_sid.is_empty();
-        if can_cookie_refresh && refresh_newapi_token(ctx).await {
-            let mut hd2 = ctx.base_headers();
-            hd2.insert("Authorization".to_string(), format!("Bearer {}", ctx.req.web_access_token));
-            if !ctx.req.user_id.is_empty() {
-                hd2.insert("New-Api-User".to_string(), ctx.req.user_id.clone());
-                if ctx.req.veloera { hd2.insert("Veloera-User".to_string(), ctx.req.user_id.clone()); }
-            }
+        let refreshed = if can_cookie_refresh { refresh_newapi_token(ctx).await } else { false };
+        let fallback_web = !refreshed && using_api_tok
+            && (!ctx.req.cookie.trim().is_empty() || !ctx.req.web_access_token.is_empty() || !ctx.req.web_token.is_empty());
+        if refreshed || fallback_web {
+            let hd2 = ctx.web_session_headers();
             let r = ctx.http(&url, "GET", hd2, None).await;
-            code = r.0; txt = r.1;
+            code = r.0; txt = r.1; err = r.3;
         }
     }
     out.status = code;
@@ -1995,7 +2009,7 @@ async fn newapi_checkin_status(ctx: &mut BgCtx, url: &str, hd: &BTreeMap<String,
         .filter_map(|o| o.get("can_check_in").and_then(|v| v.as_bool())).collect();
     if can_vals.iter().any(|b| *b) && can_vals.iter().any(|b| !*b) { return "unknown"; }
     if can_vals.iter().any(|b| *b) { return "unchecked_weak"; }
-    if can_vals.iter().any(|b| !*b) { return "disabled"; }
+    if can_vals.iter().any(|b| !*b) { return "blocked"; }
     "unknown"
 }
 
@@ -2065,6 +2079,9 @@ async fn family_precheck(ctx: &mut BgCtx, hd: &BTreeMap<String, String>) -> &'st
         if today_true && today_false { return Some("unknown"); }
         if can_conflict && !today_true && !today_false { return Some("unknown"); }
         if today_true { return Some("already"); }
+        if objs.iter().any(|o| o.get("enabled").and_then(|b| b.as_bool()) == Some(false)) {
+            return Some("site_disabled");
+        }
         if today_false { return Some("unchecked_strong"); }
         if can_check == Some(false) && !(bare_true && has_today_date) { return Some("blocked"); }
         if bare_true && has_today_date { return Some("already"); }
@@ -2074,6 +2091,7 @@ async fn family_precheck(ctx: &mut BgCtx, hd: &BTreeMap<String, String>) -> &'st
     };
     if fam == "sub2" {
         let mut saw_absent = false;
+        let mut saw_site_disabled = false;
         let mut saw_blocked = false;
         // P2: sub2 双/三端点全部尝试，前一个 404/405 或 unknown 不直接截断，继续尝试后续端点
         for path in ["/api/v1/user/checkin/status", "/api/v1/user/checkin", "/api/checkin/status"] {
@@ -2088,12 +2106,14 @@ async fn family_precheck(ctx: &mut BgCtx, hd: &BTreeMap<String, String>) -> &'st
                         Some("already") => return "already",
                         Some("unchecked_strong") => return "unchecked_strong",
                         Some("unchecked") => return "unchecked",
+                        Some("site_disabled") => { saw_site_disabled = true; continue; }
                         Some("blocked") => { saw_blocked = true; continue; }
                         _ => continue,
                     }
                 }
             }
         }
+        if saw_site_disabled { return "site_disabled"; }
         if saw_blocked { return "blocked"; }
         return if saw_absent { "absent" } else { "unknown" };
     }
@@ -2109,6 +2129,7 @@ async fn family_precheck(ctx: &mut BgCtx, hd: &BTreeMap<String, String>) -> &'st
                     Some("already") => return "already",
                     Some("unchecked_strong") => return "unchecked_strong",
                     Some("unchecked") => return "unchecked",
+                    Some("site_disabled") => return "site_disabled",
                     Some("blocked") => return "blocked",
                     _ => return "absent", // stats field not exposed
                 }
@@ -2118,24 +2139,29 @@ async fn family_precheck(ctx: &mut BgCtx, hd: &BTreeMap<String, String>) -> &'st
         return "unknown";
     }
     if ctx.req.veloera {
-        let (code, txt, _d, err) = ctx.http(&format!("{}/api/user/check_in", site), "GET", hd.clone(), None).await;
-        if !err.is_empty() || code == 0 { return "unknown"; }
-        if code == 401 || (code == 403 && is_auth_dead_403(&txt)) { return "unauth"; }
-        if code == 403 { return "unknown"; }
-        if code == 404 || code == 405 { return "absent"; }
-        if (200..300).contains(&code) {
-            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
-                match scan(&v) {
-                    Some("already") => return "already",
-                    Some("unchecked_strong") => return "unchecked_strong",
-                    Some("unchecked") => return "unchecked",
-                    Some("blocked") => return "blocked",
-                    _ => return "absent",
+        let mut saw_404 = false;
+        for ep in ["/api/user/check_in_status", "/api/user/check_in"] {
+            let (code, txt, _d, err) = ctx.http(&format!("{}{}", site, ep), "GET", hd.clone(), None).await;
+            if !err.is_empty() || code == 0 { return "unknown"; }
+            if code == 401 || (code == 403 && is_auth_dead_403(&txt)) { return "unauth"; }
+            if code == 403 { return "unknown"; }
+            if code == 404 || code == 405 { saw_404 = true; continue; }
+            if (200..300).contains(&code) {
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    match scan(&v) {
+                        Some("already") => return "already",
+                        Some("unchecked_strong") => return "unchecked_strong",
+                        Some("unchecked") => return "unchecked",
+                        Some("site_disabled") => return "site_disabled",
+                        Some("blocked") => return "blocked",
+                        _ => return "absent",
+                    }
                 }
+                return "unknown";
             }
             return "unknown";
         }
-        return "unknown";
+        return if saw_404 { "absent" } else { "unknown" };
     }
     if fam == "newapi" {
         let url = format!("{}/api/user/checkin", site);
@@ -2143,7 +2169,7 @@ async fn family_precheck(ctx: &mut BgCtx, hd: &BTreeMap<String, String>) -> &'st
             "checked" => "already",
             "unchecked" => "unchecked_strong",
             "unchecked_weak" => "unchecked",
-            "disabled" => "blocked",
+            "disabled" => "site_disabled",
             other => other,
         };
     }
@@ -2529,8 +2555,17 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
     if ck_cfg.is_some() && !ctx.req.checkin_path.trim().is_empty() {
         ctx.diag("bg-ck", &site, 0, "已配置 ckApi，checkinPath 被忽略"); // R12 明示
     }
-    let (mut url, method, body): (String, String, Option<String>) = if let Some(cfg) = &ck_cfg {
+    let (mut url, method, mut body): (String, String, Option<String>) = if let Some(cfg) = &ck_cfg {
         let mut raw_u = cfg.url.trim().to_string();
+        // Expand ${origin} first so URLs like "${origin}/api/checkin" are not mangled into "https://site/${origin}/..."
+        if raw_u.contains("${") {
+            let orig_val = ctx.eff_orig();
+            if !orig_val.is_empty() {
+                raw_u = raw_u
+                    .replace("${origin}", &orig_val)
+                    .replace("${ORIGIN}", &orig_val);
+            }
+        }
         if raw_u.starts_with('/') && !site.is_empty() { raw_u = format!("{}{}", site, raw_u); }
         else if !is_http_or_https_url(&raw_u) && !raw_u.contains("://") && !site.is_empty() {
             raw_u = format!("{}{}", site, normalize_checkin_path(&raw_u, &site, &api));
@@ -2556,6 +2591,7 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
             if k_clean.is_empty() || matches!(kl.as_str(), "host" | "content-length" | "transfer-encoding" | "connection") {
                 continue;
             }
+            hd.retain(|ek, _| !ek.eq_ignore_ascii_case(&k_clean));
             hd.insert(k_clean, render_ck_tpl(hv, ctx, same_orig));
         }
         let m = if cfg.method.trim().is_empty() { "POST".to_string() } else { cfg.method.trim().to_ascii_uppercase() };
@@ -2618,10 +2654,25 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
         }
         if let Some(mut fresh) = refreshed_hd {
             if ck_same_origin {
-                // keep ckApi explicit headers/content-type over rebuilt auth
+                // Re-render ckApi explicit headers & body with the refreshed token,
+                // replacing any existing header case-insensitively.
+                if let Some(cfg) = &ck_cfg {
+                    for (hk, hv) in &cfg.headers {
+                        let k_clean: String = hk.chars().filter(|c| *c != '\r' && *c != '\n' && *c != ':').collect();
+                        let k_clean = k_clean.trim().to_string();
+                        let kl = k_clean.to_ascii_lowercase();
+                        if k_clean.is_empty() || matches!(kl.as_str(), "host" | "content-length" | "transfer-encoding" | "connection") {
+                            continue;
+                        }
+                        fresh.retain(|ek, _| !ek.eq_ignore_ascii_case(&k_clean));
+                        fresh.insert(k_clean, render_ck_tpl(hv, ctx, true));
+                    }
+                    if method != "GET" && !cfg.body.is_empty() {
+                        body = Some(render_ck_tpl(&cfg.body, ctx, true));
+                    }
+                }
                 for (k, v) in &saved_hd {
-                    if ck_cfg.as_ref().map(|c| c.headers.keys().any(|hk| hk.eq_ignore_ascii_case(k))).unwrap_or(false)
-                        || k.eq_ignore_ascii_case("content-type") {
+                    if k.eq_ignore_ascii_case("content-type") && !fresh.keys().any(|ek| ek.eq_ignore_ascii_case("content-type")) {
                         fresh.insert(k.clone(), v.clone());
                     }
                 }
@@ -2638,18 +2689,31 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
     let mut precheck_explicit_unchecked = false;
     if is_std_newapi {
         let mut pre = newapi_checkin_status(ctx, &url, &hd).await;
-        if pre == "unauth" && ctx.cookie_refresh_allowed() && refresh_newapi_token(ctx).await {
-            hd.insert("Authorization".to_string(), format!("Bearer {}", ctx.req.web_access_token));
-            pre = newapi_checkin_status(ctx, &url, &hd).await;
+        if pre == "unauth" && ctx.cookie_refresh_allowed() {
+            let using_api_tok_pre = !ctx.req.api_token.is_empty() && !ctx.req.user_id.is_empty()
+                && hd.values().any(|v| v == &ctx.req.api_token);
+            let refreshed = refresh_newapi_token(ctx).await;
+            let fallback_web = !refreshed && using_api_tok_pre
+                && (!ctx.req.cookie.trim().is_empty() || !ctx.req.web_access_token.is_empty() || !ctx.req.web_token.is_empty());
+            if refreshed || fallback_web {
+                hd = ctx.web_session_headers();
+                pre = newapi_checkin_status(ctx, &url, &hd).await;
+            }
         }
         match pre {
             "unauth" => return "expired".to_string(),
             "checked" => return "already".to_string(),
             "unchecked" => { precheck_explicit_unchecked = true; }
             "unchecked_weak" => {}
-            "disabled" => {
+            "disabled" | "site_disabled" => {
+                ctx.ck_guard_cleared = true;
                 ctx.skip_reason = "checkin_disabled_by_site".to_string();
-                ctx.diag("bg-ck", &url, 200, "该站签到未开启");
+                ctx.diag("bg-ck", &url, 200, "站方已关闭签到（今日跳过）");
+                return "site_disabled".to_string();
+            }
+            "blocked" => {
+                ctx.skip_reason = "can_check_in_false".to_string();
+                ctx.diag("bg-ck", &url, 200, "站点预检返回 can_check_in=false，当前不可签，停止循环重试");
                 return "manual".to_string();
             }
             "unknown" => {
@@ -2694,6 +2758,13 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
                     ctx.diag("bg-ck", &url, 0, "ckApi 预检 unknown 跨轮阻断中，弱证据不清阻断，未提交");
                     return "manual".to_string();
                 }
+            }
+            "site_disabled" => {
+                clear_pre_block(ctx);
+                ctx.ck_guard_cleared = true;
+                ctx.skip_reason = "checkin_disabled_by_site".to_string();
+                ctx.diag("bg-ck", &url, 200, "站方已关闭签到（今日跳过）");
+                return "site_disabled".to_string();
             }
             "blocked" => {
                 ctx.skip_reason = "can_check_in_false".to_string();
@@ -2809,14 +2880,46 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
         return "retry".to_string();
     }
     if err.is_empty() && ck_same_origin && (code == 401 || code == 403) && !is_waf_shielded_java(code, &txt) {
+        let using_api_tok_post = !ctx.req.api_token.is_empty() && !ctx.req.user_id.is_empty()
+            && hd.values().any(|v| v == &ctx.req.api_token);
         let refreshed = if fam == "sub2" {
             refresh_sub2_token(ctx).await
         } else if fam == "newapi" && ctx.cookie_refresh_allowed() {
             refresh_newapi_token(ctx).await
         } else { false };
-        if refreshed && ck_same_origin {
-            let tok = if fam == "sub2" { ctx.req.web_token.clone() } else { ctx.req.web_access_token.clone() };
-            hd.insert("Authorization".to_string(), format!("Bearer {}", tok));
+        let fallback_web = !refreshed && fam == "newapi" && using_api_tok_post
+            && (!ctx.req.cookie.trim().is_empty() || !ctx.req.web_access_token.is_empty() || !ctx.req.web_token.is_empty());
+        if (refreshed || fallback_web) && ck_same_origin {
+            if fam == "sub2" {
+                if !ctx.req.web_token.is_empty() {
+                    hd.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
+                    hd.insert("Authorization".to_string(), format!("Bearer {}", ctx.req.web_token));
+                }
+            } else {
+                let saved_post_hd = hd.clone();
+                let mut fresh = ctx.web_session_headers();
+                if let Some(cfg) = &ck_cfg {
+                    for (hk, hv) in &cfg.headers {
+                        let k_clean: String = hk.chars().filter(|c| *c != '\r' && *c != '\n' && *c != ':').collect();
+                        let k_clean = k_clean.trim().to_string();
+                        let kl = k_clean.to_ascii_lowercase();
+                        if k_clean.is_empty() || matches!(kl.as_str(), "host" | "content-length" | "transfer-encoding" | "connection") {
+                            continue;
+                        }
+                        fresh.retain(|ek, _| !ek.eq_ignore_ascii_case(&k_clean));
+                        fresh.insert(k_clean, render_ck_tpl(hv, ctx, true));
+                    }
+                    if method != "GET" && !cfg.body.is_empty() {
+                        body = Some(render_ck_tpl(&cfg.body, ctx, true));
+                    }
+                }
+                for (k, v) in &saved_post_hd {
+                    if k.eq_ignore_ascii_case("content-type") && !fresh.keys().any(|ek| ek.eq_ignore_ascii_case("content-type")) {
+                        fresh.insert(k.clone(), v.clone());
+                    }
+                }
+                hd = fresh;
+            }
             // The rejected POST may still have landed: status recheck first.
             if is_std_newapi {
                 match newapi_checkin_status(ctx, &url, &hd).await {
@@ -2871,8 +2974,37 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
         // 失败信封不许被解析成 done/already（仅用户显式 path=value 规则可例外）
         if let Some(j0) = &j0_opt {
             if envelope_failed(j0) && !explicit_path_ok {
-                let msg0 = j0.get("message").or_else(|| j0.get("msg")).and_then(|v| v.as_str()).unwrap_or("");
+                let msg0 = j0.get("message")
+                    .or_else(|| j0.get("msg"))
+                    .or_else(|| j0.get("detail"))
+                    .and_then(|v| v.as_str())
+                    .or_else(|| j0.get("error").and_then(|e| e.as_str().or_else(|| e.get("message").and_then(|s| s.as_str()))))
+                    .unwrap_or("");
+                let has_explicit_unchecked = {
+                    let chk_f = |o: &Value| -> bool {
+                        ["checked_in", "claimed_today", "checked_in_today", "signed_today",
+                         "today_signed", "has_checked_in", "claimed"]
+                            .iter().any(|k| o.get(*k).and_then(|b| b.as_bool()) == Some(false))
+                    };
+                    chk_f(j0)
+                        || j0.get("data").map(chk_f).unwrap_or(false)
+                        || j0.get("stats").map(chk_f).unwrap_or(false)
+                        || j0.get("data").and_then(|d| d.get("stats")).map(chk_f).unwrap_or(false)
+                };
+                if has_explicit_unchecked {
+                    ctx.ck_ambiguous_manual = true;
+                    ctx.ck_submitted_now = true;
+                    ctx.skip_reason = "post_conflict_explicit_unchecked".to_string();
+                    ctx.diag("bg-ck", &url, code, "签到响应同时含明确未签字段，按待核验处理（不假标已签）");
+                    return "manual".to_string();
+                }
                 if is_already_checked_msg(msg0) { return "already".to_string(); }
+                if is_explicit_site_disabled_msg(msg0) {
+                    ctx.ck_guard_cleared = true;
+                    ctx.skip_reason = "checkin_disabled_by_site".to_string();
+                    ctx.diag("bg-ck", &url, code, msg0);
+                    return "site_disabled".to_string();
+                }
                 ctx.diag("bg-ck", &url, code, if msg0.is_empty() { "签到响应失败信封，未确认签到" } else { msg0 });
                 let captcha_precheck = (code == 400 || code == 422) && {
                     let low = format!("{} {}", msg0, txt).to_ascii_lowercase();
@@ -2911,6 +3043,13 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
                     return "manual".to_string();
                 }
                 "expired" => return "expired".to_string(),
+                "site_disabled" => {
+                    ctx.ck_guard_cleared = true;
+                    ctx.skip_reason = "checkin_disabled_by_site".to_string();
+                    let msg = parsed.get("message").and_then(|v| v.as_str()).unwrap_or("站方已关闭签到");
+                    ctx.diag("bg-ck", &url, code, msg);
+                    return "site_disabled".to_string();
+                }
                 "already" => return "already".to_string(),
                 "done" => return "done".to_string(),
                 _ => {
@@ -2947,7 +3086,7 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
     ctx.diag("bg-ck", &url, code, &fail_msg);
     if explicit_not_accepted(code, &txt) {
         ctx.skip_reason = "explicit_404_not_accepted".to_string();
-    } else if code == 400 || code == 422 || code == 404 || code == 405 {
+    } else if code == 400 || code == 409 || code == 422 || code == 404 || code == 405 {
         ctx.ck_ambiguous_manual = true;
         ctx.ck_submitted_now = true;
         ctx.skip_reason = format!("post_http_{}_ambiguous", code);
@@ -5167,6 +5306,142 @@ mod tests {
         assert_eq!(out["skipReason"], "banned", "{}", out);
         let reqs = m.reqs.lock().unwrap();
         assert_eq!(reqs.len(), 1, "banned terminal sent extra requests: {:?}", reqs.iter().map(|x| &x.1).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn sim_421_site_disabled_vs_can_check_in_false() {
+        // 1. NewAPI enabled:false -> site_disabled, 0 POSTs
+        let m1 = mock(vec![
+            ("GET /api/user/self", vec![(200, r#"{"success":true,"data":{"quota":500000}}"#)]),
+            ("GET /api/user/checkin", vec![(200, r#"{"success":true,"data":{"enabled":false}}"#)]),
+        ]);
+        let mut r1 = base_req(m1.port);
+        r1["cookie"] = json!("session=abc");
+        let o1 = run_sync(r1);
+        assert_eq!(o1["checkinOutcome"], "site_disabled", "{}", o1);
+        assert_eq!(o1["skipReason"], "checkin_disabled_by_site", "{}", o1);
+        assert_eq!(o1["ckGuardCleared"], true, "{}", o1);
+        assert_eq!(m1.reqs.lock().unwrap().iter().filter(|(md,_,_)| md=="POST").count(), 0);
+
+        // 2. NewAPI can_check_in:false -> NOT site_disabled (must be can_check_in_false / manual)
+        let m2 = mock(vec![
+            ("GET /api/user/self", vec![(200, r#"{"success":true,"data":{"quota":500000}}"#)]),
+            ("GET /api/user/checkin", vec![(200, r#"{"success":true,"data":{"enabled":true,"can_check_in":false}}"#)]),
+        ]);
+        let mut r2 = base_req(m2.port);
+        r2["cookie"] = json!("session=abc");
+        let o2 = run_sync(r2);
+        assert_eq!(o2["checkinOutcome"], "manual", "{}", o2);
+        assert_eq!(o2["skipReason"], "can_check_in_false", "{}", o2);
+        assert_eq!(m2.reqs.lock().unwrap().iter().filter(|(md,_,_)| md=="POST").count(), 0);
+
+        // 3. Sub2 enabled:false -> site_disabled, 0 POSTs
+        let m3 = mock(vec![
+            ("GET /api/v1/auth/me", vec![(200, r#"{"data":{"balance":10.0}}"#)]),
+            ("GET /api/v1/user/checkin/status", vec![(404, "{}")]),
+            ("GET /api/v1/user/checkin", vec![(200, r#"{"code":0,"data":{"enabled":false}}"#)]),
+            ("GET /api/checkin/status", vec![(404, "{}")]),
+        ]);
+        let o3 = run_sync(json!({
+            "stId":"s_sub2_off","family":"sub2","siteUrl":format!("http://127.0.0.1:{}", m3.port),
+            "webToken":"at1","allowPrivate":true,"doRefresh":true,"doCheckin":true
+        }));
+        assert_eq!(o3["checkinOutcome"], "site_disabled", "{}", o3);
+        assert_eq!(o3["skipReason"], "checkin_disabled_by_site", "{}", o3);
+        assert_eq!(m3.reqs.lock().unwrap().iter().filter(|(md,_,_)| md=="POST").count(), 0);
+
+        // 4. POST returns 400 explicit site-disabled -> site_disabled via envelope_failed early return, guard cleared
+        let m4 = mock(vec![
+            ("GET /api/user/self", vec![(200, r#"{"success":true,"data":{"quota":500000}}"#)]),
+            ("GET /api/user/checkin", vec![(200, r#"{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}"#)]),
+            ("POST /api/user/checkin", vec![(400, r#"{"success":false,"message":"签到功能未开启"}"#)]),
+        ]);
+        let mut r4 = base_req(m4.port);
+        r4["cookie"] = json!("session=abc");
+        let o4 = run_sync(r4);
+        assert_eq!(o4["checkinOutcome"], "site_disabled", "{}", o4);
+        assert_eq!(o4["skipReason"], "checkin_disabled_by_site", "{}", o4);
+        assert_eq!(o4["ckGuardCleared"], true, "{}", o4);
+        assert_eq!(o4["ckAmbiguousManual"].as_bool().unwrap_or(false), false, "{}", o4);
+
+        // 5. POST returns 403 account group restriction -> NOT site_disabled
+        let m5 = mock(vec![
+            ("GET /api/user/self", vec![(200, r#"{"success":true,"data":{"quota":500000}}"#)]),
+            ("GET /api/user/checkin", vec![(200, r#"{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}"#)]),
+            ("POST /api/user/checkin", vec![(403, r#"{"success":false,"message":"当前用户组不支持签到"}"#)]),
+        ]);
+        let mut r5 = base_req(m5.port);
+        r5["cookie"] = json!("session=abc");
+        let o5 = run_sync(r5);
+        assert_ne!(o5["checkinOutcome"], "site_disabled", "{}", o5);
+
+        // 6. C fix: 409 + success:false + message:"今日已签到" + data.checked_in_today:false must NOT mark already
+        let m6 = mock(vec![
+            ("GET /api/user/self", vec![(200, r#"{"success":true,"data":{"quota":500000}}"#)]),
+            ("GET /api/user/checkin", vec![(200, r#"{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}"#)]),
+            ("POST /api/user/checkin", vec![(409, r#"{"success":false,"message":"今日已签到","data":{"checked_in_today":false}}"#)]),
+        ]);
+        let mut r6 = base_req(m6.port);
+        r6["cookie"] = json!("session=abc");
+        let o6 = run_sync(r6);
+        assert_ne!(o6["checkinOutcome"], "already", "contradictory 409 unchecked must not mark already: {}", o6);
+        assert_eq!(o6["skipReason"], "post_conflict_explicit_unchecked", "{}", o6);
+    }
+
+    #[test]
+    fn sim_checkin_deep_fixes_20261229() {
+        // 1. Overlaid api_token 401 -> fallback to valid cookie even when /api/user/auth/refresh is 404 (no empty "Bearer ")
+        let m1 = mock(vec![
+            ("GET /api/user/self", vec![(401, r#"{"success":false,"message":"invalid token"}"#), (200, r#"{"success":true,"data":{"quota":1000000}}"#)]),
+            ("POST /api/user/auth/refresh", vec![(404, "404 page not found")]),
+            ("GET /api/user/checkin", vec![(401, r#"{"success":false,"message":"invalid token"}"#), (200, r#"{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}"#)]),
+            ("POST /api/user/checkin", vec![(200, r#"{"success":true,"data":{"quota_awarded":500000}}"#)]),
+        ]);
+        let mut r1 = base_req(m1.port);
+        r1["apiToken"] = json!("expired-api-tok");
+        r1["userId"] = json!("42");
+        r1["cookie"] = json!("session=good-cookie");
+        let o1 = run_sync(r1);
+        assert_eq!(o1["checkinOutcome"], "done", "api_token 401 should fall back to cookie session: {}", o1);
+        // Verify no request ever sent an empty "Bearer " Authorization header
+        for (_m, _p, raw_hdr) in m1.reqs.lock().unwrap().iter() {
+            assert!(!raw_hdr.to_ascii_lowercase().contains("authorization: bearer \r\n"), "empty Bearer header leaked: {}", raw_hdr);
+        }
+
+        // 2. Veloera precheck queries GET /api/user/check_in_status first (skips POST when already checked in)
+        let m2 = mock(vec![
+            ("GET /api/user/self", vec![(200, r#"{"success":true,"data":{"quota":500000}}"#)]),
+            ("GET /api/user/check_in_status", vec![(200, r#"{"success":true,"data":{"checked_in_today":true}}"#)]),
+        ]);
+        let mut r2 = base_req(m2.port);
+        r2["veloera"] = json!(true);
+        r2["cookie"] = json!("session=v1");
+        let o2 = run_sync(r2);
+        assert_eq!(o2["checkinOutcome"], "already", "veloera check_in_status already: {}", o2);
+        assert_eq!(m2.reqs.lock().unwrap().iter().filter(|(md,_,_)| md == "POST").count(), 0);
+
+        // 3. Custom ckApi.url starting with ${origin}/... expands cleanly without double-prefixing,
+        //    and case-insensitive header override replaces default Authorization without duplicate headers.
+        let m3 = mock(vec![
+            ("GET /api/user/self", vec![(200, r#"{"success":true,"data":{"quota":500000}}"#)]),
+            ("GET /api/user/checkin", vec![(404, "{}")]),
+            ("POST /api/custom/claim", vec![(200, r#"{"success":true,"message":"签到成功"}"#)]),
+        ]);
+        let mut r3 = base_req(m3.port);
+        r3["webAccessToken"] = json!("orig-tok");
+        r3["ckApi"] = json!({
+            "url": "${origin}/api/custom/claim",
+            "method": "POST",
+            "custom": true,
+            "headers": { "authorization": "Custom ${token}" },
+            "body": "{\"u\":\"${uid}\"}"
+        });
+        let o3 = run_sync(r3);
+        assert_eq!(o3["checkinOutcome"], "done", "ckApi ${{origin}} url should work: {}", o3);
+        let post_reqs: Vec<_> = m3.reqs.lock().unwrap().iter().filter(|(md, p, _)| md == "POST" && p == "/api/custom/claim").cloned().collect();
+        assert_eq!(post_reqs.len(), 1, "expected exactly 1 POST /api/custom/claim: {:?}", m3.reqs.lock().unwrap());
+        let auth_lines = post_reqs[0].2.lines().filter(|l| l.to_ascii_lowercase().starts_with("authorization:")).count();
+        assert_eq!(auth_lines, 1, "duplicate Authorization headers: {}", post_reqs[0].2);
     }
 
 }

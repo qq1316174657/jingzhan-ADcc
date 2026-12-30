@@ -45,76 +45,255 @@ var mirrorDesk = (function () {
     }
     return '';
   }
-  function routeState(r,route,model) {
-    var st=r.st, a=r.acct;
-    var deleted=(st.deletedModels||[]).concat(a.deletedModels||[],route && route.deletedModels || []);
-    if (deleted.some(function (x) {return String(x).trim().toLowerCase()===model.toLowerCase();})) return '已删除';
-    if (!route) return reason(st,a,getCredReadOnly(st,a)||{}) || '未进入当前路由';
-    if ((route.models||[]).indexOf(model)>=0) {
-      return (route.okModels||[]).indexOf(model)>=0 ? '候选 · 已验证' : '候选 · 未验证';
+  function gwNormModelKey(name) {
+    var trimmed = String(name || '').trim().toLowerCase();
+    var slash = trimmed.lastIndexOf('/');
+    var base = (slash >= 0 ? trimmed.slice(slash + 1) : trimmed).trim();
+    var out = '';
+    for (var i = 0; i < base.length; i++) {
+      var ch = base.charAt(i);
+      if (ch === '.' && i > 0 && i + 1 < base.length && base.charAt(i - 1) >= '0' && base.charAt(i - 1) <= '9' && base.charAt(i + 1) >= '0' && base.charAt(i + 1) <= '9') {
+        out += '-';
+      } else {
+        out += ch;
+      }
     }
-    if ((route.fallbackModels||[]).indexOf(model)>=0) return '备用池 · 未验证，未公开';
-    var models=a.models && a.models.length ? a.models : (a.id===st.activeAcctId ? st.models : []);
-    return (models||[]).indexOf(model)>=0 ? '未通过当前筛选' : '目录未收录';
+    return out;
+  }
+  function findModelInList(list, want, deletedLow) {
+    if (!Array.isArray(list) || !list.length) return { name: '', viaAlias: false };
+    var wRaw = String(want || '').trim();
+    var wLow = wRaw.toLowerCase();
+    var wNorm = gwNormModelKey(wRaw);
+    for (var i = 0; i < list.length; i++) {
+      var m = String(list[i] || '').trim();
+      if (!m || (deletedLow && deletedLow[m.toLowerCase()])) continue;
+      if (m === wRaw) return { name: m, viaAlias: false };
+    }
+    for (var j = 0; j < list.length; j++) {
+      var m2 = String(list[j] || '').trim();
+      if (!m2 || (deletedLow && deletedLow[m2.toLowerCase()])) continue;
+      if (m2.toLowerCase() === wLow) return { name: m2, viaAlias: false };
+    }
+    if (wNorm) {
+      for (var k = 0; k < list.length; k++) {
+        var m3 = String(list[k] || '').trim();
+        if (!m3 || (deletedLow && deletedLow[m3.toLowerCase()])) continue;
+        if (gwNormModelKey(m3) === wNorm) return { name: m3, viaAlias: true };
+      }
+    }
+    return { name: '', viaAlias: false };
+  }
+  function acctCatalogOf(st, a) {
+    var accts = ensureAccounts(st);
+    if (a && Array.isArray(a.models) && a.models.length) return a.models;
+    if ((accts.length === 1 || (a && a.id === st.activeAcctId)) && Array.isArray(st.models)) return st.models;
+    return [];
+  }
+  function routeStateInfo(r, route, model, isImage) {
+    var st = r.st, a = r.acct;
+    var delList = (st.deletedModels || []).concat(a.deletedModels || [], (route && route.deletedModels) || []);
+    var delLow = Object.create(null);
+    delList.forEach(function (x) {
+      var d = String(x || '').trim().toLowerCase();
+      if (d) delLow[d] = true;
+    });
+    var wLow = String(model || '').trim().toLowerCase();
+    var wNorm = gwNormModelKey(model);
+    if (delLow[wLow] || delList.some(function (x) { return wNorm && gwNormModelKey(x) === wNorm; })) {
+      return { text: '已删除', kind: 'excl', matched: '', viaAlias: false };
+    }
+    var cred = getCredReadOnly(st, a) || {};
+    var cat = acctCatalogOf(st, a);
+    if (!route) {
+      var baseRsn = reason(st, a, cred);
+      if (baseRsn) return { text: baseRsn, kind: 'excl', matched: '', viaAlias: false };
+      if (!cat.length) return { text: '未拉取模型目录', kind: 'excl', matched: '', viaAlias: false };
+      var hitNoRoute = findModelInList(cat, model, delLow);
+      if (hitNoRoute.name) {
+        if (typeof gwCfg !== 'undefined' && gwCfg && gwCfg.onlyVerified) {
+          var akN = (typeof acctKeyOf === 'function') ? acctKeyOf(st, a) : (st.id + '::' + (a.id || 'default'));
+          var vmN = (st._modelVerifyMap && st._modelVerifyMap[akN]) || null;
+          var vrN = vmN ? vmN[hitNoRoute.name] : null;
+          if (vrN && !vrN.ok && !vrN.skipped) return { text: '测活未通，已排除', kind: 'excl', matched: hitNoRoute.name, viaAlias: hitNoRoute.viaAlias };
+          if (vrN && vrN.ok && vrN.at && (Date.now() - Number(vrN.at)) > 7 * 86400000) return { text: '7天验证已过期', kind: 'excl', matched: hitNoRoute.name, viaAlias: hitNoRoute.viaAlias };
+          if (typeof chatModelHealth === 'object' && chatModelHealth) {
+            var chN = chatModelHealth[st.id + '::' + (a.id || 'default') + '::' + hitNoRoute.name];
+            if (chN && chN.ok === false && (!chN.at || (Date.now() - Number(chN.at)) <= 7 * 86400000)) {
+              return { text: '近期对话失败，已排除', kind: 'excl', matched: hitNoRoute.name, viaAlias: hitNoRoute.viaAlias };
+            }
+          }
+          return { text: '未验证且仅导出已验证', kind: 'excl', matched: hitNoRoute.name, viaAlias: hitNoRoute.viaAlias };
+        }
+        if (isImage) return { text: '图像模型 · 仅生图接口可用', kind: 'excl', matched: hitNoRoute.name, viaAlias: hitNoRoute.viaAlias };
+        return { text: '非聊天工具模型或已排除', kind: 'excl', matched: hitNoRoute.name, viaAlias: hitNoRoute.viaAlias };
+      }
+      if (typeof gwCfg !== 'undefined' && gwCfg && gwCfg.onlyVerified) {
+        return { text: '无已验证模型且目录未收录', kind: 'excl', matched: '', viaAlias: false };
+      }
+      return { text: '目录未收录', kind: 'excl', matched: '', viaAlias: false };
+    }
+    var mHit = findModelInList(route.models, model, delLow);
+    if (mHit.name) {
+      var okHit = findModelInList(route.okModels, mHit.name, delLow);
+      return {
+        text: okHit.name ? '候选 · 已验证' : '候选 · 未验证',
+        kind: 'cand',
+        matched: mHit.name,
+        viaAlias: mHit.viaAlias,
+        verified: !!okHit.name
+      };
+    }
+    var fbHit = findModelInList(route.fallbackModels, model, delLow);
+    if (fbHit.name) {
+      return { text: '备用池 · 未验证，未公开', kind: 'fallback', matched: fbHit.name, viaAlias: fbHit.viaAlias };
+    }
+    var catHit = findModelInList(cat, model, delLow);
+    if (catHit.name) {
+      var akC = (typeof acctKeyOf === 'function') ? acctKeyOf(st, a) : (st.id + '::' + (a.id || 'default'));
+      var vmC = (st._modelVerifyMap && st._modelVerifyMap[akC]) || null;
+      var vrC = vmC ? vmC[catHit.name] : null;
+      if (vrC && !vrC.ok && !vrC.skipped) return { text: '测活未通，已排除', kind: 'excl', matched: catHit.name, viaAlias: catHit.viaAlias };
+      if (vrC && vrC.ok && vrC.at && (Date.now() - Number(vrC.at)) > 7 * 86400000) return { text: '7天验证已过期', kind: 'excl', matched: catHit.name, viaAlias: catHit.viaAlias };
+      if (typeof chatModelHealth === 'object' && chatModelHealth) {
+        var chC = chatModelHealth[st.id + '::' + (a.id || 'default') + '::' + catHit.name];
+        if (chC && chC.ok === false && (!chC.at || (Date.now() - Number(chC.at)) <= 7 * 86400000)) {
+          return { text: '近期对话失败，已排除', kind: 'excl', matched: catHit.name, viaAlias: catHit.viaAlias };
+        }
+      }
+      if (isImage) return { text: '图像模型 · 未验证/已排除', kind: 'excl', matched: catHit.name, viaAlias: catHit.viaAlias };
+      return { text: '未通过当前筛选（非聊天工具模型等）', kind: 'excl', matched: catHit.name, viaAlias: catHit.viaAlias };
+    }
+    return { text: '目录未收录', kind: 'excl', matched: '', viaAlias: false };
+  }
+  function routeState(r, route, model) {
+    var isImg = (typeof isDrawingCapableModel === 'function' && isDrawingCapableModel(model)) ||
+      (typeof modelKindOf === 'function' && modelKindOf(model).kind === 'image');
+    return routeStateInfo(r, route, model, isImg).text;
+  }
+  function rtEl(tag, cls, txt) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (txt !== undefined && txt !== null) node.textContent = txt;
+    return node;
   }
   function inspectRoute() {
-    var dest=el('routeResult'), rawInput=el('routeName').value.trim();
-    var hadAuto=/^auto\//i.test(rawInput);
-    var model=rawInput.replace(/^auto\//i,'').trim();
-    if (isAppLockedNow()) {dest.textContent='请先解锁';return;}
-    if (!model) {dest.textContent='请填写模型名';return;}
-    var items=accounts(), routes=buildGatewayRoutesPayload(), get=indexRoutes(routes);
-    var pol=(typeof gwMatchModelPolicy==='function')?gwMatchModelPolicy(model):null;
-    var effStrat=(pol && pol.strategy) || (typeof gwCfg!=='undefined' && gwCfg && gwCfg.strategy) || 'smart';
-    var polLbl=(typeof GW_POLICY_LABELS!=='undefined' && GW_POLICY_LABELS[effStrat]) || effStrat;
-    var isImage=(typeof isDrawingCapableModel==='function' && isDrawingCapableModel(model)) ||
-       (typeof modelKindOf==='function' && modelKindOf(model).kind==='image');
-    var acceptedObjs=[], others=[];
-    var now=Date.now();
+    var dest = el('routeResult'), rawInput = el('routeName').value.trim();
+    var hadAuto = /^auto\//i.test(rawInput);
+    var model = rawInput.replace(/^auto\//i, '').trim();
+    if (isAppLockedNow()) { dest.textContent = '请先解锁'; return; }
+    if (!model) { dest.textContent = '请填写模型名'; return; }
+    var items = accounts(), routes = buildGatewayRoutesPayload(), get = indexRoutes(routes);
+    var pol = (typeof gwMatchModelPolicy === 'function') ? gwMatchModelPolicy(model) : null;
+    var effStrat = (pol && pol.strategy) || (typeof gwCfg !== 'undefined' && gwCfg && gwCfg.strategy) || 'smart';
+    var polLbl = (typeof GW_POLICY_LABELS !== 'undefined' && GW_POLICY_LABELS[effStrat]) || effStrat;
+    var isImage = (typeof isDrawingCapableModel === 'function' && isDrawingCapableModel(model)) ||
+      (typeof modelKindOf === 'function' && modelKindOf(model).kind === 'image');
+    var acceptedObjs = [], fallbackObjs = [], others = [];
+    var now = Date.now();
     items.forEach(function (r, origIdx) {
-      var rt=get(r);
-      var status=routeState(r,rt,model);
-      if (status.indexOf('候选')===0 && rt) {
-        var priceKnown=(rt.knownPricePer1k!=null && isFinite(Number(rt.knownPricePer1k)) && Number(rt.knownPricePer1k)>=0);
-        var priceVal=priceKnown?Number(rt.knownPricePer1k):Number.POSITIVE_INFINITY;
-        var priceTag=priceKnown?('单价 '+priceVal+'/1k'):'未知价格（不默认免费）';
-        var expMs=Number(rt.expireAtMs)||0;
-        var expTag=expMs>now?('到期 '+fmtLocalDate(new Date(expMs))):(expMs>0?'已过期':'');
-        var prefIdx=(pol && Array.isArray(pol.preferredRoutes))?pol.preferredRoutes.findIndex(function (p) {
-          var pl=String(p||'').toLowerCase();
-          return pl===String(rt.stId||'').toLowerCase() || pl===(rt.stId+'::'+(rt.acctId||'default')).toLowerCase() || pl===String(rt.providerSlug||'').toLowerCase();
-        }):-1;
+      var rt = get(r);
+      var info = routeStateInfo(r, rt, model, isImage);
+      var aliasNote = (info.viaAlias && info.matched) ? ('（别名命中 ' + info.matched + '）') : '';
+      if (info.kind === 'cand' && rt && !(hadAuto && isImage)) {
+        var priceKnown = (rt.knownPricePer1k != null && isFinite(Number(rt.knownPricePer1k)) && Number(rt.knownPricePer1k) >= 0);
+        var priceVal = priceKnown ? Number(rt.knownPricePer1k) : Number.POSITIVE_INFINITY;
+        var priceTag = priceKnown ? ('单价 ' + priceVal + '/1k') : '未知价格（不默认免费）';
+        var expMs = Number(rt.expireAtMs) || 0;
+        var expTag = expMs > now ? ('到期 ' + fmtLocalDate(new Date(expMs))) : (expMs > 0 ? '已过期' : '');
+        var prefIdx = (pol && Array.isArray(pol.preferredRoutes)) ? pol.preferredRoutes.findIndex(function (p) {
+          var pl = String(p || '').toLowerCase();
+          return pl === String(rt.stId || '').toLowerCase() || pl === (rt.stId + '::' + (rt.acctId || 'default')).toLowerCase() || pl === String(rt.providerSlug || '').toLowerCase();
+        }) : -1;
+        var latVal = Number(rt.latencyMs) > 0 ? Number(rt.latencyMs) : 0;
+        var latTxt = latVal > 0 ? (typeof fmtLatencyMs === 'function' ? fmtLatencyMs(latVal) : (latVal + 'ms')) : '';
+        var acctIdKey = r.acct.id || 'default';
+        var rtStats = (typeof gwRuntime !== 'undefined' && gwRuntime && gwRuntime.stationStats) ? gwRuntime.stationStats : null;
+        var gsLive = rtStats ? (rtStats[r.st.id + '::' + acctIdKey] || (acctIdKey === 'default' ? rtStats[r.st.id] : null)) : null;
+        var gsRaw = (gsLive && gsLive.totalReq >= 3)
+          ? gsLive
+          : ((r.st && r.st._gwStat && r.st._gwStat.totalReq >= 3 && (r.st._gwStat.acctId || 'default') === acctIdKey) ? r.st._gwStat : null);
+        var gs = gsRaw;
+        var errRate = gs ? Math.round(((gs.failReq || 0) * 1000) / gs.totalReq) : 0;
+        var brkUntil = Number((gsLive && (gsLive.breakerUntil || gsLive.cooldownUntil)) || 0);
+        var brkTag = (brkUntil > now) ? (' · 熔断冷却中(' + Math.max(1, Math.ceil((brkUntil - now) / 1000)) + 's)') : '';
         acceptedObjs.push({
-          line:r.fullName+' · '+status+' · '+priceTag+(expTag?(' · '+expTag):'')+(Number(rt.latencyMs)>0?(' · '+rt.latencyMs+' ms'):''),
-          prefRank:prefIdx>=0?prefIdx:9999,
-          priority:Number(rt.priorityWeight)||0,
-          priceKnown:priceKnown?0:1,
-          priceVal:priceVal,
-          costTier:Number(rt.costTier)||1,
-          expRank:expMs>now?0:(expMs===0?1:2),
-          expMs:expMs>now?expMs:Number.MAX_SAFE_INTEGER,
-          lat:Number(rt.latencyMs)>0?Number(rt.latencyMs):1800,
-          ver:status.indexOf('已验证')>=0?0:1,
-          origIdx:origIdx
+          name: r.fullName,
+          status: info.text + aliasNote,
+          meta: priceTag + (expTag ? (' · ' + expTag) : '') + (gs ? (' · 失败率 ' + (errRate / 10).toFixed(1) + '%') : '') + brkTag,
+          latTxt: latTxt,
+          prefRank: prefIdx >= 0 ? prefIdx : 9999,
+          priority: Number(rt.priorityWeight) || 0,
+          priceKnown: priceKnown ? 0 : 1,
+          priceVal: priceVal,
+          costTier: Number(rt.costTier) || 1,
+          expRank: expMs > now ? 0 : (expMs === 0 ? 1 : 2),
+          expMs: expMs > now ? expMs : Number.MAX_SAFE_INTEGER,
+          lat: latVal > 0 ? latVal : 1800,
+          errPermille: errRate,
+          ver: info.verified ? 0 : 1,
+          origIdx: origIdx
         });
+      } else if (info.kind === 'fallback' && !(hadAuto && isImage)) {
+        fallbackObjs.push({ name: r.fullName, text: info.text + aliasNote });
+      } else if (hadAuto && isImage && (info.kind === 'cand' || info.kind === 'fallback')) {
+        others.push({ name: r.fullName, text: '图像模型 · 禁止进入 auto/ 聊天池' + aliasNote });
       } else {
-        others.push(r.fullName+' · '+status);
+        others.push({ name: r.fullName, text: info.text + aliasNote });
       }
     });
-    acceptedObjs.sort(function (a,b) {
-      if (a.prefRank!==b.prefRank) return a.prefRank-b.prefRank;
-      if (effStrat==='cost') return (a.priceKnown-b.priceKnown)||(a.priceVal-b.priceVal)||(a.costTier-b.costTier)||(a.ver-b.ver)||(a.lat-b.lat);
-      if (effStrat==='expiry') return (a.expRank-b.expRank)||(a.expMs-b.expMs)||(a.ver-b.ver)||(a.lat-b.lat);
-      if (effStrat==='priority') return (b.priority-a.priority)||(a.ver-b.ver)||(a.lat-b.lat);
-      if (effStrat==='order') return a.origIdx-b.origIdx;
-      return (a.ver-b.ver)||(a.lat-b.lat)||(a.origIdx-b.origIdx);
+    acceptedObjs.sort(function (a, b) {
+      if (a.prefRank !== b.prefRank) return a.prefRank - b.prefRank;
+      if (effStrat === 'cost') return (a.priceKnown - b.priceKnown) || (a.priceVal - b.priceVal) || (a.costTier - b.costTier) || (a.ver - b.ver) || (a.lat - b.lat);
+      if (effStrat === 'expiry') return (a.expRank - b.expRank) || (a.expMs - b.expMs) || (a.ver - b.ver) || (a.lat - b.lat);
+      if (effStrat === 'priority') return (b.priority - a.priority) || (a.ver - b.ver) || (a.lat - b.lat);
+      if (effStrat === 'stability') return (a.errPermille - b.errPermille) || (a.ver - b.ver) || (a.lat - b.lat);
+      if (effStrat === 'order') return a.origIdx - b.origIdx;
+      return (a.ver - b.ver) || (a.errPermille * 3 + a.lat - (b.errPermille * 3 + b.lat)) || (a.origIdx - b.origIdx);
     });
-    var accepted=acceptedObjs.map(function (x, i) { return '#'+(i+1)+' '+x.line; });
-    var note=isImage
-      ? (hadAuto?'图像模型 · 禁止进入 auto/ 聊天池，仅生图接口可用':'图像模型 · 不参与通用聊天调度')
+    var note = isImage
+      ? (hadAuto ? '图像模型 · 禁止进入 auto/ 聊天池，仅生图接口可用' : '图像模型 · 不参与通用聊天调度')
       : '仅离线预览配置候选，不发起调用；实际命中仍受运行时熔断与实时健康度影响';
-    var polLine='生效策略：'+polLbl+(pol?('（命中独立规则 '+pol.modelPattern+'）'):'（全局策略）');
-    dest.textContent=[note,polLine,'候选 '+accepted.length+' / '+items.length+' 个账号'].concat(accepted,others).join('\n');
+    var polLine = '生效策略：' + polLbl + (pol ? ('（命中独立规则 ' + pol.modelPattern + '）') : '（全局策略）');
+
+    dest.textContent = '';
+    var frag = document.createDocumentFragment();
+    frag.appendChild(rtEl('div', 'rt-note', note));
+    frag.appendChild(rtEl('div', 'rt-policy', polLine));
+    frag.appendChild(rtEl('div', 'rt-sec-lbl', '候选 ' + acceptedObjs.length + ' / ' + items.length + ' 个账号' + (fallbackObjs.length ? (' · 备用池 ' + fallbackObjs.length) : '')));
+    if (acceptedObjs.length) {
+      acceptedObjs.forEach(function (x, i) {
+        var row = rtEl('div', 'rt-row cand');
+        var top = rtEl('div', 'rt-row-top');
+        top.appendChild(rtEl('span', 'rt-rank', '#' + (i + 1)));
+        top.appendChild(rtEl('span', 'rt-name', x.name));
+        if (x.latTxt) top.appendChild(rtEl('span', 'rt-lat', x.latTxt));
+        row.appendChild(top);
+        row.appendChild(rtEl('div', 'rt-sub', x.status + ' · ' + x.meta));
+        frag.appendChild(row);
+      });
+    } else {
+      frag.appendChild(rtEl('div', 'rt-empty', '当前无直接候选账号；可检查下方备用池与未入选原因'));
+    }
+    if (fallbackObjs.length) {
+      frag.appendChild(rtEl('div', 'rt-sec-lbl muted', '备用救援池（' + fallbackObjs.length + '）'));
+      fallbackObjs.forEach(function (x) {
+        var frow = rtEl('div', 'rt-row fb');
+        frow.appendChild(rtEl('span', 'rt-name', x.name));
+        frow.appendChild(rtEl('span', 'rt-rsn', x.text));
+        frag.appendChild(frow);
+      });
+    }
+    if (others.length) {
+      frag.appendChild(rtEl('div', 'rt-sec-lbl muted', '未入选账号（' + others.length + '）'));
+      others.forEach(function (x) {
+        var erow = rtEl('div', 'rt-row excl');
+        erow.appendChild(rtEl('span', 'rt-name', x.name));
+        erow.appendChild(rtEl('span', 'rt-rsn', x.text));
+        frag.appendChild(erow);
+      });
+    }
+    dest.appendChild(frag);
   }
 
   /* ---------- 4.1.19-02 重复异常合并台账与处理历史（仅存脱敏摘要） ---------- */
@@ -290,14 +469,21 @@ var mirrorDesk = (function () {
       var snap=Number(spendLedger.serverSnap[r.key+'|'+date]);
       if (Number.isFinite(v) && Number.isFinite(snap) && v>=0 && Math.abs(snap-v)<0.0001) {total+=v;n++;}
     }
-    /* 4.2.1-02 同口径近 7 天签到收益 vs 支出净变化（按原币种，不跨币种混算） */
+    /* 4.2.1-02 同口径近 7 天签到收益 vs 支出净变化（按原币种，兼容 PTS/TOK 与 dispCur.key 映射） */
+    var normCkCurKey = function (k) {
+      var u = String(k || 'USD').trim().toUpperCase();
+      if (u === 'PTS') return 'POINTS';
+      if (u === 'TOK') return 'TOKENS';
+      return u;
+    };
+    var wantCurKey = normCkCurKey(c.key);
     var ck7=0;
     if (Array.isArray(ckLedger)) {
       for (var ci=0;ci<ckLedger.length;ci++) {
         var ce=ckLedger[ci];
         if (!ce || ce.acctKey!==r.key || !ce.day) continue;
-        var ceCur=ce.currency||(ce.points?'PTS':(ce.tokens?'TOK':'USD'));
-        if (ceCur!==c.key) continue;
+        var ceCur=normCkCurKey(ce.currency||(ce.points?'PTS':(ce.tokens?'TOK':'USD')));
+        if (ceCur!==wantCurKey) continue;
         var ceUtc=Date.parse(ce.day+'T00:00:00Z');
         if (isFinite(ceUtc) && ceUtc<t && (t-ceUtc)<=7*86400000) {
           var ca=Number(ce.origAmt!=null?ce.origAmt:ce.usd);

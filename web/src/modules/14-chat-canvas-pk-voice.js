@@ -2035,9 +2035,9 @@
       else if (!side.streaming && (side.content || side.reasoning)) met.push('估算输出约' + estimateChatTokens((side.content || '') + (side.reasoning || ''), 0) + 'tok（不含输入）');
       var sp = splitThinkTags(side.content || '', side.reasoning || '');
       var partial = !side.streaming && !!(side.error || side.truncated || side.interrupted);
-      var body = sp.body ? ('<div class="md-body">' + renderSafeMarkdown(sp.body) + '</div>' + ((side.error || side.truncated) && !side.streaming ? ('<div style="color:var(--red);font-size:12px;margin-top:6px">' + esc(side.error || '输出被截断（达到长度上限）') + '</div>') : ''))
-        : (side.streaming ? '<div style="color:var(--sub);font-size:12px"><i class="mini-spin"></i>流式输出中…</div>'
-          : (side.error ? ('<div style="color:var(--red);font-size:12px">' + esc(side.error) + '</div>') : '<div style="color:var(--dim);font-size:12px">无内容</div>'));
+      var body = sp.body ? ('<div class="md-body">' + renderSafeMarkdown(sp.body) + '</div>' + ((side.error || side.truncated) && !side.streaming ? ('<div style="color:var(--red);font-size:calc(0.75rem * var(--font-scale, 1));margin-top:6px">' + esc(side.error || '输出被截断（达到长度上限）') + '</div>') : ''))
+        : (side.streaming ? '<div style="color:var(--sub);font-size:calc(0.75rem * var(--font-scale, 1))"><i class="mini-spin"></i>流式输出中…</div>'
+          : (side.error ? ('<div style="color:var(--red);font-size:calc(0.75rem * var(--font-scale, 1))">' + esc(side.error) + '</div>') : '<div style="color:var(--dim);font-size:calc(0.75rem * var(--font-scale, 1))">无内容</div>'));
       var ops = '';
       if (!side.streaming) {
         if (sp.body) ops += '<button type="button" class="mini-act' + (isPicked ? ' on' : '') + '" onclick="adoptChatPkAnswer(' + idx + ',\'' + key + '\')">' + (isPicked ? '✓ 已采用' : (partial ? '采用半截继续' : '采用此回答继续')) + '</button>';
@@ -2048,11 +2048,11 @@
         '<div class="chat-pk-head"><span class="chat-pk-name">' + esc((key === 'left' ? 'A · ' : 'B · ') + (side.model || '')) + (partial && sp.body ? ' · 不完整' : '') + '</span><span class="chat-pk-metrics">' + esc(met.join(' · ') || (side.streaming ? '测速中' : '')) + '</span></div>' +
         ((window.YouthMotion && typeof window.YouthMotion.pkRaceBarHtml === 'function') ? window.YouthMotion.pkRaceBarHtml(side, key) : '') +
         '<div class="chat-pk-body">' + body + '</div>' +
-        '<div class="chat-pk-foot"><span style="font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(side.stName || '') + '</span>' +
+        '<div class="chat-pk-foot"><span style="font-size:calc(0.6875rem * var(--font-scale, 1));color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(side.stName || '') + '</span>' +
           '<span style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">' + ops + '</span>' +
         '</div></div>';
     }
-    var note = (m.webSearchNotice ? ('<div style="font-size:11px;color:var(--red);margin-top:4px">⚠ ' + esc(m.webSearchNotice) + '</div>') : '') + ((!m.pk.picked && !m.streaming) ? '<div style="font-size:11px;color:var(--dim);margin-top:4px">未采用：双侧都不计入后续对话上下文，采用一侧后只带采用侧继续。</div>' : '');
+    var note = (m.webSearchNotice ? ('<div style="font-size:calc(0.6875rem * var(--font-scale, 1));color:var(--red);margin-top:4px">⚠ ' + esc(m.webSearchNotice) + '</div>') : '') + ((!m.pk.picked && !m.streaming) ? '<div style="font-size:calc(0.6875rem * var(--font-scale, 1));color:var(--dim);margin-top:4px">未采用：双侧都不计入后续对话上下文，采用一侧后只带采用侧继续。</div>' : '');
     return '<div class="chat-msg assistant" data-midx="' + idx + '"><div class="chat-pk-grid">' + colHtml(m.pk.left, 'left') + colHtml(m.pk.right, 'right') + '</div>' + note + '</div>';
   }
   function adoptChatPkAnswer(msgIdx, sideKey) {
@@ -2318,6 +2318,7 @@
     var b7 = document.getElementById('ckChartBtn7'), b30 = document.getElementById('ckChartBtn30');
     if (b7) b7.classList.toggle('on', _ckLedgerChartDays === 7);
     if (b30) b30.classList.toggle('on', _ckLedgerChartDays === 30);
+    if (b7 && b7.parentElement && typeof syncPillThumb === 'function') syncPillThumb(b7.parentElement, !!animateBars);
 
     var n = _ckLedgerChartDays;
     var days = [], dayMap = {};

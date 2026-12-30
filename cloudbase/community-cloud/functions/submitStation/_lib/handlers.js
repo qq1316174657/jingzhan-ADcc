@@ -226,6 +226,26 @@ async function listActivities(event, deps) {
   return ok(req, { items: rows.map(publicActivity), page, pageSize, total, serverTime: nowIso() });
 }
 
+// ---- 公告公开列表短 TTL 进程缓存（仅生产默认 DB 生效；同进程写/审核路径在 finally 立即失效，跨独立部署云函数实例由 30s TTL 兜底最终一致） ----
+const ANN_CACHE_TTL_MS = Math.max(0, Number(config.announceCacheTtlMs != null ? config.announceCacheTtlMs : 30000));
+const _annListCache = new Map();
+function invalidateAnnCache() { _annListCache.clear(); }
+function _annCacheGet(key) {
+  if (ANN_CACHE_TTL_MS <= 0) return null;
+  const hit = _annListCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > ANN_CACHE_TTL_MS) { _annListCache.delete(key); return null; }
+  return hit;
+}
+function _annCacheSet(key, val) {
+  if (ANN_CACHE_TTL_MS <= 0) return;
+  if (_annListCache.size >= 40) {
+    const oldest = _annListCache.keys().next().value;
+    if (oldest !== undefined) _annListCache.delete(oldest);
+  }
+  _annListCache.set(key, Object.assign({ at: Date.now() }, val));
+}
+
 // ---- listAnnouncements: GET ?stationId=&since=&page=&pageSize= ----
 async function listAnnouncements(event, deps) {
   const req = parseEvent(event);
@@ -241,79 +261,94 @@ async function listAnnouncements(event, deps) {
   const detailId = q.id ? String(q.id).slice(0, 128) : '';
   const since = parseSince(q.since);
   if (q.since && !since) return fail(req, 400, 'invalid_since', 'since 须为 ISO 时间');
-  // C22: every filter that can be expressed in `where` goes in `where`
-  // (status/kind/station/since/expiry/listed-station), never filter-after-
-  // paginate — the old code paginated first, then dropped expired/
-  // delisted-station rows, so pages came back short and total was wrong.
-  const ands = [
-    { status: 'listed' },
-    { $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: nowIso() } }] },
-  ];
-  if (detailId) ands.push({ _id: detailId });
-  if (q.stationId) ands.push({ stationId: q.stationId });
-  if (q.kind === 'station' || q.kind === 'activity') ands.push({ kind: q.kind });
-  if (since) ands.push({ fetchedAt: { $gt: since } });
-  if (!detailId) {
-    // Delisted/deleted station OR activity announcements must not
-    // surface even if a hide sweep missed rows.
-    const [listedSt, listedAct] = await Promise.all([
-      q.kind === 'activity' ? Promise.resolve([]) : queryAll(db, 'stations', { where: { status: 'listed' }, orderBy: ['updatedAt', 'asc'] }),
-      q.kind === 'station' ? Promise.resolve([]) : queryAll(db, 'activities', { where: { status: 'listed' }, orderBy: ['updatedAt', 'asc'] }),
-    ]);
-    const liveActIds = listedAct
-      .filter((r) => !r.expiresAt || new Date(r.expiresAt).getTime() > Date.now())
-      .map((r) => r._id);
-    if (q.kind === 'activity') ands.push({ activityId: { $in: liveActIds } });
-    else if (q.kind === 'station') ands.push({ stationId: { $in: listedSt.map((r) => r._id) } });
-    else ands.push({ $or: [
-      { kind: 'activity', activityId: { $in: liveActIds } },
-      { stationId: { $in: listedSt.map((r) => r._id) } },
-    ] });
-  }
-  const where = { $and: ands };
-  // Read-time secret/profanity screen cannot be a where clause; scan the
-  // where-filtered set in batches so total counts only visible rows and
-  // no page is short-changed by a hidden row (legacy rows only — ingest
-  // and approve already screen).
-  const visible = [];
-  const batch = 500;
-  for (let off = 0; off <= 20000; off += batch) {
-    const { rows } = await db.query('announcements',
-      { where, orderBy: ['fetchedAt', 'desc'], skip: off, limit: batch, skipCount: true });
-    for (const a of rows) {
-      if (a.deletedAt || a.deletedByType || a.deletedBy) continue; // legacy deleted
-      if (hasSecretText(a.title, a.content, a.stationName) ||
-          findProfanity(a.title) || findProfanity(a.content) ||
-          keywords.scan((a.title || '') + ' ' + (a.content || '')).blockHits.length) continue;
-      visible.push(a);
+  const normKind = (q.kind === 'station' || q.kind === 'activity') ? q.kind : '';
+  const useCache = !(deps && deps.db) && !detailId && !since;
+  const cacheKey = useCache ? JSON.stringify([q.stationId || '', normKind]) : '';
+  const cachedHit = useCache ? _annCacheGet(cacheKey) : null;
+  let detailRows;
+  let scanTruncated = false;
+  if (cachedHit) {
+    detailRows = cachedHit.rows;
+    scanTruncated = !!cachedHit.partial;
+  } else {
+    // C22: every filter that can be expressed in `where` goes in `where`
+    // (status/kind/station/since/expiry/listed-station), never filter-after-
+    // paginate — the old code paginated first, then dropped expired/
+    // delisted-station rows, so pages came back short and total was wrong.
+    const ands = [
+      { status: 'listed' },
+      { $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: nowIso() } }] },
+    ];
+    if (detailId) ands.push({ _id: detailId });
+    if (q.stationId) ands.push({ stationId: q.stationId });
+    if (normKind) ands.push({ kind: normKind });
+    if (since) ands.push({ fetchedAt: { $gt: since } });
+    if (!detailId) {
+      // Delisted/deleted station OR activity announcements must not
+      // surface even if a hide sweep missed rows.
+      const [listedSt, listedAct] = await Promise.all([
+        normKind === 'activity' ? Promise.resolve([]) : queryAll(db, 'stations', { where: { status: 'listed' }, orderBy: ['updatedAt', 'asc'] }),
+        normKind === 'station' ? Promise.resolve([]) : queryAll(db, 'activities', { where: { status: 'listed' }, orderBy: ['updatedAt', 'asc'] }),
+      ]);
+      const liveActIds = listedAct
+        .filter((r) => !r.expiresAt || new Date(r.expiresAt).getTime() > Date.now())
+        .map((r) => r._id);
+      if (normKind === 'activity') ands.push({ activityId: { $in: liveActIds } });
+      else if (normKind === 'station') ands.push({ stationId: { $in: listedSt.map((r) => r._id) } });
+      else ands.push({ $or: [
+        { kind: 'activity', activityId: { $in: liveActIds } },
+        { stationId: { $in: listedSt.map((r) => r._id) } },
+      ] });
     }
-    if (rows.length < batch) break;
-  }
-  // Detail fetch still verifies the station is listed (where skipped it).
-  let detailRows = visible;
-  if (detailId && visible.length && visible[0].kind !== 'activity' && visible[0].stationId) {
-    const st = await db.getById('stations', visible[0].stationId).catch(() => null);
-    if (!st || st.status !== 'listed') detailRows = [];
-  }
-  if (detailId && detailRows.length && detailRows[0].kind === 'activity') {
-    const act = detailRows[0].activityId
-      ? await db.getById('activities', detailRows[0].activityId).catch(() => null) : null;
-    if (!act || act.status !== 'listed'
-        || (act.expiresAt && new Date(act.expiresAt).getTime() <= Date.now())) detailRows = [];
-  }
-  // 置顶公告排最前:多条置顶按 pinnedAt 倒序(新置顶在前),其余按
-  // fetchedAt 倒序。旧数据无 pinned/pinnedAt 字段默认不置顶。
-  detailRows.sort((a, b) => {
-    const ap = a.pinned === true, bp = b.pinned === true;
-    if (ap !== bp) return ap ? -1 : 1;
-    if (ap && bp) {
-      const c = String(b.pinnedAt || '').localeCompare(String(a.pinnedAt || ''));
-      if (c) return c;
+    const where = { $and: ands };
+    // Read-time secret/profanity screen cannot be a where clause; scan the
+    // where-filtered set in batches so total counts only visible rows and
+    // no page is short-changed by a hidden row (legacy rows only — ingest
+    // and approve already screen).
+    const visible = [];
+    const batch = 500;
+    const maxScanOff = 20000;
+    for (let off = 0; off <= maxScanOff; off += batch) {
+      const { rows } = await db.query('announcements',
+        { where, orderBy: ['fetchedAt', 'desc'], skip: off, limit: batch, skipCount: true });
+      for (const a of rows) {
+        if (a.deletedAt || a.deletedByType || a.deletedBy) continue; // legacy deleted
+        if (hasSecretText(a.title, a.content, a.stationName) ||
+            findProfanity(a.title) || findProfanity(a.content) ||
+            keywords.scan((a.title || '') + ' ' + (a.content || '')).blockHits.length) continue;
+        visible.push(a);
+      }
+      if (rows.length < batch) break;
+      if (off === maxScanOff) scanTruncated = true;
     }
-    return String(b.fetchedAt || '').localeCompare(String(a.fetchedAt || ''));
-  });
+    // Detail fetch still verifies the station is listed (where skipped it).
+    detailRows = visible;
+    if (detailId && visible.length && visible[0].kind !== 'activity' && visible[0].stationId) {
+      const st = await db.getById('stations', visible[0].stationId).catch(() => null);
+      if (!st || st.status !== 'listed') detailRows = [];
+    }
+    if (detailId && detailRows.length && detailRows[0].kind === 'activity') {
+      const act = detailRows[0].activityId
+        ? await db.getById('activities', detailRows[0].activityId).catch(() => null) : null;
+      if (!act || act.status !== 'listed'
+          || (act.expiresAt && new Date(act.expiresAt).getTime() <= Date.now())) detailRows = [];
+    }
+    // 置顶公告排最前:多条置顶按 pinnedAt 倒序(新置顶在前),其余按
+    // fetchedAt 倒序。旧数据无 pinned/pinnedAt 字段默认不置顶。
+    detailRows.sort((a, b) => {
+      const ap = a.pinned === true, bp = b.pinned === true;
+      if (ap !== bp) return ap ? -1 : 1;
+      if (ap && bp) {
+        const c = String(b.pinnedAt || '').localeCompare(String(a.pinnedAt || ''));
+        if (c) return c;
+      }
+      return String(b.fetchedAt || '').localeCompare(String(a.fetchedAt || ''));
+    });
+    if (useCache) _annCacheSet(cacheKey, { rows: detailRows, partial: scanTruncated });
+  }
   const total = detailRows.length;
   const pageRows = detailRows.slice(skip, skip + pageSize);
+  const listHasMore = (skip + pageRows.length < total) || (scanTruncated && pageRows.length > 0);
   // 公告带关联实体注册次数：活动公告按 activityId、站点公告按
   // stationId 批量 join，公告流/详情与活动列表同口径显示。
   const annActIds = [...new Set(pageRows.map((a) => a.activityId).filter(Boolean))];
@@ -352,22 +387,24 @@ async function listAnnouncements(event, deps) {
         fetchedAt: a.fetchedAt, sourceUrl: cleanPublicUrl(a.sourceUrl),
       };
     }),
-    page, pageSize, total, serverTime: nowIso(),
+    page, pageSize, total, hasMore: listHasMore, partial: scanTruncated, serverTime: nowIso(),
   });
 }
 
 async function findDuplicate(db, key, excludeSubmissionId, candidateUrl, candidateInviteUrl, opts) {
   const ownDeviceHash = (opts && opts.sameStationKey && opts.deviceHash) ? opts.deviceHash : null;
   const ownEntityId = opts && opts.ownEntityId;
-  const [sts, delistedRows, subQ, tombQ] = await Promise.all([
+  const [sts, delistedRows, subQ, tombQ, delTombQ] = await Promise.all([
     db.query('stations', { where: { stationKey: key }, limit: 20 }),
     // C27: full scan — delisted beyond row 500 used to revive.
     candidateUrl ? queryAll(db, 'stations', { where: { status: 'delisted' }, orderBy: ['updatedAt', 'asc'] })
       : Promise.resolve([]),
     db.query('submissions', { where: { stationKey: key, status: { $in: ['pending', 'needs_human', 'received'] } }, limit: 5 }),
     // C30: rejected submissions are tombstones; resubmitting the same
-    // station must not revive it back into the review queue.
+    // station must not revive it back into the review queue — including
+    // rejected rows subsequently soft-deleted via deleteSubmission.
     db.query('submissions', { where: { stationKey: key, status: { $in: ['rejected', 'auto_rejected'] } }, limit: 5 }),
+    db.query('submissions', { where: { stationKey: key, status: 'deleted', deletedFromStatus: { $in: ['rejected', 'auto_rejected'] } }, limit: 5, skipCount: true }),
   ]);
   const delistedQ = { rows: delistedRows };
   for (const row of sts.rows) {
@@ -446,7 +483,7 @@ async function findDuplicate(db, key, excludeSubmissionId, candidateUrl, candida
     return true;
   });
   if (other) return 'submission:' + other._id;
-  const tomb = tombQ.rows.find((r) => r._id !== excludeSubmissionId && !(ownDeviceHash && r.deviceHash === ownDeviceHash));
+  const tomb = tombQ.rows.concat(delTombQ.rows || []).find((r) => r._id !== excludeSubmissionId && !(ownDeviceHash && r.deviceHash === ownDeviceHash));
   if (tomb) return 'rejected:' + tomb._id;
   return null;
 }
@@ -876,10 +913,11 @@ async function editSubmission(req, deps, body) {
   }
   const deviceHash = hmac(config.ipSalt, 'dev:' + String(body.deviceId));
   const ipHash = req.ip ? hmac(config.ipSalt, 'ip:' + req.ip) : '';
-  // editAttemptRateLimit: failed attempts count too (probing/validation
-  // abuse), keyed by device+IP, before expensive verify.
+  // editAttemptRateLimit: enforce both device+IP and independent per-IP
+  // bucket so rotating deviceId from a single IP cannot bypass the cap.
   const editAttemptKey = 'editAttempt:' + sha256(deviceHash + ':' + ipHash).slice(0, 32);
-  if (!(await dbRateHit(db, editAttemptKey, 30))) {
+  const editIpOk = ipHash ? await dbRateHit(db, 'editAttemptIp:' + sha256(ipHash).slice(0, 32), 60) : true;
+  if (!editIpOk || !(await dbRateHit(db, editAttemptKey, 30))) {
     return fail(req, 429, 'edit_rate_limited', '编辑尝试太频繁，请稍后再试（旧内容保持不变）');
   }
   let sub = await db.getById('submissions', String(body.editSubmissionId));
@@ -1235,21 +1273,8 @@ async function approveEditSubmission(db, submissionId, review) {
     if (!ent || ent.status !== 'listed' || ent.sourceSubmissionId !== submissionId) {
       throw stateError('invalid_state:entity_not_listed');
     }
-    entityId = ent._id;
-    const movedAct = await casWhere(db, 'activities',
-      { _id: ent._id, status: 'listed', sourceSubmissionId: submissionId },
-      {
-        title: pe.title, description: pe.description, url: pe.url,
-        inviteCode: pe.inviteCode || '', remark: pe.remark || '',
-        category: pe.category, expiresAt: pe.expiresAt,
-        activityKey: pe.activityKey, titleKey: pe.titleKey,
-        registerCount: ent.registerCount || 0,
-        registerCountBase: ent.registerCountBase || 0,
-        listedAt: ent.listedAt || nowIso(), updatedAt: nowIso(),
-      });
-    if (!movedAct) throw stateError('invalid_state:entity_not_listed');
-    // editApprovalRecheck: delisted-duplicate + share-cap rechecked at
-    // approval time against current DB state.
+    // editApprovalRecheck: MUST run BEFORE mutating the live public `activities`
+    // row so a failed recheck never revives a delisted activity without rollback.
     const delistedNow = await queryAll(db, 'activities',
       { where: { status: 'delisted' }, orderBy: ['updatedAt', 'asc'] });
     const revivedNow = delistedNow.some((r) => r._id !== ent._id
@@ -1268,6 +1293,19 @@ async function approveEditSubmission(db, submissionId, review) {
       && ((r.activityKey && pe.activityKey && r.activityKey === pe.activityKey)
         || (pe.titleKey && (r.titleKey === pe.titleKey || (!r.titleKey && titleKey(r.title) === pe.titleKey)))));
     if (othersNow.length >= 3) throw stateError('activity_share_limit');
+    entityId = ent._id;
+    const movedAct = await casWhere(db, 'activities',
+      { _id: ent._id, status: 'listed', sourceSubmissionId: submissionId },
+      {
+        title: pe.title, description: pe.description, url: pe.url,
+        inviteCode: pe.inviteCode || '', remark: pe.remark || '',
+        category: pe.category, expiresAt: pe.expiresAt,
+        activityKey: pe.activityKey, titleKey: pe.titleKey,
+        registerCount: ent.registerCount || 0,
+        registerCountBase: ent.registerCountBase || 0,
+        listedAt: ent.listedAt || nowIso(), updatedAt: nowIso(),
+      });
+    if (!movedAct) throw stateError('invalid_state:entity_not_listed');
     // Announcement mirrors the activity: update in place, never duplicate.
     const annId = detId('ann_', 'activity:' + ent._id + ':' + generationOf(sub));
     const annPatch = {
@@ -1421,7 +1459,7 @@ async function submitActivity(req, deps, body) {
   // Parallel prechecks (idempotency + delisted + share-cap + rate) to stay
   // well inside CloudBase function timeout while preserving exact error order.
   const verifiedAct = await isVerifiedDevice(db, deviceHash);
-  const [priorAct, delistedActRows, existingShares, preLimitedAct, rejectedMine] = await Promise.all([
+  const [priorAct, delistedActRows, existingShares, preLimitedAct, rejectedMine, deletedRejectedMine] = await Promise.all([
     findByClientSubmissionId(db, deviceHash, cid),
     // C27 full scan: delisted beyond 500 must not revive.
     queryAll(db, 'activities', { where: { status: 'delisted' }, orderBy: ['updatedAt', 'asc'] }),
@@ -1430,14 +1468,19 @@ async function submitActivity(req, deps, body) {
       limit: 1000,
     }),
     ratePrecheck(req, db, ipHash, deviceHash, verifiedAct),
-    // C30: own rejected share of the same activity is a tombstone.
+    // C30: own rejected share of the same activity is a tombstone (including
+    // rejected rows subsequently soft-deleted via deleteSubmission).
     db.query('submissions', {
       where: { kind: 'activity', [ownerField]: ownerVal, activityKey: aKey, status: { $in: ['rejected', 'auto_rejected'] } },
       limit: 5, skipCount: true,
     }),
+    db.query('submissions', {
+      where: { kind: 'activity', [ownerField]: ownerVal, activityKey: aKey, status: 'deleted', deletedFromStatus: { $in: ['rejected', 'auto_rejected'] } },
+      limit: 5, skipCount: true,
+    }),
   ]);
   const delistedActs = { rows: delistedActRows };
-  if (rejectedMine.rows.length) {
+  if (rejectedMine.rows.length || (deletedRejectedMine && deletedRejectedMine.rows && deletedRejectedMine.rows.length)) {
     return fail(req, 409, 'duplicate_activity_rejected', '这个活动此前已被拒绝，不能重新投稿');
   }
   if (priorAct) { const conflict = clientSubmissionIdConflict(req, priorAct, 'activity', aKey, tKey); if (conflict) return conflict; return idempotentReplay(req, priorAct); }
@@ -1542,6 +1585,8 @@ async function submitStation(event, deps) {
     console.error('submitStation error', e && (e.code || e.message || e));
     return fail(req, 500, 'submit_failed',
       '投稿服务异常，投稿可能已收到，请在「我的投稿」刷新状态确认，不要重复投稿');
+  } finally {
+    invalidateAnnCache();
   }
 }
 async function submitStationInner(req, deps) {
@@ -2326,6 +2371,7 @@ async function finishOwnerDelete(db, sub, ctx) {
 }
 
 async function deleteSubmission(event, deps) {
+  try {
   const req = parseEvent(event);
   const pf = preflight(req); if (pf) return pf;
   const db = (deps && deps.db) || getDb();
@@ -2373,6 +2419,9 @@ async function deleteSubmission(event, deps) {
     sub = await ensureEditSeq(db, sub);
   }
   return fail(req, 409, 'invalid_state', '投稿状态已变化，请刷新后重试');
+  } finally {
+    invalidateAnnCache();
+  }
 }
 
 // ---- reviewQueue: admin only (x-admin-token header or body.adminToken) ----
@@ -2424,6 +2473,21 @@ async function dbRateHit(db, key, limit) {
     return memRateHit(key, limit, windowStart);
   }
 }
+async function dbRateLocked(db, key, limit) {
+  const windowMs = 600e3;
+  const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
+  const id = detId('ops_', 'rate:' + key + ':' + windowStart);
+  try {
+    const doc = await db.getById('ops_state', id);
+    return !!(doc && (doc.count || 0) >= limit);
+  } catch (e) {
+    return (memRateBuckets.get(key + ':' + windowStart) || 0) >= limit;
+  }
+}
+async function reviewFailLocked(db, req) {
+  const key = sha256('review:' + (req.ip || 'sdk')).slice(0, 32);
+  return dbRateLocked(db, key + ':fail', config.reviewFailPer10Min);
+}
 async function reviewRateCheck(db, req, failed) {
   const key = sha256('review:' + (req.ip || 'sdk')).slice(0, 32);
   const jobs = [dbRateHit(db, key + ':total', config.reviewPer10Min)];
@@ -2437,6 +2501,13 @@ async function auditState(db, id) {
   return doc.reviewStatus === 'intent' ? 'intent' : 'recorded';
 }
 async function reviewQueue(event, deps) {
+  try {
+    return await reviewQueueInner(event, deps);
+  } finally {
+    invalidateAnnCache();
+  }
+}
+async function reviewQueueInner(event, deps) {
   const req = parseEvent(event);
   const pf = preflight(req); if (pf) return pf;
   const db = (deps && deps.db) || getDb();
@@ -2446,6 +2517,11 @@ async function reviewQueue(event, deps) {
   // shape, Muse review tooling) may still pass body.adminToken.
   const token = req.headers['x-admin-token'] || (req.isHttp ? '' : body.adminToken) || '';
   if (!config.adminToken) return fail(req, 500, 'server_misconfigured', 'COMMUNITY_ADMIN_TOKEN 未配置');
+  // Enforce fail lockout BEFORE evaluating any admin/human token so an attacker
+  // cannot probe valid tokens past the 10-failure lockout window.
+  if (await reviewFailLocked(db, req)) {
+    return fail(req, 429, 'rate_limited', '审核接口失败次数过多，已临时限速，请稍后再试');
+  }
   if (!timingSafeEqualStr(token, config.adminToken)) {
     if (!(await reviewRateCheck(db, req, true))) {
       return fail(req, 429, 'rate_limited', '审核接口请求过于频繁，请稍后再试');
@@ -2481,6 +2557,9 @@ async function reviewQueue(event, deps) {
     }
     const humanToken = req.headers['x-human-token'] || (req.isHttp ? '' : body.humanToken) || '';
     if (!timingSafeEqualStr(humanToken, config.humanToken)) {
+      if (!(await reviewRateCheck(db, req, true))) {
+        return fail(req, 429, 'rate_limited', '审核接口请求过于频繁，请稍后再试');
+      }
       return fail(req, 403, 'human_token_required', 'reviewer=human 必须提供独立人工令牌（x-human-token）');
     }
   }
@@ -2995,6 +3074,12 @@ async function reviewQueue(event, deps) {
         if (e.code === 'activity_expired') {
           return fail(req, 409, 'activity_expired', '编辑版活动已过期，不能上架');
         }
+        if (e.code === 'duplicate_activity_delisted') {
+          return fail(req, 409, 'duplicate_activity_delisted', '编辑版命中已下架活动，不能复活上架');
+        }
+        if (e.code === 'activity_share_limit') {
+          return fail(req, 409, 'activity_share_limit', '同一活动分享已达 3 条上限，不能通过');
+        }
         if (e.code === 'verify_stale') {
           return fail(req, 409, 'verify_stale', '编辑版验站报告已过期，须重新验站或由人工复核后通过');
         }
@@ -3301,6 +3386,13 @@ async function releaseFetchLock(db, owner) {
   } catch (e) { /* lock expiry is the backstop */ }
 }
 async function fetchAnnouncements(event, deps) {
+  try {
+    return await fetchAnnouncementsInner(event, deps);
+  } finally {
+    invalidateAnnCache();
+  }
+}
+async function fetchAnnouncementsInner(event, deps) {
   const req = parseEvent(event);
   const pf = preflight(req); if (pf) return pf;
   const d = deps || {};
@@ -3308,11 +3400,19 @@ async function fetchAnnouncements(event, deps) {
   const body = req.body || {};
   const isTimer = !req.isHttp && !!event &&
     String(event.Type || event.type || '').toLowerCase() === 'timer';
+  if (!isTimer) {
+    if (!config.adminToken) {
+      return fail(req, 500, 'server_misconfigured', 'COMMUNITY_ADMIN_TOKEN 未配置');
+    }
+    if (await reviewFailLocked(db, req)) {
+      return fail(req, 429, 'rate_limited', '审核接口失败次数过多，已临时限速，请稍后再试');
+    }
+  }
   const token = req.headers['x-admin-token'] || (req.isHttp ? '' : body.adminToken) || '';
   const isAdmin = !!config.adminToken && timingSafeEqualStr(token, config.adminToken);
   if (!isTimer && !isAdmin) {
-    if (!config.adminToken) {
-      return fail(req, 500, 'server_misconfigured', 'COMMUNITY_ADMIN_TOKEN 未配置');
+    if (!(await reviewRateCheck(db, req, true))) {
+      return fail(req, 429, 'rate_limited', '审核接口请求过于频繁，请稍后再试');
     }
     return fail(req, 401, 'unauthorized', 'fetchAnnouncements 只允许定时器或管理员令牌触发');
   }
@@ -3557,12 +3657,41 @@ async function registerClick(event, deps) {
 // （reviewQueue 入口已校验 human 令牌）；id 归属首提交 deviceHash 绑定；
 // 版本必须递增；下架保留 tombstone 供客户端卸载已装包；hash 服务端算
 // canonical sha256，客户端核对后才不降级。
-function spCanonicalJson(value) {
+const SP_PUBLIC_OR_PAAS_SUFFIXES = new Set([
+  'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn',
+  'com.hk', 'org.hk', 'edu.hk', 'com.tw', 'org.tw', 'edu.tw',
+  'co.uk', 'org.uk', 'ac.uk', 'co.jp', 'or.jp', 'com.au', 'com.sg', 'co.kr',
+  'edu.kg', 'us.kg', 'eu.org', 'github.io', 'gitlab.io', 'pages.dev', 'workers.dev',
+  'vercel.app', 'netlify.app', 'zeabur.app', 'fly.dev', 'railway.app', 'onrender.com',
+  'herokuapp.com', 'tcloudbaseapp.com', 'myqcloud.com', 'aliyuncs.com', 'duckdns.org',
+]);
+function spCheckJsonDepthAndKeys(v, depth) {
+  if (depth > 16) return 'pack 嵌套层数超过安全上限(16)';
+  if (v === null || typeof v !== 'object') return '';
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const e = spCheckJsonDepthAndKeys(v[i], depth + 1);
+      if (e) return e;
+    }
+    return '';
+  }
+  for (const k of Object.keys(v)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype' || k.startsWith('$')) {
+      return 'pack 包含非法保留键名: ' + k;
+    }
+    const e = spCheckJsonDepthAndKeys(v[k], depth + 1);
+    if (e) return e;
+  }
+  return '';
+}
+function spCanonicalJson(value, depth) {
+  const d = depth || 0;
+  if (d > 24) throw new Error('pack_depth_exceeded');
   if (value === null || value === undefined) return 'null';
-  if (Array.isArray(value)) return '[' + value.map(spCanonicalJson).join(',') + ']';
+  if (Array.isArray(value)) return '[' + value.map((x) => spCanonicalJson(x, d + 1)).join(',') + ']';
   if (typeof value === 'object') {
     return '{' + Object.keys(value).sort()
-      .map((k) => JSON.stringify(k) + ':' + spCanonicalJson(value[k])).join(',') + '}';
+      .map((k) => JSON.stringify(k) + ':' + spCanonicalJson(value[k], d + 1)).join(',') + '}';
   }
   return JSON.stringify(value);
 }
@@ -3584,6 +3713,24 @@ function spVersionCompare(a, b) {
   }
   return 0;
 }
+function spCanonicalVersion(v) {
+  const p = spVersionParts(v) || [0, 0, 0];
+  return p[0] + '.' + p[1] + '.' + p[2];
+}
+const _spPackMutex = new Map();
+async function withPackLock(packId, fn) {
+  const key = String(packId || '');
+  const prev = _spPackMutex.get(key) || Promise.resolve();
+  let release;
+  const next = new Promise((r) => { release = r; });
+  _spPackMutex.set(key, next);
+  await prev;
+  try { return await fn(); }
+  finally {
+    if (_spPackMutex.get(key) === next) _spPackMutex.delete(key);
+    release();
+  }
+}
 function spPackRisk(pack) {
   const risks = [];
   const vars = (pack.auth && pack.auth.vars) || {};
@@ -3596,9 +3743,11 @@ function spPackRisk(pack) {
   const steps = (pack.checkin && pack.checkin.fallbackPageSteps) || [];
   if (Array.isArray(steps) && steps.some((st) => st && st.do === 'input')) risks.push('page:input');
   if (pack.bgCapable === true) risks.push('bgCapable');
-  // bg.api=true 同样是后台执行声明（fallback api 也算），高风险人工审，
-  // 不能靠 bgCapable=false 绕过风险分级。
+  // bg.api / bg.relogin / bg.page=offscreen-after-manual 均为后台执行声明，高风险人工审，
+  // 不能靠 bgCapable=false 绕过人工审核门禁。
   if (pack.bg && pack.bg.api === true) risks.push('bg:api');
+  if (pack.bg && pack.bg.relogin === true) risks.push('bg:relogin');
+  if (pack.bg && pack.bg.page === 'offscreen-after-manual') risks.push('bg:page-offscreen');
   const domains = (pack.match && pack.match.domains) || [];
   if (domains.some((d) => String(d).startsWith('*.'))) risks.push('wildcard-domain');
   return risks;
@@ -3606,10 +3755,13 @@ function spPackRisk(pack) {
 function spValidatePackShape(pack) {
   const errors = [];
   if (!pack || typeof pack !== 'object' || Array.isArray(pack)) return ['pack 须为对象'];
+  const depthErr = spCheckJsonDepthAndKeys(pack, 0);
+  if (depthErr) return [depthErr];
   const text = JSON.stringify(pack);
   if (text.length > 65536) errors.push('pack 超过 64KB');
   if (!/^[a-z0-9][a-z0-9\-_]{1,63}$/.test(String(pack.id || ''))) errors.push('id 形状无效');
-  if (!String(pack.name || '').trim() || String(pack.name).length > 60) errors.push('name 无效');
+  if (!String(pack.name || '').trim() || String(pack.name).length > 60
+      || /[<>"'`\u0000-\u001f\u007f]/.test(String(pack.name || ''))) errors.push('name 无效');
   if (!spVersionParts(pack.version)) {
     errors.push('version 须正整数或 semver（如 2 或 2.0.0）');
   }
@@ -3618,8 +3770,10 @@ function spValidatePackShape(pack) {
     errors.push('match.domains 须 1-8 个');
   } else {
     for (const d of domains) {
-      const host = String(d || '').replace(/^\*\./, '');
-      if (!/^[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)+$/.test(host)) {
+      const ds = String(d || '').toLowerCase();
+      const host = ds.replace(/^\*\./, '');
+      if (!/^[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)+$/.test(host)
+          || SP_PUBLIC_OR_PAAS_SUFFIXES.has(host)) {
         errors.push('域名形状无效: ' + d);
       }
     }
@@ -3711,51 +3865,123 @@ async function submitStationPack(event, deps) {
   const errors = spValidatePackShape(pack);
   if (errors.length) return fail(req, 400, 'invalid_pack', errors.join('；'));
   const deviceHash = hmac(config.ipSalt, 'dev:' + String(body.deviceId));
+  const ipHash = req.ip ? hmac(config.ipSalt, 'ip:' + req.ip) : '';
+  // DB-backed per-device & per-IP rate limiting for submitStationPack (prevents queue/storage DoS).
+  const spDevOk = await dbRateHit(db, 'spSubmitDev:' + sha256(deviceHash).slice(0, 32), 20);
+  const spIpOk = ipHash ? await dbRateHit(db, 'spSubmitIp:' + sha256(ipHash).slice(0, 32), 30) : true;
+  if (!spDevOk || !spIpOk) {
+    return fail(req, 429, 'rate_limited', '站型包投稿过于频繁，请稍后再试');
+  }
   const packId = pack.id;
-  const existing = await queryAll(db, 'stationpacks', {
-    where: { packId }, orderBy: ['createdAt', 'asc'],
-  });
-  const owner = existing.find((r) => r.ownerHash);
-  if (owner && owner.ownerHash !== deviceHash) {
-    return fail(req, 403, 'pack_id_owned', '该站型包 id 已被其他投稿人占用');
-  }
-  const maxRow = existing.reduce(
-    (m, r) => (!m || spVersionCompare(r.version, m.version) > 0 ? r : m), null);
-  if (maxRow && spVersionCompare(pack.version, maxRow.version) <= 0) {
-    return fail(req, 409, 'version_not_increasing',
-      'version 必须大于已有版本 ' + maxRow.version);
-  }
-  const risks = spPackRisk(pack);
-  const hash = spPackHash(pack);
-  const doc = {
-    _id: detId('spk_', 'stationpack:' + packId + ':' + pack.version + ':' + hash),
-    packId, version: pack.version, name: String(pack.name).slice(0, 60),
-    pack, hash, risks, requiresHuman: risks.length > 0,
-    // 永不自动通过：提交只进待审，未审不可见
-    status: risks.length > 0 ? 'needs_human' : 'pending',
-    ownerHash: deviceHash,
-    createdAt: nowIso(), updatedAt: nowIso(), listedAt: null,
-    reviewReason: '',
-  };
-  const inserted = await insertIfAbsent(db, 'stationpacks', doc);
-  if (!inserted) return fail(req, 409, 'duplicate_pack', '同 id 同版本同内容已提交');
-  return ok(req, {
-    submitted: true, packId, version: pack.version, hash,
-    status: doc.status, requiresHuman: doc.requiresHuman,
-    visible: false, text: '已提交审核，未审通过前普通用户不可见',
+  return await withPackLock(packId, async () => {
+    const existing = await queryAll(db, 'stationpacks', {
+      where: { packId }, orderBy: ['createdAt', 'asc'],
+    });
+    // Exclude rejected spam rows from permanently squatting packId ownership.
+    const activeExisting = existing.filter((r) => r.status !== 'rejected');
+    const ownerClaimId = detId('spk_owner_', packId);
+    const ownerClaim = await db.getById('ops_state', ownerClaimId).catch(() => null);
+    const activeOwner = activeExisting.find((r) => r.ownerHash);
+    const effectiveOwnerHash = (activeOwner && activeOwner.ownerHash)
+      || (ownerClaim && activeExisting.length > 0 && ownerClaim.ownerHash)
+      || '';
+    if (effectiveOwnerHash && effectiveOwnerHash !== deviceHash) {
+      return fail(req, 403, 'pack_id_owned', '该站型包 id 已被其他投稿人占用');
+    }
+    if (!ownerClaim) {
+      const claimedOwner = await insertIfAbsent(db, 'ops_state', {
+        _id: ownerClaimId, kind: 'stationpack_owner', packId, ownerHash: deviceHash, updatedAt: nowIso(),
+      });
+      if (!claimedOwner) {
+        const freshClaim = await db.getById('ops_state', ownerClaimId).catch(() => null);
+        if (freshClaim && freshClaim.ownerHash && freshClaim.ownerHash !== deviceHash) {
+          return fail(req, 403, 'pack_id_owned', '该站型包 id 已被其他投稿人占用');
+        }
+      }
+    } else if (activeExisting.length === 0 && ownerClaim.ownerHash !== deviceHash) {
+      // Previous owner only had rejected rows; allow CAS transfer.
+      await casWhere(db, 'ops_state', { _id: ownerClaimId, ownerHash: ownerClaim.ownerHash },
+        { ownerHash: deviceHash, updatedAt: nowIso() });
+    }
+    const maxRow = activeExisting.reduce(
+      (m, r) => (!m || spVersionCompare(r.version, m.version) > 0 ? r : m), null);
+    if (maxRow && spVersionCompare(pack.version, maxRow.version) <= 0) {
+      return fail(req, 409, 'version_not_increasing',
+        'version 必须大于已有版本 ' + maxRow.version);
+    }
+    const risks = spPackRisk(pack);
+    const hash = spPackHash(pack);
+    const canonVersion = spCanonicalVersion(pack.version);
+    const doc = {
+      _id: detId('spk_', 'stationpack:' + packId + ':' + canonVersion),
+      packId, version: pack.version, canonVersion, name: String(pack.name).slice(0, 60),
+      pack, hash, risks, requiresHuman: risks.length > 0,
+      // 永不自动通过：提交只进待审，未审不可见
+      status: risks.length > 0 ? 'needs_human' : 'pending',
+      ownerHash: deviceHash,
+      createdAt: nowIso(), updatedAt: nowIso(), listedAt: null,
+      reviewReason: '',
+    };
+    let inserted = await insertIfAbsent(db, 'stationpacks', doc);
+    if (!inserted) {
+      // Allow replacing a previously rejected row of the same packId+version
+      // (prevents rejected spam from permanently squatting packId:1.0.0).
+      const prevAtId = await db.getById('stationpacks', doc._id).catch(() => null);
+      if (prevAtId && prevAtId.status === 'rejected') {
+        const replacePatch = Object.assign({}, doc);
+        delete replacePatch._id;
+        inserted = await casWhere(db, 'stationpacks', { _id: doc._id, status: 'rejected' }, replacePatch);
+      }
+    }
+    if (!inserted) return fail(req, 409, 'duplicate_pack', '同 id 同版本同内容已提交');
+    return ok(req, {
+      submitted: true, packId, version: pack.version, hash,
+      status: doc.status, requiresHuman: doc.requiresHuman,
+      visible: false, text: '已提交审核，未审通过前普通用户不可见',
+    });
   });
 }
 async function listStationPacks(event, deps) {
   const req = parseEvent(event);
   const pf = preflight(req); if (pf) return pf;
   const db = (deps && deps.db) || getDb();
-  // 未审不可见：where 写死 listed，客户端传 status/pending 一律不放宽
-  const listed = await queryAll(db, 'stationpacks', {
-    where: { status: 'listed' }, orderBy: ['updatedAt', 'desc'],
+  // P1-08 / P2-10：单次快照查询同时切分 listed 与 delisted，按 packId 确定性去重仅返回唯一胜出版本
+  const allRows = await queryAll(db, 'stationpacks', {
+    where: { status: { $in: ['listed', 'delisted'] } },
+    orderBy: ['updatedAt', 'desc'],
   });
-  const tombstones = await queryAll(db, 'stationpacks', {
-    where: { status: 'delisted' }, orderBy: ['updatedAt', 'desc'],
+  const bestByPack = new Map();
+  const rawTombstones = [];
+  for (const r of allRows) {
+    if (!r || !r.packId) continue;
+    if (r.status === 'listed') {
+      const prev = bestByPack.get(r.packId);
+      if (!prev) {
+        bestByPack.set(r.packId, r);
+      } else {
+        const cmp = spVersionCompare(r.version, prev.version);
+        const rWins = cmp > 0 || (cmp === 0 && (
+          String(r.listedAt || '') < String(prev.listedAt || '')
+          || (String(r.listedAt || '') === String(prev.listedAt || '') && String(r._id) < String(prev._id))
+        ));
+        if (rWins) {
+          /* B2 修复：仅严格低版本淘汰行可入 tombstones；等值版本冲突败者静默丢弃，绝不反杀客户端合法新版 */
+          if (cmp > 0) rawTombstones.push(prev);
+          bestByPack.set(r.packId, r);
+        } else if (cmp < 0) {
+          rawTombstones.push(r);
+        }
+      }
+    } else if (r.status === 'delisted') {
+      rawTombstones.push(r);
+    }
+  }
+  const tombstones = rawTombstones.filter((t) => {
+    const win = bestByPack.get(t.packId);
+    if (!win) return true;
+    return spVersionCompare(t.version, win.version) < 0;
   });
+  const listed = Array.from(bestByPack.values());
   return ok(req, {
     items: listed.map((r) => ({
       packId: r.packId, version: r.version, name: r.name,
@@ -3775,8 +4001,9 @@ async function packReviewAction(req, db, body, action, reviewer) {
     if (!['pending', 'needs_human', 'listed', 'rejected', 'delisted'].includes(status)) {
       return fail(req, 400, 'invalid_status', 'status 无效');
     }
+    const { page, pageSize, skip } = pageParams(body, 50, 100);
     const { rows, total } = await db.query('stationpacks', {
-      where: { status }, orderBy: ['createdAt', 'asc'], limit: 100,
+      where: { status }, orderBy: ['createdAt', 'asc'], skip, limit: pageSize,
     });
     return ok(req, {
       items: rows.map((r) => ({
@@ -3784,7 +4011,7 @@ async function packReviewAction(req, db, body, action, reviewer) {
         hash: r.hash, risks: r.risks || [], requiresHuman: !!r.requiresHuman,
         status: r.status, pack: r.pack, createdAt: r.createdAt,
       })),
-      total,
+      total, page, pageSize,
     });
   }
   const rowId = String(body.packRowId || body.id || '');
@@ -3796,7 +4023,8 @@ async function packReviewAction(req, db, body, action, reviewer) {
     if (!['pending', 'needs_human'].includes(row.status)) {
       return fail(req, 409, 'invalid_state', '站型包状态已变化');
     }
-    if (row.requiresHuman && reviewer !== 'human') {
+    const freshRisks = spPackRisk(row.pack || {});
+    if ((row.requiresHuman || freshRisks.length > 0) && reviewer !== 'human') {
       return fail(req, 403, 'human_required',
         '高风险站型包必须人工审核（reviewer=human + 人工令牌）');
     }
@@ -3805,30 +4033,66 @@ async function packReviewAction(req, db, body, action, reviewer) {
     if (spPackHash(row.pack) !== row.hash) {
       return fail(req, 409, 'hash_mismatch', '站型包哈希不一致，禁止通过');
     }
-    const auditId = detId('rev_', 'pack_approve:' + rowId);
-    const auditRes = await auditIntent(db, {
-      _id: auditId, submissionId: null, stationId: null,
-      action, reviewer, rationale: rationale || '站型包审核通过',
-      createdAt: nowIso(),
+    return await withPackLock(row.packId, async () => {
+      // D + P1-7：同 packId 串行锁 + 规范化版本比较，杜绝倒序回退及同版本并发双上架
+      const listedBefore = await queryAll(db, 'stationpacks', {
+        where: { packId: row.packId, status: 'listed' }, orderBy: ['createdAt', 'asc'],
+      });
+      const higherOrEqListed = listedBefore.find(
+        (s) => s._id !== rowId && spVersionCompare(row.version, s.version) <= 0
+      );
+      if (higherOrEqListed) {
+        return fail(req, 409, 'version_superseded',
+          '已有更高或相同版本 ' + higherOrEqListed.version + ' 上架，禁止重复或旧版回退');
+      }
+      const auditId = detId('rev_', 'pack_approve:' + rowId);
+      const auditRes = await auditIntent(db, {
+        _id: auditId, submissionId: null, stationId: null,
+        action, reviewer, rationale: rationale || '站型包审核通过',
+        createdAt: nowIso(),
+      });
+      const myListedAt = nowIso();
+      const moved = await db.updateWhere('stationpacks',
+        { _id: rowId, status: { $in: ['pending', 'needs_human'] } },
+        { status: 'listed', listedAt: myListedAt, updatedAt: myListedAt, reviewReason: rationale });
+      if (moved !== 1) return fail(req, 409, 'invalid_state', '站型包状态已变化');
+      // 跨实例并发保护：严格更高版本胜出；等值版本按 (listedAt, _id) 确定性决胜，败者立即回滚
+      const siblings = await queryAll(db, 'stationpacks', {
+        where: { packId: row.packId, status: 'listed' }, orderBy: ['createdAt', 'asc'],
+      });
+      const raceWinner = siblings.find((s) => {
+        if (s._id === rowId) return false;
+        const cmp = spVersionCompare(s.version, row.version);
+        if (cmp > 0) return true;
+        if (cmp === 0) {
+          const sa = String(s.listedAt || '');
+          return sa < myListedAt || (sa === myListedAt && String(s._id) < String(rowId));
+        }
+        return false;
+      });
+      if (raceWinner) {
+        await db.updateWhere('stationpacks',
+          { _id: rowId, status: 'listed' },
+          { status: 'delisted', delistedAt: nowIso(), updatedAt: nowIso(),
+            reviewReason: '并发审核已有版本 ' + raceWinner.version + ' 胜出上架' });
+        await auditFinalize(db, (auditRes && auditRes.id) || auditId);
+        return fail(req, 409, 'version_superseded',
+          '并发审核已有版本 ' + raceWinner.version + ' 胜出上架，已自动回退');
+      }
+      // 下架所有版本更低或等值落败的同 id 其他 listed 行，确保每个 packId 仅 1 条 listed
+      for (const sib of siblings) {
+        if (sib._id === rowId) continue;
+        if (spVersionCompare(sib.version, row.version) <= 0) {
+          await db.updateWhere('stationpacks',
+            { _id: sib._id, status: 'listed' },
+            { status: 'delisted', delistedAt: nowIso(), updatedAt: nowIso(),
+              reviewReason: '已被新版本替代' });
+        }
+      }
+      await auditFinalize(db, (auditRes && auditRes.id) || auditId);
+      return ok(req, { approved: true, status: 'listed', packId: row.packId,
+        version: row.version, hash: row.hash });
     });
-    const moved = await db.updateWhere('stationpacks',
-      { _id: rowId, status: { $in: ['pending', 'needs_human'] } },
-      { status: 'listed', listedAt: nowIso(), updatedAt: nowIso(), reviewReason: rationale });
-    if (moved !== 1) return fail(req, 409, 'invalid_state', '站型包状态已变化');
-    // 同 id 旧版 listed 原子下架为 tombstone（新版替换）
-    const siblings = await queryAll(db, 'stationpacks', {
-      where: { packId: row.packId, status: 'listed' }, orderBy: ['createdAt', 'asc'],
-    });
-    for (const sib of siblings) {
-      if (sib._id === rowId) continue;
-      await db.updateWhere('stationpacks',
-        { _id: sib._id, status: 'listed' },
-        { status: 'delisted', delistedAt: nowIso(), updatedAt: nowIso(),
-          reviewReason: '已被新版本替代' });
-    }
-    await auditFinalize(db, (auditRes && auditRes.id) || auditId);
-    return ok(req, { approved: true, status: 'listed', packId: row.packId,
-      version: row.version, hash: row.hash });
   }
   if (action === 'pack_reject' || action === 'pack_delist') {
     const from = action === 'pack_reject' ? ['pending', 'needs_human'] : ['listed'];

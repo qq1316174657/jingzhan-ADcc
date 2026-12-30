@@ -26,17 +26,29 @@
     delete chatStationFailStreak[saKey];
     var prev = chatModelHealth[mKey] || {};
     var ms = (ttftMs > 0 && isFinite(ttftMs)) ? Math.round(ttftMs) : (prev.ms || 0);
-    chatModelHealth[mKey] = { ok: true, ms: ms, at: now, okCount: (prev.okCount || 0) + 1, failCount: 0 };
+    var wasNotOk = !(prev && prev.ok === true);
+    chatModelHealth[mKey] = { ok: true, ms: ms, at: now, okCount: (prev.okCount || 0) + 1, failCount: 0, transient: false };
+    var needRouteSync = wasNotOk;
+    var needSaveSt = false;
     try {
       var ak = acctKeyOf(st, acct);
       if (!st._modelVerifyMap) st._modelVerifyMap = {};
       if (!st._modelVerifyMap[ak]) st._modelVerifyMap[ak] = {};
+      var prevVr = st._modelVerifyMap[ak][model];
+      if (!prevVr || !prevVr.ok) needRouteSync = true;
+      if (!prevVr || !prevVr.ok || (now - (Number(prevVr.at) || 0)) > 6 * 3600 * 1000) needSaveSt = true;
       st._modelVerifyMap[ak][model] = { ok: true, ms: ms || 1, stream: true, respModel: model, text: '实测可用', at: now };
       if (typeof syncConnFromModelProbe === 'function') {
         syncConnFromModelProbe(st, acct, model, { ok: true, ms: ms || 1, stream: true, respModel: model, at: now }, { noUi: true });
       }
     } catch (eVm) { typeof diagSwallow === 'function' && diagSwallow('13:38', eVm); }
     saveChatHealthStore();
+    if (needSaveSt && typeof saveStations === 'function') {
+      try { saveStations(); } catch (eSv) { typeof diagSwallow === 'function' && diagSwallow('13:41', eSv); }
+    }
+    if (needRouteSync && typeof scheduleGatewayRouteSync === 'function') {
+      try { scheduleGatewayRouteSync(); } catch (eGwS) { typeof diagSwallow === 'function' && diagSwallow('13:43', eGwS); }
+    }
   }
   function markModelAndStationFailure(st, acct, model, status, retryAfter, errText, isNetErr) {
     if (!st) return;
@@ -58,7 +70,9 @@
       var fCnt = (prevM.failCount || 0) + 1;
       var mWaitMs = 5 * 60 * 1000;
       var mReason = '调用失败';
-      if (code === 404 || code === 403 || /model_not_found|model not found|does not exist|无可用渠道|no available channel|无权使用|无权访问|not allowed|unsupported model|该模型/.test(eLow)) {
+      var isHardModelErr = (code === 404 || code === 403 || /model_not_found|model not found|does not exist|无可用渠道|no available channel|无权使用|无权访问|not allowed|unsupported model|该模型/.test(eLow));
+      var isTransientModelErr = !isHardModelErr && (code === 0 || code === 429 || code >= 500 || !!isNetErr);
+      if (isHardModelErr) {
         mWaitMs = Math.min(2 * 3600 * 1000, 30 * 60 * 1000 * Math.pow(2, Math.min(2, fCnt - 1)));
         mReason = '模型不可用/无渠道';
       } else if (code === 400 || code === 422 || /空流|未输出正文|空内容/.test(eLow)) {
@@ -73,13 +87,17 @@
         mReason = code === 0 ? '连接超时' : ('上游 ' + code);
       }
       chatModelBreaker[mKey] = { until: now + mWaitMs, code: code, reason: mReason, failCount: fCnt };
-      chatModelHealth[mKey] = { ok: false, ms: 0, at: now, failCount: fCnt, code: code, reason: mReason };
-      try {
-        var ak = acctKeyOf(st, acct);
-        if (!st._modelVerifyMap) st._modelVerifyMap = {};
-        if (!st._modelVerifyMap[ak]) st._modelVerifyMap[ak] = {};
-        st._modelVerifyMap[ak][model] = { ok: false, ms: 0, text: mReason + (code ? (' (' + code + ')') : ''), at: now };
-      } catch (eVm2) { typeof diagSwallow === 'function' && diagSwallow('13:82', eVm2); }
+      chatModelHealth[mKey] = { ok: false, ms: 0, at: now, failCount: fCnt, code: code, transient: isTransientModelErr, reason: mReason };
+      /* 瞬时上游抖动（5xx/429/超时）仅进入短冷却，绝不单次覆盖 _modelVerifyMap 为永久不通；
+         仅硬性不可用（404/403/无渠道）或连续 3 次及以上失败才写入验证表，避免模型被锁死 7 天。 */
+      if (!isTransientModelErr || fCnt >= 3) {
+        try {
+          var ak = acctKeyOf(st, acct);
+          if (!st._modelVerifyMap) st._modelVerifyMap = {};
+          if (!st._modelVerifyMap[ak]) st._modelVerifyMap[ak] = {};
+          st._modelVerifyMap[ak][model] = { ok: false, ms: 0, code: code, transient: isTransientModelErr, failCount: fCnt, text: mReason + (code ? (' (' + code + ')') : ''), at: now };
+        } catch (eVm2) { typeof diagSwallow === 'function' && diagSwallow('13:82', eVm2); }
+      }
     }
 
     var isClientPolicyErr = /unauthorized[_\s-]*client|client[_\s-]*not[_\s-]*allowed|invalid[_\s-]*client|unsupported[_\s-]*client|user-agent/.test(eLow);
@@ -1555,7 +1573,12 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
     runCtx.running = true; runCtx.aborted = false; runCtx.paused = false;
     runCtx._restoreInputText = (overrideTarget && overrideTarget.restoreInputText) || '';
     runCtx._longInputConfirmed = false;
-    runCtx._sawUntrustedData = false; runCtx._sawExternalData = false; runCtx._sawWorkspaceData = false; runCtx._sawWorkspaceInjection = false; runCtx._hadAttachments = false;
+    runCtx._sawUntrustedData = !!(overrideTarget && overrideTarget.markUntrusted) || !!sess._taintedExternal;
+    runCtx._sawExternalData = !!(overrideTarget && overrideTarget.markUntrusted) || !!sess._taintedExternal;
+    runCtx._sawWorkspaceData = !!sess._taintedWorkspace;
+    runCtx._sawWorkspaceInjection = !!sess._taintedWorkspaceInjection;
+    runCtx._sawSensitiveLocalData = !!sess._taintedSensitiveLocal;
+    runCtx._hadAttachments = false;
     runCtx.phoneControlApproved = false; /* 每轮重新授权,跨轮不自动截屏 */
     runCtx.statusText = chatCfg.autoSelectModel ? '✨ 智能匹配最佳模型…' : '准备发送…';
     syncChatTopbar();
@@ -1714,16 +1737,22 @@ toolOut = await executeAgentToolCall(assistantMsg, tc, s);
     if (attachSnap.length || pinnedSnap.length || imgSnap.length) runCtx._hadAttachments = true;
     /* historyProvenanceTaint: 历史里的图片/附件/外部工具结果同样是
        不可信来源,跨轮不洗白。 */
-    var historyProvenanceTaint = (sess.messages || []).slice(-16).some(function (hm) {
+    var historyProvenanceTaint = !!(sess._taintedExternal || (overrideTarget && overrideTarget.markUntrusted)) || (sess.messages || []).slice(-16).some(function (hm) {
       if (!hm) return false;
       if (Array.isArray(hm.images) && hm.images.length) return true;
       if (hm._attachSnap) return true;
       if (Array.isArray(hm.files) && hm.files.length) return true;
       return Array.isArray(hm.cards) && hm.cards.some(function (c) {
-        return c && /^(web_search|fetch_url|image_search|connector_request|community_query|phone_capture_screen|run_shell|run_code)$/.test(String(c.tool || ''));
+        return c && /^(web_search|fetch_url|image_search|connector_request|community_query|phone_capture_screen|phone_launch_app|phone_action|phone_list_apps|station_get_overview|station_refresh|station_get_diag_logs|run_shell|run_code)$/.test(String(c.tool || ''));
       });
     });
-    if (historyProvenanceTaint) { runCtx._sawExternalData = true; runCtx._sawUntrustedData = true; }
+    if (historyProvenanceTaint) { runCtx._sawExternalData = true; runCtx._sawUntrustedData = true; sess._taintedExternal = true; }
+    var historyWorkspaceTaint = !!sess._taintedWorkspace || (sess.messages || []).slice(-16).some(function (hm) {
+      return hm && Array.isArray(hm.cards) && hm.cards.some(function (c) {
+        return c && /^(read_file|search_text|glob_files|list_files)$/.test(String(c.tool || ''));
+      });
+    });
+    if (historyWorkspaceTaint) { runCtx._sawWorkspaceData = true; runCtx._sawSensitiveLocalData = true; sess._taintedWorkspace = true; sess._taintedSensitiveLocal = true; }
     var pinnedCtx = await buildAttachmentContext(attachSnap, pinnedSnap, sess, imgSnap);
     var apiMessages = [];
     var hist = sess.messages.slice(0, -1).slice(-16);

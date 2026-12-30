@@ -773,7 +773,7 @@ public final class MirrorNativeKit {
             cal.setTimeInMillis(tsMs + clampClockOffsetMs(clockOffsetMs));
         }
         int curMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
-        return sMin < eMin ? (curMin >= sMin && curMin < eMin) : (curMin >= sMin || curMin < eMin);
+        return sMin < eMin ? (curMin >= sMin && curMin <= eMin) : (curMin >= sMin || curMin <= eMin);
     }
 
     public static String nowHm() {
@@ -794,8 +794,10 @@ public final class MirrorNativeKit {
     }
 
     public static boolean setHapticsEnabled(Context ctx, boolean on) {
-        sHapticsEnabled = Boolean.valueOf(on);
-        return ctx != null && nativePrefs(ctx).edit().putBoolean(KEY_HAPTICS, on).commit();
+        if (ctx == null) return false;
+        boolean ok = nativePrefs(ctx).edit().putBoolean(KEY_HAPTICS, on).commit();
+        if (ok) sHapticsEnabled = Boolean.valueOf(on);
+        return ok;
     }
 
     @SuppressWarnings("deprecation")
@@ -2281,15 +2283,15 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.2.0";
+        return "4.2.1";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.2.0");
-            o.put("versionCode", 4200);
-            o.put("apiLevel", 4200);
+            o.put("versionName", "4.2.1");
+            o.put("versionCode", 4201);
+            o.put("apiLevel", 4201);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -3012,9 +3014,9 @@ public final class MirrorNativeKit {
                     cal.set(Calendar.SECOND, 0);
                     cal.set(Calendar.MILLISECOND, 0);
                     long nowMs = System.currentTimeMillis();
-                    boolean ranToday = todayStr().equals(nativePrefs(ctx).getString(KEY_LAST_DAILY_RUN_DAY, ""));
+                    boolean doneToday = todayStr().equals(nativePrefs(ctx).getString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, ""));
                     boolean targetPassed = cal.getTimeInMillis() <= nowMs;
-                    if (targetPassed || ranToday) {
+                    if (targetPassed || doneToday) {
                         cal.add(Calendar.DAY_OF_MONTH, 1);
                     }
                     long triggerAt = cal.getTimeInMillis();
@@ -3789,6 +3791,7 @@ public final class MirrorNativeKit {
                 res.put("reasonCode", skippedReason);
                 res.put("skipReason", skippedReason);
                 res.put("pageModePending", true);
+                if ("page_exec_proxy".equals(skippedReason)) res.put("pageModeTerminal", true);
                 res.put("pending", true);
                 res.put("checkinMethod", "bg_relogin_exec");
                 appendDiagLog(ctx, "bg-relogin", dispName, 0,
@@ -4104,7 +4107,7 @@ public final class MirrorNativeKit {
             if (!plugin.optBoolean("bgAllowed", false)
                     || plugin.optBoolean("downgraded", true)) return;
             String outcome0 = res.optString("checkinOutcome", "");
-            if ("done".equals(outcome0) || "already".equals(outcome0)) return;
+            if ("done".equals(outcome0) || "already".equals(outcome0) || "site_disabled".equals(outcome0)) return;
             if (res.optBoolean("ckAmbiguousManual", false)
                     || res.optBoolean("ckAbortedAmbiguous", false)) return;
             long nowMs = System.currentTimeMillis();
@@ -4193,6 +4196,7 @@ public final class MirrorNativeKit {
             payload.put("origins", origins);
             payload.put("authValues", authValues);
             payload.put("cookie", StationPackNative.cookieHeader(ctx, siteOrigin, acctKey));
+            payload.put("proxySpec", RustCoreBridge.resolveProxySpec(ctx, st.optString("siteUrl", siteOrigin)));
             payload.put("downgraded", false);
             String verdictJson = RustCoreBridge.invoke(
                     "stationpack_run_api", payload.toString());
@@ -4237,6 +4241,7 @@ public final class MirrorNativeKit {
                         && res.has("balance") && !res.isNull("balance")
                         ? Double.valueOf(res.optDouble("balance")) : null;
                 boolean credited = false;
+                double spVerifiedDelta = 0.0;
                 if (beforeBal != null) {
                     JSONObject req2 = new JSONObject(req.toString());
                     req2.put("doCheckin", false);
@@ -4253,6 +4258,10 @@ public final class MirrorNativeKit {
                         credited = BgPageExecLogic.deltaCredited(beforeBal,
                                 Double.valueOf(after),
                                 reward > 0 ? Double.valueOf(reward) : null);
+                        if (credited) {
+                            double d0 = after - beforeBal.doubleValue();
+                            spVerifiedDelta = d0 > 0.0001 ? d0 : Math.max(0.0, reward);
+                        }
                         res.put("balance", after);
                         res.put("refOk", res2.optBoolean("refOk", false));
                     }
@@ -4262,8 +4271,11 @@ public final class MirrorNativeKit {
                     res.put("checkinOutcome", "done");
                     res.put("pending", false);
                     res.put("pageModePending", false);
-                    if (verdict.optDouble("reward", 0) > 0) {
-                        res.put("ckAmount", verdict.optDouble("reward", 0));
+                    double spAmt = spVerifiedDelta > 0.0001 ? spVerifiedDelta : verdict.optDouble("reward", 0);
+                    if (spAmt > 0.0001) {
+                        if (isPointsStation(st)) res.put("deltaPoints", spAmt);
+                        else if (st.optBoolean("voCny", false)) res.put("deltaCny", spAmt);
+                        else if (!isTokensStation(st)) res.put("deltaUsd", spAmt);
                     }
                 } else {
                     res.put("checkinOutcome", "manual");
@@ -4313,6 +4325,7 @@ public final class MirrorNativeKit {
                 res.put("reasonCode", "sp_unsupported_primitive");
                 res.put("skipReason", "sp_unsupported_primitive");
                 res.put("pageModePending", true);
+                res.put("pageModeTerminal", true);
                 res.put("pending", true);
                 res.put("checkinMethod", "bg_stationpack_page");
                 JSONObject spPlugin = st.optJSONObject("plugin");
@@ -4331,6 +4344,7 @@ public final class MirrorNativeKit {
                 res.put("reasonCode", "ambiguous_guard_pending");
                 res.put("skipReason", "ambiguous_guard_pending");
                 res.put("pageModePending", true);
+                res.put("pageModeTerminal", true);
                 res.put("pending", true);
                 res.put("checkinMethod", "bg_page_exec");
                 appendDiagLog(ctx, "bg-page", dispName, 0, "已有未确认提交守卫，后台页面签到不重提，留待确认");
@@ -4345,6 +4359,7 @@ public final class MirrorNativeKit {
                 res.put("reasonCode", "page_exec_capped");
                 res.put("skipReason", "page_exec_capped");
                 res.put("pageModePending", true);
+                res.put("pageModeTerminal", true);
                 res.put("pending", true);
                 res.put("checkinMethod", "bg_page_exec");
                 appendDiagLog(ctx, "bg-page", dispName, 0,
@@ -4400,6 +4415,7 @@ public final class MirrorNativeKit {
                 res.put("reasonCode", skippedReason);
                 res.put("skipReason", skippedReason);
                 res.put("pageModePending", true);
+                if ("page_exec_proxy".equals(skippedReason)) res.put("pageModeTerminal", true);
                 res.put("pending", true);
                 res.put("checkinMethod", "bg_page_exec");
                 appendDiagLog(ctx, "bg-page", dispName, 0,
@@ -4647,7 +4663,7 @@ public final class MirrorNativeKit {
             if ("expired".equals(outcome)) res.put("expired", true);
             if ("done".equals(outcome) && amount > 0.0001) {
                 // delta 分账与 Rust 同口径：积分/人民币分账，token 站不记账。
-                if (isPointsStation(st)) res.put("deltaPoints", amount);
+                if (verdict.optBoolean("isPoints", false) || isPointsStation(st)) res.put("deltaPoints", amount);
                 else if (st.optBoolean("voCny", false)) res.put("deltaCny", amount);
                 else if (!isTokensStation(st)) res.put("deltaUsd", amount);
             }
@@ -4666,6 +4682,7 @@ public final class MirrorNativeKit {
                 res.put("reasonCode", "page_exec_timeout");
                 res.put("skipReason", "page_exec_timeout");
                 res.put("pageModePending", true);
+                res.put("pageModeTerminal", true);
                 res.put("pending", true);
                 res.put("checkinMethod", "bg_page_exec");
             } catch (Exception ignored) {}
@@ -4849,8 +4866,13 @@ public final class MirrorNativeKit {
                 if (iq0 != null) req.put("identityQuarantine", iq0);
                 req.put("webRefreshQuarantined", cred.optString("webRefreshQuarantined", ""));
                 req.put("apiToken", cred.optString("token", ""));
-                req.put("userId", cred.optString("userId", cred.optString("webUserId", "")));
-                req.put("email", cred.optString("email", cred.optString("webEmail", "")));
+                String initUid = cred.optString("userId", "").trim();
+                if (initUid.length() == 0) initUid = cred.optString("webUserId", "").trim();
+                req.put("userId", initUid);
+                String initEmail = cred.optString("email", "").trim();
+                if (initEmail.length() == 0) initEmail = cred.optString("webUserEmail", "").trim();
+                if (initEmail.length() == 0) initEmail = cred.optString("webEmail", "").trim();
+                req.put("email", initEmail);
                 req.put("primaryApiKey", pickPrimaryKeyBg(cred));
             }
             if (expCoolUntilInit > 0L) req.put("expiredCooldownUntilMs", expCoolUntilInit);
@@ -5044,6 +5066,16 @@ public final class MirrorNativeKit {
                                 }
                             }
                             req.put("credGen", latestC.optLong("credGen", 0L));
+                            req.put("apiToken", latestC.optString("token", ""));
+                            String freshUid = latestC.optString("userId", "").trim();
+                            if (freshUid.length() == 0) freshUid = latestC.optString("webUserId", "").trim();
+                            req.put("userId", freshUid);
+                            String freshEmail = latestC.optString("email", "").trim();
+                            if (freshEmail.length() == 0) freshEmail = latestC.optString("webUserEmail", "").trim();
+                            if (freshEmail.length() == 0) freshEmail = latestC.optString("webEmail", "").trim();
+                            req.put("email", freshEmail);
+                            req.put("primaryApiKey", pickPrimaryKeyBg(latestC));
+                            req.put("ckPrecheckUnknownBlockedAtMs", latestC.optLong("ckPrecheckUnknownBlockedAt", 0L));
                             JSONObject iqL = latestC.optJSONObject("identityQuarantine");
                             if (iqL != null) req.put("identityQuarantine", iqL);
                             else req.remove("identityQuarantine");
@@ -5496,6 +5528,17 @@ public final class MirrorNativeKit {
                         String pSt = patch.optString("state", "");
                         if ("needlogin".equals(pSt) || "ok".equals(pSt) || "error".equals(pSt)) fa.put("state", pSt);
                         if (patch.has("connState")) fa.put("connState", patch.optString("connState", ""));
+                        if (patch.has("checkinPendingDay")) {
+                            String ppd = patch.optString("checkinPendingDay", "");
+                            if (ppd.length() > 0) fa.put("checkinPendingDay", ppd);
+                            else fa.remove("checkinPendingDay");
+                        }
+                        if (patch.has("siteCkOffDay")) {
+                            String sod = patch.optString("siteCkOffDay", "");
+                            if (sod.length() > 0) fa.put("siteCkOffDay", sod);
+                            else fa.remove("siteCkOffDay");
+                        }
+                        if (patch.optBoolean("banned", false)) fa.put("banned", true);
                         patchedAny = true;
                     }
                 }
@@ -5536,7 +5579,7 @@ public final class MirrorNativeKit {
                                                          long deadlineMs, String runId) {
         synchronized (BG_SYNC_LOCK) {
             JSONObject summary = new JSONObject();
-            int okCk = 0, alreadyCk = 0, manualCk = 0, retryableCk = 0, expiredN = 0, expiredTotal = 0, lowBalN = 0, refOk = 0, pageModePendingN = 0, pageModeTerminalN = 0, skippedManualN = 0, reloginCkN = 0;
+            int okCk = 0, alreadyCk = 0, manualCk = 0, retryableCk = 0, windowDeferredCk = 0, expiredN = 0, expiredTotal = 0, lowBalN = 0, refOk = 0, pageModePendingN = 0, pageModeTerminalN = 0, skippedManualN = 0, reloginCkN = 0;
             final long bgGen = nextBgGen(ctx);
             StringBuilder pageModeNames = new StringBuilder();
             StringBuilder pageModeReasons = new StringBuilder();
@@ -5674,7 +5717,7 @@ public final class MirrorNativeKit {
                                 || pCred.optString("webAccessToken", "").length() > 0
                                 || pCred.optString("webRefresh", "").length() > 0
                                 || pCred.optString("webRefreshPending", "").length() > 0
-                                || (pCred.optString("token", "").length() > 0 && pCred.optString("userId", "").length() > 0)));
+                                || (pCred.optString("token", "").length() > 0 && (pCred.optString("userId", "").trim().length() > 0 || pCred.optString("webUserId", "").trim().length() > 0))));
                         boolean pHasAutoMat = pa.optBoolean("hasPw", false)
                                 || "password".equals(pa.optString("reloginMode", ""))
                                 || "github".equals(pa.optString("reloginMode", ""))
@@ -5696,9 +5739,10 @@ public final class MirrorNativeKit {
                         boolean pCkElig = !pStCkDis && !"none".equals(pCkState) && ("todo".equals(pCkState) || "done".equals(pCkState));
                         boolean pCkDone = pCkElig && "done".equals(pCkState) && pToday.equals(pa.optString("checkinDay", ""));
                         boolean pCkPend = pToday.equals(pa.optString("checkinPendingDay", ""));
+                        boolean pSiteOffToday = pToday.equals(pa.optString("siteCkOffDay", ""));
                         boolean pWantRef = doRefresh && (pHasAuth || pHasAutoMat);
                         boolean pWantProbe = doRefresh && pHasKey && !pUsageDis && (!pHasCs || pCsOk || pCsBgOnly);
-                        boolean pWantCk = doCheckin && pCkElig && (pHasAuth || pHasAutoMat) && !pCkDone && !pCkPend && pInCkWin;
+                        boolean pWantCk = doCheckin && pCkElig && (pHasAuth || pHasAutoMat) && !pCkDone && !pCkPend && !pSiteOffToday && pInCkWin;
                         if (!pWantRef && !pWantProbe && !pWantCk) continue;
                         Double pBal = pa.has("balance") && !pa.isNull("balance") ? pa.optDouble("balance") : null;
                         List<Object[]> grp = bgOriginGroups.get(gKey);
@@ -5866,9 +5910,10 @@ public final class MirrorNativeKit {
                             // belongs to another account, degrade explicitly
                             // (diag + authDegraded) and never read live.
                             String authDegraded = "";
+                            boolean hasCredUid = cred != null && (cred.optString("userId", "").trim().length() > 0 || cred.optString("webUserId", "").trim().length() > 0);
                             boolean tokenOnlyAuth = !hasStoredCk && cred != null
                                     && cred.optString("token", "").length() > 0
-                                    && cred.optString("userId", "").length() > 0;
+                                    && hasCredUid;
                             if (tokenOnlyAuth && stOrigin.length() > 0 && isValidAcctKey(acctKey)) {
                                 try {
                                     SharedPreferences ckSpAct = ctx.getApplicationContext()
@@ -5905,7 +5950,7 @@ public final class MirrorNativeKit {
                                     || cred.optString("webAccessToken", "").length() > 0
                                     || cred.optString("webRefresh", "").length() > 0
                                     || cred.optString("webRefreshPending", "").length() > 0
-                                    || (cred.optString("token", "").length() > 0 && cred.optString("userId", "").length() > 0)));
+                                    || (cred.optString("token", "").length() > 0 && hasCredUid)));
                             Double beforeBal = a.has("balance") && !a.isNull("balance") ? a.optDouble("balance") : null;
                             Double curBal = beforeBal;
                             if (hasAuth || hasKey || beforeBal != null) stConn = true;
@@ -5938,6 +5983,7 @@ public final class MirrorNativeKit {
                             String apiProbe = "skip";
                             String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0, deltaCny = 0.0;
                             boolean ckPendingManual = stToday.equals(a.optString("checkinPendingDay", ""));
+                            boolean ckSiteOffToday = stToday.equals(a.optString("siteCkOffDay", ""));
                             boolean hasCustomCkApi = st.optJSONObject("ckApi") != null
                                     && st.optJSONObject("ckApi").optString("url", "").trim().length() > 0;
                             String stFamBg = st.optString("adapterResolved", "");
@@ -5972,7 +6018,7 @@ public final class MirrorNativeKit {
                             boolean wantRefresh = doRefresh && (hasAuth || hasAutoMatBg) && !aBanned && !bgSkipManual;
                             boolean wantProbe = doRefresh && hasKey && !aBanned && !aUsageDisabled && !bgSkipManual && (!hasCs || csOk || csBgOnly);
                             // R52/J-37: needVisible 纯页面站也进 Rust 判定，pageExecTask 由后台离屏执行器真执行。
-                            boolean wantCheckin = doCheckin && ckEligible && (hasAuth || hasAutoMatBg) && !ckDone && !ckPendingManual && !bgSkipManual && inCkWindowBg;
+                            boolean wantCheckin = doCheckin && ckEligible && (hasAuth || hasAutoMatBg) && !ckDone && !ckPendingManual && !ckSiteOffToday && !bgSkipManual && inCkWindowBg;
                             // P1-8: 后台三道门拦截写明结构化原因码并回传 UI/日志，禁止静默不签
                             String ckSkipReason = "";
                             String ckSkipText = "";
@@ -5983,6 +6029,10 @@ public final class MirrorNativeKit {
                             boolean bgConfirmPending = false;
                             String bgServerDateUntrusted = "";
                             JSONObject bgQuarantineSummary = null;
+                            boolean bgBannedNow = false;
+                            String bgBanReason = "";
+                            boolean bgSpInvalidated = false;
+                            JSONObject bgPluginMeta = null;
                             long credGenBg = cred != null ? cred.optLong("credGen", 0L) : 0L;
                             if (doCheckin && !ckDone) {
                                 if (bgSkipManual && ckEligible) {
@@ -5991,6 +6041,9 @@ public final class MirrorNativeKit {
                                 } else if (!ckEligible) {
                                     ckSkipReason = aBanned ? "account_banned" : (stCkDisabled ? "checkin_disabled" : "ck_ineligible");
                                     ckSkipText = aBanned ? "账号已封禁" : (stCkDisabled ? "已关闭签到" : "当前账号未开启签到");
+                                } else if (ckSiteOffToday) {
+                                    ckSkipReason = "checkin_disabled_by_site";
+                                    ckSkipText = "站方今日已关闭签到，自动跳过";
                                 } else if (!hasAuth && !hasAutoMatBg) {
                                     ckSkipReason = "no_auth";
                                     ckSkipText = "缺少有效登录凭据/会话 Cookie";
@@ -5998,6 +6051,7 @@ public final class MirrorNativeKit {
                                 } else if (!inCkWindowBg) {
                                     ckSkipReason = "outside_checkin_window";
                                     ckSkipText = "分站签到时间窗外（" + stCkWinStart + "–" + stCkWinEnd + "），本次后台安全跳过";
+                                    windowDeferredCk++;
                                 } else if (ckPendingManual) {
                                     ckSkipReason = "ambiguous_guard_pending";
                                     ckSkipText = "当日存在未确认签到提交，已防重跳过";
@@ -6071,6 +6125,18 @@ public final class MirrorNativeKit {
                                 // business date fields already in meta.
                                 ckOutcome = rs.has("checkinOutcome") ? rs.optString("checkinOutcome", null) : null;
                                 if (ckOutcome != null) ckOccurredAt = System.currentTimeMillis();
+                                if (rs.optBoolean("spInvalidated", false)) bgSpInvalidated = true;
+                                if (rs.optJSONObject("plugin") != null) bgPluginMeta = rs.optJSONObject("plugin");
+                                if (rs.optBoolean("banned", false) || "banned".equals(ckOutcome)) {
+                                    bgBannedNow = true;
+                                    aBanned = true;
+                                    bgBanReason = rs.optString("banReason", "账号已被封禁");
+                                    a.put("banned", true);
+                                    a.put("state", "banned");
+                                    acctMutated = true;
+                                    metaMutated = true;
+                                    appendDiagLog(ctx, "bg-ref", dispName, 403, "后台检测到账号封禁：" + bgBanReason);
+                                }
                                 if (rs.optBoolean("wafBlocked", false)) {
                                     isWaf = true;
                                     appendDiagLog(ctx, "bg-ref", dispName, rs.optInt("refStatus", 0), "后台刷新命中人机盾/HTML页，保留登录态");
@@ -6140,6 +6206,19 @@ public final class MirrorNativeKit {
                                     deltaPts = rs.optDouble("deltaPoints", 0.0);
                                     deltaCny = rs.optDouble("deltaCny", 0.0);
                                     if (deltaUsd > 0.0001) totalDeltaUsd += deltaUsd;
+                                } else if ("site_disabled".equals(ckOutcome)) {
+                                    stToday = stationDayAt(ckOccurredAt, acctClockOffMs, stTzMin);
+                                    a.put("siteCkOffDay", stToday);
+                                    a.remove("checkinPendingDay");
+                                    acctMutated = true;
+                                    metaMutated = true;
+                                    if (ckSkipReason.length() == 0) ckSkipReason = "checkin_disabled_by_site";
+                                    if (ckSkipText.length() == 0) ckSkipText = "站方已关闭签到（今日自动跳过）";
+                                    appendDiagLog(ctx, "bg-ck", dispName, 200, "[" + ckSkipReason + "] " + ckSkipText);
+                                } else if ("banned".equals(ckOutcome) || bgBannedNow) {
+                                    // 封禁为后台终局，绝不计入 manualCk 触发全天 8 次无效重试
+                                    if (ckSkipReason.length() == 0) ckSkipReason = "account_banned";
+                                    if (ckSkipText.length() == 0) ckSkipText = bgBanReason.length() > 0 ? bgBanReason : "账号已封禁";
                                 } else if ("retry".equals(ckOutcome)) {
                                     manualCk++;
                                     retryableCk++;
@@ -6189,7 +6268,7 @@ public final class MirrorNativeKit {
                                 appendDiagLog(ctx, "bg-ck-gate", dispName, 0, "[" + ckSkipReason + "] " + ckSkipText);
                             }
 
-                            if (ckEligible) {
+                            if (ckEligible && !"site_disabled".equals(ckOutcome)) {
                                 if (ckDone) totalDone++;
                                 else stAnyCkTodo = true;
                             }
@@ -6276,6 +6355,9 @@ public final class MirrorNativeKit {
                                 mp.put("state", a.optString("state", ""));
                                 mp.put("checkin", a.optString("checkin", ""));
                                 mp.put("checkinDay", a.optString("checkinDay", ""));
+                                mp.put("checkinPendingDay", a.optString("checkinPendingDay", ""));
+                                mp.put("siteCkOffDay", a.optString("siteCkOffDay", ""));
+                                if (a.optBoolean("banned", false)) mp.put("banned", true);
                                 if (a.has("connState")) mp.put("connState", a.optString("connState", ""));
                                 acctMetaPatches.put(uk, mp);
                                 // Atomic per-account commit: process death or
@@ -6289,7 +6371,7 @@ public final class MirrorNativeKit {
 
                             boolean apiProbeBad = "fail".equals(apiProbe) || "net_err".equals(apiProbe);
                             boolean apiProbeRecovered = "ok".equals(apiProbe) && csBgOnly && !hasCs;
-                            if (refSucceeded || ckOutcome != null || isExpired || isNetErr || apiProbeBad || "ok".equals(apiProbe) || (ckSkipReason.length() > 0 && ckEligible) || pageModePending || manualReloginReq || bgSkipManual || bgReasonCode.length() > 0 || authDegraded.length() > 0 || bgConfirmPending || bgQuarantineSummary != null) {
+                            if (refSucceeded || ckOutcome != null || isExpired || isNetErr || apiProbeBad || "ok".equals(apiProbe) || (ckSkipReason.length() > 0 && ckEligible) || pageModePending || manualReloginReq || bgSkipManual || bgReasonCode.length() > 0 || authDegraded.length() > 0 || bgConfirmPending || bgQuarantineSummary != null || bgBannedNow || bgSpInvalidated) {
                                 long nowTs = System.currentTimeMillis();
                                 JSONObject up = new JSONObject();
                                 up.put("stId", stId);
@@ -6303,7 +6385,8 @@ public final class MirrorNativeKit {
                                 long effCkAt = ckOccurredAt > 0L ? ckOccurredAt : nowTs;
                                 String effBizDay = stationDayAt(effCkAt, acctClockOffMs, stTzMin);
                                 if (acctClockOffMs != 0L) up.put("srvClockOffsetMs", acctClockOffMs);
-                                if ("done".equals(ckOutcome) || "already".equals(ckOutcome)) { up.put("checkinDone", true); up.put("checkinDay", effBizDay); up.put("checkinAt", effCkAt); }
+                                if ("site_disabled".equals(ckOutcome)) { up.put("siteDisabledToday", true); up.put("siteDisabledDay", effBizDay); up.put("siteDisabledReason", ckSkipText.length() > 0 ? ckSkipText : "站方已关闭签到"); }
+                                if ("done".equals(ckOutcome) || "already".equals(ckOutcome)) { up.put("checkinDone", true); up.put("siteEnabled", true); up.put("checkinDay", effBizDay); up.put("checkinAt", effCkAt); }
                                 if (deltaUsd > 0.0001) { up.put("deltaUsd", deltaUsd); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("usd", deltaUsd).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 else if (deltaPts > 0.0001) { up.put("deltaPoints", deltaPts); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("points", deltaPts).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 else if (deltaCny > 0.0001) { up.put("deltaCny", deltaCny); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("cny", deltaCny).put("at", effCkAt)); up.put("deltaLedger", dl); }
@@ -6319,8 +6402,14 @@ public final class MirrorNativeKit {
                                 String effReason = bgReasonCode.length() > 0 ? bgReasonCode : ckSkipReason;
                                 if (effReason.length() > 0) {
                                     up.put("reasonCode", effReason);
-                                    up.put("reasonDay", today);
+                                    up.put("reasonDay", effBizDay);
                                 }
+                                if (bgBannedNow) {
+                                    up.put("banned", true);
+                                    if (bgBanReason.length() > 0) up.put("banReason", bgBanReason);
+                                }
+                                if (bgSpInvalidated) up.put("spInvalidated", true);
+                                if (bgPluginMeta != null) up.put("plugin", bgPluginMeta);
                                 if (manualReloginReq || bgSkipManual) up.put("manualReloginRequired", true);
                                 // CR-4c: manual flag is cleared by JS producers
                                 // (login proven valid / checkinDone in
@@ -6551,6 +6640,23 @@ public final class MirrorNativeKit {
                             if (nu.has("checkinMethod")) {
                                 prev.put("checkinMethod", nu.optString("checkinMethod", ""));
                             }
+                            if (nu.optBoolean("siteDisabledToday", false)) {
+                                prev.put("siteDisabledToday", true);
+                                if (nu.has("siteDisabledDay")) prev.put("siteDisabledDay", nu.optString("siteDisabledDay", ""));
+                                if (nu.has("siteDisabledReason")) prev.put("siteDisabledReason", nu.optString("siteDisabledReason", ""));
+                                prev.remove("siteEnabled");
+                            } else if (nu.optBoolean("checkinDone", false) || nu.optBoolean("siteEnabled", false)) {
+                                prev.remove("siteDisabledToday");
+                                prev.remove("siteDisabledDay");
+                                prev.remove("siteDisabledReason");
+                                prev.put("siteEnabled", true);
+                            }
+                            if (nu.optBoolean("banned", false)) {
+                                prev.put("banned", true);
+                                if (nu.has("banReason")) prev.put("banReason", nu.optString("banReason", ""));
+                            }
+                            if (nu.optBoolean("spInvalidated", false)) prev.put("spInvalidated", true);
+                            if (nu.optJSONObject("plugin") != null) prev.put("plugin", nu.optJSONObject("plugin"));
                             // J-40/J-44: cross-day clears stale reason codes;
                             // an older credGen never overwrites newer reason
                             // state; checkinDone clears pending/manual/reason.
@@ -6711,6 +6817,17 @@ public final class MirrorNativeKit {
                                         if (patch.has("connState")) {
                                             fa.put("connState", patch.optString("connState", ""));
                                         }
+                                        if (patch.has("checkinPendingDay")) {
+                                            String ppd2 = patch.optString("checkinPendingDay", "");
+                                            if (ppd2.length() > 0) fa.put("checkinPendingDay", ppd2);
+                                            else fa.remove("checkinPendingDay");
+                                        }
+                                        if (patch.has("siteCkOffDay")) {
+                                            String sod2 = patch.optString("siteCkOffDay", "");
+                                            if (sod2.length() > 0) fa.put("siteCkOffDay", sod2);
+                                            else fa.remove("siteCkOffDay");
+                                        }
+                                        if (patch.optBoolean("banned", false)) fa.put("banned", true);
                                         patchedAny = true;
                                     }
                                 }
@@ -6740,6 +6857,9 @@ public final class MirrorNativeKit {
                             // adding a station) can still check in.
                             ed.putString("bg_last_daily_state",
                                     "no_eligible|" + today + "|" + stArr.length());
+                        } else if (windowDeferredCk > 0) {
+                            ed.putString("bg_last_daily_state",
+                                    "window_deferred|" + today + "|" + windowDeferredCk);
                         } else {
                             ed.putString(KEY_LAST_DAILY_RUN_DAY, today);
                             ed.putString("bg_last_daily_state",
@@ -6797,8 +6917,9 @@ public final class MirrorNativeKit {
                 // retryable/page-mode/skipped-manual work remains; never a
                 // blanket true. skippedManual is terminal-for-background
                 // (needs foreground login), not retryable spin.
-                summary.put("ok", manualCk == 0 && expiredTotal == 0 && retryableCk == 0
+                summary.put("ok", manualCk == 0 && expiredTotal == 0 && retryableCk == 0 && windowDeferredCk == 0
                         && pageModePendingN == 0 && skippedManualN == 0 && reloginCkN == 0);
+                summary.put("windowDeferredCk", windowDeferredCk);
                 summary.put("reloginCk", reloginCkN);
                 summary.put("pageModePending", pageModePendingN);
                 summary.put("pageModeTerminal", pageModeTerminalN);

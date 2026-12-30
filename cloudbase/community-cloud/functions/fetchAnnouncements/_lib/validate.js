@@ -35,7 +35,9 @@ const SECRET_TEXT_RE = /(sk[-_](?:ant[-_]|proj[-_])?[A-Za-z0-9_-]{16,}|Bearer\s+
 // value (8+ token chars) so prose like "token 额度活动" still passes;
 // Chinese labels accept any 6+ non-space value. 注册码/邀请码 are NOT
 // labels: long registration codes in remark are legitimate by design.
-const SECRET_LABEL_RE = /\b(?:api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|secret[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|auth[-_ ]?token|sessionid|pwd|otp|key|token|secret|password|passwd|credential)\s*(?:为|是)?\s*[:：=]\s*[A-Za-z0-9][A-Za-z0-9._~+/=-]{3,}|\b(?:api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|secret[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|auth[-_ ]?token|key|token|secret|password|passwd|credential)\s*(?:为|是)?\s*[:：=]?\s*[A-Za-z0-9][A-Za-z0-9._~+/=-]{7,}/i;
+// ReDoS-safe: normalizeForSecretScan collapses whitespace to single spaces, and
+// each optional separator is strictly non-overlapping (linear O(N) scan).
+const SECRET_LABEL_RE = /\b(?:api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|secret[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|auth[-_ ]?token|sessionid|pwd|otp|key|token|secret|password|passwd|credential)(?: ?(?:为|是))? ?[:：=] ?[A-Za-z0-9][A-Za-z0-9._~+/=-]{3,}|\b(?:api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|secret[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|auth[-_ ]?token|key|token|secret|password|passwd|credential)(?: ?(?:为|是))? ?[:：=]? ?[A-Za-z0-9][A-Za-z0-9._~+/=-]{7,}/i;
 const SECRET_LABEL_CN_RE = /(?:密钥|令牌|密码|口令|凭证|私钥)(?:\s*(?:为|是)\s*\S{6,}|\s*[:：=]\s*\S{6,}|\s+[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}|[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,})/;
 // Undo trivial obfuscation before scanning: fullwidth forms (NFKC),
 // zero-width/BOM characters, HTML numeric entities, percent-encoding.
@@ -55,6 +57,9 @@ function normalizeForSecretScan(s) {
       t = dec;
     } catch (e) { break; }
   }
+  // Collapse whitespace runs to a single space to eliminate ReDoS backtracking
+  // on adversarial multi-space payloads before secret regex scanning.
+  t = t.replace(/\s+/g, ' ');
   return t;
 }
 function hasSecretText() {

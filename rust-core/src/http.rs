@@ -239,9 +239,9 @@ pub fn get_or_build_client_with_timeout(proxy_spec: &str, allow_private: bool, c
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(SafeDnsResolver { allow_private, proxy_host }))
         .tcp_nodelay(true)
-        .pool_max_idle_per_host(16)
-        .pool_idle_timeout(Duration::from_secs(90))
-        .tcp_keepalive(Duration::from_secs(30))
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(20))
+        .tcp_keepalive(Duration::from_secs(15))
         .connect_timeout(Duration::from_secs(eff_ct));
     if clean_proxy.eq_ignore_ascii_case("direct") || clean_proxy.is_empty() {
         builder = builder.no_proxy();
@@ -253,6 +253,26 @@ pub fn get_or_build_client_with_timeout(proxy_spec: &str, allow_private: bool, c
     if CLIENT_POOL.len() > 48 { CLIENT_POOL.clear(); }
     CLIENT_POOL.insert(cache_key, client.clone());
     Ok(client)
+}
+
+/// When an HTTP/HTTPS/SOCKS5h proxy is configured, reqwest delegates target DNS resolution
+/// to the proxy without calling SafeDnsResolver for the target host. Pre-resolve locally and
+/// reject any non-fake private/loopback/metadata IP answers to close proxy-mode SSRF across
+/// http_fetch, downloads, SSE, WebDAV, and gateway forwarding.
+pub(crate) async fn check_proxy_dns_ssrf(proxy_spec: &str, parsed: &Url, allow_private: bool) -> Result<(), String> {
+    let uses_proxy = !proxy_spec.trim().is_empty() && !proxy_spec.trim().eq_ignore_ascii_case("direct");
+    let host = parsed.host_str().unwrap_or("");
+    if !allow_private && uses_proxy && !host.is_empty() && host.parse::<std::net::IpAddr>().is_err() {
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        if let Ok(Ok(addrs)) = tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((host, port))).await {
+            for sa in addrs {
+                if is_disallowed_ip(sa.ip()) {
+                    return Err(format!("安全拦截：代理模式下域名 {} 解析到本机/私网/保留地址，已拦截", host));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn cancel_all_http() {
@@ -486,6 +506,9 @@ async fn execute_http_fetch_inner(req: &HttpFetchRequest, cookie_sink: Arc<std::
         let allow_lan = req.allow_private_first_hop && (hop == 0 || same_origin_hop);
         if !allow_lan && is_disallowed_host_literal(host) {
             return HttpFetchResponse::err(format!("安全拦截：禁止访问本机、私网或保留地址 ({})", host), false, false, false);
+        }
+        if let Err(msg) = check_proxy_dns_ssrf(&req.proxy_spec, &parsed, allow_lan).await {
+            return HttpFetchResponse::err(msg, false, false, false);
         }
         let client = match get_or_build_client(&req.proxy_spec, allow_lan) {
             Ok(c) => c,
@@ -769,6 +792,9 @@ async fn execute_download_to_file_inner(req: &DownloadToFileRequest, tmp_path: &
         if is_disallowed_host_literal(host) {
             return serde_json::json!({"ok": false, "httpStatus": 0, "error": format!("安全拦截：禁止访问保留地址 ({})", host)}).to_string();
         }
+        if let Err(msg) = check_proxy_dns_ssrf(&req.proxy_spec, &parsed, false).await {
+            return serde_json::json!({"ok": false, "httpStatus": 0, "error": msg}).to_string();
+        }
         let mut hmap = HeaderMap::new();
         if !req.ua.trim().is_empty() { if let Ok(hv) = HeaderValue::from_str(req.ua.trim()) { hmap.insert(HeaderName::from_static("user-agent"), hv); } }
         if !req.referer.trim().is_empty() && init_orig == origin_of_url(&cur_url) { if let Ok(hv) = HeaderValue::from_str(req.referer.trim()) { hmap.insert(HeaderName::from_static("referer"), hv); } }
@@ -925,6 +951,9 @@ where
         if !parsed.username().is_empty() || parsed.password().is_some() { return serde_json::json!({"ok": false, "error": "安全拦截：下载地址禁止包含凭据片段"}).to_string(); }
         let host = parsed.host_str().unwrap_or("");
         if is_disallowed_host_literal(host) { return serde_json::json!({"ok": false, "error": format!("安全拦截：禁止访问保留地址 ({})", host)}).to_string(); }
+        if let Err(msg) = check_proxy_dns_ssrf(&req.proxy_spec, &parsed, false).await {
+            return serde_json::json!({"ok": false, "error": msg}).to_string();
+        }
         let mut hmap = HeaderMap::new();
         if let Ok(hv) = HeaderValue::from_str("application/octet-stream, application/vnd.android.package-archive, */*") { hmap.insert(HeaderName::from_static("accept"), hv); }
         if !req.ua.trim().is_empty() { if let Ok(hv) = HeaderValue::from_str(req.ua.trim()) { hmap.insert(HeaderName::from_static("user-agent"), hv); } }

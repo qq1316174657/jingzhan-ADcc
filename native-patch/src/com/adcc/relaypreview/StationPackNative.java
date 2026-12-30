@@ -111,7 +111,8 @@ public final class StationPackNative {
                     } else {
                         value = firstNonEmpty(cred, "apiKey");
                         if (value.length() == 0) {
-                            JSONArray keys = cred.optJSONArray("apiKeys");
+                            JSONArray keys = cred.optJSONArray("keys");
+                            if (keys == null || keys.length() == 0) keys = cred.optJSONArray("apiKeys");
                             if (keys != null && keys.length() > 0) {
                                 Object k0 = keys.opt(0);
                                 if (k0 instanceof String) value = (String) k0;
@@ -514,12 +515,16 @@ public final class StationPackNative {
             }
         }
         if ("community".equals(source)) {
+            // Security: self-asserted JS source="community" + listedHash has no cryptographic
+            // trust root (JS can compute packHashHex itself). Require an Ed25519-signed envelope
+            // (handled above) to grant verified=true / bgAllowed=true / native-three auth.
+            // Keep integrity check for logging only, always fail-closed to downgraded=true.
             if (listedHash == null || listedHash.length() != 64) return false;
-            if (listedPack != null) {
-                return listedHash.equals(packHashHex(listedPack))
-                        && packEquivalentForTrust(listedPack, pack);
-            }
-            return listedHash.equals(packHashHex(pack));
+            boolean hashIntact = (listedPack != null)
+                    ? (listedHash.equals(packHashHex(listedPack)) && packEquivalentForTrust(listedPack, pack))
+                    : listedHash.equals(packHashHex(pack));
+            if (!hashIntact) return false;
+            return false;
         }
         return false;
     }

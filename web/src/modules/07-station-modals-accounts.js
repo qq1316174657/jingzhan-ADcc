@@ -247,7 +247,7 @@ async function testSingleModelByIdx(idx) {
   } finally {
     delete _moTestingMap[tk];
     if (modelsId === st.id) renderModelItems();
-    if (typeof renderDetail === 'function') renderDetail();
+    if (typeof syncDetailInPlace === 'function') syncDetailInPlace(st.id);
   }
 }
 async function showModelFailReasonByIdx(idx) {
@@ -459,6 +459,10 @@ function closeModels() {
     gateway: {
       isOpen: function () { var e = document.getElementById('gatewaySheet'); return !!(e && e.classList.contains('open')); },
       close: function () { if (typeof closeGatewaySheet === 'function') closeGatewaySheet(); }
+    },
+    alertCenter: {
+      isOpen: function () { var e = document.getElementById('alertCenterSheet'); return !!(e && e.classList.contains('open')); },
+      close: function () { if (typeof closeAlertCenterSheet === 'function') closeAlertCenterSheet(); }
     },
     assetBreakdown: {
       isOpen: function () { var e = document.getElementById('assetBreakdownSheet'); return !!(e && e.classList.contains('open')); },
@@ -696,6 +700,8 @@ function handleNativeBack() {
   var acctRenamingId = null;
   function menuToggleStar() { var id = menuStationId; closeDetailMenu(); if (typeof toggleStationStar === 'function') toggleStationStar(id); }
   function menuAccounts() { var id = menuStationId; closeDetailMenu(); openAcctSheet(id); }
+  function menuCkCfg() { var id = menuStationId; closeDetailMenu(); if (typeof openCkCfg === 'function') openCkCfg(id); }
+  function menuPwEdit() { var id = menuStationId; closeDetailMenu(); openPwEdit(id); }
 
   function switchStationAccount(id, acctId, opts) {
     var st = byId(id);
@@ -960,7 +966,13 @@ function handleNativeBack() {
     detailFoldOpen[id] = willOpen ? key : '';
     detailUsageOpen[id] = (detailFoldOpen[id] === 'usage');
     detailMoreOpen[id] = (detailFoldOpen[id] === 'more');
-    _applyDetailFoldCard(document.getElementById(DETAIL_FOLD_CARD_IDS[key]), willOpen, key);
+    var targetCard = document.getElementById(DETAIL_FOLD_CARD_IDS[key]);
+    if (willOpen && targetCard && targetCard.getAttribute('data-lazy') === '1') {
+      targetCard.removeAttribute('data-lazy');
+      if (typeof syncDetailInPlace === 'function') syncDetailInPlace(id);
+      targetCard = document.getElementById(DETAIL_FOLD_CARD_IDS[key]);
+    }
+    _applyDetailFoldCard(targetCard, willOpen, key);
     doHaptic('tick');
   }
   function openDetailRemarkQuick(id, presetTag) {
@@ -1129,9 +1141,15 @@ function handleNativeBack() {
   var formType = 'newapi';
   function pickType(t) {
     formType = t;
-    /* 三种方式互斥口径：密钥/令牌直连不启用网页登录，登录方式才开 */
+    /* 新建时按所选方式给默认网页登录开关；编辑既有站时绝不强制关掉已有网页登录，支持访问令牌/密钥与登录态无损叠加 */
     var cbT = document.getElementById('fWebLogin');
-    if (cbT) cbT.checked = (t === 'webview');
+    if (cbT) {
+      if (editingId) {
+        if (t === 'webview') cbT.checked = true;
+      } else {
+        cbT.checked = (t === 'webview');
+      }
+    }
     syncTypeUI();
   }
   function syncTypeUI() {
@@ -1142,9 +1160,17 @@ function handleNativeBack() {
     var akBox = document.getElementById('fApiKeyBox');
     if (akBox) akBox.style.display = formType === 'apikey' ? '' : 'none';
     var th = document.getElementById('fTypeHint');
-    if (th) th.textContent = formType === 'apikey' ? '填接口地址与 API 密钥即可调用模型，不用登录'
-      : (formType === 'newapi' ? '填接口地址与访问令牌即可调用模型，不用登录'
-      : '保存后在详情页点「登录」，登录后自动读数与获取密钥');
+    if (th) {
+      if (editingId) {
+        th.textContent = formType === 'apikey' ? '补充 API 密钥可与已有网页登录叠加共存，保存不会清空原登录态'
+          : (formType === 'newapi' ? '补充系统访问令牌可与网页登录叠加保活，保存不会清空原登录态'
+          : '保持网页登录态；也可在详情页「登录保活与重登」叠加系统访问令牌与多路自动重登');
+      } else {
+        th.textContent = formType === 'apikey' ? '填接口地址与 API 密钥即可调用模型，不用登录'
+          : (formType === 'newapi' ? '填接口地址与访问令牌即可调用模型，不用登录'
+          : '保存后在详情页点「登录」，登录后自动读数与获取密钥');
+      }
+    }
     /* v2.4.0 去重：接口地址字段只在新建模式出现（新站还没有详情页可去，
        先在这里落一个地址）；编辑模式整项隐藏——改地址走详情页
        「密钥与地址」唯一入口，不在两处都能改 */
@@ -1323,8 +1349,12 @@ function handleNativeBack() {
     var kpEd = document.getElementById('fKeyPage');
     if (kpEd) kpEd.value = st.keyPage
       ? (/^https?:\/\//i.test(st.keyPage) ? st.keyPage : siteOrigin(st) + st.keyPage) : '';
+    var _editCred0 = getCred(st) || {};
+    var _editUidHint = _editCred0.userId || _editCred0.webUserId || '';
     document.getElementById('fToken').value = '';
-    document.getElementById('fUserId').value = '';
+    var _fUidEl = document.getElementById('fUserId');
+    _fUidEl.value = '';
+    _fUidEl.placeholder = _editUidHint ? ('已识别 ID：' + _editUidHint + '（留空沿用）') : '';
     var akEd = document.getElementById('fApiKey'); if (akEd) akEd.value = '';
     var pObj = st.proxy || null;
     var pa = document.getElementById('fProxyAddr');
@@ -1572,9 +1602,19 @@ function handleNativeBack() {
     var changed = false;
     if (formType === 'newapi') {
       var tk = document.getElementById('fToken').value.trim();
-      if (tk) { cred.token = tk; changed = true; }
+      if (tk && /^sk-[a-zA-Z0-9_-]{12,}$/.test(tk)) {
+        tipMsg('检测到 sk- 开头模型 API 密钥，请前往详情页「密钥与地址」添加，此处仅填系统访问令牌', 4200, 'warn');
+        return;
+      }
+      if (tk) {
+        cred.token = tk;
+        delete cred.tokenAuto;
+        delete cred.sysTokenUnsupported;
+        changed = true;
+      }
       var uid = document.getElementById('fUserId').value.trim();
       if (uid) { cred.userId = uid; changed = true; }
+      else if (tk && !cred.userId && cred.webUserId) { cred.userId = String(cred.webUserId); changed = true; }
     }
     if (formType === 'apikey') {
       var akIn = document.getElementById('fApiKey') ? document.getElementById('fApiKey').value.trim() : '';
@@ -1584,39 +1624,11 @@ function handleNativeBack() {
         changed = true;
       }
     }
-    /* v2.4.0 去重：API 密钥不在此表单读写（字段已摘除）——唯一入口是
-       详情页「密钥与地址」（saveKeyEdit/addKeyEdit/delKeyEdit），此处不碰密钥 */
     if (changed) setCred(st, cred);
-    /* 类型变更保存：清掉旧会话凭据（sessionOk/webToken 等），强制按新类型重新登录（v2.2.1） */
-    if (typeChanged) {
-      syncActiveToAccount(st);
-      ensureAccounts(st).forEach(function (a) {
-        var vTp = makeAcctRunner(st, a);
-        var credT = getCred(vTp) || {};
-        delete credT.sessionOk;
-        delete credT.webToken;
-        delete credT.webTokenExp;
-        delete credT.webRefresh;
-        delete credT.webRefreshPending;
-        delete credT.webRefreshPendingAt;
-        delete credT.webRefreshPendingReason;
-        delete credT.webRefreshQuarantined;
-        delete credT.webRefreshManualRequired;
-        delete credT.identityMismatchCount;
-        delete credT.identityMismatchSince;
-        delete credT.sub2RefreshFailCount;
-        delete credT.sub2RefreshFailAt;
-        delete credT.webAccessToken;
-        delete credT.webAccessExp;
-        delete credT.webSid;
-        delete credT.webNoRefresh;
-        delete credT.webNoRefreshAt;
-        delete credT.webNoRefreshOrigin;
-        delete credT.sessionAt;
-        setCred(vTp, credT, { clearAuth: true, sync: true });
-        vTp.state = (formType === 'webview') ? 'needlogin' : 'idle';
-        commitAcctRunner(vTp);
-      });
+    /* v4.2.1 叠加保活：同源切换接入方式/补充访问令牌或密钥时，严禁清空已有网页登录会话与 Cookie！
+       仅域名真变更（originChanged，见上方）或用户主动退出登录才清理会话，彻底避免叠加访问令牌导致掉线。 */
+    if (typeChanged && !hasAnyAuth(st, cred) && !cred.token && !callKeysOf(cred, st).length) {
+      st.state = (formType === 'webview') ? 'needlogin' : 'idle';
     }
     st.hasCred = computeHasCred(st);
     if (!saveStations('now')) {
@@ -2013,10 +2025,10 @@ function handleNativeBack() {
       var who = gh.githubUser ? ('<b>@' + esc(gh.githubUser) + '</b>') : '已登录账号';
       var liveTag = gh.githubLive ? '实时有效 + 加密快照已备份' : '加密快照已备份（重登时自动恢复）';
       box.innerHTML = '<div style="color:var(--green,#34c759);font-weight:600">✓ GitHub 会话已保活 · ' + who + '</div>' +
-        '<div style="opacity:.78;margin-top:3px;font-size:12px">' + esc(liveTag) + '</div>';
+        '<div style="opacity:.78;margin-top:3px;font-size:calc(0.75rem * var(--font-scale, 1))">' + esc(liveTag) + '</div>';
     } else {
       box.innerHTML = '<div style="color:var(--amber,#f59e0b);font-weight:600">⚠ 尚未保存 GitHub 登录会话</div>' +
-        '<div style="opacity:.78;margin-top:3px;font-size:12px">请点击下方「登录 / 刷新 GitHub」完成一次登录，之后所有 GitHub 登录站均可自动静默重登。</div>';
+        '<div style="opacity:.78;margin-top:3px;font-size:calc(0.75rem * var(--font-scale, 1))">请点击下方「登录 / 刷新 GitHub」完成一次登录，之后所有 GitHub 登录站均可自动静默重登。</div>';
     }
   }
   function renderPwLdStatus(st) {
@@ -2027,11 +2039,156 @@ function handleNativeBack() {
       var liveTag = oa.linuxdoLive ? '实时有效 + 加密快照已备份' : '加密快照已备份（重登时自动恢复）';
       var connTag = oa.linuxdoConnect ? ' · Connect 授权态已缓存' : '';
       box.innerHTML = '<div style="color:var(--green,#34c759);font-weight:600">✓ Linux.do (L站) 会话已保活</div>' +
-        '<div style="opacity:.78;margin-top:3px;font-size:12px">' + esc(liveTag + connTag) + '</div>';
+        '<div style="opacity:.78;margin-top:3px;font-size:calc(0.75rem * var(--font-scale, 1))">' + esc(liveTag + connTag) + '</div>';
     } else {
       box.innerHTML = '<div style="color:var(--amber,#f59e0b);font-weight:600">⚠ 尚未保存 Linux.do (L站) 会话</div>' +
-        '<div style="opacity:.78;margin-top:3px;font-size:12px">请点击下方「登录 / 刷新 L站」完成一次登录，之后所有 L站 登录的中转站均可自动静默重登。</div>';
+        '<div style="opacity:.78;margin-top:3px;font-size:calc(0.75rem * var(--font-scale, 1))">请点击下方「登录 / 刷新 L站」完成一次登录，之后所有 L站 登录的中转站均可自动静默重登。</div>';
     }
+  }
+  function _pwTargetAcct(st) {
+    if (!st) return null;
+    return (pwEditingAcctId && typeof acctByIdExact === 'function' && acctByIdExact(st, pwEditingAcctId))
+      || activeAcctOf(st);
+  }
+  function renderPwLayersBar(st) {
+    var bar = document.getElementById('pwLayersBar');
+    if (!bar || !st) return;
+    var acct = _pwTargetAcct(st);
+    var vst = makeAcctRunner(st, acct);
+    var cred = getCredReadOnly(st, acct) || {};
+    var lview = (typeof resolveAcctLoginView === 'function') ? resolveAcctLoginView(st, acct, cred) : { state: 'none' };
+    var oa = (typeof getOAuthCookieStatus === 'function') ? (getOAuthCookieStatus(vst) || {}) : {};
+    var pills = [];
+    if (st.webLogin) {
+      var sessOn = lview.state === 'valid' || (!!cred.sessionOk && !lview.expired);
+      pills.push('<span class="pw-layer-pill ' + (sessOn ? 'ok' : 'warn') + '">' + (sessOn ? '✓ 网页会话' : '○ 网页未登') + '</span>');
+    }
+    var hasTok = !!cred.token;
+    pills.push('<span class="pw-layer-pill ' + (hasTok ? 'ok' : '') + '">' + (hasTok ? (cred.tokenAuto ? '✓ 自动令牌' : '✓ 访问令牌') : '○ 访问令牌') + '</span>');
+    var hasGh = !!(oa.github || oa.githubLive || oa.githubSaved);
+    if (hasGh || (acct && acct.reloginMode === 'github')) {
+      pills.push('<span class="pw-layer-pill ' + (hasGh ? 'ok' : 'warn') + '">' + (hasGh ? '✓ GitHub' : '○ GitHub') + '</span>');
+    }
+    var hasLd = !!(oa.linuxdo || oa.linuxdoLive || oa.linuxdoSaved || oa.linuxdoConnect);
+    if (hasLd || (acct && acct.reloginMode === 'linuxdo')) {
+      pills.push('<span class="pw-layer-pill ' + (hasLd ? 'ok' : 'warn') + '">' + (hasLd ? '✓ L站' : '○ L站') + '</span>');
+    }
+    var hasPwNow = !!(acct ? acct.hasPw : st.hasPw);
+    pills.push('<span class="pw-layer-pill ' + (hasPwNow ? 'ok' : '') + '">' + (hasPwNow ? '✓ 账号密码' : '○ 账号密码') + '</span>');
+    bar.innerHTML = pills.join('');
+
+    var badge = document.getElementById('pwSysTokBadge');
+    var stTxt = document.getElementById('pwSysTokStatus');
+    var uidInp = document.getElementById('pwSysUid');
+    var delBtn = document.getElementById('pwSysTokDelBtn');
+    var autoBtn = document.getElementById('pwSysTokAutoBtn');
+    var fam = (typeof stationFamily === 'function') ? stationFamily(st) : '';
+    if (badge) {
+      badge.className = 'mini-pill ' + (hasTok ? 'ok' : '');
+      badge.textContent = hasTok ? (cred.tokenAuto ? '已自动绑定' : '已手动绑定') : '未绑定';
+    }
+    if (stTxt) {
+      stTxt.textContent = hasTok
+        ? ('已叠加长效访问令牌' + ((cred.userId || cred.webUserId) ? ('（ID ' + (cred.userId || cred.webUserId) + '）') : '') + ' · 刷新余额免 Cookie 掉线，重填可覆盖')
+        : '叠加绑定后优先用系统令牌读数，与网页会话共存、绝不顶掉原登录态';
+    }
+    if (uidInp && !uidInp.value) {
+      var curUid = cred.userId || cred.webUserId || '';
+      uidInp.placeholder = curUid ? ('已识别 ID：' + curUid + '（留空沿用）') : '用户 ID（选填，留空自动沿用登录态 ID）';
+    }
+    if (delBtn) delBtn.style.display = hasTok ? '' : 'none';
+    if (autoBtn) autoBtn.style.display = (st.webLogin && (fam !== 'sub2' && fam !== 'voapi')) ? '' : 'none';
+    var fbCb = document.getElementById('pwMultiFbToggle');
+    if (fbCb) fbCb.checked = (acct ? acct.reloginMultiFallback : st.reloginMultiFallback) !== false;
+  }
+  function savePwSysToken() {
+    var st = pwEditingId ? byId(pwEditingId) : null;
+    if (!st) return;
+    var acct = _pwTargetAcct(st);
+    var tkEl = document.getElementById('pwSysToken');
+    var uidEl = document.getElementById('pwSysUid');
+    var tk = tkEl ? tkEl.value.trim() : '';
+    var uid = uidEl ? uidEl.value.trim() : '';
+    if (tk && /[\s\r\n\x00-\x1f]/.test(tk)) {
+      tipMsg('访问令牌不能包含空格或换行，请只粘贴单行令牌原文', 3800, 'warn');
+      return;
+    }
+    if (tk && /^sk-[a-zA-Z0-9_-]{12,}$/.test(tk)) {
+      tipMsg('检测到 sk- 开头模型 API 密钥，请前往详情页「密钥与地址」添加，此处仅填系统访问令牌', 4200, 'warn');
+      return;
+    }
+    var vst = makeAcctRunner(st, acct);
+    var cred = getCred(vst) || {};
+    if (!tk && !uid) {
+      tipMsg('请先粘贴系统访问令牌或填写用户 ID');
+      return;
+    }
+    if (tk) {
+      cred.token = tk;
+      delete cred.tokenAuto;
+      delete cred.sysTokenUnsupported;
+    }
+    if (uid) cred.userId = uid;
+    else if (tk && !cred.userId && cred.webUserId) cred.userId = String(cred.webUserId);
+    setCred(vst, cred);
+    vst.hasCred = computeHasCred(vst);
+    commitAcctRunner(vst, { saveNow: true });
+    if (tkEl) tkEl.value = '';
+    renderPwLayersBar(st);
+    renderAll(st.id);
+    tipMsg('✓ 已叠加绑定系统访问令牌 · 原网页登录态已保留', 3200, 'ok');
+    refreshOne(st.id);
+  }
+  async function autoFetchPwSysToken() {
+    var st = pwEditingId ? byId(pwEditingId) : null;
+    if (!st) return;
+    var acct = _pwTargetAcct(st);
+    var btn = document.getElementById('pwSysTokAutoBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '拉取中…'; }
+    try {
+      var vst = makeAcctRunner(st, acct);
+      var ok = (typeof autoFetchNewApiSystemToken === 'function')
+        ? await autoFetchNewApiSystemToken(vst, { force: true })
+        : false;
+      commitAcctRunner(vst, { saveNow: !!ok });
+      renderPwLayersBar(st);
+      renderAll(st.id);
+      if (ok) {
+        tipMsg('✓ 已自动绑定系统访问令牌 · 与网页会话双路保活', 3200, 'ok');
+      } else {
+        var cAfter = getCredReadOnly(st, acct) || {};
+        if (cAfter.sysTokenUnsupported) tipMsg('该站不支持或已停用系统访问令牌接口，请继续使用网页会话 + 自动重登', 3800, 'warn');
+        else if (!hasSessionCred(cAfter)) tipMsg('请先完成网页登录，再自动拉取系统访问令牌', 3200, 'warn');
+        else tipMsg('未自动拉取到系统访问令牌，可在站内个人设置复制后手动粘贴', 3600, 'warn');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '自动拉取'; }
+    }
+  }
+  async function clearPwSysToken() {
+    var st = pwEditingId ? byId(pwEditingId) : null;
+    if (!st) return;
+    if (typeof appConfirm === 'function' && !(await appConfirm('解绑本账号叠加的系统访问令牌？不会影响已保存的网页登录态与 API 密钥。', { title: '解绑访问令牌', okText: '解绑', danger: true }))) return;
+    var acct = _pwTargetAcct(st);
+    var vst = makeAcctRunner(st, acct);
+    var cred = getCred(vst) || {};
+    delete cred.token;
+    delete cred.tokenAuto;
+    setCred(vst, cred);
+    vst.hasCred = computeHasCred(vst);
+    commitAcctRunner(vst, { saveNow: true });
+    renderPwLayersBar(st);
+    renderAll(st.id);
+    tipMsg('已解绑系统访问令牌 · 原网页登录态不受影响');
+  }
+  function togglePwMultiFallback(on) {
+    var st = pwEditingId ? byId(pwEditingId) : null;
+    if (!st) return;
+    var acct = _pwTargetAcct(st);
+    var val = !!on;
+    if (acct) acct.reloginMultiFallback = val;
+    if (!acct || st.activeAcctId === acct.id) st.reloginMultiFallback = val;
+    saveStations();
   }
   function setPwMode(mode) {
     pwEditingMode = (mode === 'github' || mode === 'linuxdo') ? mode : 'password';
@@ -2045,29 +2202,42 @@ function handleNativeBack() {
     if (ghPane) ghPane.style.display = pwEditingMode === 'github' ? '' : 'none';
     if (ldPane) ldPane.style.display = pwEditingMode === 'linuxdo' ? '' : 'none';
     if (pwPane) pwPane.style.display = pwEditingMode === 'password' ? '' : 'none';
-    if (ghBtn) ghBtn.className = pwEditingMode === 'github' ? 'btn btn-primary' : 'btn btn-ghost';
-    if (ldBtn) ldBtn.className = pwEditingMode === 'linuxdo' ? 'btn btn-primary' : 'btn btn-ghost';
-    if (pwBtn) pwBtn.className = pwEditingMode === 'password' ? 'btn btn-primary' : 'btn btn-ghost';
+    if (ghBtn) { ghBtn.className = 'pw-mode-btn' + (pwEditingMode === 'github' ? ' on' : ''); ghBtn.setAttribute('aria-pressed', pwEditingMode === 'github' ? 'true' : 'false'); }
+    if (ldBtn) { ldBtn.className = 'pw-mode-btn' + (pwEditingMode === 'linuxdo' ? ' on' : ''); ldBtn.setAttribute('aria-pressed', pwEditingMode === 'linuxdo' ? 'true' : 'false'); }
+    if (pwBtn) { pwBtn.className = 'pw-mode-btn' + (pwEditingMode === 'password' ? ' on' : ''); pwBtn.setAttribute('aria-pressed', pwEditingMode === 'password' ? 'true' : 'false'); }
+    var pwSeg = document.getElementById('pwModeSeg');
+    if (pwSeg && typeof syncPillThumb === 'function') {
+      syncPillThumb(pwSeg, !!(document.getElementById('pwSheet') && document.getElementById('pwSheet').classList.contains('open')));
+    }
     if (saveBtn) saveBtn.textContent = pwEditingMode === 'github' ? '设为 GitHub 重登' : (pwEditingMode === 'linuxdo' ? '设为 L站 重登' : '保存密码');
     var st = pwEditingId ? byId(pwEditingId) : null;
-    if (pwEditingMode === 'github' && st) renderPwGhStatus(st);
-    if (pwEditingMode === 'linuxdo' && st) renderPwLdStatus(st);
+    if (st) {
+      if (pwEditingMode === 'github') renderPwGhStatus(st);
+      if (pwEditingMode === 'linuxdo') renderPwLdStatus(st);
+      renderPwLayersBar(st);
+    }
   }
   function openPwEdit(id) {
     var st = byId(id);
     if (!st) return;
     pwEditingId = id;
     pwEditingAcctId = activeAcctOf(st).id;
-    document.getElementById('pwTitle').textContent = acctDisplayName(st, activeAcctOf(st)) + ' · 自动重登方式';
+    document.getElementById('pwTitle').textContent = acctDisplayName(st, activeAcctOf(st)) + ' · 登录保活与多重登';
     var pwAcctName = savedPwAccountOf(st, activeAcctOf(st));
-    /* 只回填上次保存的账号名方便核对/改密码，密码永不回填 */
+    /* 只回填上次保存的账号名方便核对/改密码，密码与令牌永不回填 */
     document.getElementById('pwUser').value = pwAcctName;
     document.getElementById('pwPass').value = '';
+    var pwTk = document.getElementById('pwSysToken'); if (pwTk) pwTk.value = '';
+    var pwUid = document.getElementById('pwSysUid'); if (pwUid) pwUid.value = '';
     var pdr = document.getElementById('pwDelRow'); if (pdr) pdr.style.display = st.hasPw ? '' : 'none';
     var pwh = document.getElementById('pwHint');
-    if (pwh) pwh.textContent = st.hasPw ? ('已保存' + (pwAcctName ? (' · 账号 ' + pwAcctName) : '') + '，重填保存即覆盖') : '掉线时自动填表重登';
+    if (pwh) pwh.textContent = st.hasPw ? ('已保存' + (pwAcctName ? (' · 账号 ' + pwAcctName) : '') + '，重填保存即覆盖；不影响已存 OAuth 与访问令牌') : '掉线时自动填表重登，可与 GitHub / L站 / 访问令牌共存';
+    renderPwLayersBar(st);
     setPwMode(typeof oauthReloginModeOf === 'function' ? oauthReloginModeOf(st) : (isGithubReloginMode(st) ? 'github' : 'password'));
     openSheet2('pw');
+    requestAnimationFrame(function () {
+      if (typeof syncPillThumb === 'function') syncPillThumb(document.getElementById('pwModeSeg'), false);
+    });
   }
   async function refreshLinuxDoOAuthSession() {
     var st = pwEditingId ? byId(pwEditingId) : null;
@@ -2080,7 +2250,7 @@ function handleNativeBack() {
     } catch (e) { typeof diagSwallow === 'function' && diagSwallow('07:1950', e); }
     saveOAuthCookieSnapshot(st);
     var oa = getOAuthCookieStatus(st);
-    renderPwLdStatus(st);
+    renderPwLdStatus(st); renderPwLayersBar(st);
     renderAll(st.id);
     if (oa && oa.linuxdo) {
       tipMsg('✓ Linux.do (L站) 会话已保存 · 掉线将自动静默重登');
@@ -2101,7 +2271,7 @@ function handleNativeBack() {
       var vstT = makeAcctRunner(st, activeAcctOf(st));
       var r = await autoReloginStation(vstT);
       commitAcctRunner(vstT, { saveNow: true });
-      renderPwLdStatus(st);
+      renderPwLdStatus(st); renderPwLayersBar(st);
       renderAll(st.id);
       if (r && r.ok) {
         tipMsg('✓ Linux.do (L站) 静默重登测试成功 · 登录态已恢复');
@@ -2124,7 +2294,7 @@ function handleNativeBack() {
     } catch (e) { typeof diagSwallow === 'function' && diagSwallow('07:1994', e); }
     saveOAuthCookieSnapshot(st);
     var gh = getOAuthCookieStatus(st);
-    renderPwGhStatus(st);
+    renderPwGhStatus(st); renderPwLayersBar(st);
     renderAll(st.id);
     if (gh && gh.github) {
       tipMsg('✓ GitHub 会话已保存' + (gh.githubUser ? (' (@' + gh.githubUser + ')') : '') + ' · 掉线将自动静默重登');
@@ -2145,7 +2315,7 @@ function handleNativeBack() {
       var vstT = makeAcctRunner(st, activeAcctOf(st));
       var r = await autoReloginStation(vstT);
       commitAcctRunner(vstT, { saveNow: true });
-      renderPwGhStatus(st);
+      renderPwGhStatus(st); renderPwLayersBar(st);
       renderAll(st.id);
       if (r && r.ok) {
         tipMsg('✓ GitHub 静默重登测试成功 · 登录态已恢复');
@@ -2161,8 +2331,12 @@ function handleNativeBack() {
     /* 关层即清输入值：密码不许在 DOM 输入框里留过夜 */
     var u = document.getElementById('pwUser');
     var p = document.getElementById('pwPass');
+    var tkC = document.getElementById('pwSysToken');
+    var uidC = document.getElementById('pwSysUid');
     if (u) u.value = '';
     if (p) p.value = '';
+    if (tkC) tkC.value = '';
+    if (uidC) uidC.value = '';
     closeSheet2('pw');
   }
   function savePwEdit() {
@@ -2556,9 +2730,60 @@ function handleNativeBack() {
     dupTargetId = st.id;
     var dupCo0 = document.getElementById('dupClearOAuth');
     if (dupCo0) dupCo0.checked = false;
-    document.getElementById('dupText').textContent =
-      '「' + st.name + '」已经在列表里了，地址相同。添加新账号登录时会自动清除原账号的站点登录态。';
+    var tkDup = (formType === 'newapi' && document.getElementById('fToken')) ? document.getElementById('fToken').value.trim() : '';
+    var akDup = (formType === 'apikey' && document.getElementById('fApiKey')) ? document.getElementById('fApiKey').value.trim() : '';
+    var canMerge = !!(tkDup || akDup);
+    var mergeBtn = document.getElementById('dupMergeCredBtn');
+    var addAcctBtn = document.getElementById('dupAddAcctBtn');
+    if (mergeBtn) {
+      mergeBtn.style.display = canMerge ? '' : 'none';
+      mergeBtn.textContent = '合并绑定到「' + st.name + '」（保留原登录态）';
+    }
+    if (addAcctBtn) addAcctBtn.classList.toggle('primary', !canMerge);
+    document.getElementById('dupText').textContent = canMerge
+      ? ('「' + st.name + '」已在列表中。可直接将此' + (tkDup ? '访问令牌' : ' API 密钥') + '无损叠加绑定到原站当前账号（保留原网页登录态不掉线），或添加为该站的新账号。')
+      : ('「' + st.name + '」已经在列表里了，地址相同。添加新账号登录时会自动清除原账号的站点登录态。');
     openSheet2('dup');
+  }
+  function mergeDupCredToStation() {
+    var id = dupTargetId;
+    var st = id ? byId(id) : null;
+    if (!st) { closeDupPop(); return; }
+    var tk = (formType === 'newapi' && document.getElementById('fToken')) ? document.getElementById('fToken').value.trim() : '';
+    var uid = (formType === 'newapi' && document.getElementById('fUserId')) ? document.getElementById('fUserId').value.trim() : '';
+    var ak = (formType === 'apikey' && document.getElementById('fApiKey')) ? document.getElementById('fApiKey').value.trim() : '';
+    if ((tk && /[\s\r\n\x00-\x1f]/.test(tk)) || (ak && /[\s\r\n\x00-\x1f]/.test(ak))) {
+      tipMsg('令牌或 API 密钥不能包含空格或换行，请检查后重试', 3800, 'warn');
+      return;
+    }
+    if (tk && /^sk-[a-zA-Z0-9_-]{12,}$/.test(tk)) {
+      tipMsg('检测到 sk- 开头模型 API 密钥，请前往详情页「密钥与地址」添加，此处仅填系统访问令牌', 4200, 'warn');
+      return;
+    }
+    if (!tk && !ak) { closeDupPop(); return; }
+    var cred = getCred(st) || {};
+    if (tk) {
+      cred.token = tk;
+      delete cred.tokenAuto;
+      delete cred.sysTokenUnsupported;
+      if (uid) cred.userId = uid;
+      else if (!cred.userId && cred.webUserId) cred.userId = String(cred.webUserId);
+    }
+    if (ak) {
+      var exKs = keysOf(cred);
+      if (exKs.indexOf(ak) < 0) { cred.keys = [ak].concat(exKs); delete cred.apiKey; }
+    }
+    setCred(st, cred);
+    st.hasCred = computeHasCred(st);
+    saveStations('now');
+    closeDupPop();
+    closeEdit();
+    if (manageMode) toggleManage();
+    var idx = stationIndexById(st.id);
+    renderAll(st.id);
+    if (idx >= 0 && current !== idx + 1) goPage(idx + 1);
+    tipMsg('✓ 已无损叠加绑定到「' + st.name + '」· 原登录态已保留', 3200, 'ok');
+    refreshOne(st.id);
   }
   function closeDupPop() { closeSheet2('dup'); }
   function addDupAnyway() {

@@ -130,7 +130,11 @@ ok(kit.includes('raw.equals(sp.getString(key, null))'), 'P2 读路径迁移复�
 
 // C signing 豁免 + C18 强信号 sync 一致（部署待扫码，不在本包部署）
 const signingPath = process.env.KEYSTORE_PATH || path.join(pkg, 'signing/release.keystore');
-ok(fs.existsSync(signingPath) && fs.statSync(signingPath).size > 0, 'C 构建脚本所用签名文件可用（支持外置签名）');
+if (process.env.KEYSTORE_PATH || fs.existsSync(signingPath)) {
+  ok(fs.existsSync(signingPath) && fs.statSync(signingPath).size > 0, 'C 构建脚本所用签名文件可用（支持外置签名）');
+} else {
+  console.log('SKIP C 构建脚本所用签名文件可用（clean checkout 不含私钥，CI 经 KEYSTORE_BASE64/KEYSTORE_PATH 注入）');
+}
 const verify = src('cloudbase/community-cloud/lib/verify.js');
 ok(verify.includes('dualStrongFingerprint') && verify.includes('configFieldRichness'), 'C18 强信号在 lib');
 for (const fn of fs.readdirSync(path.join(pkg, 'cloudbase/community-cloud/functions'))) {

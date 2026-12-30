@@ -79,7 +79,7 @@ pub fn is_fake_ip(ip: IpAddr) -> bool {
             // fc00::/18；mihomo fake-ip-range6 默认 fdfe:dcba:9876::/64。
             let seg = v6.segments();
             (seg[0] == 0xfc00 && seg[1] < 0x4000)
-                || (seg[0] == 0xfdfe && seg[1] == 0xdcba && seg[2] == 0x9876)
+                || (seg[0] == 0xfdfe && seg[1] == 0xdcba && seg[2] == 0x9876 && seg[3] == 0x0000)
         }
     }
 }
@@ -170,7 +170,9 @@ pub fn is_disallowed_host_literal(raw_host: &str) -> bool {
         return true;
     }
     if let Ok(ip) = h.parse::<IpAddr>() {
-        return is_disallowed_ip(ip);
+        // Literal IPs in fake-IP ranges (198.18.0.0/15, fc00::/18, fdfe:dcba:9876::/64)
+        // must never be exempted; fake-IP exemption applies only to DNS-resolved domains.
+        return is_fake_ip(ip) || is_disallowed_ip(ip);
     }
     false
 }
@@ -330,7 +332,9 @@ mod tests {
         assert!(is_disallowed_host_literal("[::127.0.0.1]"));
         assert!(is_disallowed_host_literal("[64:ff9b::127.0.0.1]"));
         assert!(is_disallowed_host_literal("[2001:db8::1]"));
-        assert!(!is_disallowed_host_literal("198.18.0.1"));
+        // Literal 198.18.0.1 is blocked on raw IP URLs; DNS-resolved Clash fake-IP is still allowed.
+        assert!(is_disallowed_host_literal("198.18.0.1"));
+        assert!(!is_disallowed_ip("198.18.0.1".parse().unwrap()));
         assert!(!is_disallowed_host_literal("api.openai.com"));
         // v6 假 IP（sing-box fc00::/18 / mihomo fdfe:dcba:9876::/64）放行，
         // 普通 ULA 仍拦截

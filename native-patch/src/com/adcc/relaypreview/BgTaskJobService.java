@@ -72,16 +72,18 @@ public class BgTaskJobService extends JobService {
         if (params == null) return false;
         final int jobId = params.getJobId();
         PersistableBundle pb = params.getExtras();
-        boolean wantCheckin = pb != null && pb.getInt("doCheckin", 0) == 1;
+        final boolean explicitCheckin = pb != null && pb.getInt("doCheckin", 0) == 1;
         final boolean doRefresh = pb == null || pb.getInt("doRefresh", 1) == 1;
         final boolean notify = pb == null || pb.getInt("notify", 1) == 1;
+        boolean wantCheckin = explicitCheckin;
         // R-02: periodic refresh doubles as check-in catch-up when due.
-        if (!wantCheckin && isCheckinDueToday(this)) {
+        final boolean upgradedPeriodic = !wantCheckin && isCheckinDueToday(this);
+        if (upgradedPeriodic) {
             wantCheckin = true;
             MirrorNativeKit.appendDiagLogEx(this, "INFO", "bg-job", "periodic-upgrade", 0,
                     "periodic refresh upgraded to check-in (today not done)", false);
         }
-        final boolean doCheckin = wantCheckin;
+        final boolean initialDoCheckin = wantCheckin;
 
         if (bgPool == null || bgPool.isShutdown()) {
             bgPool = newBgPool();
@@ -115,8 +117,13 @@ public class BgTaskJobService extends JobService {
                 Thread.interrupted();
                 JSONObject summary = null;
                 boolean threw = false;
+                boolean effectiveDoCheckin = initialDoCheckin;
                 try {
                     if (myStopped.get()) return;
+                    // 周期升级型任务真正开始执行时再复核一次是否仍需签到，避免排队期间前序签到已完成导致重复触发。
+                    if (upgradedPeriodic && !isCheckinDueToday(BgTaskJobService.this)) {
+                        effectiveDoCheckin = false;
+                    }
                     // 任务真正开始才启动预算：deadline 与 watchdog
                     // 同源于这一刻，排队等待不计入 RUN_BUDGET_MS。
                     final long deadlineMs = System.currentTimeMillis()
@@ -140,9 +147,9 @@ public class BgTaskJobService extends JobService {
                             }, RUN_BUDGET_MS, TimeUnit.MILLISECONDS);
                         }
                     } catch (Exception ignored) {}
-                    MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, doCheckin ? "签到中…" : "刷新中…");
+                    MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, effectiveDoCheckin ? "签到中…" : "刷新中…");
                     summary = MirrorNativeKit.runBackgroundSyncAndCheckin(
-                            BgTaskJobService.this, doCheckin, doRefresh, notify, deadlineMs, runId);
+                            BgTaskJobService.this, effectiveDoCheckin, doRefresh, notify, deadlineMs, runId);
                 } catch (Throwable ex) {
                     threw = true;
                     MirrorNativeKit.appendDiagLogEx(BgTaskJobService.this, "ERR", "bg-job", "onStartJob:" + jobId, 0,
@@ -159,7 +166,7 @@ public class BgTaskJobService extends JobService {
                     boolean wantRetry = false;
                     boolean retryScheduled = false;
                     boolean retryExhausted = false;
-                    if (doCheckin) {
+                    if (effectiveDoCheckin) {
                         wantRetry = handleCheckinOutcome(summary, threw, myStopped.get());
                     }
                     if (!myStopped.get()) {
@@ -168,7 +175,7 @@ public class BgTaskJobService extends JobService {
                             retryScheduled = (rState == 1);
                             retryExhausted = (rState == -1);
                         }
-                        updateWidgetAfterRun(doCheckin, notify, summary, retryScheduled, retryExhausted);
+                        updateWidgetAfterRun(effectiveDoCheckin, notify, summary, retryScheduled, retryExhausted);
                         jobFinished(params, false);
                     } else {
                         MirrorWidgetProvider.setWidgetStatusOverride(BgTaskJobService.this, null);
@@ -228,20 +235,20 @@ public class BgTaskJobService extends JobService {
             // （重试修不好、不空转）但不标 done，前台处理后 catch-up
             // 仍可跑；reloginCk 已不计 manualCk。
             int pageModeTerminal = summary != null ? summary.optInt("pageModeTerminal", 0) : 0;
+            int windowDeferredCk = summary != null ? summary.optInt("windowDeferredCk", 0) : 0;
             int decision = ResidualFixLogic.checkinOutcomeDecision(
                     threw || summary == null, false, manualCk, pageModeTerminal,
                     retryableCk, expiredTotal, reloginCk, skippedManual,
                     pageModePending, metaEmpty);
             if (decision != 1) {
-                if (decision == 0) {
+                if (decision == 0 && windowDeferredCk == 0) {
                     sp.edit()
                             .putString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, today)
                             .putInt(KEY_RETRY_COUNT, 0)
                             .commit();
                 } else {
                     sp.edit().putInt(KEY_RETRY_COUNT, 0).commit();
-                    // expired 等终局退还本次 catch-up 次数（有上限）：
-                    // 用户当天稍后重登后补签不只剩零次机会。
+                    // expired/时间窗未到等不标今日完成，退还本次 catch-up 次数以便窗口开启/重登后补签。
                     BgAlarmReceiver.refundCatchupAttempt(this);
                 }
                 return false;

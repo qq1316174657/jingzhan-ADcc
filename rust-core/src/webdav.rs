@@ -1,5 +1,5 @@
 use crate::crypto::{decrypt_backup_with_password, encrypt_backup_with_password};
-use crate::http::get_or_build_client;
+use crate::http::{check_proxy_dns_ssrf, get_or_build_client};
 use crate::security::{
     is_disallowed_host_literal, is_http_or_https_url, is_https_downgrade, origin_of_url,
 };
@@ -14,6 +14,14 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 const MAX_WEBDAV_BYTES: usize = 12 * 1024 * 1024;
+
+fn check_webdav_upload_size(len: usize) -> Result<(), String> {
+    if len > MAX_WEBDAV_BYTES {
+        let mb = (len as f64) / (1024.0 * 1024.0);
+        return Err(format!("备份体积 {:.2}MB 超过 12MB 同步上限（下载恢复上限同为 12MB），已取消上传以防覆盖可用备份", mb));
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,8 +54,13 @@ pub(crate) fn validate_webdav_url(raw: &str, allow_private: bool) -> Result<Url,
 
 pub(crate) fn join_webdav_url(base: &str, remote_file: &str) -> String {
     let b = base.trim().trim_end_matches('/');
-    let rf = remote_file.trim().trim_start_matches('/');
-    if rf.is_empty() { b.to_string() } else { format!("{}/{}", b, rf) }
+    let rf_raw = remote_file.trim().replace('\\', "/");
+    let safe_segs: Vec<&str> = rf_raw
+        .split('/')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .collect();
+    if safe_segs.is_empty() { b.to_string() } else { format!("{}/{}", b, safe_segs.join("/")) }
 }
 
 pub(crate) fn parent_webdav_dir(target_url: &str) -> Option<String> {
@@ -89,6 +102,7 @@ async fn send_dav_with_redirects(
         let same_orig = !orig_origin.is_empty() && orig_origin == origin_of_url(&cur_url);
         let hop_allow_private = allow_private_first_hop && (hop == 0 || same_orig);
         let parsed = validate_webdav_url(&cur_url, hop_allow_private)?;
+        check_proxy_dns_ssrf(proxy_spec, &parsed, hop_allow_private).await?;
         let client = get_or_build_client(proxy_spec, hop_allow_private)?;
         let hmap = if same_orig { build_dav_headers(user, pass, content_type) } else { build_dav_headers("", "", content_type) };
         let remain = deadline.saturating_duration_since(Instant::now());
@@ -141,6 +155,9 @@ pub async fn webdav_upload(req: WebDavRequest) -> String {
     } else { req.content.clone() };
     let target_url = join_webdav_url(&req.url, &rfile);
     let bytes = payload.into_bytes();
+    if let Err(size_err) = check_webdav_upload_size(bytes.len()) {
+        return json!({"ok": false, "status": 0, "encrypted": encrypted, "message": size_err}).to_string();
+    }
     let mut resp = match send_dav_with_redirects(&req.proxy_spec, &target_url, Method::PUT, &req.user, &req.pass, Some(bytes.clone()), Some("application/json; charset=utf-8"), req.allow_private_host, deadline).await {
         Ok(r) => r,
         Err(e) => return json!({"ok": false, "status": 0, "message": e}).to_string(),
@@ -222,5 +239,7 @@ mod tests {
         assert_eq!(parent_webdav_dir("https://dav.example.com/b.json"), None);
         assert!(validate_webdav_url("https://u:p@dav.example.com/dav", true).is_err());
         assert!(validate_webdav_url("http://127.0.0.1:8080/dav", false).is_err());
+        assert!(check_webdav_upload_size(MAX_WEBDAV_BYTES).is_ok());
+        assert!(check_webdav_upload_size(MAX_WEBDAV_BYTES + 1).is_err());
     }
 }

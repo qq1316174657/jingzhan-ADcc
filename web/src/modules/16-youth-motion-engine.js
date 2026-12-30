@@ -91,6 +91,7 @@
 
   function pulseTabLiquid(bar) {
     if (!bar || !canAnimate(false)) return;
+    stopAccent(bar.querySelector('.tab-liquid-pill'));
     bar.classList.remove('ym-tab-bounce');
     requestAnimationFrame(function () {
       if (bar && bar.isConnected) bar.classList.add('ym-tab-bounce');
@@ -457,13 +458,23 @@
     moving.clear();
     return before;
   }
-  function moveRow(el, dy) {
-    if (!el || !el.animate || !canAnimate(false) || document.hidden || Math.abs(dy) < 1) return;
+  function moveRow(el, dy, drop) {
+    if (!el || !el.animate || !canAnimate(false) || document.hidden || (!drop && Math.abs(dy) < 1)) return;
     var prior = moving.get(el);
     if (prior) prior.cancel();
     var y = Math.max(-innerHeight, Math.min(innerHeight, dy));
-    var anim = el.animate([{transform:'translate3d(0,' + y + 'px,0)'},{transform:'none'}],
-      {duration:canAnimate(true) ? 260 : 140,easing:'cubic-bezier(.22,1,.36,1)'});
+    var frames = [{transform:'translate3d(0,' + y + 'px,0)'},{transform:'none'}];
+    var timing = {duration:canAnimate(true) ? 260 : 140,easing:'cubic-bezier(.22,1,.36,1)'};
+    if (canAnimate(true) && el.classList.contains('mg-row-wrap')) {
+      // One transform track: avoid playing a second scale animation over FLIP.
+      var v = drop ? Math.max(-420, Math.min(420, drop.velocity || 0)) : 0;
+      var hop = Math.max(-5, Math.min(5, -y * .065 + v * .004));
+      frames = jellyFrames('translate3d(0,' + y + 'px,0) scale(' + (drop ? drop.scale : 1) + ')',
+        'translate3d(0,' + hop + 'px,0) scale(' + (drop ? .992 : 1) + ')',
+        'translate3d(0,' + (-hop * .22) + 'px,0) scale(' + (drop ? 1.003 : 1) + ')');
+      timing = {duration:drop ? 320 : 245, easing:'linear'};
+    }
+    var anim = el.animate(frames, timing);
     moving.set(el, anim);
     anim.onfinish = anim.oncancel = function () { if (moving.get(el) === anim) moving.delete(el); };
     scheduleFrame();
@@ -485,9 +496,119 @@
     reduceMotion.addEventListener('change', completeUpdates);
   }
 
+  // Q1 · 跟手 → 越过目标 → 轻收 → 落稳。关键帧只控制视觉，不提交页面或顺序。
+  function jellyFrames(start, peak, recoil, end) {
+    return [
+      {transform:start, easing:'cubic-bezier(.22,.76,.28,1)'},
+      {transform:peak, offset:.46, easing:'cubic-bezier(.32,0,.38,1)'},
+      {transform:recoil, offset:.74, easing:'cubic-bezier(.32,0,.36,1)'},
+      {transform:end || 'none'}
+    ];
+  }
+  // Separate ownership: a button or dock settling must never switch off the fold mask.
+  var accents = new Map();
+  function stopAccent(el) {
+    var prev = accents.get(el);
+    if (!prev) return;
+    accents.delete(el);
+    prev.anim.cancel();
+    if (el && el.style) {
+      if (prev.transition) el.style.setProperty('transition', prev.transition, prev.priority);
+      else el.style.removeProperty('transition');
+    }
+    el.classList.remove('jz-q-settle');
+  }
+  function accent(el, frames, duration) {
+    if (!el || !el.isConnected || !el.animate || !canAnimate(true) || document.hidden) return;
+    stopAccent(el);
+    el.classList.add('jz-q-settle');
+    var priorTransition = el.style.getPropertyValue('transition');
+    var priorPriority = el.style.getPropertyPriority('transition');
+    try {
+      // Temporarily give WAAPI exclusive ownership of transform/opacity. The
+      // original CSS transition is restored on both finish and cancel.
+      el.style.setProperty('transition', 'none', 'important');
+      var anim = el.animate(frames, {duration:duration, easing:'linear'});
+      var rec = {anim:anim, transition:priorTransition, priority:priorPriority};
+      accents.set(el, rec);
+      anim.onfinish = anim.oncancel = function () {
+        if (accents.get(el) !== rec) return;
+        accents.delete(el);
+        if (priorTransition) el.style.setProperty('transition', priorTransition, priorPriority);
+        else el.style.removeProperty('transition');
+        el.classList.remove('jz-q-settle');
+      };
+    } catch (err) {
+      if (priorTransition) el.style.setProperty('transition', priorTransition, priorPriority);
+      else el.style.removeProperty('transition');
+      el.classList.remove('jz-q-settle');
+    }
+  }
+  function reboundButton(el) {
+    if (!canAnimate(true) || !el || !el.matches('.btn,.tb-pill,.seg-btn,.ov-mode-btn,.theme-btn,.sort-pill,.mg-chip-btn,.ck-act') ||
+        el.disabled || el.getAttribute('aria-disabled') === 'true' || document.body.classList.contains('scrolling')) return;
+    accent(el, jellyFrames('scale3d(.96,.926,1)', 'scale3d(1.018,1.047,1)', 'scale3d(.996,.989,1)'), 245);
+  }
+  function settleDock(el, slot, m, velocity) {
+    if (!canAnimate(true) || !el || !m) return;
+    // Percentages track the CSS slot width through any viewport size change.
+    var final = 'translate3d(' + (slot * 100) + '%,0,0)';
+    var bias = Math.max(-3.6, Math.min(3.6, velocity * 2.4));
+    accent(el, jellyFrames('translate3d(' + m.x + 'px,0,0) scale3d(' + m.sx + ',' + m.sy + ',1)',
+      final + ' translateX(' + bias + 'px) scale3d(.962,1.058,1)',
+      final + ' translateX(' + (-bias * .22) + 'px) scale3d(1.015,.987,1)', final), 340);
+  }
+
   // 只在用户切换时播放。目标布局同步就位，动画没有写回状态的回调。
   // 同一张卡最多一个动画。收起时内容立即退出布局，收拢后的卡片在顶边回弹。
   var activeSprings = new Map();
+  var _msfFoldSafetyRaf = 0;
+  var _msfFoldSafetySince = 0;
+  function pruneDisconnectedMotion() {
+    accents.forEach(function (rec, el) {
+      if (!el || !el.isConnected) {
+        accents.delete(el);
+        try { rec.anim.cancel(); } catch (eAcc) { void eAcc; }
+      }
+    });
+    activeSprings.forEach(function (anim, k) {
+      if (k !== 'page' && k && typeof k === 'object' && k.isConnected === false) {
+        activeSprings.delete(k);
+        try { anim.cancel(); } catch (eSp) { void eSp; }
+      }
+    });
+  }
+  function _msfFoldWatchTick() {
+    _msfFoldSafetyRaf = 0;
+    pruneDisconnectedMotion();
+    var stillFold = false;
+    activeSprings.forEach(function (anim, k) {
+      if (k === 'page') return;
+      if (!anim || anim.playState === 'finished' || anim.playState === 'idle') activeSprings.delete(k);
+      else stillFold = true;
+    });
+    if (!stillFold || (Date.now() - _msfFoldSafetySince) >= 420) {
+      if (!stillFold && document.body) document.body.classList.remove('msf-folding');
+      else if ((Date.now() - _msfFoldSafetySince) >= 420 && document.body) document.body.classList.remove('msf-folding');
+      return;
+    }
+    if (typeof requestAnimationFrame === 'function') _msfFoldSafetyRaf = requestAnimationFrame(_msfFoldWatchTick);
+  }
+  function syncMsfFoldingClass() {
+    if (!document.body) return;
+    pruneDisconnectedMotion();
+    var hasFold = false;
+    activeSprings.forEach(function (_anim, k) { if (k !== 'page') hasFold = true; });
+    document.body.classList.toggle('msf-folding', hasFold);
+    if (_msfFoldSafetyRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(_msfFoldSafetyRaf);
+      _msfFoldSafetyRaf = 0;
+    }
+    if (hasFold && typeof requestAnimationFrame === 'function') {
+      _msfFoldSafetySince = Date.now();
+      _msfFoldSafetyRaf = requestAnimationFrame(_msfFoldWatchTick);
+    }
+  }
   function playSpring(owner, target, frames, ms) {
     if (!owner) return;
     var old = activeSprings.get(owner);
@@ -495,7 +616,10 @@
       activeSprings.delete(owner);
       old.cancel();
     }
-    if (!target || !target.animate || !canAnimate(false) || document.hidden) return;
+    if (!target || !target.animate || !canAnimate(false) || document.hidden) {
+      syncMsfFoldingClass();
+      return;
+    }
     var soft = !canAnimate(true);
     if (soft) frames = [frames[0], frames[frames.length - 1]];
     var anim = target.animate(frames, {
@@ -503,8 +627,12 @@
       easing: soft ? 'cubic-bezier(.22,1,.36,1)' : 'linear'
     });
     activeSprings.set(owner, anim);
+    if (owner !== 'page') syncMsfFoldingClass();
     anim.onfinish = anim.oncancel = function () {
-      if (activeSprings.get(owner) === anim) activeSprings.delete(owner);
+      if (activeSprings.get(owner) === anim) {
+        activeSprings.delete(owner);
+        if (owner !== 'page') syncMsfFoldingClass();
+      }
     };
   }
   function springFrames(start, peak, end, opacity) {
@@ -515,17 +643,26 @@
     ];
   }
   function playFold(card, drawer, open) {
+    // Never stretch a long list by a percentage of its entire height.
+    var inner = drawer && drawer.firstElementChild;
+    var rows = inner && inner.childElementCount === 1 ? inner.firstElementChild : inner;
+    var longList = open && rows && rows.childElementCount > 5;
     var frames = open
-      ? springFrames('translate3d(0,-10px,0) scaleY(.955)', 'translate3d(0,1px,0) scaleY(1.003)', 'none', .66)
-      : springFrames('scaleY(1.08)', 'scaleY(.989)', 'none', .92);
+      ? (longList ? jellyFrames('translateY(-12px)', 'translateY(3px)', 'translateY(-.8px)')
+        : jellyFrames('translateY(-8px) scaleY(.957)', 'translateY(1px) scaleY(1.021)', 'translateY(-.4px) scaleY(.995)'))
+      : jellyFrames('scaleY(1.036)', 'scaleY(.982)', 'scaleY(1.005)');
+    frames[0].opacity = open ? .72 : .94;
+    frames[1].opacity = frames[2].opacity = frames[3].opacity = 1;
     playSpring(card, open ? drawer : card, frames, open ? 300 : 240);
   }
   var MirrorSpringFold = {
     play: playFold,
     pageActive: function () { return activeSprings.has('page'); },
     cancelAll: function () {
+      accents.forEach(function (_a, el) { stopAccent(el); });
       activeSprings.forEach(function (anim) { anim.cancel(); });
       activeSprings.clear();
+      syncMsfFoldingClass();
     },
     cancelPage: function () {
       var page = activeSprings.get('page');
@@ -533,11 +670,11 @@
       activeSprings.delete('page');
     },
     enterPage: function (page, direction) {
-      // 横滑轨道只由手势写入。切页只处理新页面，避免移动整条轨道。
+      // 横滑轨道只由手势写入。切页只做纯 GPU translate3d 位移，不设 opacity<1 避免全屏离屏 FBO。
       var frames = direction
-        ? springFrames('translate3d(' + direction * 12 + 'px,0,0)', 'translate3d(' + -direction + 'px,0,0)', 'none', .8)
-        : [{opacity: .78}, {opacity: 1, offset: .55}, {opacity: 1}];
-      playSpring('page', page, frames, direction ? 320 : 180);
+        ? springFrames('translate3d(' + direction * 18 + 'px,0,0)', 'translate3d(' + (-direction * 2) + 'px,0,0)', 'none', 1)
+        : [{transform: 'translate3d(0,0,0)'}, {transform: 'translate3d(0,0,0)'}];
+      playSpring('page', page, frames, direction ? 240 : 120);
     },
     toggleCard: function (card, open, opts) {
       if (!card) return;
@@ -560,6 +697,10 @@
   if (typeof reduceMotion !== 'undefined' && reduceMotion.addEventListener) {
     reduceMotion.addEventListener('change', MirrorSpringFold.cancelAll);
   }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) MirrorSpringFold.cancelAll();
+  });
+  global.MirrorJelly = { cancel:stopAccent, button:reboundButton, dock:settleDock };
   // 让浏览器原生处理 details，保留用户选择，避免消息流更新重置折叠状态。
   document.addEventListener('click', function (ev) {
     var t = ev.target;

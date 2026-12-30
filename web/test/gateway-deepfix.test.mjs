@@ -47,6 +47,7 @@ function loadGw() {
       return { kind: 'chat' };
     },
   };
+  sb.crypto = globalThis.crypto;
   sb.window = sb;
   vm.createContext(sb);
   vm.runInContext(src('web/src/modules/17-local-gateway.js'), sb);

@@ -1066,7 +1066,7 @@
   .upd-notes {
     font-size: calc(0.7813rem * var(--font-scale, 1)); line-height: 1.55; color: var(--sub);
     white-space: pre-wrap; word-break: break-word;
-    max-height: 8.75rem; overflow-y: auto;
+    max-height: none; overflow-y: visible;
     padding: 0.5rem 0.625rem; border-radius: 0.5rem; background: var(--card); border: 1px solid var(--hair2);
   }
   .upd-prog-wrap { display: none; flex-direction: column; gap: 0.375rem; margin-top: 2px; }

@@ -1,4 +1,4 @@
-# 镜站（v4.2.0）移动端 Rust + Web + SQLite 全栈架构说明（Phase 8 终极全量收官版）
+# 镜站（v4.2.1）移动端 Rust + Web + SQLite 全栈架构说明（Phase 8 终极全量收官版）
 
 ## 一、三层架构 100% 落地总览
 
@@ -13,7 +13,7 @@
    - **Step 4 & 整库加密备份**：内置「WAL 落盘」、「整库加密导出（WAL Checkpoint + AES-256-GCM + SQLite3 魔数与 `user_version` 校验）」、「导出旧数据」及「清理旧影子」。
 
 3. **Web 工程化前端（`web/` -> `design-final.html`）**
-   - 4 层样式 + 16 个业务模块 + `web/src/core/` 9 个严格 TypeScript 模块（含 `db.ts`、`runtime.ts`）+ 完整覆盖 30+ 运行时字段的 `models.d.ts` + Vite `--mode core` 构建，CI 自动执行 `cargo test --locked`、`npm run typecheck`、`npm run build:core` 与双 ABI APK 签名发布。
+   - 8 层 CSS 样式 + 23 个业务 JS 模块（按 `web/manifest.json` 组装为 100% 离线单文件 `design-final.html`）；`web/src/core/` 保留为 CI `npm run typecheck` / `build:core` 影子实现（不打入 APK）。CI 自动执行 `cargo test --locked`、全量 `web/test` 回归、桥接注册表校验与 APK 签名发布。
 
 ## 二、测试与编译命令
 

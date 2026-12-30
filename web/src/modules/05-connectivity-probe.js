@@ -807,8 +807,9 @@
     var b = String(body || '');
     if (!b) return false;
     var hay = b;
-    try {
-      var j = JSON.parse(b);
+    var bTrim0 = String(b || '').trim();
+    if (bTrim0 && (bTrim0.charAt(0) === '{' || bTrim0.charAt(0) === '[')) try {
+      var j = JSON.parse(bTrim0);
       if (j) {
         var e = (j.error && typeof j.error === 'object') ? j.error : {};
         var parts = [e.code, e.type, e.message, j.code, j.type, j.message]
@@ -835,8 +836,9 @@
     var b = String(body || '');
     if (!b) return null;
     var hay = b;
-    try {
-      var j = JSON.parse(b);
+    var bTrim0 = String(b || '').trim();
+    if (bTrim0 && (bTrim0.charAt(0) === '{' || bTrim0.charAt(0) === '[')) try {
+      var j = JSON.parse(bTrim0);
       if (j) {
         var e = (j.error && typeof j.error === 'object') ? j.error : {};
         var parts = [e.code, e.type, e.message, e.param, j.code, j.type, j.message]
@@ -944,8 +946,9 @@
     if (/_disabled/i.test(b)) return true;
     if (/已停用|改用\s*\/v1\/|请使用[^\n]{0,20}(?:\/v1\/|\/v1beta\/|responses|messages|gemini)/i.test(b)) return true;
     var hay = b;
-    try {
-      var j = JSON.parse(b);
+    var bTrim0 = String(b || '').trim();
+    if (bTrim0 && (bTrim0.charAt(0) === '{' || bTrim0.charAt(0) === '[')) try {
+      var j = JSON.parse(bTrim0);
       if (j) {
         var e = (j.error && typeof j.error === 'object') ? j.error : {};
         var parts = [e.code, e.type, e.message, j.code, j.type, j.message]
@@ -983,8 +986,9 @@
     if (!body) return '';
     var limit = maxLen || 120;
     var msg = '';
-    try {
-      var j = JSON.parse(body);
+    var bTrim1 = String(body || '').trim();
+    if (bTrim1 && (bTrim1.charAt(0) === '{' || bTrim1.charAt(0) === '[')) try {
+      var j = JSON.parse(bTrim1);
       if (Array.isArray(j) && j.length) j = j[0];
       if (j && typeof j === 'object') {
         if (typeof j.error === 'string' && j.error.trim()) msg = j.error;
@@ -1585,8 +1589,9 @@
     }
     /* HTTP 2xx 严格解析：绝不把正常回答正文里的错误短语误判为接口错误（S13），
        也不把普通 JSON 标为已收到 SSE 流（S12），同时拦截假 200 错误（S1） */
-    try {
-      var j = JSON.parse(body);
+    var bTrim2 = String(body || '').trim();
+    if (bTrim2 && (bTrim2.charAt(0) === '{' || bTrim2.charAt(0) === '[')) try {
+      var j = JSON.parse(bTrim2);
       if (j && typeof j === 'object') {
         if (connJsonIsError(j)) {
           if (connNeedsStream(400, body)) {
@@ -1837,6 +1842,7 @@
     var uas = uaOrderForModel(st, model, ep);
     var minReserve = Math.max(2, Number(opts && opts.reserveShots) || 0);
     var uaTriedHere = 0;
+    var forbid403Streak = 0;
     var maxUaPerEp = (opts && opts.reserveShots > 0) ? 4 : 6;
     for (var i = 0; i < uas.length && uaTriedHere < maxUaPerEp; i++) {
       if (cred && cred._budget && cred._budget.left <= minReserve) break;
@@ -1891,6 +1897,12 @@
         return res;
       }
       last = res;
+      if (res && res.r && res.r.status === 403) {
+        forbid403Streak++;
+        if (forbid403Streak >= 2 && !/升级客户端|最新版本|upgrade[^\n]{0,20}client/i.test(String(res.r.text || ''))) break;
+      } else {
+        forbid403Streak = 0;
+      }
     }
     if (!last) last = { r: { ok: false, text: '不通 · 接口异常' }, path: null, dialect: 0, stream: true, compat: null };
     last.r.tier = 2;
@@ -1938,10 +1950,11 @@
     var isClaude = /(^|[\/:_])claude/.test(m);
     var isGemini = /(^|[\/:_])gemini/.test(m);
     var order;
-    if (isClaude) order = ['messages', 'chat', 'responses', 'gemini', 'completions'];
+    /* 非 Gemini 模型严禁尝试 Gemini 原生 /v1beta/models/:generateContent，避免触发 12 次 403 与 WAF 封控 */
+    if (isClaude) order = ['messages', 'chat', 'responses', 'completions'];
     else if (isGemini) order = sub2First ? ['gemini', 'chat', 'responses', 'messages', 'completions'] : ['chat', 'gemini', 'responses', 'messages', 'completions'];
-    else if (sub2First) order = ['responses', 'chat', 'messages', 'gemini', 'completions'];
-    else order = ['chat', 'responses', 'messages', 'gemini', 'completions'];
+    else if (sub2First) order = ['responses', 'chat', 'messages', 'completions'];
+    else order = ['chat', 'responses', 'messages', 'completions'];
     var slot = getStationProbeSlot(st, model);
     var first = slot && slot.shape;
     /* v4.0.80：胜出端点记忆只许主端点/模型原生端点插队——
@@ -1973,6 +1986,10 @@
       identityHeaders: winUa ? buildClientIdentityHeaders(winUa, ep, { stripBeta: !!(res.compat && String(res.compat).indexOf('no_beta') >= 0), stId: st && st.id }) : ((getStationProbeSlot(st, mRef) || {}).identityHeaders || null)
     };
     probeSaveAcctCombo(st, fk, slotObj);
+    if (st && res && res.r && res.r.ok && typeof autoClearIgnoredAlertForStation === 'function') {
+      var _pAid = (st._isRunner && st._acctRef) ? st._acctRef.id : (typeof activeAcctOf === 'function' && activeAcctOf(st) ? activeAcctOf(st).id : '');
+      autoClearIgnoredAlertForStation(st.id, _pAid);
+    }
     var targets = probeSharedAllowed(st) ? [st] : [];
     if (probeSharedAllowed(st) && st._isRunner && st._parentSt && st._parentSt !== st) targets.push(st._parentSt);
     targets.forEach(function (tg) {
@@ -2314,9 +2331,10 @@ function renderConnList(force) {
   var rowEls = el.querySelectorAll('.ck-row');
   rows.forEach(function (e, i) {
     var row = rowEls[i]; if (!row) return; if (e && e.phase === 'head') return;
+    var _connStCls = e && e.ok ? 'ok' : (e && e.skipped ? '' : ((e && (e.existent || e.rateLimited || e.upstreamUnavailable)) ? 'warn' : 'err'));
     var right = (!e || !e.phase) ? ('<span class="ck-st">' + esc((e && e.staleModel && e.text) ? e.text : '等待中') + '</span>')
       : (e.phase === 'doing' ? '<span class="ck-st warn"><i class="mini-spin"></i>检测中…</span>'
-        : ((e.phase === 'stopped' || e.stopped) ? '<span class="ck-st warn">已停止</span>' : '<span class="ck-st ' + (e.ok ? 'ok' : (e.skipped ? '' : 'warn')) + '" title="' + esc(e.text + connMarks(e)) + '">' + esc(e.text) + esc(connMarks(e)) + '</span>'));
+        : ((e.phase === 'stopped' || e.stopped) ? '<span class="ck-st warn">已停止</span>' : '<span class="ck-st' + (_connStCls ? (' ' + _connStCls) : '') + '" title="' + esc(e.text + connMarks(e)) + '">' + esc(e.text) + esc(connMarks(e)) + '</span>'));
     ckSetRight(row, right);
   });
   var titleEl = document.getElementById('connTitle'), isAllModelsMode = connBatch.mode === 'allModels';
