@@ -8,7 +8,7 @@
   "scripts": {
     "check": "node scripts/check.js",
     "sync-lib": "node scripts/sync-lib.js",
-    "test": "node --test test/smoke.test.js test/auto-approve.test.js test/fix137-c.test.js test/edit-resubmit.test.js test/c18-strong-signal.test.js test/ann-pin.test.js test/activity-register-count.test.js test/remaining-vuln.test.js test/stationpack-cloud.test.js test/audit-20261229-security.test.js",
+    "test": "node --test test/smoke.test.js test/auto-approve.test.js test/fix137-c.test.js test/edit-resubmit.test.js test/c18-strong-signal.test.js test/ann-pin.test.js test/activity-register-count.test.js test/remaining-vuln.test.js test/stationpack-cloud.test.js test/audit-20261229-security.test.js test/v6-audit-b02-b10-b11.test.js test/v10-audit-b09-b10-since.test.js test/set-station-url.test.js",
     "deploy-zips": "node scripts/make-deploy-zips.js"
   },
   "version": "1.0.0"
