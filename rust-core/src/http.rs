@@ -264,11 +264,19 @@ pub(crate) async fn check_proxy_dns_ssrf(proxy_spec: &str, parsed: &Url, allow_p
     let host = parsed.host_str().unwrap_or("");
     if !allow_private && uses_proxy && !host.is_empty() && host.parse::<std::net::IpAddr>().is_err() {
         let port = parsed.port_or_known_default().unwrap_or(443);
-        if let Ok(Ok(addrs)) = tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((host, port))).await {
-            for sa in addrs {
-                if is_disallowed_ip(sa.ip()) {
-                    return Err(format!("安全拦截：代理模式下域名 {} 解析到本机/私网/保留地址，已拦截", host));
+        match tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((host, port))).await {
+            Ok(Ok(addrs)) => {
+                let list: Vec<std::net::SocketAddr> = addrs.collect();
+                // FB-01: 代理模式下 fail-closed：空解析或命中任一私网/回环/元数据地址均拦截（Clash Fake-IP 已在 is_disallowed_ip 放行）
+                if list.is_empty() {
+                    return Err(format!("安全拦截：代理模式下域名 {} DNS 解析结果为空，已按 fail-closed 拦截", host));
                 }
+                if list.iter().any(|sa| is_disallowed_ip(sa.ip())) {
+                    return Err(format!("安全拦截：代理模式下域名 {} 解析包含本机/私网/保留地址，已拦截", host));
+                }
+            }
+            Ok(Err(_)) | Err(_) => {
+                return Err(format!("安全拦截：代理模式下域名 {} 本地 DNS 预检失败或超时，已按 fail-closed 拦截", host));
             }
         }
     }

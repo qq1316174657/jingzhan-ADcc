@@ -165,6 +165,7 @@ fn dispatch_invoke_inner(cmd: &str, payload_json: &str) -> String {
         "gateway_status" => gateway_status_json(),
         "gateway_dry_run_route" => crate::gateway::gateway_dry_run_route_json(payload_json),
         "gateway_clear_logs" => gateway_clear_logs_json(),
+        "gateway_unblock_route" => crate::gateway::gateway_unblock_route_json(payload_json),
         "gateway_self_test" => gateway_self_test_json(),
         "gateway_self_test_cancel" => gateway_self_test_cancel_json(),
         "gateway_self_test_progress" => gateway_self_test_progress_json(),

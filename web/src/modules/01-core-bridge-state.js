@@ -10,8 +10,8 @@
      ================================================================ */
 
   /* ---------- 原生桥：页面侧封装 ---------- */
-  var APP_VERSION = 'v4.2.1';
-  var APP_VERSION_CODE = 4201;
+  var APP_VERSION = 'v4.2.2';
+  var APP_VERSION_CODE = 4202;
   /* W13：web 会话存活单一判定。token/cookie/refresh 任一有效即真，
      纯 cookie 站认 webHasCookie 标志或原生 cookie 存在。
      不含 cred.token/api keys（那是直连语义，不是 web 会话）。 */
@@ -541,6 +541,8 @@
               String(opts.label || ''), id);
           } else if (fnName === 'sessionFetch' && opts.acctKey && typeof MuseBridge.sessionFetchEx === 'function') {
             MuseBridge.sessionFetchEx(url, method, JSON.stringify(headers), body, String(opts.acctKey), id);
+          } else if (fnName === 'webFetch' && opts.acctKey && typeof MuseBridge.webFetchEx === 'function') {
+            MuseBridge.webFetchEx(url, method, JSON.stringify(headers), body, String(opts.acctKey), id);
           } else {
             MuseBridge[fnName](url, method, JSON.stringify(headers), body, id);
           }
@@ -827,9 +829,6 @@
     var ak = acctKeyOf(st);
     invalidateOAuthStatusCache(ak);
     try {
-      var status = (typeof getOAuthCookieStatus === 'function') ? getOAuthCookieStatus(st, { fresh: true }) : null;
-      var hasSaved = !!(status && (status.githubSaved || status.linuxdoSaved || status.googleSaved));
-      if (status && !hasSaved && !status.githubLive && !status.linuxdoLive) return true;
       var r = MuseBridge.oauthCookieRestore(ak);
       if (acctKeyOf(st) !== ak) return false;
       if (r === false && typeof pushLocalDiag === 'function') {
@@ -933,9 +932,7 @@
         ls.total = Number(((Number(ls.total) || 0) + spent).toFixed(6));
         ls.drops = (Number(ls.drops) || 0) + 1;
         ls.updatedAt = Date.now();
-        if (typeof recordSpendLedgerEntry === 'function') {
-          try { recordSpendLedgerEntry(st, spent, { source: 'delta', day: todayD }); } catch (eSl) { typeof diagSwallow === 'function' && diagSwallow('01:720', eSl); }
-        }
+        /* 金额严格以站点官网实际消耗为准：本地余额差仅留作 st.localSpend 参考，绝不写入 spendLedger 冒充实扣 */
       }
     }
     st.localSpend = ls;
@@ -967,6 +964,10 @@
      操作，manual 绕排队上限但仍串行；browse/keys 不进门。 */
   function openWebNative(url, mode, title, hint, acctKey) {
     if ((mode === 'login' || mode === 'autock') && typeof withWebLoginGate === 'function') {
+      /* P4: 用户手动打开内置浏览器时，若后台自动离屏重登正在占门，立即抢占取消后台项让路 */
+      if (typeof preemptAutoWebLogin === 'function') {
+        try { preemptAutoWebLogin(); } catch (ePre) { typeof diagSwallow === 'function' && diagSwallow('01:preemptWebLogin', ePre); }
+      }
       return withWebLoginGate(function () {
         return openWebNativeInner(url, mode, title, hint, acctKey);
       }, { manual: true, tag: acctKey || '',
@@ -1018,7 +1019,8 @@
   var _credObjCache = Object.create(null);
   var _storeCacheAt = Object.create(null);
   var _credObjCacheAt = Object.create(null);
-  var CRED_CACHE_TTL_MS = 1500;
+  /* ADR-012 CredSnapshotCache */
+  var CRED_CACHE_TTL_MS = 60000;
   function storeCacheFresh(k) {
     if (!Object.prototype.hasOwnProperty.call(_storeRawCache, k)) return false;
     if (String(k).indexOf('cred_') !== 0) return true;
@@ -1210,7 +1212,7 @@
     'bgCkSkipReason', 'bgCkSkipText', 'bgCkSkipAt', 'bgReasonCode', 'bgReasonText', 'bgReasonAt', 'bgReasonDay',
     'manualReloginRequired', 'manualReloginRequiredAt', 'expiredAt', 'bgGenApplied', 'sub2NoRefreshAt',
     'pageModePending', 'pageModePendingAt', 'checkinConfirmPending', 'checkinConfirmPendingAt', 'serverDateUntrusted',
-    '_lastDroppedCookieProbeAt', 'identityQuarantineSummary', 'quarantineAction', 'credGen', 'lastCkMethod', 'lastOkTransport', '_srvMs', '_srvRecvMs', '_srvFbDay', '_statusAt', 'balAnchor', 'loginCheck', 'lastKnownBal', 'lastKnownBalAt', 'usageDisabled', 'localSpend', 'acctStatus', 'banReason', 'banAt'
+    '_lastDroppedCookieProbeAt', 'identityQuarantineSummary', 'quarantineAction', 'credGen', 'lastCkMethod', 'lastOkTransport', '_srvMs', '_srvRecvMs', '_srvFbDay', '_statusAt', 'balAnchor', 'loginCheck', 'lastKnownBal', 'lastKnownBalAt', 'usageDisabled', 'localSpend', 'acctStatus', 'banned', 'banReason', 'banAt'
   ];
   /* 4.2.1-03 首页与工具自定义配置（密度 / 首页模块 / 工具快捷入口置顶与隐藏 / 恢复默认） */
   var UI_CUSTOM_LS = 'jz_ui_custom_v1';
@@ -1624,6 +1626,9 @@
     var st = vst._parentSt, acct = vst._acctRef;
     if (!byId(st.id) || !acctByIdExact(st, acct.id)) return true;
     if (vst._initOrigin && siteOrigin(st) !== vst._initOrigin) return true;
+    if (typeof AccountSessionBoundary !== 'undefined' && AccountSessionBoundary && typeof AccountSessionBoundary.isStale === 'function') {
+      return AccountSessionBoundary.isStale(acct, vst._initSlotGen);
+    }
     return (Number(acct._slotGen) || 0) !== (Number(vst._initSlotGen) || 0);
   }
   function commitAcctRunner(vst, commitOpts) {
@@ -1632,7 +1637,10 @@
     if (!byId(st.id) || !acctByIdExact(st, acct.id)) return false;
     commitOpts = commitOpts || {};
     if (vst._initOrigin && siteOrigin(st) !== vst._initOrigin && !commitOpts.allowOriginChange) return false;
-    if (!commitOpts.allowSlotChange && (Number(acct._slotGen) || 0) !== (Number(vst._initSlotGen) || 0)) return false;
+    var _slotChanged = (typeof AccountSessionBoundary !== 'undefined' && AccountSessionBoundary && typeof AccountSessionBoundary.isStale === 'function')
+      ? AccountSessionBoundary.isStale(acct, vst._initSlotGen)
+      : ((Number(acct._slotGen) || 0) !== (Number(vst._initSlotGen) || 0));
+    if (!commitOpts.allowSlotChange && _slotChanged) return false;
     var selChanged = (Number(acct._selVer) || 0) !== (Number(vst._initSelVer) || 0);
     var initS = vst._initShared || null;
     if (!commitOpts.skipShared) {
@@ -1686,6 +1694,14 @@
       return raw ? JSON.parse(raw) : null;
     } catch (e) { return null; }
   }
+  function getCredFresh(st) {
+    try {
+      var k = credKeyOf(st);
+      var raw = (typeof Store !== 'undefined' && Store && typeof Store.getFresh === 'function')
+        ? Store.getFresh(k) : Store.get(k);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
   var _AUTH_CRED_FIELDS = [
     'webToken', 'webTokenExp', 'webRefresh', 'webRefreshPending', 'webRefreshPendingAt',
     'webRefreshPendingReason', 'webRefreshQuarantined', 'webRefreshManualRequired',
@@ -1706,6 +1722,10 @@
     } catch (eT) { typeof diagSwallow === 'function' && diagSwallow('01:writeCredTombstone', eT); }
   }
   function setCred(st, cred, opts) {
+    return setCredFor(st, cred, null, opts);
+  }
+  function setCredFor(st, cred, acct, opts) {
+    var _ckey = credKeyOf(st, acct);
     try {
       // P1-4 / P0: 仅当鉴权/令牌字段相对最新落盘值发生实质变更时才走同步 commit；
       // opts.clearAuth=true 用于主动退出登录/切站型真清凭据，跳过 fresh 回填防复活旧令牌，并同步推进 credGen 阻断在途后台回写。
@@ -1718,11 +1738,11 @@
         var freshGen = 0;
         var fresh = null;
         try {
-          var freshRaw = Store.getFresh(credKeyOf(st));
+          var freshRaw = Store.getFresh(_ckey);
           fresh = freshRaw ? JSON.parse(freshRaw) : null;
           /* W47：删账号/删站后凭据键已删，独立墓碑键仍在，旧异步写不得重建 */
           if (!fresh && !clearAuth) {
-            var tombRaw = Store.getFresh(credKeyOf(st) + '__tomb');
+            var tombRaw = Store.getFresh(_ckey + '__tomb');
             if (tombRaw) fresh = JSON.parse(tombRaw);
           }
         } catch (eFresh) { typeof diagSwallow === 'function' && diagSwallow('01:setCred:fresh', eFresh); }
@@ -1791,8 +1811,8 @@
         delete cred.apiKey;
       }
       var _putRes = (useSyncCommit && typeof Store.putSync === 'function')
-        ? Store.putSync(credKeyOf(st), JSON.stringify(cred))
-        : Store.put(credKeyOf(st), JSON.stringify(cred));
+        ? Store.putSync(_ckey, JSON.stringify(cred))
+        : Store.put(_ckey, JSON.stringify(cred));
       if (_putRes === false) throw new Error('凭据同步落盘回执 false');
       return true;
     } catch (e) {
@@ -2000,13 +2020,26 @@
     }
     if (busy) return { state: 'checking', cls: 'pending', text: '正在核验登录态…', expired: false };
     var lchk = (a && a.loginCheck) || (a === st ? st.loginCheck : null);
-    var stState = (a && a.state) || st.state || 'idle';
-    var hasBlk = !!((a && a.reloginBlock) || (a === st && st.reloginBlock));
-    /* 硬规则：若当前账号状态为 needlogin 或存在重登阻断，一律优先呈现已失效，绝不残留旧的「有效」 */
-    if ((stState === 'needlogin' || hasBlk)
-        && !(cred && cred.sessionOk && cred.sessionAt && lchk && lchk.at && Number(cred.sessionAt) > Number(lchk.at) && !hasBlk)) {
+    var stState = (a && a !== st) ? (a.state || 'idle') : ((a && a.state) || st.state || 'idle');
+    var blkReason = String((a && a.reloginBlock) || (a === st ? st.reloginBlock : '') || '');
+    var isTransientBlk = /^(waf|challenge|timeout|net-error|verify|queue_full|queue_timeout|session_switched)$/.test(blkReason);
+    var hasHardBlk = !!(blkReason && !isTransientBlk);
+    if (lchk && lchk.at && !hasHardBlk && stState !== 'needlogin') {
+      var ltPre = fmtTime(lchk.at);
+      if (lchk.state === 'waf') return { state: 'waf', cls: 'warn', text: '人机盾拦截 · ' + ltPre, expired: false };
+      if (lchk.state === 'congested') return { state: 'congested', cls: 'warn', text: '渠道拥堵/超时，登录态保留 · ' + ltPre, expired: false };
+      if (lchk.state === 'net') return { state: 'net', cls: 'warn', text: '网络/代理超时 · ' + ltPre, expired: false };
+    }
+    /* 硬规则：若当前账号状态为 needlogin 或存在实质性重登阻断（排除瞬时风控/网络类），一律优先呈现已失效 */
+    if ((stState === 'needlogin' || hasHardBlk)
+        && !(cred && cred.sessionOk && cred.sessionAt && lchk && lchk.at && Number(cred.sessionAt) > Number(lchk.at) && !hasHardBlk)) {
       var expAt = (lchk && lchk.state === 'expired' && lchk.at) ? (' · ' + fmtTime(lchk.at)) : '';
       return { state: 'expired', cls: 'warn', text: '已失效' + expAt + '（需重登）', expired: true };
+    }
+    if (blkReason && isTransientBlk) {
+      var blkState = (blkReason === 'waf' || blkReason === 'challenge' || blkReason === 'verify') ? 'waf' : 'net';
+      var blkTxt = blkState === 'waf' ? '需完成安全/人机验证（登录态保留）' : '重登遇到网络/排队超时（登录态保留）';
+      return { state: blkState, cls: 'warn', text: blkTxt, expired: false };
     }
     if (lchk && lchk.at) {
       var lt = fmtTime(lchk.at);
@@ -2144,12 +2177,12 @@
   }
   var _detHdrPresetOpen = false;
   var DET_HEADER_PRESETS = [
-    { name: 'Claude CLI', desc: '模拟 Claude Code 官方客户端', headers: { 'User-Agent': 'claude-cli/2.1.355 (external, cli)', 'anthropic-version': '2023-06-01' } },
-    { name: 'Codex CLI', desc: '模拟 Codex CLI 客户端', headers: { 'User-Agent': 'codex_cli_rs/0.179.0 (Linux 6.6.0; aarch64) xterm-256color', 'originator': 'codex_cli_rs' } },
+    { name: 'Claude CLI', desc: '模拟 Claude Code 官方客户端', headers: { 'User-Agent': 'claude-cli/2.1.358 (external, cli)', 'anthropic-version': '2023-06-01' } },
+    { name: 'Codex CLI', desc: '模拟 Codex CLI 客户端', headers: { 'User-Agent': 'codex_cli_rs/0.180.0 (Linux 6.6.0; aarch64) xterm-256color', 'originator': 'codex_cli_rs' } },
     { name: 'OpenCode', desc: '模拟 OpenCode 客户端', headers: { 'User-Agent': 'opencode/2.6.7', 'HTTP-Referer': 'https://opencode.ai', 'X-Title': 'opencode' } },
     { name: 'Roo Code', desc: '模拟 Roo Code 客户端', headers: { 'User-Agent': 'RooCode/3.0', 'HTTP-Referer': 'https://roocode.com', 'X-Title': 'Roo Code' } },
     { name: 'Cline', desc: '模拟 Cline 客户端', headers: { 'User-Agent': 'Cline/3.0', 'HTTP-Referer': 'https://cline.bot', 'X-Title': 'Cline' } },
-    { name: 'Cherry Studio', desc: '模拟 Cherry Studio 桌面端', headers: { 'HTTP-Referer': 'https://cherry-ai.com', 'X-Title': 'Cherry Studio' } },
+    { name: 'Cherry Studio', desc: '模拟 Cherry Studio 桌面端', headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) CherryStudio/2.2.12 Chrome/134.0.6998.179 Electron/35.1.5 Safari/537.36', 'HTTP-Referer': 'https://cherry-ai.com', 'X-Title': 'Cherry Studio' } },
     { name: 'Chrome 桌面 UA', desc: '常规浏览器 User-Agent', headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' } }
   ];
   function formatDetailHeadersJson(st) {
@@ -2211,13 +2244,7 @@
     if (!st || !inp) return false;
     var raw = String(inp.value || '').trim();
     if (!raw) {
-      if (st.customHeaders) {
-        delete st.customHeaders;
-        saveStations('now');
-        if (typeof scheduleGatewayRouteSync === 'function') scheduleGatewayRouteSync();
-        if (!silent) tipMsg('已清空自定义请求头');
-      }
-      return true;
+      return clearDetailCustomHeaders(stId, silent);
     }
     try {
       var parsed = JSON.parse(raw);
@@ -2227,11 +2254,21 @@
       }
       var clean = (typeof sanitizeCustomHeaders === 'function') ? sanitizeCustomHeaders(parsed) : parsed;
       if (clean && Object.keys(clean).length) {
-        st.customHeaders = clean;
-        inp.value = JSON.stringify(clean, null, 2);
+        if (typeof splitAndStoreStationCustomHeaders === 'function') {
+          splitAndStoreStationCustomHeaders(st, clean);
+          if (st._hdrVaultClearFailed) {
+            delete st._hdrVaultClearFailed;
+            if (!silent) tipMsg('更新安全区请求头失败，请解锁后重试', 3200, 'err');
+            return false;
+          }
+          if (!st.customHeaders) delete st.customHeaders;
+        } else {
+          st.customHeaders = clean;
+        }
+        var mergedDisp = (typeof getMergedStationCustomHeaders === 'function') ? getMergedStationCustomHeaders(st) : st.customHeaders;
+        inp.value = mergedDisp ? JSON.stringify(mergedDisp, null, 2) : '';
       } else {
-        delete st.customHeaders;
-        inp.value = '';
+        return clearDetailCustomHeaders(stId, silent);
       }
       saveStations('now');
       if (typeof scheduleGatewayRouteSync === 'function') scheduleGatewayRouteSync();
@@ -2243,16 +2280,34 @@
       return false;
     }
   }
-  function clearDetailCustomHeaders(stId) {
+  function clearDetailCustomHeaders(stId, silent) {
     var st = byId(stId);
-    if (!st) return;
+    if (!st) return false;
     var inp = document.getElementById('detCustomHeadersInp');
+    if (typeof splitAndStoreStationCustomHeaders === 'function') {
+      splitAndStoreStationCustomHeaders(st, null);
+      if (st._hdrVaultClearFailed) {
+        delete st._hdrVaultClearFailed;
+        if (!silent) { doHaptic('warn'); tipMsg('清空原生安全区敏感请求头失败，请先解锁后重试', 3400, 'err'); }
+        return false;
+      }
+    } else if (st.id && window.MuseBridge && typeof MuseBridge.deleteStationSensitiveHeaders === 'function') {
+      var delRes = false;
+      try { delRes = MuseBridge.deleteStationSensitiveHeaders(st.id) !== false; } catch (eClrH) { delRes = false; diagSwallow('01:clearHdr', eClrH); }
+      if (!delRes) {
+        if (!silent) { doHaptic('warn'); tipMsg('清空原生安全区敏感请求头失败，请先解锁后重试', 3400, 'err'); }
+        return false;
+      }
+    }
+    if (typeof invalidateStationSensHeadersCache === 'function') invalidateStationSensHeadersCache(st.id);
     if (inp) inp.value = '';
     delete st.customHeaders;
+    st.hasSensitiveHeaders = false;
     saveStations('now');
     if (typeof scheduleGatewayRouteSync === 'function') scheduleGatewayRouteSync();
     doHaptic('tick');
-    tipMsg('已清空自定义请求头');
+    if (!silent) tipMsg('已清空自定义请求头');
+    return true;
   }
   var REMARK_TAGS_LS = 'relayRemarkTagsV1';
   var DEFAULT_REMARK_TAGS = ['赠送：', '充值：', '活动：', '公益', '限速'];
@@ -2577,6 +2632,10 @@
   }
   var _originWebLockMap = {};
   function withOriginWebLock(origin, fn, opts) {
+    if (typeof AccountSessionBoundary !== 'undefined'
+        && AccountSessionBoundary && typeof AccountSessionBoundary.withOriginLock === 'function') {
+      return AccountSessionBoundary.withOriginLock(origin || '_global_', opts || {}, function () { return fn(); });
+    }
     var key = origin || '_global_';
     var prev = _originWebLockMap[key] || Promise.resolve();
     var timeoutMs = (opts && opts.timeoutMs > 0) ? opts.timeoutMs : 45000;
@@ -2736,9 +2795,10 @@
     } catch (eNg) { typeof diagSwallow === 'function' && diagSwallow('01:ckClearNativeGuard', eNg); }
     try {
       var cr = getCred(st);
-      if (cr && (cr.ckSubmittedAt || cr.ckSubmittedDay)) {
+      if (cr && (cr.ckSubmittedAt || cr.ckSubmittedDay || cr.ckPrecheckUnknownBlockedAt)) {
         delete cr.ckSubmittedAt;
         delete cr.ckSubmittedDay;
+        delete cr.ckPrecheckUnknownBlockedAt;
         setCred(st, cr);
       }
     } catch (eCc) { typeof diagSwallow === 'function' && diagSwallow('01:2002', eCc); }
@@ -3057,8 +3117,9 @@
       clearOriginCookies(st);
     }
     var apiOrg = st.apiHost ? originOf(st.apiHost) : '';
-    // P1-3: 非主动退出/清授权场景清理 localStorage 时保留 refresh 凭据键，防止重试丢 refresh_token
-    var keepRefreshOnClean = !opts.isLogout && !opts.clearOAuth && opts.preserveRefresh !== false;
+    // P1-3 + L-P0-1: 同源多账号/主动退出/清授权/显式清登录绝不保留旧 token 键防串号；
+    // 单账号非退出刷新场景默认保留 refresh 凭据键防止重试丢 refresh_token
+    var keepRefreshOnClean = !isPeer && !opts.isLogout && !opts.clearOAuth && !opts.cleanLogin && opts.preserveRefresh !== false;
     if (hasWebLs()) {
       if (isPeer) { await clearWebStorage(st, { shared: true, preserveRefresh: keepRefreshOnClean }); }
       else {
@@ -3153,13 +3214,28 @@
     if (pk === 'direct_api') return 'payg';
     return 'prepaid';
   }
+  function parseSubscriptionExpireMs(raw) {
+    if (raw == null || raw === '') return 0;
+    if (typeof raw === 'number') return isFinite(raw) ? raw : 0;
+    var s = String(raw).trim();
+    if (!s) return 0;
+    /* v10-B08: 纯日期 YYYY-MM-DD 按设备本地零点解析，与 Android SimpleDateFormat("yyyy-MM-dd") 完全一致，消除 UTC+8 8小时偏差 */
+    var dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (dm) {
+      var y = Number(dm[1]), mo = Number(dm[2]), d = Number(dm[3]);
+      var dt = new Date(y, mo - 1, d, 0, 0, 0, 0);
+      if (dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d) return dt.getTime();
+      return 0;
+    }
+    var parsed = Date.parse(s);
+    return isNaN(parsed) ? 0 : parsed;
+  }
   function subscriptionDaysLeft(st) {
     if (!st || !st.subExpireAt) return null;
-    var ts = 0;
-    if (typeof st.subExpireAt === 'number') ts = st.subExpireAt;
-    else { var parsed = Date.parse(String(st.subExpireAt).trim()); if (!isNaN(parsed)) ts = parsed; }
+    var ts = parseSubscriptionExpireMs(st.subExpireAt);
     if (!ts) return null;
-    return Math.ceil((ts - Date.now()) / 86400000);
+    var days = Math.ceil((ts - Date.now()) / 86400000);
+    return days === 0 ? 0 : days;
   }
   function stationCostTierOf(st) {
     if (!st) return 1;
@@ -3556,7 +3632,9 @@
   var _lastSavedStationsJson = null;
   function flushSaveStations(fromMeta) {
     var mark = window.mirrorPerf ? mirrorPerf.begin() : null;
-    try { return flushSaveStationsImpl(fromMeta === true); }
+    /* v15: 保留 'durable' 同步落盘模式，避免 saveStations('now') 退化为异步写盘在崩溃/重建时丢新加站点 */
+    var mode = fromMeta === 'durable' ? 'durable' : (fromMeta === true);
+    try { return flushSaveStationsImpl(mode); }
     finally { if (mark !== null) mirrorPerf.part('站点保存',mark); }
   }
   function flushSaveStationsImpl(fromMeta) {
@@ -3569,8 +3647,14 @@
       if (st && st.customHeaders && Object.keys(st.customHeaders).some(isSensitiveHeaderKey)) splitAndStoreStationCustomHeaders(st, st.customHeaders);
     });
     var savedOk = false;
+    var _sqliteCommittedNow = false;
     if (window.MirrorDb && typeof window.MirrorDb.isSqliteOnly === 'function' && window.MirrorDb.isSqliteOnly()) {
-      savedOk = true;
+      if (fromMeta === 'durable' && typeof window.MirrorDb.syncStationsNow === 'function') {
+        savedOk = !!window.MirrorDb.syncStationsNow(stations);
+        _sqliteCommittedNow = savedOk;
+      } else {
+        savedOk = true;
+      }
     } else try {
       /* F-06 修复：覆盖前把上一版轮换到 .bak，写坏了还能捞。
          v4.0.67 降频：全量轮转是同步大 IO，60 秒内只轮一次 */
@@ -3601,17 +3685,33 @@
       }
     }
     if (savedOk) {
-      if (window.MirrorDb && typeof window.MirrorDb.syncStationsAsync === 'function') {
+      if (!_sqliteCommittedNow && window.MirrorDb && typeof window.MirrorDb.syncStationsAsync === 'function') {
         try { window.MirrorDb.syncStationsAsync(stations); } catch (eDbSt) { typeof diagSwallow === 'function' && diagSwallow('01:2794', eDbSt); }
       }
-      if (!fromMeta && typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(false);
-      if (typeof syncNativeProxyMap === 'function') syncNativeProxyMap();
+      if (fromMeta === 'durable') {
+        if (typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(false);
+        if (typeof syncNativeProxyMap === 'function') syncNativeProxyMap();
+      } else {
+        if (!window._persistIdlePending) {
+          window._persistIdlePending = true;
+          var _runIdlePersist = function () {
+            window._persistIdlePending = false;
+            if (!fromMeta && typeof syncNativeMetaToAndroid === 'function') syncNativeMetaToAndroid(false);
+            if (typeof syncNativeProxyMap === 'function') syncNativeProxyMap();
+          };
+          if (typeof requestIdleCallback === 'function') {
+            requestIdleCallback(_runIdlePersist, { timeout: 450 });
+          } else {
+            setTimeout(_runIdlePersist, 120);
+          }
+        }
+      }
     }
     return savedOk;
   }
   function saveStations(defer) {
     if (typeof scheduleGatewayRouteSync === 'function') scheduleGatewayRouteSync();
-    if (defer === 'now') return flushSaveStations();
+    if (defer === 'now') return flushSaveStations('durable');
     if (defer || isAnyBatchActiveForSave()) {
       // 长刷新定期保存，结束时提前补齐。切后台、显式同步保存仍然立即执行。
       if (!_saveStationsT) _saveStationsT = setTimeout(flushSaveStations,
@@ -4068,11 +4168,12 @@
       var _lsObj = (st.localSpend && typeof st.localSpend === 'object') ? st.localSpend : null;
       var _stDayLs = typeof stationTodayStr === 'function' ? stationTodayStr(st) : todayStr();
       var _hasBalForDelta = d.balance != null && isFinite(Number(d.balance));
-      if (d.today == null && (_lsObj || _hasBalForDelta)) {
+      var _skipDeltaOnFail = !!(!_hasBalForDelta && st.sessionError);
+      if (d.today == null && !_skipDeltaOnFail && (_lsObj || _hasBalForDelta)) {
         d.today = _lsObj ? (_lsObj.day === _stDayLs ? (Number(_lsObj.today) || 0) : 0) : 0;
         d.costFromDelta = true;
       }
-      if (d.total == null && (_lsObj || _hasBalForDelta)) {
+      if (d.total == null && !_skipDeltaOnFail && (_lsObj || _hasBalForDelta)) {
         d.total = _lsObj ? (Number(_lsObj.total) || 0) : 0;
         d.costFromDelta = true;
       }
@@ -4565,11 +4666,20 @@
   }
   function tagFor(st) {
     if (st.state === 'loading') return { cls: 'site-tag load', text: '更新中' };
-    if (st.state === 'needlogin' || (typeof resolveAcctLoginView === 'function' && resolveAcctLoginView(st).expired)) return { cls: 'site-tag', text: '待登录' };
+    var _lvTag = (typeof resolveAcctLoginView === 'function') ? resolveAcctLoginView(st) : null;
+    if (st.state === 'needlogin' || (_lvTag && _lvTag.expired)) return { cls: 'site-tag', text: '待登录' };
     if (st.state === 'error') return { cls: 'site-tag err', text: '接口异常' };
+    /* L4: 登录态读取遇网络超时/人机盾/拥堵时，禁止亮绿灯虚报「实时数据」 */
+    if (st.webLogin && _lvTag && (_lvTag.state === 'net' || _lvTag.state === 'waf' || _lvTag.state === 'congested')) {
+      return { cls: 'site-tag warn', text: _lvTag.state === 'waf' ? '人机盾拦截' : (_lvTag.state === 'congested' ? '渠道拥堵' : '读取超时') };
+    }
     if (st.live) {
       var _ageMs = Date.now() - (Number(st.live.updatedAt) || 0);
-      if (!st.live.updatedAt || _ageMs > 30 * 60 * 1000) return { cls: 'site-tag', text: '缓存数据' };
+      if (!st.live.updatedAt || _ageMs > 30 * 60 * 1000 || st.live.balanceStale) return { cls: 'site-tag', text: '缓存数据' };
+      var _hasPrimaryBal = st.live.balance != null || st.live.unmetered ||
+        (st.live.keyQuota && st.live.keyQuota.remaining != null) ||
+        (st.live.points != null && Number(st.live.points) > 0);
+      if (!_hasPrimaryBal) return { cls: 'site-tag warn', text: '余额暂缺' };
       return { cls: 'site-tag live', text: '实时数据' };
     }
     if (st.models) return { cls: 'site-tag live', text: '模型已接入' };
@@ -4632,6 +4742,9 @@ function flushDeferredUiSyncs() {
   } else if (activeTab === 'tools' && _toolsDirty) {
     syncToolsBodyInPlace(false, true);
   }
+  if (typeof ViewSync !== 'undefined' && ViewSync && typeof ViewSync.flush === 'function') {
+    ViewSync.flush({ force: true });
+  }
 }
 function markTabSliding(ms) {
   isTabSliding = true;
@@ -4646,11 +4759,12 @@ function markTabSliding(ms) {
   }, ms || 410);
 }
 
-var TAB_ORDER = ['stations', 'chat', 'tools'];
-function tabIndexOf(tab) { var idx = TAB_ORDER.indexOf(tab); return idx >= 0 ? idx : 0; }
+var TAB_ORDER = ['stations', 'gateway', 'tools'];
+function tabIndexOf(tab) { if (tab === 'chat') tab = 'gateway'; var idx = TAB_ORDER.indexOf(tab); return idx >= 0 ? idx : 0; }
 function applyTabTrackClasses(track, bar, tab) {
-  if (track) { track.classList.toggle('at-chat', tab === 'chat'); track.classList.toggle('at-tools', tab === 'tools'); }
-  if (bar) { bar.classList.toggle('at-chat', tab === 'chat'); bar.classList.toggle('at-tools', tab === 'tools'); bar.classList.remove('at-community'); }
+  if (tab === 'chat') tab = 'gateway';
+  if (track) { track.classList.toggle('at-gateway', tab === 'gateway'); track.classList.toggle('at-tools', tab === 'tools'); }
+  if (bar) { bar.classList.toggle('at-gateway', tab === 'gateway'); bar.classList.toggle('at-tools', tab === 'tools'); bar.classList.remove('at-community'); }
 }
 /* DevTools深测修复：隐藏页 inert+aria-hidden 同步，设 inert 前先把焦点
    迁出（到目标导航钮或 blur 降级），防焦点落屏外/读屏遍历不可见页。
@@ -4705,15 +4819,15 @@ function resumeTabContent(tab) {
     else if (warmed) syncAllToolThumbs(false);
   } else if (tab === 'stations' && _ovDirty && !current) {
     syncOverviewInPlace(true, { force: true });
-  } else if (tab === 'chat' && typeof ensureChatStudioReady === 'function') {
-    ensureChatStudioReady();
+  } else if (tab === 'gateway' && typeof ensureGatewayTabReady === 'function') {
+    ensureGatewayTabReady();
   }
 }
 
 // 仅保留最近 12 次切换的时长和固定页面代号。帧后回调是估算值，不能代表屏幕实际呈现时间。
 var switchTiming = (function () {
   var rows = [];
-  var names = {stations:'站点', chat:'助手', tools:'工具', community:'分享', detail:'详情', filter:'筛选', panel:'栏目'};
+  var names = {stations:'站点', gateway:'网关', tools:'工具', community:'分享', detail:'详情', filter:'筛选', panel:'栏目'};
   function begin(tab) {
     var t = performance.now(), click = window.event;
     if (click && click.type !== 'click' && click.type !== 'touchend') click = null;
@@ -4742,6 +4856,7 @@ var switchTiming = (function () {
 })();
 
 function switchTab(tab) {
+  if (tab === 'chat') tab = 'gateway';
   if (TAB_ORDER.indexOf(tab) < 0) tab = 'stations';
   var finishSwitch = switchTiming.begin(tab);
   var cm = document.getElementById('communityHost');
@@ -4749,17 +4864,13 @@ function switchTab(tab) {
   if (fromCommunity && typeof closeCommunity === 'function') closeCommunity(false, tab);
   var prevTab = activeTab;
   if (prevTab !== tab && tab !== 'stations' && manageMode) toggleManage();
-  if (prevTab === 'chat' && tab !== 'chat') {
-    document.body.classList.remove('chat-typing');
-    var ci = document.getElementById('chatInput');
-    if (ci && document.activeElement === ci) { try { ci.blur(); } catch (eB) { typeof diagSwallow === 'function' && diagSwallow('01:3706', eB); } }
-  }
+  if (prevTab === 'gateway' && tab !== 'gateway' && typeof pauseGatewayTabIfNeeded === 'function') pauseGatewayTabIfNeeded();
   /* 防抖切页：离开站点页时待执行的搜索同步取消并标脏，回页 force 补齐，
      不在滑入动画中途整页更新；查询词已存 ovSearchQuery 不丢 */
   if (prevTab === 'stations' && tab !== 'stations' && typeof cancelOvSearchDebounce === 'function') cancelOvSearchDebounce();
-  if (prevTab === 'chat' && tab !== 'chat' && typeof cancelChatModelSearchDebounce === 'function') cancelChatModelSearchDebounce();
   activeTab = tab; var changedTab = prevTab !== tab;
-  document.body.classList.toggle('tab-chat', tab === 'chat');
+  if (typeof syncNativeBackIntercept === 'function') syncNativeBackIntercept();
+  document.body.classList.toggle('tab-gateway', tab === 'gateway');
   document.body.classList.toggle('tab-tools', tab === 'tools');
   if (changedTab && !refreshing) resetPtrIndicator();
   /* 仅真实触摸横滑才挂 body.tab-sliding 门禁；点击切页走 MirrorSpringFold + afterTabFrame，立即清掉残留滑门禁 */
@@ -4779,14 +4890,13 @@ function switchTab(tab) {
     cm.classList.add('no-anim');
     cm.classList.toggle('from-left', tab === 'tools');
   }
-  var nS = document.getElementById('navStations'), nC = document.getElementById('navChat'), nT = document.getElementById('navTools'), nCm = document.getElementById('navCommunity');
-  if (nCm) { nCm.classList.remove('active'); nCm.setAttribute('aria-current', 'false'); }
+  var nS = document.getElementById('navStations'), nG = document.getElementById('navGateway'), nT = document.getElementById('navTools');
   if (nS) { nS.classList.toggle('active', tab === 'stations'); nS.setAttribute('aria-current', tab === 'stations' ? 'page' : 'false'); }
-  if (nC) { nC.classList.toggle('active', tab === 'chat'); nC.setAttribute('aria-current', tab === 'chat' ? 'page' : 'false'); }
+  if (nG) { nG.classList.toggle('active', tab === 'gateway'); nG.setAttribute('aria-current', tab === 'gateway' ? 'page' : 'false'); }
   if (nT) { nT.classList.toggle('active', tab === 'tools'); nT.setAttribute('aria-current', tab === 'tools' ? 'page' : 'false'); }
-  var pRoot = document.getElementById('pagesRoot'), pChat = document.getElementById('chatView'), pTools = document.getElementById('toolsView');
-  var _navFocus = tab === 'tools' ? nT : (tab === 'chat' ? nC : nS);
-  [[pRoot, tab === 'stations'], [pChat, tab === 'chat'], [pTools, tab === 'tools']].forEach(function (pair) {
+  var pRoot = document.getElementById('pagesRoot'), pGw = document.getElementById('gatewayView'), pTools = document.getElementById('toolsView');
+  var _navFocus = tab === 'tools' ? nT : (tab === 'gateway' ? nG : nS);
+  [[pRoot, tab === 'stations'], [pGw, tab === 'gateway'], [pTools, tab === 'tools']].forEach(function (pair) {
     if (!pair[0]) return;
     jzSetHostInert(pair[0], !pair[1], _navFocus);
   });
@@ -4801,7 +4911,7 @@ function switchTab(tab) {
   }
   if ((changedTab || fromCommunity) && window.YouthMotion) YouthMotion.pulseTabLiquid(bar);
   if ((changedTab || fromCommunity) && window.MirrorSpringFold) {
-    MirrorSpringFold.enterPage(tab === 'tools' ? pTools : tab === 'chat' ? pChat : pRoot);
+    MirrorSpringFold.enterPage(tab === 'tools' ? pTools : tab === 'gateway' ? pGw : pRoot);
   }
   afterTabFrame(tab, function () { resumeTabContent(tab); });
   document.body.classList.remove('dock-compact');
@@ -4963,6 +5073,22 @@ function stationSearchMatch(st) {
   }
   return false;
 }
+var ovSearchExpanded = false;
+function toggleOvSearchBar() {
+  ovSearchExpanded = !ovSearchExpanded;
+  if (!ovSearchExpanded && String(ovSearchQuery || '').trim()) {
+    cancelOvSearch();
+    return;
+  }
+  doHaptic('tick');
+  syncOverviewInPlace(true, { fromFilter: true, force: true });
+  if (ovSearchExpanded) {
+    requestAnimationFrame(function () {
+      var inp = document.getElementById('ovSearchInp');
+      if (inp) { try { inp.focus(); } catch (eF) { diagSwallow('01:ovFocus', eF); } }
+    });
+  }
+}
 function onOvSearchFocus(focused) {
   var bar = document.getElementById('ovSearchBar');
   var wrap = document.getElementById('ovSearchRow');
@@ -4993,6 +5119,7 @@ function onOvSearchFocus(focused) {
 function cancelOvSearch() {
   if (_ovSearchDebT) { clearTimeout(_ovSearchDebT); _ovSearchDebT = null; }
   ovSearchQuery = '';
+  ovSearchExpanded = false;
   var inp = document.getElementById('ovSearchInp');
   if (inp) { inp.value = ''; inp.blur(); }
   var clr = document.getElementById('ovSearchClr');
@@ -5109,15 +5236,32 @@ try {
 } catch (eOvGrp) { typeof diagSwallow === 'function' && diagSwallow('01:3983', eOvGrp); }
 function saveOvGrpCollapsed() { try { localStorage.setItem(OV_GRP_COL_LS, JSON.stringify(ovGrpCollapsedMap || {})); } catch (eSgC) { typeof diagSwallow === 'function' && diagSwallow('01:3984', eSgC); } }
 function normalizeCustomGroup(raw) { return String(raw == null ? '' : raw).replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 16); }
+function stationHasPaidTag(st) {
+  if (!st) return false;
+  if (String(st.stationKind || '').toLowerCase() === 'paid') return true;
+  var cg = normalizeCustomGroup(st.customGroup || '');
+  if (cg && (cg.indexOf('付费') >= 0 || cg.indexOf('自费') >= 0)) return true;
+  var rm = (typeof normalizeRemark === 'function') ? normalizeRemark(st.remark || '') : String(st.remark || '').trim();
+  if (rm) {
+    var hasNeg = rm.indexOf('非付费') >= 0 || rm.indexOf('不付费') >= 0 || rm.indexOf('免付费') >= 0;
+    if (!hasNeg && (rm.indexOf('付费') >= 0 || rm.indexOf('自费') >= 0)) return true;
+  }
+  if (Array.isArray(st.tags) && st.tags.some(function (tg) {
+    var s = String(tg || '').trim();
+    return s.indexOf('付费') >= 0 && s.indexOf('非付费') < 0;
+  })) return true;
+  return false;
+}
 function stationGroupInfo(st) {
   if (!st) return { key: 'fam:newapi', label: 'New API', custom: false, order: 20 };
-  var cg = ovUseCustomGroup ? normalizeCustomGroup(st.customGroup || '') : '';
-  if (cg) return { key: 'custom:' + cg, label: cg, custom: true, order: 1 };
+  if (stationHasPaidTag(st)) {
+    return { key: 'fam:付费中转', label: '付费中转', custom: false, order: 1 };
+  }
   var fam = (typeof stationFamilyBadgeText === 'function') ? stationFamilyBadgeText(st) : 'New API';
   var ordMap = {
-    '官方直连': 6, 'OpenRouter': 7, 'DeepSeek': 8, '硅基流动': 8, 'Moonshot': 8,
+    '付费中转': 1, '官方直连': 6, 'OpenRouter': 7, 'DeepSeek': 8, '硅基流动': 8, 'Moonshot': 8,
     '订阅套餐': 9, 'Sub2API': 10, 'New API': 20, 'One Hub': 22, 'Veloera': 25,
-    'VoAPI': 30, '付费中转': 32, '自定义': 40, '本地引擎': 45, 'API Key': 50
+    'VoAPI': 30, '自定义': 40, '本地引擎': 45, 'API Key': 50
   };
   return { key: 'fam:' + fam, label: fam, custom: false, order: ordMap[fam] || 60 };
 }
@@ -5132,7 +5276,7 @@ function isOvGroupOpen(grpKey, grpIdx) {
     if (Object.prototype.hasOwnProperty.call(ovGrpCollapsedMap, grpKey)) return !ovGrpCollapsedMap[grpKey];
     return true;
   }
-  return grpIdx === 0;
+  return grpIdx < 2;
 }
 function setOvViewMode(mode) {
   var next = (mode === 'flat') ? 'flat' : 'group';
@@ -5213,7 +5357,12 @@ function toggleOvGroupCard(grpKey) {
   var willOpen = card ? !card.classList.contains('open') : !!ovGrpCollapsedMap[grpKey];
   ovGrpCollapsedMap[grpKey] = !willOpen;
   if (card) {
-    if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
+    if (window.MirrorMotionCore && typeof MirrorMotionCore.fold === 'function') {
+      MirrorMotionCore.fold(card, willOpen, {
+        openClass: 'open', drawerSel: ':scope > .ov-cat-drawer', innerSel: ':scope > .ov-cat-drawer-inner',
+        chevSel: ':scope > .ov-cat-head .ov-cat-chev svg', headSel: ':scope > .ov-cat-head', staggerSel: '.mini'
+      });
+    } else if (window.MirrorSpringFold && typeof MirrorSpringFold.toggleCard === 'function') {
       MirrorSpringFold.toggleCard(card, willOpen, {
         openClass: 'open', drawerSel: ':scope > .ov-cat-drawer', innerSel: ':scope > .ov-cat-drawer-inner',
         chevSel: ':scope > .ov-cat-head .ov-cat-chev svg', headSel: ':scope > .ov-cat-head', staggerSel: '.mini'
@@ -5225,6 +5374,16 @@ function toggleOvGroupCard(grpKey) {
     }
   }
   syncOvToggleAllBtn();
+  if (willOpen && card && window.MirrorUpdates && typeof MirrorUpdates.syncNumbers === 'function') {
+    setTimeout(function () {
+      if (!card || !card.isConnected || !card.classList.contains('open')) return;
+      var nums = card.querySelectorAll('.ov-cat-body .m-bal[data-count]');
+      if (nums.length && pageEls && pageEls[0]) {
+        if (window.MirrorMotionCore && typeof MirrorMotionCore.syncNumbers === 'function') MirrorMotionCore.syncNumbers(pageEls[0], true, Array.prototype.slice.call(nums, 0, 6));
+        else MirrorUpdates.syncNumbers(pageEls[0], true, Array.prototype.slice.call(nums, 0, 6));
+      }
+    }, 110);
+  }
   afterFoldClick(false);
 }
 function syncOvToggleAllBtn() {
@@ -5422,6 +5581,7 @@ function toolsRenderSignature() {
     autoReloginCfg && autoReloginCfg.enabled ? 1 : 0,
     typeof bgSchedCfg !== 'undefined' && bgSchedCfg ? (bgSchedCfg.bgCheckin ? 1 : 0) + '' + (bgSchedCfg.bgRefresh ? 1 : 0) : '',
     themeMode, fxMode,
+    (typeof mirrorUiCustom !== 'undefined' && mirrorUiCustom) ? JSON.stringify(mirrorUiCustom) : '',
     stSum
   ].join('#');
 }
@@ -5473,6 +5633,10 @@ function syncToolsBodyInPlace(animBars, force) {
   tmp.innerHTML = buildTools();
   syncToolsLeftCardInPlace(false, force);
   if (typeof syncCkStatInline === 'function') syncCkStatInline(force);
+  var gridO = tb.querySelector('.tool-grid-2x2'), gridN = tmp.querySelector('.tool-grid-2x2');
+  if (gridO && gridN && gridO.innerHTML !== gridN.innerHTML) {
+    morphHtmlInPlace(gridO, gridN.innerHTML, {});
+  }
   ['checkinAllBtn', 'connTestBtn', 'fetchModelsBtn', 'fetchKeysBtn'].forEach(function (bid) {
     var bo = tb.querySelector('#' + bid), bn = tmp.querySelector('#' + bid);
     if (!bo || !bn) return;
@@ -6115,7 +6279,7 @@ function isAnyModalOpen() {
     'renameSheet', 'keySheet', 'connOverlay', 'keysOverlay', 'ckCfgSheet',
     'ckHubOverlay', 'acctSheet', 'pwSheet', 'menuSheet', 'backupSheet', 'ckLedgerOverlay',
     'modelsBatchOverlay', 'ckModeSheet', 'browserStateSheet', 'protoSheet', 'reloginOverlay',
-    'latOverlay', 'spFetchOverlay', 'webdavSheet', 'bgSyncSheet', 'gatewaySheet', 'alertCenterSheet', 'assetBreakdownSheet', 'spendLedgerOverlay', 'diagOverlay', 'updateSheet', 'chatModelOverlay', 'chatWsOverlay', 'chatSessOverlay', 'chatFilesOverlay', 'chatCfgSheet', 'chatPreviewOverlay', 'chatRunModal', 'chatImgViewer', 'chatSketchOverlay', 'chatPromptsOverlay', 'exportCfgOverlay'];
+    'latOverlay', 'spFetchOverlay', 'webdavSheet', 'bgSyncSheet', 'alertCenterSheet', 'assetBreakdownSheet', 'spendLedgerOverlay', 'diagOverlay', 'updateSheet', 'gwLogDetailModal', 'gwQuickChatOverlay', 'exportCfgOverlay'];
   for (var i = 0; i < ids.length; i++) {
     var el = document.getElementById(ids[i]);
     if (el && el.classList.contains('open')) return true;
@@ -6643,12 +6807,11 @@ function buildMini(st, pageIdx) {
       : (_mHasPts && _mTotPts > 0 ? ('+' + _mPtsTxt) : (totInfo.balFromKey ? '合计钥额' : (!totInfo.hasLive && totInfo.balance != null ? '示例合计' : '合计余额')));
     var expSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>';
 
-    return '<div class="mini mini-multi' + (expOpen ? ' expanded' : '') + '" data-stid="' + esc(st.id) + '">' +
+    return '<div class="mini mini-multi ov-card-row' + (expOpen ? ' expanded' : '') + '" data-stid="' + esc(st.id) + '">' +
       '<div class="mini-head" onclick="onMiniRowClick(' + pageIdx + ')">' +
-        '<span class="dot' + (mDot ? ' ' + mDot : '') + '"></span>' +
         '<div class="m-main">' +
-          '<div class="m-name-line"><div class="m-name">' + (st.starred ? '<span class="mini-star" aria-label="已收藏">★</span>' : '') + esc(st.name) + '</div>' + stationKindPillHtml(st) + headBadge + '</div>' +
-          '<div class="m-status">' + headSubHtml + '</div>' +
+          '<div class="m-name-line"><span class="dot' + (mDot ? ' ' + mDot : '') + '"></span><div class="m-name">' + (st.starred ? '<span class="mini-star" aria-label="已收藏">★</span>' : '') + esc(st.name) + '</div><span class="mini-pill acct">' + accts.length + '号</span></div>' +
+          '<div class="m-status">' + headBadge + '<span class="m-mdl-cnt">' + headSubHtml + '</span></div>' +
           remarkHtml +
         '</div>' +
         '<div class="st-right">' +
@@ -6725,30 +6888,40 @@ function buildMini(st, pageIdx) {
       var _akT = acctKeyOf(st, actA), _dayT = stationTodayStr(st);
       todayLed = (typeof ckLedgerTodayEntry === 'function') ? ckLedgerTodayEntry(_akT, _dayT) : null;
     } catch (eLed) { typeof diagSwallow === 'function' && diagSwallow('01:5637', eLed); }
-    if (todayLed && Number(todayLed.origAmt) > 0.0001) {
+    if (cs && cs.ok && cs.ms > 0) {
+      balTagText = fmtLatencyMs(cs.ms);
+      balTagCls = ' cost';
+    } else if (isSingleNeedLogin) {
+      balTagText = '需重登';
+      balTagCls = ' warn';
+    } else if (todayLed && Number(todayLed.origAmt) > 0.0001) {
       balTagText = '今签 ' + fmtMoneyDelta(st, Number(todayLed.origAmt));
       balTagCls = ' inc';
     } else if (st.live && d.today != null && d.today > 0.0001) {
       var _cMin = dispCur(st);
       balTagText = (_cMin.points || _cMin.tokens || d.today >= 0.005) ? ('今耗 ' + fmtMoney(st, d.today)) : ('今耗 <' + (_cMin.sym || '$') + '0.01');
       balTagCls = ' cost';
-    } else if (cs && cs.ok && cs.ms > 0) {
-      balTagText = fmtLatencyMs(cs.ms);
-      balTagCls = ' cost';
     }
   }
-  return '<div class="mini" data-stid="' + esc(st.id) + '" onclick="onMiniRowClick(' + pageIdx + ')">' +
-    '<span class="dot' + (dotCls ? ' ' + dotCls : '') + '"></span>' +
+  var _mdlCntMini = (typeof stationModelsOf === 'function') ? stationModelsOf(st).length : ((st.models && st.models.length) || 0);
+  var _rowBadge = ckPill || connPill || (isCheckinDisabled(st) ? '<span class="mini-pill">免签</span>' : '');
+  var _rowSubTxt = _mdlCntMini > 0
+    ? ('<span class="m-mdl-cnt">' + _mdlCntMini + ' 模型</span>')
+    : ('<span class="m-mdl-cnt">' + statusHtml + '</span>');
+  if (actBanned || isSingleNeedLogin || (cs && !cs.ok && !cs.staleModel && !cs.skipped)) {
+    _rowSubTxt = '<span class="m-mdl-cnt">' + statusHtml + '</span>';
+  }
+  return '<div class="mini ov-card-row" data-stid="' + esc(st.id) + '" onclick="onMiniRowClick(' + pageIdx + ')">' +
     '<div class="m-main">' +
-      '<div class="m-name-line"><div class="m-name">' + (st.starred ? '<span class="mini-star" aria-label="已收藏">★</span>' : '') + esc(st.name) + '</div>' + stationKindPillHtml(st) + acctPill + connPill + ckPill + '</div>' +
-      '<div class="m-status">' + statusHtml + '</div>' +
+      '<div class="m-name-line"><span class="dot' + (dotCls ? ' ' + dotCls : '') + '"></span><div class="m-name">' + (st.starred ? '<span class="mini-star" aria-label="已收藏">★</span>' : '') + esc(st.name) + '</div>' + acctPill + '</div>' +
+      '<div class="m-status">' + _rowBadge + _rowSubTxt + '</div>' +
       remarkHtml +
     '</div>' +
     '<div class="st-right">' +
       '<div>' + bal + (balTagText ? '<div class="st-bal-tag' + balTagCls + '">' + esc(balTagText) + '</div>' : '') + '</div>' +
       ((stationFilter === 'todo' && !actBanned && !isCheckinDisabled(st) && !isSiteCheckinDisabledToday(st) && !checkinToday(st) && st.webLogin)
         ? ('<button type="button" class="mini-qck-btn" aria-label="快捷签到" onclick="event.stopPropagation();doCheckin(\'' + escJs(st.id) + '\')">' + (ckSingles[acctKeyOf(st, actA)] ? '签中' : '签到') + '</button>')
-        : '<div class="m-chev">›</div>') +
+        : '') +
     '</div>' +
   '</div>';
 }

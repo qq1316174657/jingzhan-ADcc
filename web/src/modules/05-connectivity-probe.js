@@ -58,8 +58,8 @@
      codex_cli_rs 0.20.0 → 0.179.0（rust-v0.179.0，12-04 发布），
      claude-cli 2.0.14 → 2.1.258（当前 2.1.x，12-04 已发 2.1.337）。
      Cline/Roo 查无专属模型请求 UA（走 SDK/默认 fetch），不入池。 */
-  var CLAUDE_CLI_VER = '2.1.355';
-  var CODEX_CLI_VER = '0.179.0';
+  var CLAUDE_CLI_VER = '2.1.358';
+  var CODEX_CLI_VER = '0.180.0';
   var CLAUDE_VER_LS = 'relay_claude_cli_ver_v1';
   var _ccVerSyncAt = 0;
   var _ccVerSyncP = null;
@@ -153,7 +153,7 @@
     'GeminiCLI/0.1.21',
     'pi/0.73.1 (linux; node/v24.22.1; arm64)',
     'AiCode/1.0.0',
-    'OpenAI/JS 4.77.0'
+    'OpenAI/JS 7.83.0'
   ];
   var _clientUuidCache = {};
   function _genPseudoUuidV4() {
@@ -224,7 +224,7 @@
   }
   function _buildClaudeCodeBillingHeader(msgText, ver, entrypoint) {
     var txt = String(msgText || '');
-    var v = String(ver || CLAUDE_CLI_VER || '2.1.355');
+    var v = String(ver || CLAUDE_CLI_VER || '2.1.358');
     var ep = String(entrypoint || 'cli');
     var sampled = (txt.charAt(4) || '0') + (txt.charAt(7) || '0') + (txt.charAt(20) || '0');
     var verHash = _sha256HexSync('59cf53e54c78' + sampled + v).slice(0, 3);
@@ -279,7 +279,7 @@
     if (shape === 'messages' || fk === 'claude') return 'claude-cli/' + CLAUDE_CLI_VER + ' (external, cli)';
     if (shape === 'responses' || fk === 'codex') return 'codex_cli_rs/' + CODEX_CLI_VER + ' (Linux 6.6.0; aarch64) xterm-256color';
     if (shape === 'gemini' || fk === 'gemini') return 'GeminiCLI/0.1.21';
-    return 'OpenAI/JS 4.77.0';
+    return 'OpenAI/JS 7.83.0';
   }
   function uaOrderForModel(st, model, ep) {
     var out = [];
@@ -355,7 +355,7 @@
       var isVs = u.indexOf('codex_vscode') === 0;
       h['originator'] = isVs ? 'codex_vscode' : 'codex_cli_rs';
       var vm = u.match(/\/([0-9]+\.[0-9]+\.[0-9]+)/);
-      h['version'] = vm ? vm[1] : '0.179.0';
+      h['version'] = vm ? vm[1] : '0.180.0';
       if (!opts.stripBeta) {
         /* v4.3.4：对齐 GitHub openai/codex rust-v0.179.0 完整官方请求头集
            (codex-rs/core/src/client.rs + codex-api/src/endpoint/responses.rs) */
@@ -383,7 +383,7 @@
           h['anthropic-beta'] = 'claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,prompt-caching-2024-07-31';
           h['anthropic-dangerous-direct-browser-access'] = 'true';
           h['x-stainless-lang'] = 'js';
-          h['x-stainless-package-version'] = '1.24.0';
+          h['x-stainless-package-version'] = '1.25.0';
           h['x-stainless-os'] = 'Linux';
           h['x-stainless-arch'] = 'arm64';
           h['x-stainless-runtime'] = 'node';
@@ -469,7 +469,7 @@
         path: extra.path !== undefined ? extra.path : (prev.path || tg.probePath || null),
         dialect: extra.dialect !== undefined ? extra.dialect : (prev.dialect || 0),
         stream: extra.stream !== undefined ? !!extra.stream : !!prev.stream,
-        streamOnly: !!prev.streamOnly,
+        streamOnly: extra.streamOnly !== undefined ? !!extra.streamOnly : !!prev.streamOnly,
         compat: nextCompat,
         ua: ua ? ua : (prev.ua || null),
         /* v4.0.85：成功的完整身份头集随 slot 持久化，聊天发送
@@ -1478,7 +1478,7 @@
     var t0 = Date.now();
     var res;
     var headers;
-    var effProbeUa = stationEffectiveUa(st, (tier2 && cred._probeUa) ? cred._probeUa : 'OpenAI/JS 4.77.0');
+    var effProbeUa = stationEffectiveUa(st, (tier2 && cred._probeUa) ? cred._probeUa : 'OpenAI/JS 7.83.0');
     var uaH = buildClientIdentityHeaders(effProbeUa, shape, {
       uid: tier2 ? cred.probeUserId : '',
       veloera: !!st.veloera,
@@ -1678,7 +1678,7 @@
     }
     var customUa = stationCustomUserAgent(st);
     var knownUaEmb = (typeof normalizeKnownClientUa === 'function') ? normalizeKnownClientUa(st.probeUa || '') : '';
-    var effUa = stationEffectiveUa(st, customUa || knownUaEmb || 'OpenAI/JS 4.77.0');
+    var effUa = stationEffectiveUa(st, customUa || knownUaEmb || 'OpenAI/JS 7.83.0');
     var headers = Object.assign({
       'Authorization': 'Bearer ' + cred.apiKey,
       'Accept': 'application/json'
@@ -1809,7 +1809,7 @@
     );
     var triedUaMap = {};
     var last = null;
-    if (knownUa && knownUa !== 'OpenAI/JS 4.77.0') {
+    if (knownUa && knownUa !== 'OpenAI/JS 7.83.0') {
       var cKnown = Object.assign({}, cred, { _probeUa: knownUa });
       var rKnown = await probeEndpointTry(st, cKnown, model, ep, true, opts);
       if (rKnown.r.dead) { rKnown.r.tier = 2; rKnown.r.ua = null; return rKnown; }
@@ -1847,7 +1847,7 @@
     for (var i = 0; i < uas.length && uaTriedHere < maxUaPerEp; i++) {
       if (cred && cred._budget && cred._budget.left <= minReserve) break;
       var candUa = uas[i];
-      if (!candUa || candUa === 'OpenAI/JS 4.77.0' || triedUaMap[candUa]) continue;
+      if (!candUa || candUa === 'OpenAI/JS 7.83.0' || triedUaMap[candUa]) continue;
       triedUaMap[candUa] = true;
       uaTriedHere++;
       var c2 = Object.assign({}, cred, { _probeUa: candUa });
@@ -1986,6 +1986,16 @@
       identityHeaders: winUa ? buildClientIdentityHeaders(winUa, ep, { stripBeta: !!(res.compat && String(res.compat).indexOf('no_beta') >= 0), stId: st && st.id }) : ((getStationProbeSlot(st, mRef) || {}).identityHeaders || null)
     };
     probeSaveAcctCombo(st, fk, slotObj);
+    if (res && res.r) {
+      res.r._probeSlot = {
+        shape: slotObj.shape || null,
+        path: slotObj.path || null,
+        compat: slotObj.compat || null,
+        ua: slotObj.ua || null,
+        stream: !!slotObj.stream,
+        streamOnly: !!slotObj.streamOnly
+      };
+    }
     if (st && res && res.r && res.r.ok && typeof autoClearIgnoredAlertForStation === 'function') {
       var _pAid = (st._isRunner && st._acctRef) ? st._acctRef.id : (typeof activeAcctOf === 'function' && activeAcctOf(st) ? activeAcctOf(st).id : '');
       autoClearIgnoredAlertForStation(st.id, _pAid);
@@ -2460,10 +2470,15 @@ function renderConnList(force) {
     var ms = Math.max(0, Number(info.ms) || 0);
     if (!realSt._modelVerifyMap) realSt._modelVerifyMap = {};
     if (!realSt._modelVerifyMap[ak]) realSt._modelVerifyMap[ak] = {};
+    var _prevVmSync = realSt._modelVerifyMap[ak][model];
+    var _probeSnapSync = info.probe || info._probeSlot || (_prevVmSync && _prevVmSync.probe) || null;
     realSt._modelVerifyMap[ak][model] = {
       ok: ok, skipped: !!info.skipped, ms: ms, stream: !!info.stream,
+      protocol: info.protocol || (_probeSnapSync && _probeSnapSync.shape) || null,
+      probe: _probeSnapSync,
       respModel: info.respModel || model, text: ok ? '' : String(info.text || '').slice(0, 72), at: nowAt
     };
+    if (ok && typeof scheduleGatewayRouteSync === 'function') scheduleGatewayRouteSync();
     var vst = makeAcctRunner(realSt, a);
     var curTarget = a.testModel || (realSt.activeAcctId === a.id ? realSt.testModel : null);
     var curSum = connSummaryOf(vst);
@@ -2605,9 +2620,13 @@ function renderConnList(force) {
               var prevOkSameRun = !!(prevVm && prevVm.ok && prevVm.at && prevVm.at >= connSingles[ak].startedAt);
               if (r.ok || !prevOkSameRun) {
                 st._modelVerifyMap[ak][r.model] = {
-                  ok: !!r.ok, skipped: !!r.skipped, ms: msElapsed, stream: !!r.stream,
+                  ok: !!r.ok, skipped: !!r.skipped, ms: msElapsed, stream: !!r.stream, web: !!r.web,
+                  protocol: r.protocol || null,
+                  probe: r._probeSlot || (prevVm && prevVm.probe) || null,
+                  keyTail: (r.ok && keys[ki]) ? keyTail(keys[ki]) : null,
                   respModel: r.respModel || r.model, text: r.ok ? '' : String(r.text || '').slice(0, 72), at: Date.now()
                 };
+                if (r.ok && typeof scheduleGatewayRouteSync === 'function') scheduleGatewayRouteSync();
               }
             }
             pushConnLog(vst, {
@@ -2863,9 +2882,13 @@ function renderConnList(force) {
                   var prevOkBatch = !!(prevVmB && prevVmB.ok && prevVmB.at && prevVmB.at >= (connBatch.startedAt || 0));
                   if (r.ok || !prevOkBatch) {
                     st._modelVerifyMap[akBatch][r.model] = {
-                      ok: !!r.ok, skipped: !!r.skipped, ms: ent.ms, stream: !!r.stream,
+                      ok: !!r.ok, skipped: !!r.skipped, ms: ent.ms, stream: !!r.stream, web: !!r.web,
+                      protocol: r.protocol || null,
+                      probe: r._probeSlot || (prevVmB && prevVmB.probe) || null,
+                      keyTail: (r.ok && keys[ki]) ? keyTail(keys[ki]) : null,
                       respModel: r.respModel || r.model, text: r.ok ? '' : String(r.text || '').slice(0, 72), at: Date.now()
                     };
+                    if (r.ok && typeof scheduleGatewayRouteSync === 'function') scheduleGatewayRouteSync();
                   }
                 }
                 pushConnLog(vst, {
@@ -3069,20 +3092,25 @@ function renderConnList(force) {
               ent.phase = 'doing'; scheduleAmList();
               var vst = makeAcctRunner(st, acct), t0 = Date.now(), r = null, usedKeyIdx = 0;
               var maxKeyProbe = keys.length;
+              var bestAmR = null, bestAmRank = -1;
               for (var kTry = 0; kTry < maxKeyProbe && !cCtl.stopped; kTry++) {
                 usedKeyIdx = kTry;
                 try { r = await cCtl.race(probeExplicitModelWithKey(vst, Object.assign({}, cred, { apiKey: keys[kTry], keys: [keys[kTry]], _abort: cCtl }), ent.targetModel)); }
                 catch (eP) { r = { ok: false, model: ent.targetModel, text: '不通 · 接口异常' + (eP && eP.message ? (' · ' + String(eP.message).slice(0, 80)) : '') }; }
                 if (r === BATCH_ABORTED || (r && r.aborted) || cCtl.stopped) break;
-                if (r && (r.ok || r.skipped)) break;
-                if (!(r && (r.keyRejected || r.permDenied || r.modelMissing))) break;
+                if (r && (r.ok || r.skipped)) { bestAmR = r; break; }
+                var amRk = probeVerdictRank(r, (r && r.protocol) || 'chat');
+                if (!bestAmR || amRk > bestAmRank) { bestAmR = r; bestAmRank = amRk; }
+                if (r && (r.accountBanned || r.netFail)) break;
               }
               if (r === BATCH_ABORTED || (r && r.aborted) || cCtl.stopped) { ent.phase = 'stopped'; ent.ok = false; ent.stopped = true; ent.text = '已停止'; scheduleAmList(); break; }
-              if (!r) r = { ok: false, model: ent.targetModel, text: '不通 · 接口异常' };
+              r = bestAmR || r || { ok: false, model: ent.targetModel, text: '不通 · 接口异常' };
               ent.phase = 'done'; ent.untested = false; ent.stopped = false; ent.ok = !!r.ok; ent.skipped = !!r.skipped; ent.ms = r.skipped ? 0 : Math.max(1, Date.now() - t0);
               ent.model = ent.targetModel; ent.respModel = r.respModel || null; ent.ua = r.ua || null; ent.tier = (r.tier === 0 || r.tier === 2) ? r.tier : null; ent.web = !!r.web; ent.stream = !!r.stream;
               ent.text = formatConnRowText({ ok: ent.ok, ms: ent.ms, model: ent.model, respModel: ent.respModel, text: r.text, hideModelSuffix: true });
-              st._modelVerifyMap[ak][ent.targetModel] = { ok: ent.ok, skipped: ent.skipped, ms: ent.ms, stream: ent.stream, respModel: ent.respModel, text: ent.ok ? '' : String(ent.text || '').slice(0, 72), at: Date.now() };
+              var _prevAmVm = st._modelVerifyMap[ak][ent.targetModel];
+              st._modelVerifyMap[ak][ent.targetModel] = { ok: ent.ok, skipped: ent.skipped, ms: ent.ms, stream: ent.stream, web: ent.web, protocol: r.protocol || null, probe: r._probeSlot || (_prevAmVm && _prevAmVm.probe) || null, keyTail: (ent.ok && keys[usedKeyIdx]) ? keyTail(keys[usedKeyIdx]) : null, respModel: ent.respModel, text: ent.ok ? '' : String(ent.text || '').slice(0, 72), at: Date.now() };
+              if (ent.ok && typeof scheduleGatewayRouteSync === 'function') scheduleGatewayRouteSync();
               mResults.push({ ok: ent.ok, skipped: ent.skipped, model: ent.model, respModel: ent.respModel, ms: ent.ms, ua: ent.ua, tier: ent.tier, web: ent.web, stream: ent.stream, reason: String(r.text || '').replace(/^不通 · /, ''), text: r.text });
               if (ent.ok) noteKeyResult(vst, usedKeyIdx, 'ok', ent.web ? 'probe+web' : undefined, 'callable');
               commitAcctRunner(vst, { onlyFields: [], noSave: true, skipFields: ['testModel', 'testModelStale', 'testModelPendingVerify'] }); scheduleAmList();
@@ -3123,7 +3151,6 @@ function renderConnList(force) {
       if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
       renderAll(null); renderConnList();
       if (document.getElementById('modelOverlay') && document.getElementById('modelOverlay').classList.contains('open')) renderModelItems();
-      if (document.getElementById('chatModelOverlay') && document.getElementById('chatModelOverlay').classList.contains('open')) renderChatModelPicker();
       flushQueuedShortcut();
     }
   }
@@ -3428,7 +3455,7 @@ function renderConnList(force) {
     saveStations();
     if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
     renderProtoSheet();
-    if (typeof renderAll === 'function') renderAll(st.id);
+    if (typeof syncDetailInPlace === 'function') syncDetailInPlace(st.id); else if (typeof renderAll === 'function') renderAll(st.id);
     tipMsg(val ? ('已手动锁定协议：' + protoShortName(val) + (probeProtoManualVerified(st) ? '（已验证）' : '（未验证）')) : '已切回自动识别协议', 0, 'ok');
   }
   function applyProtoDetectResult() {
@@ -3451,7 +3478,7 @@ function renderConnList(force) {
       saveStations();
       if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
       renderProtoSheet();
-      if (typeof renderAll === 'function') renderAll(st.id);
+      if (typeof syncDetailInPlace === 'function') syncDetailInPlace(st.id); else if (typeof renderAll === 'function') renderAll(st.id);
       tipMsg('✓ 已锁定连通协议：' + protoShortName(okEps[0]), 0, 'ok');
     } else {
       st.probeProtoManual = null;
@@ -3460,7 +3487,7 @@ function renderConnList(force) {
       saveStations();
       if (typeof syncGatewayRoutesNow === 'function') syncGatewayRoutesNow();
       renderProtoSheet();
-      if (typeof renderAll === 'function') renderAll(st.id);
+      if (typeof syncDetailInPlace === 'function') syncDetailInPlace(st.id); else if (typeof renderAll === 'function') renderAll(st.id);
       tipMsg('✓ 已保存 ' + okEps.length + ' 种连通协议组合（自动识别）', 0, 'ok');
     }
   }
@@ -3479,10 +3506,17 @@ function renderConnList(force) {
     }
     var cred = getCred(st) || {};
     var keys = callKeysOf(cred, st);
-    var apiKey = cred.apiKey || keys[0];
+    var prefPk = (typeof pickPrimaryKey === 'function') ? pickPrimaryKey(cred) : '';
+    if (prefPk && keys.indexOf(prefPk) > 0) {
+      keys = [prefPk].concat(keys.filter(function (x) { return x !== prefPk; }));
+    }
+    var apiKey = keys[0] || cred.apiKey || '';
     if (!apiKey) {
       tipMsg('当前站点暂无可用 API 密钥，请先获取密钥', 0, 'warn');
       return;
+    }
+    if (window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') {
+      try { MuseBridge.clearDnsCache(); } catch (eDnsP) { typeof diagSwallow === 'function' && diagSwallow('05:protoClearDns', eDnsP); }
     }
     var ctl = makeBatchAbort();
     var eps = ['chat', 'responses', 'messages', 'gemini'];
@@ -3532,25 +3566,35 @@ function renderConnList(force) {
       resMap[ep] = { state: 'testing', ok: false, text: '检测中…', model: m };
       renderProtoSheet();
       var t0 = Date.now();
-      /* 参考 magpie testWait=20s：给每条协议独立 35s 窗口与 12 枪预算，不因慢站被误判「已停止」 */
-      var epCred = Object.assign({}, cred, {
-        apiKey: apiKey,
-        _abort: ctl,
-        _budget: { left: 12, last: null, netFails: 0 },
-        _deadlineAt: Date.now() + 35000,
-        _reqTimeoutMs: 20000
-      }, puid ? { probeUserId: puid } : {});
+      /* 参考 magpie testWait=20s：给每条协议独立 35s 窗口与 18 枪预算，并支持多钥回退 */
+      var res = null, rr = { ok: false, text: '不通' };
+      var protoKeys = keys.length ? keys : [apiKey];
       try {
-        /* 参考 magpie DetectBase：先锁定主路径探测，避免主路径返回真实 JSON 403/400 后被次级路径变体 HTML 404 覆盖 */
-        var res = await probeWithEscalation(st, epCred, m, ep, { reserveShots: 0, pathLock: null });
-        var rr = (res && res.r) || { ok: false, text: '不通' };
-        /* 仅当主路径明确 404/HTML (pathDead) 时再放开路径变体兜底 */
-        if (!ctl.stopped && !rr.ok && rr.pathDead && !rr.timedOut && epCred._budget.left > 1) {
-          var resVar = await probeWithEscalation(st, epCred, m, ep, { reserveShots: 0 });
-          if (resVar && resVar.r && (resVar.r.ok || !resVar.r.pathDead)) {
-            res = resVar;
-            rr = resVar.r;
+        for (var pki = 0; pki < protoKeys.length && !ctl.stopped; pki++) {
+          var epCred = Object.assign({}, cred, {
+            apiKey: protoKeys[pki],
+            keys: [protoKeys[pki]],
+            _abort: ctl,
+            _budget: { left: PROBE_REQ_CAP, last: null, netFails: 0 },
+            _deadlineAt: Date.now() + 35000,
+            _reqTimeoutMs: 20000
+          }, puid ? { probeUserId: puid } : {});
+          /* 参考 magpie DetectBase：先锁定主路径探测，避免主路径返回真实 JSON 403/400 后被次级路径变体 HTML 404 覆盖 */
+          var curRes = await probeWithEscalation(st, epCred, m, ep, { reserveShots: 0, pathLock: null });
+          var curRr = (curRes && curRes.r) || { ok: false, text: '不通' };
+          /* 仅当主路径明确 404/HTML (pathDead) 时再放开路径变体兜底 */
+          if (!ctl.stopped && !curRr.ok && curRr.pathDead && !curRr.timedOut && epCred._budget.left > 1) {
+            var resVar = await probeWithEscalation(st, epCred, m, ep, { reserveShots: 0 });
+            if (resVar && resVar.r && (resVar.r.ok || !resVar.r.pathDead)) {
+              curRes = resVar;
+              curRr = resVar.r;
+            }
           }
+          if (!res || curRr.ok || probeVerdictRank(curRr, ep) > probeVerdictRank(rr, ep)) {
+            res = curRes;
+            rr = curRr;
+          }
+          if (curRr.ok || curRr.aborted || curRr.accountBanned || curRr.netFail) break;
         }
         var ms = Date.now() - t0;
         if (ctl.stopped) {
@@ -3585,7 +3629,7 @@ function renderConnList(force) {
     if (stRun.gen !== myGen) return; /* 旧轮不误杀新轮 */
     stRun.running = false;
     renderProtoSheet();
-    if (typeof renderAll === 'function') renderAll(stId);
+    if (typeof syncDetailInPlace === 'function') syncDetailInPlace(stId); else if (typeof renderAll === 'function') renderAll(stId);
     if (!ctl.stopped) {
       var passed = eps.filter(function (ep) { return resMap[ep] && resMap[ep].ok; });
       if (passed.length) {

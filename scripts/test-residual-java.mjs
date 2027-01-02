@@ -108,7 +108,7 @@ function fakeStorage(init) {
   };
 }
 {
-  const lsJs = extractJavaStringConst(main, 'LS_WRITE_JS');
+  const lsJs = extractJavaStringConst(read(J + 'OffscreenWebExecutor.java'), 'LS_WRITE_JS');
   const ls = fakeStorage({
     refresh_token: 'rt-top-1234567890',
     custom_refresh_token_v2: 'rt-custom-1234567890',

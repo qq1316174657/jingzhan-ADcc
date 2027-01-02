@@ -110,7 +110,6 @@ check(not re.search(r"transition\s*:[^;]*(?:\bwidth\b|\bfilter\b|\bbox-shadow\b)
 _LAYOUT_TRANSITION_BASELINE = {
     (".live-prog-bar", "grid-template-rows"): 2,
     (".live-prog-bar.show", "grid-template-rows"): 2,
-    (".chat-composer-wrap", "padding-bottom"): 1,
     ("html:not(.fx-simple) .cm-share-drawer", "grid-template-rows"): 1,
     ("html:not(.fx-simple) .cm-share-drawer.open", "grid-template-rows"): 1,
     (".cm-share-fields", "grid-template-rows"): 1,
@@ -157,7 +156,7 @@ day_xml = parse_colors(COLORS_DAY)
 night_xml = parse_colors(COLORS_NIGHT)
 check(day_xml.get("w_accent") == "#0071e3", f"Native/Web color drift: day w_accent={day_xml.get('w_accent')} != #0071e3")
 check(night_xml.get("w_accent") == "#0a84ff", f"Native/Web color drift: night w_accent={night_xml.get('w_accent')} != #0a84ff")
-check(day_xml.get("w_dim") == "#515154", f"Native/Web color drift: day w_dim={day_xml.get('w_dim')} != #515154")
+check(day_xml.get("w_dim") == "#4c5667", f"Native/Web color drift: day w_dim={day_xml.get('w_dim')} != #4c5667")
 check(night_xml.get("w_dim") == "#98989d", f"Native/Web color drift: night w_dim={night_xml.get('w_dim')} != #98989d")
 
 man_txt = open(MANIFEST_PATH, "r", encoding="utf-8").read()
@@ -172,6 +171,9 @@ check("</html>" in html.strip()[-32:], "HTML integrity: missing closing </html>"
 
 # 8. Permanent regression gate: VPN/Proxy connectivity test exemption MUST NOT be removed
 wk_java = open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/WorkspaceKit.java"), "r", encoding="utf-8").read()
+ns_java_p = os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/NetSafetyKit.java")
+if os.path.isfile(ns_java_p):
+    wk_java = wk_java + "\n" + open(ns_java_p, "r", encoding="utf-8").read()
 ma_java = open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/MainActivity.java"), "r", encoding="utf-8").read()
 hp_m = re.search(r"boolean hasEffectiveProxy\(Context ctx, URL u\)\s*\{(.*?)\n    \}", wk_java, re.S)
 check(bool(hp_m and "TRANSPORT_VPN" in hp_m.group(1)),
@@ -291,15 +293,15 @@ if os.path.isfile(db_helper_p):
           "P1 SQLite Gate: frontend must wire semantic dbInvokeSync/dbInvokeAsync")
     check("handlePutDraft(" in dbh and "listAllWorkspaceArchivesForMigration(" in dbh,
           "P1 SQLite Gate: MirrorDbHelper MUST support draft writes & native workspace archive migration")
-    check("installKvAutoWriteThrough()" in script and "MirrorDb.syncAfterRestore" in script and "MirrorDb.checkpointAsync" in script and "MirrorDb.putDraftAsync" in script,
-          "P1 SQLite Gate: frontend MUST wire KV write-through, draft sync, backup restore sync & checkpoint")
+    check("installKvAutoWriteThrough()" in script and "MirrorDb.syncAfterRestore" in script and "MirrorDb.checkpointAsync" in script,
+          "P1 SQLite Gate: frontend MUST wire KV write-through, backup restore sync & checkpoint")
     check("dbExecPool.shutdown()" in open(os.path.join(ROOT, "native-patch/src/com/adcc/relaypreview/MainActivity.java"), "r", encoding="utf-8").read(),
           "P1 SQLite Gate: MainActivity MUST checkpoint & shutdown dbExecPool on destroy")
     for fam_ck in ("'newapi'", "'sub2'", "'voapi'", "'veloera'"):
         check(f"parseCheckinResponse({fam_ck}" in script,
               f"P1 Rust Checkin Gate: 04-checkin-engine.js must wire {fam_ck} to Rust parseCheckinResponse")
-    check("loadEarlierChatMessages(" in script and "MirrorDb.listMessagesAsync(" in script,
-          "P1 SQLite Phase 7: chat UI must wire MirrorDb.listMessagesAsync pagination")
+    check("id=\"gatewayView\"" in body and "id=\"navGateway\"" in body and "id=\"gwQuickChatOverlay\"" in body,
+          "P1 Architecture Gate: 3-Tab gatewayView, navGateway & lightweight gwQuickChatOverlay wired")
     check("sqliteEngineRow" not in body,
           "P1 Clean UI Gate: #sqliteEngineRow must be hidden/removed from #dataAdvSheet")
     check("backupExportCbs" not in script,

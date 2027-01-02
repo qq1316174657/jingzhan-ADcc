@@ -247,9 +247,20 @@ if [[ "${HAS_NODE}" == "true" ]]; then
     node "$t" > "$LOG_TMP/test.log" 2>&1 || { cat "$LOG_TMP/test.log" >&2; fail "$t 失败"; }
     echo "  PASS $t"
   done
+  (cd cloudbase/community-cloud && npm run check > "$LOG_TMP/cloud-chk.log" 2>&1) || { cat "$LOG_TMP/cloud-chk.log" >&2; fail "cloudbase/community-cloud check (_lib 同步/语法) 失败"; }
+  echo "  PASS cloudbase/community-cloud npm run check"
+  (cd cloudbase/community-cloud && node scripts/make-deploy-zips.js "$LOG_TMP/cb-zips" > "$LOG_TMP/cloud-zip.log" 2>&1) || { cat "$LOG_TMP/cloud-zip.log" >&2; fail "cloudbase/community-cloud deploy-zips 验收失败"; }
+  echo "  PASS cloudbase/community-cloud deploy-zips (临时目录验收)"
   (cd cloudbase/community-cloud && npm test --silent > "$LOG_TMP/cloud.log" 2>&1) || { cat "$LOG_TMP/cloud.log" >&2; fail "cloudbase/community-cloud 测试失败"; }
   echo "  PASS cloudbase/community-cloud npm test"
-  pass "JS 全套测试通过（web/test + scripts/test-*.mjs + 云函数）"
+  CHROME_BIN="${CHROME:-$(command -v chromium || command -v google-chrome || true)}"
+  if [[ -n "${CHROME_BIN}" && -f "${ROOT_DIR}/scripts/test-login-autofill-real.mjs" ]]; then
+    CHROME="${CHROME_BIN}" node "${ROOT_DIR}/scripts/test-login-autofill-real.mjs" > "$LOG_TMP/autofill.log" 2>&1 || { cat "$LOG_TMP/autofill.log" >&2; fail "真 Chrome 自动填入实测失败"; }
+    echo "  PASS scripts/test-login-autofill-real.mjs (真 Chrome)"
+  else
+    warn "未检测到 Chromium/Chrome，跳过真 Chrome 自动填入实测（CI 安装浏览器后自动启用）"
+  fi
+  pass "JS 全套测试通过（web/test + scripts/test-*.mjs + 云函数全检）"
 elif [[ "${SKIP_MISSING_TOOLS}" == "true" ]]; then
   warn "未检测到 node，跳过 JS 全套测试（--skip-missing-tools）"
 else

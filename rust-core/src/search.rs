@@ -26,6 +26,8 @@ static RE_NUM_ENTITY: Lazy<Option<Regex>> = Lazy::new(|| Regex::new(r"&#(x?[0-9a
 static RE_MULTI_SPACE: Lazy<Option<Regex>> = Lazy::new(|| Regex::new(r"[ \t\x0B\f\r]+").ok());
 static RE_MULTI_NL: Lazy<Option<Regex>> = Lazy::new(|| Regex::new(r"\n{3,}").ok());
 static RE_BING_IMG: Lazy<Option<Regex>> = Lazy::new(|| Regex::new(r#"(?is)\bm="(\{&quot;.*?\})""#).ok());
+static RE_BING_IMG_SQ: Lazy<Option<Regex>> = Lazy::new(|| Regex::new(r#"(?is)\bm='(\{.*?\})'"#).ok());
+static RE_BING_MURL: Lazy<Option<Regex>> = Lazy::new(|| Regex::new(r#"(?is)"murl"\s*:\s*"(https?://[^"]+)"#).ok());
 
 fn re_replace_all(re: &Option<Regex>, text: &str, rep: &str) -> String {
     match re {
@@ -275,20 +277,25 @@ fn image_query_tokens(q: &str) -> Vec<String> {
             cur.push(c);
         } else {
             let w = cur.trim_matches(|x| x == '.' || x == '-' || x == '_');
-            if w.len() >= 2 && !matches!(w, "the" | "and" | "for" | "with" | "image" | "images" | "photo" | "picture" | "pic") {
+            if w.len() >= 2 && !matches!(w, "the" | "and" | "for" | "with" | "image" | "images" | "photo" | "picture" | "pic" | "meme" | "memes" | "sticker" | "stickers" | "gif" | "emoji" | "wallpaper" | "avatar") {
                 push(w, &mut toks);
             }
             cur.clear();
         }
     }
     let w = cur.trim_matches(|x| x == '.' || x == '-' || x == '_');
-    if w.len() >= 2 && !matches!(w, "the" | "and" | "for" | "with" | "image" | "images" | "photo" | "picture" | "pic") {
+    if w.len() >= 2 && !matches!(w, "the" | "and" | "for" | "with" | "image" | "images" | "photo" | "picture" | "pic" | "meme" | "memes" | "sticker" | "stickers" | "gif" | "emoji" | "wallpaper" | "avatar") {
         push(w, &mut toks);
     }
-    // 中文连续串：去通用词后按二字块（奇数长保留尾块重叠）
+    // 中文连续串：去除搜图类别修饰词（表情包/梗图/微信/合集等）后按二字块提取核心实体词，
+    // 防止如「DeepSeek 微信表情包」拆出过多修饰块导致真实表情包标题命中不足被误杀。
     let cleaned = low
+        .replace("微信表情包", " ").replace("表情包", " ").replace("表情", " ")
+        .replace("梗图", " ").replace("动图", " ").replace("高清", " ")
+        .replace("合集", " ").replace("大全", " ").replace("素材", " ")
         .replace("图片", " ").replace("照片", " ").replace("壁纸", " ")
-        .replace("头像", " ").replace("搜图", " ").replace("找图", " ");
+        .replace("头像", " ").replace("搜图", " ").replace("找图", " ")
+        .replace("微信", " ").replace("搞笑", " ").replace("可爱", " ");
     let mut cjk: Vec<char> = Vec::new();
     let flush = |cjk: &Vec<char>, toks: &mut Vec<String>| {
         if cjk.len() == 1 {
@@ -371,6 +378,63 @@ fn image_url_ext_ok(u: &str) -> bool {
     ) || !path.contains('.')
 }
 
+fn parse_sogou_initial_state(html: &str) -> Option<Value> {
+    let marker = "window.__INITIAL_STATE__";
+    let idx = html.find(marker)?;
+    let after_marker = &html[idx + marker.len()..];
+    let eq_pos = after_marker.find('=')?;
+    let mut js = after_marker[eq_pos + 1..].trim_start();
+    if let Some(end_script) = js.find("</script>") {
+        js = &js[..end_script];
+    }
+    if let Some(semi_fn) = js.find(";(function") {
+        js = &js[..semi_fn];
+    }
+    let js = js.trim().trim_end_matches(';').trim();
+    serde_json::from_str::<Value>(js).ok()
+}
+
+fn parse_so360_images_json(raw: &str) -> Option<Vec<(String, String, String, String)>> {
+    let j = serde_json::from_str::<Value>(raw).ok()?;
+    let arr = j.get("list").and_then(|v| v.as_array())?;
+    let mut out = Vec::new();
+    for item in arr {
+        let obj = match item.as_object() { Some(o) => o, None => continue };
+        let img = obj.get("img").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let thumb = obj.get("thumb").or_else(|| obj.get("thumb_bak")).and_then(|v| v.as_str()).unwrap_or("").trim();
+        let link = obj.get("link").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let title = strip_tags_clean(obj.get("title").and_then(|v| v.as_str()).unwrap_or(""), true);
+        let primary = if is_http_or_https_url(img) { img } else if is_http_or_https_url(thumb) { thumb } else { continue };
+        let thumb_u = if is_http_or_https_url(thumb) { thumb } else { primary };
+        let src_u = if is_http_or_https_url(link) { link } else { primary };
+        out.push((title, primary.to_string(), thumb_u.to_string(), src_u.to_string()));
+    }
+    Some(out)
+}
+
+fn parse_sogou_ssr_images(html: &str) -> Option<Vec<(String, String, String, String)>> {
+    let st = parse_sogou_initial_state(html)?;
+    let arr = st.get("searchList").and_then(|s| s.get("searchList")).and_then(|v| v.as_array())?;
+    let mut out = Vec::new();
+    for item in arr {
+        let obj = match item.as_object() { Some(o) => o, None => continue };
+        let pic = obj.get("oriPicUrl").or_else(|| obj.get("picUrl")).and_then(|v| v.as_str()).unwrap_or("").trim();
+        let thumb = obj.get("thumbUrl").or_else(|| obj.get("picUrl")).and_then(|v| v.as_str()).unwrap_or("").trim();
+        let page = obj.get("url").or_else(|| obj.get("pageUrl")).and_then(|v| v.as_str()).unwrap_or("").trim();
+        let title = strip_tags_clean(obj.get("title").and_then(|v| v.as_str()).unwrap_or(""), true);
+        let primary = if is_http_or_https_url(pic) { pic } else if is_http_or_https_url(thumb) { thumb } else { continue };
+        let thumb_u = if is_http_or_https_url(thumb) { thumb } else { primary };
+        let src_u = if is_http_or_https_url(page) { page } else { primary };
+        out.push((title, primary.to_string(), thumb_u.to_string(), src_u.to_string()));
+    }
+    Some(out)
+}
+
+fn short_err_tag(err: &str) -> String {
+    let s = err.trim();
+    if s.chars().count() <= 36 { s.to_string() } else { format!("{}…", s.chars().take(36).collect::<String>()) }
+}
+
 pub async fn search_images(req: SearchImagesRequest) -> String {
     let q = req.query.trim().to_string();
     if q.is_empty() {
@@ -390,110 +454,248 @@ pub async fn search_images(req: SearchImagesRequest) -> String {
     let mut seen_img: HashSet<String> = HashSet::new();
     let mut filtered_out: usize = 0;
     let mut engine = String::new();
+    let mut diag: Vec<String> = Vec::new();
 
-    // 1) Bing Images Async HTML
-    let img_host = if req.intl {
-        "https://www.bing.com/images/async?q="
+    // 1) Bing Images Async HTML (双域自动回落：cn.bing.com <-> www.bing.com，兼容 VPN 与直连，支持多种属性编码)
+    let bing_hosts: [(&str, &str); 2] = if req.intl {
+        [("bing-www", "https://www.bing.com/images/async?q="), ("bing-cn", "https://cn.bing.com/images/async?q=")]
     } else {
-        "https://cn.bing.com/images/async?q="
+        [("bing-cn", "https://cn.bing.com/images/async?q="), ("bing-www", "https://www.bing.com/images/async?q=")]
     };
-    let bing_url = format!(
-        "{}{}&first=1&count={}&mmasync=1",
-        img_host,
-        encoded_q,
-        (cap * 4).max(24).min(48)
-    );
-    let mut bing_hdrs = BTreeMap::new();
-    bing_hdrs.insert("User-Agent".to_string(), DESKTOP_UA.to_string());
-    bing_hdrs.insert(
-        "Accept-Language".to_string(),
-        if req.intl {
-            "en-US,en;q=0.9,zh-CN;q=0.6".to_string()
-        } else {
-            "zh-CN,zh;q=0.9,en;q=0.8".to_string()
-        },
-    );
-    let bing_resp = execute_http_fetch(HttpFetchRequest {
-        req_id: next_req_id("img-bing"),
-        url: bing_url,
-        method: "GET".to_string(),
-        headers: bing_hdrs,
-        body: None,
-        timeout_ms: 14000,
-        max_bytes: 2 * 1024 * 1024,
-        max_redirects: Some(5),
-        with_session: false,
-        strict_same_origin_redirect: false,
-        forbid_cross_origin_307_308: false,
-        allow_private_first_hop: false,
-        proxy_spec: req.proxy_spec.clone(),
-        batch_id: String::new(),
-        default_ua: DESKTOP_UA.to_string(),
+    for (bh_idx, (bh_name, img_host)) in bing_hosts.iter().enumerate() {
+        if images.len() >= cap.min(4) && bh_idx > 0 { break; }
+        let bing_url = format!(
+            "{}{}&first=1&count={}&mmasync=1",
+            img_host,
+            encoded_q,
+            (cap * 4).max(24).min(48)
+        );
+        let mut bing_hdrs = BTreeMap::new();
+        bing_hdrs.insert("User-Agent".to_string(), DESKTOP_UA.to_string());
+        bing_hdrs.insert("Accept".to_string(), "text/html,application/xhtml+xml,*/*;q=0.8".to_string());
+        bing_hdrs.insert("Referer".to_string(), if img_host.contains("cn.bing") { "https://cn.bing.com/images/search".to_string() } else { "https://www.bing.com/images/search".to_string() });
+        bing_hdrs.insert(
+            "Accept-Language".to_string(),
+            if req.intl || bh_idx == 1 {
+                "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7".to_string()
+            } else {
+                "zh-CN,zh;q=0.9,en;q=0.8".to_string()
+            },
+        );
+        let bing_resp = execute_http_fetch(HttpFetchRequest {
+            req_id: next_req_id("img-bing"),
+            url: bing_url,
+            method: "GET".to_string(),
+            headers: bing_hdrs,
+            body: None,
+            timeout_ms: 10000,
+            max_bytes: 2 * 1024 * 1024,
+            max_redirects: Some(5),
+            with_session: false,
+            strict_same_origin_redirect: false,
+            forbid_cross_origin_307_308: false,
+            allow_private_first_hop: false,
+            proxy_spec: req.proxy_spec.clone(),
+            batch_id: String::new(),
+            default_ua: DESKTOP_UA.to_string(),
             stationpack: None,
             stationpack_auth: std::collections::BTreeMap::new(),
-    })
-    .await;
+        })
+        .await;
 
-    if bing_resp.error.is_empty() && (200..300).contains(&bing_resp.status) {
-        if let Some(re_bing) = RE_BING_IMG.as_ref() {
-        for caps in re_bing.captures_iter(&bing_resp.text) {
-            if images.len() >= cap {
-                break;
+        if !bing_resp.error.is_empty() {
+            diag.push(format!("{}:err({})", bh_name, short_err_tag(&bing_resp.error)));
+        } else if !(200..300).contains(&bing_resp.status) {
+            diag.push(format!("{}:http_{}", bh_name, bing_resp.status));
+        } else {
+            let mut raw_hits = 0usize;
+            let before_cnt = images.len();
+            let mut try_push_bing_json = |raw_json: &str| -> bool {
+                if images.len() >= cap { return true; }
+                if let Ok(j) = serde_json::from_str::<Value>(raw_json) {
+                    let murl = j.get("murl").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let turl = j.get("turl").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let purl = j.get("purl").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let title = j.get("t").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if !is_http_or_https_url(murl) && !is_http_or_https_url(turl) { return false; }
+                    raw_hits += 1;
+                    let primary = if is_http_or_https_url(murl) { murl } else { turl };
+                    if !image_url_ext_ok(primary) { filtered_out += 1; return false; }
+                    let src0 = if is_http_or_https_url(purl) { purl } else { primary };
+                    if !image_relevant(&tokens, title, src0, primary) { filtered_out += 1; return false; }
+                    if !seen_img.insert(primary.to_string()) { return false; }
+                    let thumb = if is_http_or_https_url(turl) { turl } else { primary };
+                    images.push(json!({
+                        "title": if title.is_empty() { "相关图片" } else { title },
+                        "imageUrl": primary,
+                        "thumbUrl": thumb,
+                        "sourceUrl": src0
+                    }));
+                }
+                images.len() >= cap
+            };
+            if let Some(re_bing) = RE_BING_IMG.as_ref() {
+                for caps in re_bing.captures_iter(&bing_resp.text) {
+                    if try_push_bing_json(&decode_html_entities(&caps[1])) { break; }
+                }
             }
-            let raw_json = decode_html_entities(&caps[1]);
-            if let Ok(j) = serde_json::from_str::<Value>(&raw_json) {
-                let murl = j.get("murl").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let turl = j.get("turl").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let purl = j.get("purl").and_then(|v| v.as_str()).unwrap_or("").trim();
-                // 标题缺失不得拿查询词冒充（假相关），无标题只能靠来源 URL 核对
-                let title = j.get("t").and_then(|v| v.as_str()).unwrap_or("").trim();
-                if !is_http_or_https_url(murl) && !is_http_or_https_url(turl) {
-                    continue;
+            if let Some(re_sq) = RE_BING_IMG_SQ.as_ref() {
+                for caps in re_sq.captures_iter(&bing_resp.text) {
+                    if try_push_bing_json(&decode_html_entities(&caps[1])) { break; }
                 }
-                let primary = if is_http_or_https_url(murl) { murl } else { turl };
-                if !image_url_ext_ok(primary) {
-                    filtered_out += 1;
-                    continue;
-                }
-                let src0 = if is_http_or_https_url(purl) { purl } else { primary };
-                if !image_relevant(&tokens, title, src0, primary) {
-                    filtered_out += 1;
-                    continue;
-                }
-                if !seen_img.insert(primary.to_string()) {
-                    continue;
-                }
-                let thumb = if is_http_or_https_url(turl) { turl } else { primary };
-                let src = src0;
-                images.push(json!({
-                    "title": if title.is_empty() { "相关图片" } else { title },
-                    "imageUrl": primary,
-                    "thumbUrl": thumb,
-                    "sourceUrl": src
-                }));
             }
-        }
-        }
-        if !images.is_empty() {
-            engine = "bing".to_string();
+            drop(try_push_bing_json);
+            if images.len() == before_cnt {
+                if let Some(re_murl) = RE_BING_MURL.as_ref() {
+                    for caps in re_murl.captures_iter(&bing_resp.text) {
+                        if images.len() >= cap { break; }
+                        let u = decode_html_entities(&caps[1]).replace("\\/", "/");
+                        if !is_http_or_https_url(&u) || !image_url_ext_ok(&u) { continue; }
+                        raw_hits += 1;
+                        if !image_relevant(&tokens, "", &u, &u) { filtered_out += 1; continue; }
+                        if !seen_img.insert(u.clone()) { continue; }
+                        images.push(json!({ "title": "相关图片", "imageUrl": u, "thumbUrl": u, "sourceUrl": u }));
+                    }
+                }
+            }
+            diag.push(format!("{}:200/raw={}/kept={}", bh_name, raw_hits, images.len() - before_cnt));
+            if images.len() > before_cnt && engine.is_empty() {
+                engine = "bing".to_string();
+            }
         }
     }
 
-    // 2) Wikimedia Commons API fallback（Bing 无结果或弱结果不足 3 张时补充合并）
+    // 2) 360 Images JSON API（真机实测稳定返回中文/英文/表情包/梗图结构化 JSON，零反爬拦截）
+    if images.len() < cap.min(4) {
+        let so360_url = format!(
+            "https://image.so.com/j?q={}&sn=0&pn={}",
+            encoded_q,
+            (cap * 4).max(24).min(36)
+        );
+        let mut so_hdrs = BTreeMap::new();
+        so_hdrs.insert("User-Agent".to_string(), DESKTOP_UA.to_string());
+        so_hdrs.insert("Referer".to_string(), "https://image.so.com/".to_string());
+        so_hdrs.insert("Accept".to_string(), "application/json, text/plain, */*".to_string());
+        so_hdrs.insert("Accept-Language".to_string(), "zh-CN,zh;q=0.9,en;q=0.7".to_string());
+        let so_resp = execute_http_fetch(HttpFetchRequest {
+            req_id: next_req_id("img-so360"),
+            url: so360_url,
+            method: "GET".to_string(),
+            headers: so_hdrs,
+            body: None,
+            timeout_ms: 10000,
+            max_bytes: 2 * 1024 * 1024,
+            max_redirects: Some(5),
+            with_session: false,
+            strict_same_origin_redirect: false,
+            forbid_cross_origin_307_308: false,
+            allow_private_first_hop: false,
+            proxy_spec: req.proxy_spec.clone(),
+            batch_id: String::new(),
+            default_ua: DESKTOP_UA.to_string(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
+        })
+        .await;
+        if !so_resp.error.is_empty() {
+            diag.push(format!("so360:err({})", short_err_tag(&so_resp.error)));
+        } else if !(200..300).contains(&so_resp.status) {
+            diag.push(format!("so360:http_{}", so_resp.status));
+        } else if let Some(items) = parse_so360_images_json(&so_resp.text) {
+            let raw_hits = items.len();
+            let before_cnt = images.len();
+            for (title, primary, thumb, src0) in items {
+                if images.len() >= cap { break; }
+                if !image_url_ext_ok(&primary) { filtered_out += 1; continue; }
+                if !image_relevant(&tokens, &title, &src0, &primary) { filtered_out += 1; continue; }
+                if !seen_img.insert(primary.clone()) { continue; }
+                images.push(json!({
+                    "title": if title.is_empty() { "相关图片" } else { title.as_str() },
+                    "imageUrl": primary,
+                    "thumbUrl": thumb,
+                    "sourceUrl": src0
+                }));
+            }
+            diag.push(format!("so360:200/raw={}/kept={}", raw_hits, images.len() - before_cnt));
+            if images.len() > before_cnt {
+                engine = if engine.is_empty() { "so360".to_string() } else { format!("{}+so360", engine) };
+            }
+        } else {
+            diag.push("so360:200/parse_empty".to_string());
+        }
+    }
+
+    // 3) Sogou Images SSR HTML（主搜索页直出 __INITIAL_STATE__，绕开已封禁的 napi 接口，稳定出中文梗图与高清图）
+    if images.len() < cap.min(4) {
+        let sogou_url = format!("https://pic.sogou.com/pics?query={}", encoded_q);
+        let mut sg_hdrs = BTreeMap::new();
+        sg_hdrs.insert("User-Agent".to_string(), DESKTOP_UA.to_string());
+        sg_hdrs.insert("Referer".to_string(), "https://pic.sogou.com/".to_string());
+        sg_hdrs.insert("Accept".to_string(), "text/html,application/xhtml+xml,*/*;q=0.8".to_string());
+        sg_hdrs.insert("Accept-Language".to_string(), "zh-CN,zh;q=0.9,en;q=0.7".to_string());
+        let sg_resp = execute_http_fetch(HttpFetchRequest {
+            req_id: next_req_id("img-sogou"),
+            url: sogou_url,
+            method: "GET".to_string(),
+            headers: sg_hdrs,
+            body: None,
+            timeout_ms: 10000,
+            max_bytes: 2 * 1024 * 1024,
+            max_redirects: Some(5),
+            with_session: false,
+            strict_same_origin_redirect: false,
+            forbid_cross_origin_307_308: false,
+            allow_private_first_hop: false,
+            proxy_spec: req.proxy_spec.clone(),
+            batch_id: String::new(),
+            default_ua: DESKTOP_UA.to_string(),
+            stationpack: None,
+            stationpack_auth: std::collections::BTreeMap::new(),
+        })
+        .await;
+        if !sg_resp.error.is_empty() {
+            diag.push(format!("sogou:err({})", short_err_tag(&sg_resp.error)));
+        } else if !(200..300).contains(&sg_resp.status) {
+            diag.push(format!("sogou:http_{}", sg_resp.status));
+        } else if let Some(items) = parse_sogou_ssr_images(&sg_resp.text) {
+            let raw_hits = items.len();
+            let before_cnt = images.len();
+            for (title, primary, thumb, src0) in items {
+                if images.len() >= cap { break; }
+                if !image_url_ext_ok(&primary) { filtered_out += 1; continue; }
+                if !image_relevant(&tokens, &title, &src0, &primary) { filtered_out += 1; continue; }
+                if !seen_img.insert(primary.clone()) { continue; }
+                images.push(json!({
+                    "title": if title.is_empty() { "相关图片" } else { title.as_str() },
+                    "imageUrl": primary,
+                    "thumbUrl": thumb,
+                    "sourceUrl": src0
+                }));
+            }
+            diag.push(format!("sogou:200/raw={}/kept={}", raw_hits, images.len() - before_cnt));
+            if images.len() > before_cnt {
+                engine = if engine.is_empty() { "sogou".to_string() } else { format!("{}+sogou", engine) };
+            }
+        } else {
+            diag.push("sogou:200/parse_empty".to_string());
+        }
+    }
+
+    // 4) Wikimedia Commons API fallback（前 3 源不足 3 张时补充百科/地标类高清图）
     if images.len() < cap.min(3) {
         let wiki_url = format!(
             "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch={}&gsrnamespace=6&gsrlimit={}&prop=imageinfo&iiprop=url|mime&iiurlwidth=640&format=json",
             encoded_q, (cap * 3).max(12).min(36)
         );
         let mut wiki_hdrs = BTreeMap::new();
-        wiki_hdrs.insert("User-Agent".to_string(), DESKTOP_UA.to_string());
+        wiki_hdrs.insert("User-Agent".to_string(), "MirrorStation/4.2.1 (Android; image-search)".to_string());
         let wiki_resp = execute_http_fetch(HttpFetchRequest {
             req_id: next_req_id("img-wiki"),
             url: wiki_url,
             method: "GET".to_string(),
             headers: wiki_hdrs,
             body: None,
-            timeout_ms: 14000,
+            timeout_ms: 11000,
             max_bytes: 2 * 1024 * 1024,
             max_redirects: Some(5),
             with_session: false,
@@ -508,88 +710,95 @@ pub async fn search_images(req: SearchImagesRequest) -> String {
         })
         .await;
 
-        if wiki_resp.error.is_empty() && (200..300).contains(&wiki_resp.status) {
-            if let Ok(j) = serde_json::from_str::<Value>(&wiki_resp.text) {
-                if let Some(pages) = j
-                    .get("query")
-                    .and_then(|v| v.get("pages"))
-                    .and_then(|v| v.as_object())
-                {
-                    // pages 是对象，按搜索 index 排序恢复相关性顺序（此前迭代序随机）
-                    let mut page_list: Vec<&Value> = pages.values().collect();
-                    page_list.sort_by_key(|p| p.get("index").and_then(|v| v.as_i64()).unwrap_or(i64::MAX));
-                    for p in page_list {
-                        if images.len() >= cap {
-                            break;
-                        }
-                        let info = match p
-                            .get("imageinfo")
-                            .and_then(|v| v.as_array())
-                            .and_then(|a| a.first())
-                        {
-                            Some(x) => x,
-                            None => continue,
-                        };
-                        let full_u = info.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                        let thumb_u = info
-                            .get("thumburl")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(full_u);
-                        let desc_u = info
-                            .get("descriptionurl")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(full_u);
-                        if !is_http_or_https_url(thumb_u) {
-                            continue;
-                        }
-                        let mime = info.get("mime").and_then(|v| v.as_str()).unwrap_or("");
-                        if !mime.is_empty() && !mime.starts_with("image/") {
-                            filtered_out += 1;
-                            continue;
-                        }
-                        if mime == "image/svg+xml" || mime == "image/tiff" {
-                            filtered_out += 1;
-                            continue;
-                        }
-                        let t = p
-                            .get("title")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .replace("File:", "");
-                        let safe_full = if is_http_or_https_url(full_u) { full_u } else { thumb_u };
-                        let safe_desc = if is_http_or_https_url(desc_u) { desc_u } else { safe_full };
-                        if !image_url_ext_ok(safe_full) || !image_relevant(&tokens, &t, safe_desc, safe_full) {
-                            filtered_out += 1;
-                            continue;
-                        }
-                        if !seen_img.insert(safe_full.to_string()) {
-                            continue;
-                        }
-                        images.push(json!({
-                            "title": t,
-                            "imageUrl": safe_full,
-                            "thumbUrl": thumb_u,
-                            "sourceUrl": safe_desc
-                        }));
+        if !wiki_resp.error.is_empty() {
+            diag.push(format!("wiki:err({})", short_err_tag(&wiki_resp.error)));
+        } else if !(200..300).contains(&wiki_resp.status) {
+            diag.push(format!("wiki:http_{}", wiki_resp.status));
+        } else if let Ok(j) = serde_json::from_str::<Value>(&wiki_resp.text) {
+            let before_cnt = images.len();
+            let mut raw_hits = 0usize;
+            if let Some(pages) = j
+                .get("query")
+                .and_then(|v| v.get("pages"))
+                .and_then(|v| v.as_object())
+            {
+                let mut page_list: Vec<&Value> = pages.values().collect();
+                page_list.sort_by_key(|p| p.get("index").and_then(|v| v.as_i64()).unwrap_or(i64::MAX));
+                for p in page_list {
+                    if images.len() >= cap {
+                        break;
                     }
-                    if !images.is_empty() && engine.is_empty() {
-                        engine = "wikimedia".to_string();
-                    } else if !images.is_empty() && engine == "bing" {
-                        engine = "bing+wikimedia".to_string();
+                    let info = match p
+                        .get("imageinfo")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.first())
+                    {
+                        Some(x) => x,
+                        None => continue,
+                    };
+                    let full_u = info.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                    let thumb_u = info
+                        .get("thumburl")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(full_u);
+                    let desc_u = info
+                        .get("descriptionurl")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(full_u);
+                    if !is_http_or_https_url(thumb_u) {
+                        continue;
                     }
+                    raw_hits += 1;
+                    let mime = info.get("mime").and_then(|v| v.as_str()).unwrap_or("");
+                    if !mime.is_empty() && !mime.starts_with("image/") {
+                        filtered_out += 1;
+                        continue;
+                    }
+                    if mime == "image/svg+xml" || mime == "image/tiff" {
+                        filtered_out += 1;
+                        continue;
+                    }
+                    let t = p
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .replace("File:", "");
+                    let safe_full = if is_http_or_https_url(full_u) { full_u } else { thumb_u };
+                    let safe_desc = if is_http_or_https_url(desc_u) { desc_u } else { safe_full };
+                    if !image_url_ext_ok(safe_full) || !image_relevant(&tokens, &t, safe_desc, safe_full) {
+                        filtered_out += 1;
+                        continue;
+                    }
+                    if !seen_img.insert(safe_full.to_string()) {
+                        continue;
+                    }
+                    images.push(json!({
+                        "title": t,
+                        "imageUrl": safe_full,
+                        "thumbUrl": thumb_u,
+                        "sourceUrl": safe_desc
+                    }));
+                }
+                if images.len() > before_cnt {
+                    engine = if engine.is_empty() { "wikimedia".to_string() } else { format!("{}+wikimedia", engine) };
                 }
             }
+            diag.push(format!("wiki:200/raw={}/kept={}", raw_hits, images.len() - before_cnt));
+        } else {
+            diag.push("wiki:200/parse_empty".to_string());
         }
     }
 
     let count = images.len();
     let ok = count > 0;
+    let diag_str = diag.join("; ");
     let mut out = json!({
         "ok": ok,
         "engine": engine,
         "query": q,
         "count": count,
         "filteredOut": filtered_out,
+        "diag": diag,
         "images": images
     });
     if filtered_out > 0 {
@@ -597,9 +806,11 @@ pub async fn search_images(req: SearchImagesRequest) -> String {
     }
     if !ok {
         out["error"] = json!(if filtered_out > 0 {
-            "未检索到与查询实体相关的图片（无关结果已过滤），请换更具体的名称重试"
+            format!("未检索到与查询实体相关的图片（已过滤 {} 张无关结果；{}），请换更具体的名称重试", filtered_out, diag_str)
+        } else if !diag_str.is_empty() {
+            format!("未检索到匹配图片（{}）", diag_str)
         } else {
-            "未检索到匹配图片"
+            "未检索到匹配图片".to_string()
         });
     }
     out.to_string()
@@ -707,8 +918,28 @@ mod tests {
         // 子串无词边界：said/category 不得命中 ai/cat
         assert!(!image_relevant(&en, "He said category theory", "https://example.com/said", "https://example.com/d.jpg"));
         assert!(image_query_tokens("图片").is_empty());
+        let meme_toks = image_query_tokens("DeepSeek 微信表情包");
+        assert_eq!(meme_toks, vec!["deepseek".to_string()]);
+        assert!(image_relevant(&meme_toks, "DeepSeek 梗图合集", "https://example.com/ds", "https://example.com/ds.jpg"));
         assert!(!image_url_ext_ok("https://example.com/doc.pdf"));
         assert!(image_url_ext_ok("https://cdn.example.com/img/abc123"));
+    }
+
+    #[test]
+    fn test_so360_and_sogou_ssr_parsers() {
+        let so_json = r#"{"total":2,"list":[{"title":"DeepSeek <em>梗图</em>合集","img":"https://img.example.com/ds1.jpg","thumb":"https://t.example.com/ds1.jpg","link":"https://example.com/p/1"}]}"#;
+        let so_items = parse_so360_images_json(so_json).expect("so360 parse");
+        assert_eq!(so_items.len(), 1);
+        assert!(so_items[0].0.contains("DeepSeek") && so_items[0].0.contains("梗图"));
+        assert_eq!(so_items[0].1, "https://img.example.com/ds1.jpg");
+
+        let sg_html = r#"<html><script>window.__INITIAL_STATE__={"searchList":{"searchList":[{"title":"梗鲸 · DeepSeek表情包","oriPicUrl":"https:\u002F\u002Fimg.aigengtu.com\u002F256.webp","thumbUrl":"https:\u002F\u002Fcdn.example.com\u002Fthumb.webp","url":"https:\u002F\u002Faigengtu.com\u002F256"}]}};(function(){})();</script></html>"#;
+        let sg_items = parse_sogou_ssr_images(sg_html).expect("sogou parse");
+        assert_eq!(sg_items.len(), 1);
+        assert!(sg_items[0].0.contains("DeepSeek"));
+        assert_eq!(sg_items[0].1, "https://img.aigengtu.com/256.webp");
+        let toks = image_query_tokens("DeepSeek 梗图");
+        assert!(image_relevant(&toks, &sg_items[0].0, &sg_items[0].3, &sg_items[0].1));
     }
 
     #[test]

@@ -90,6 +90,10 @@ def check_js_lexical_and_hazards(label, src):
             if ch == in_str:
                 in_str = None
                 prev_tok = "STR"
+                if i + 1 < n and (src[i + 1].isalpha() or src[i + 1] in "_$"):
+                    rem = src[i + 1:i + 20]
+                    if not re.match(r"^(?:in|of|instanceof)\b", rem):
+                        raise ValueError(f"{label}:{line}: unexpected identifier immediately after closing quote `{ch}` (unescaped quote inside string?)")
             i += 1
             continue
         if ch == "/" and nxt == "/":
@@ -152,6 +156,8 @@ def check_js_lexical_and_hazards(label, src):
             while j < n and (src[j].isalnum() or src[j] in ("_", "$")):
                 j += 1
             word = src[i:j]
+            if word == "else" and prev_tok in ("", "{", "("):
+                raise ValueError(f"{label}:{line}: detected orphan `else` immediately after `{prev_tok or 'BOF'}` without preceding `if`")
             prev_tok = "RETURN" if word in kw_before_re else "ID"
             code_line_buf.append(word)
             i = j
@@ -192,6 +198,194 @@ def verify_js_syntax(cfg, bundled_js):
         print("WARN: `node` not found; ran lightweight lexical balance check only (full JS syntax verification requires `node --check` in CI).", file=sys.stderr)
 
 
+
+NATIVE_DIR = os.path.join(WEB_DIR, "src", "native")
+NATIVE_CORE = os.path.join(NATIVE_DIR, "checkin-page-core.js")
+NATIVE_AUTOCK_ENTRY = os.path.join(NATIVE_DIR, "checkin-autock-entry.js")
+NATIVE_ACT_ENTRY = os.path.join(NATIVE_DIR, "checkin-act-entry.js")
+CLIENT_PROFILES_JSON = os.path.join(WEB_DIR, "src", "client-profiles.json")
+LOGIN_ACTIVITY_JAVA = os.path.join(ROOT, "native-patch", "src", "com", "adcc", "relaypreview", "LoginActivity.java")
+MAIN_ACTIVITY_JAVA = os.path.join(ROOT, "native-patch", "src", "com", "adcc", "relaypreview", "MainActivity.java")
+
+
+def sync_or_verify_client_profiles(verify_only, check_only):
+    """Verify (and on build, sync) official client UA/version constants from web/src/client-profiles.json (ADR-011)."""
+    if not os.path.isfile(CLIENT_PROFILES_JSON):
+        return
+    prof = json.load(open(CLIENT_PROFILES_JSON, "r", encoding="utf-8"))
+    rules = [
+        ("rust-core/src/protocol.rs", [
+            (r'(pub const CODEX_CLI_VERSION: &str = ")[^"]+(";)', prof["codexCliVer"]),
+            (r'(pub const CODEX_CLI_UA: &str = ")[^"]+(";)', prof["codexCliUa"]),
+            (r'(pub const CODEX_VSCODE_UA: &str = ")[^"]+(";)', prof["codexVscodeUa"]),
+            (r'(pub const CLAUDE_CLI_UA: &str = ")[^"]+(";)', prof["claudeCliUa"]),
+            (r'(pub const OPENCODE_UA: &str = ")[^"]+(";)', prof["opencodeUa"]),
+            (r'(pub const CHERRY_STUDIO_UA: &str = ")[^"]+(";)', prof["cherryStudioUa"]),
+            (r'(pub const OPENAI_JS_UA: &str = ")[^"]+(";)', prof["openaiJsUa"]),
+            (r'(pub const CURSOR_UA: &str = ")[^"]+(";)', prof["cursorUa"]),
+            (r'(pub const CLINE_UA: &str = ")[^"]+(";)', prof["clineUa"]),
+            (r'(pub const ROO_CODE_UA: &str = ")[^"]+(";)', prof["rooCodeUa"]),
+            (r'(pub const KILO_CODE_UA: &str = ")[^"]+(";)', prof["kiloCodeUa"]),
+            (r'(pub const COPILOT_UA: &str = ")[^"]+(";)', prof["copilotUa"]),
+            (r'(pub const GROK_CLI_UA: &str = ")[^"]+(";)', prof["grokCliUa"]),
+            (r'(pub const TRAE_UA: &str = ")[^"]+(";)', prof["traeUa"]),
+            (r'(pub const QODER_UA: &str = ")[^"]+(";)', prof["qoderUa"]),
+            (r'("x-stainless-package-version"\.to_string\(\), Value::String\(")[^"]+("\.to_string\(\)\))', prof["anthropicSdkVer"]),
+        ]),
+        ("web/src/modules/05-connectivity-probe.js", [
+            (r"(var CLAUDE_CLI_VER = ')[^']+(';)", prof["claudeCliVer"]),
+            (r"(var CODEX_CLI_VER = ')[^']+(';)", prof["codexCliVer"]),
+            (r"(h\['x-stainless-package-version'\] = ')[^']+(';)", prof["anthropicSdkVer"]),
+            (r"(')opencode/[0-9]+\.[0-9]+\.[0-9]+(')", prof["opencodeUa"]),
+            (r"(')OpenAI/JS [0-9]+\.[0-9]+\.[0-9]+(')", prof["openaiJsUa"]),
+        ]),
+        ("web/src/modules/01-core-bridge-state.js", [
+            (r"(\{ name: 'Claude CLI',[\s\S]{0,60}'User-Agent': ')[^']+(')", prof["claudeCliUa"]),
+            (r"(\{ name: 'Codex CLI',[\s\S]{0,60}'User-Agent': ')[^']+(')", prof["codexCliUa"]),
+            (r"(\{ name: 'OpenCode',[\s\S]{0,60}'User-Agent': ')[^']+(')", prof["opencodeUa"]),
+            (r"(\{ name: 'Cherry Studio',[\s\S]{0,60}'User-Agent': ')[^']+(')", prof["cherryStudioUa"]),
+        ]),
+        ("web/src/modules/02-views-render.js", [
+            (r'("User-Agent":")claude-cli/[0-9]+\.[0-9]+\.[0-9]+ \(external, cli\)(")', prof["claudeCliUa"]),
+        ]),
+        ("web/src/modules/03-adapters-refresh.js", [
+            (r"(')OpenAI/JS [0-9]+\.[0-9]+\.[0-9]+(')", prof["openaiJsUa"]),
+        ]),
+        ("web/src/core/connectivity.ts", [
+            (r"(export const DEFAULT_CODEX_UA = ')[^']+(';)", prof["codexCliUa"]),
+        ]),
+    ]
+    drifts = []
+    for rel_path, patterns in rules:
+        full_p = os.path.join(ROOT, rel_path)
+        if not os.path.isfile(full_p):
+            continue
+        orig = open(full_p, "r", encoding="utf-8").read()
+        updated = orig
+        for pat, want_val in patterns:
+            def _sub(m, wv=want_val):
+                return m.group(1) + wv + m.group(2)
+            updated, cnt = re.subn(pat, _sub, updated)
+            if cnt == 0:
+                raise ValueError(f"ClientProfiles SSOT pattern missing in {rel_path}: {pat}")
+        if updated != orig:
+            if verify_only or check_only:
+                drifts.append(rel_path)
+            else:
+                with open(full_p, "w", encoding="utf-8") as wf:
+                    wf.write(updated)
+    if drifts:
+        raise ValueError("ClientProfiles drift vs web/src/client-profiles.json in: " + ", ".join(drifts) + " (run scripts/build-web.py)")
+
+
+def assemble_native_checkin_bundles():
+    if not (os.path.isfile(NATIVE_CORE) and os.path.isfile(NATIVE_AUTOCK_ENTRY) and os.path.isfile(NATIVE_ACT_ENTRY)):
+        return None
+    core_txt = open(NATIVE_CORE, "r", encoding="utf-8").read()
+    sec_map = {}
+    for m in re.finditer(r"// ==SECTION-BEGIN:([A-Za-z0-9_]+)==\n([\s\S]*?)\n// ==SECTION-END:\1==", core_txt):
+        sec_map[m.group(1)] = m.group(2)
+
+    def expand(entry_path):
+        raw = open(entry_path, "r", encoding="utf-8").read()
+        def repl(m):
+            k = m.group(1)
+            if k not in sec_map:
+                raise ValueError(f"Missing CheckinPageEngine core section: {k}")
+            return sec_map[k]
+        return re.sub(r"/\* ==CHECKIN-CORE:([A-Za-z0-9_]+)== \*/", repl, raw)
+
+    return {"autock": expand(NATIVE_AUTOCK_ENTRY), "act": expand(NATIVE_ACT_ENTRY)}
+
+
+def _format_java_js_chunks(var_prefix, visibility, js_text, split_bytes=48000):
+    b_all = js_text.encode("utf-8")
+    if len(b_all) <= split_bytes:
+        p1, p2 = js_text, ""
+    else:
+        approx = int(len(js_text) * (split_bytes / len(b_all)))
+        split_at = js_text.rfind("function ", 0, approx)
+        if split_at < len(js_text) // 4:
+            split_at = approx
+        p1, p2 = js_text[:split_at], js_text[split_at:]
+
+    def emit_var(name, s):
+        lines = [f"    {visibility}String {name} ="]
+        step = 1800
+        parts = []
+        i = 0
+        while i < len(s):
+            j = min(len(s), i + step)
+            if j < len(s):
+                nl = s.rfind("\n", i, j)
+                if nl > i + 200:
+                    j = nl + 1
+            parts.append(s[i:j])
+            i = j
+        if not parts:
+            parts = [""]
+        for idx, chunk in enumerate(parts):
+            pfx = "            " if idx == 0 else "            + "
+            sfx = ";" if idx == len(parts) - 1 else ""
+            lines.append(pfx + json.dumps(chunk, ensure_ascii=False) + sfx)
+        return "\n".join(lines)
+
+    return emit_var(var_prefix + "_1", p1) + "\n" + emit_var(var_prefix + "_2", p2)
+
+
+def _extract_java_region_js(java_src, begin_mk, end_mk):
+    s = java_src.index(begin_mk)
+    e = java_src.index(end_mk, s + len(begin_mk))
+    sub = java_src[s:e]
+    cut = sub.find("static String actJs()")
+    if cut >= 0:
+        sub = sub[:cut]
+    return "".join(json.loads(l) for l in re.findall(r'"(?:\\.|[^"\\])*"', sub))
+
+
+def sync_or_verify_native_checkin_js(verify_only, check_only, skip_syntax):
+    bundles = assemble_native_checkin_bundles()
+    if bundles is None:
+        return
+    if not skip_syntax:
+        node_bin = shutil.which("node")
+        for label, code in (("native/AUTOCK_JS", bundles["autock"]), ("native/ACT_JS", bundles["act"])):
+            check_js_lexical_and_hazards(label, code)
+            if node_bin:
+                with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                    tf.write(code)
+                    tmp_p = tf.name
+                try:
+                    res = subprocess.run([node_bin, "--check", tmp_p], capture_output=True, text=True)
+                    if res.returncode != 0:
+                        raise ValueError(f"node --check failed for {label}:\n{res.stderr.strip()}")
+                finally:
+                    try:
+                        os.unlink(tmp_p)
+                    except OSError:
+                        pass
+    if check_only:
+        return
+    targets = [
+        (LOGIN_ACTIVITY_JAVA, "// ==AUTOCK-JS-BEGIN==", "// ==AUTOCK-JS-END==", "AUTOCK_JS", "private static ", bundles["autock"], ""),
+        (MAIN_ACTIVITY_JAVA, "// ==ACT-JS-BEGIN==", "// ==ACT-JS-END==", "ACT_JS", "static ", bundles["act"],
+         "\n    static String actJs() { return ACT_JS_1 + ACT_JS_2; }\n    static String loginJs() { return LOGIN_JS; }\n    static String loginPwJs() { return LOGIN_PW_JS; }"),
+    ]
+    for jpath, bmk, emk, vpref, vis, expected_js, tail_java in targets:
+        jsrc = open(jpath, "r", encoding="utf-8").read()
+        cur_js = _extract_java_region_js(jsrc, bmk, emk)
+        if verify_only:
+            if cur_js != expected_js:
+                raise ValueError(f"{os.path.relpath(jpath, ROOT)} {vpref} is out of sync with web/src/native/checkin-page-core.js (run scripts/build-web.py)")
+        else:
+            if cur_js != expected_js:
+                s = jsrc.index(bmk) + len(bmk)
+                e = jsrc.index(emk, s)
+                gen_block = "\n" + _format_java_js_chunks(vpref, vis, expected_js) + tail_java + "\n    "
+                with open(jpath, "w", encoding="utf-8") as jf:
+                    jf.write(jsrc[:s] + gen_block + jsrc[e:])
+
+
 def assemble():
     with open(MANIFEST, "r", encoding="utf-8") as f:
         cfg = json.load(f)
@@ -224,6 +418,12 @@ def main():
     verify_only = "--verify" in sys.argv[1:]
     show_stats = "--stats" in sys.argv[1:]
     skip_syntax = "--no-syntax-check" in sys.argv[1:]
+    try:
+        sync_or_verify_client_profiles(verify_only=verify_only, check_only=check_only)
+    except ValueError as e:
+        print(f"ERROR: ClientProfiles SSOT gate failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
     out_path, built, cfg, bundled_js = assemble()
     built_sha = hashlib.sha256(built.encode("utf-8")).hexdigest()
 
@@ -241,6 +441,12 @@ def main():
             for rel in cfg[grp]:
                 txt = read_text(rel)
                 print(f"  {rel:45s} {len(txt.splitlines()):6d} lines  {len(txt.encode('utf-8'))//1024:4d} KB")
+
+    try:
+        sync_or_verify_native_checkin_js(verify_only=verify_only, check_only=check_only, skip_syntax=skip_syntax)
+    except ValueError as e:
+        print(f"ERROR: Native CheckinPageEngine gate failed: {e}", file=sys.stderr)
+        sys.exit(1)
 
     if check_only:
         print(f"WEB CHECK OK: web/src assembles to {len(built)} chars (sha256={built_sha[:12]})")

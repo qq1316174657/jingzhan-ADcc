@@ -16,108 +16,363 @@
 <main id="tabViewport" role="main">
   <div id="tabTrack">
     <div id="pagesRoot"></div>
-    <section id="chatView" aria-label="镜站全能工作台" aria-hidden="true" inert>
-      <header class="chat-topbar" id="chatTopbar">
-        <div class="chat-tb-row">
-          <button type="button" class="chat-pill-btn icon-only" onclick="openChatSessOverlay()" aria-label="会话历史">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="18" x2="18" y2="18"/></svg>
-          </button>
-          <button type="button" class="chat-pill-btn grow accent" id="chatModelBtn" onclick="openChatModelOverlay()">
-            <span class="chat-pill-tx" id="chatModelLabel">✨ 自动选模（按对话路由）</span>
-            <span class="chat-pill-sub">▾</span>
-          </button>
-          <button type="button" class="chat-bg-run-pill" id="chatBgRunPill" onclick="openChatSessOverlay()" title="后台有会话正在运行">● 后台1</button>
-          <button type="button" class="chat-pill-btn icon-only chat-tb-files-btn" id="chatTopFilesBtn" onclick="openChatFilesOverlay()" aria-label="对话与工作区文件" title="对话与工作区文件">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            <span class="chat-tb-file-cnt" id="chatTopFilesCnt" style="display:none">0</span>
-          </button>
-          <button type="button" class="chat-pill-btn icon-only" onclick="createNewChatSession(true)" aria-label="新建会话">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-          </button>
-          <button type="button" class="chat-pill-btn icon-only" onclick="openChatCfgSheet()" aria-label="工作台设置">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          </button>
+<section id="gatewayView" aria-label="本地聚合网关" aria-hidden="true" inert>
+<div id="gatewaySheet" class="gw-sheet gw-sheet-paged gw-tab-host open" role="region" aria-label="本地聚合网关">
+  <div class="pop-head gw-sheet-head">
+    <div class="gw-head-title-row">
+      <div class="rename-title">本地聚合网关</div>
+      <span class="mini-pill" id="gwHeadStatusPill">未启动</span>
+    </div>
+    <div class="gw-head-right">
+      <span class="gw-head-sub" id="gwHeadSubLine" hidden aria-hidden="true">Rust 转发 · auto/ 聚合路由</span>
+      <button type="button" class="gw-quickchat-btn" id="gwQuickChatOpenBtn" onclick="openGwQuickChat()" aria-label="单轮模型试聊"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>试聊</span></button>
+    </div>
+  </div>
+  <div class="gw-glass-dock-wrap" aria-label="网关页面导航">
+    <nav class="gw-glass-dock" id="gwGlassNav" role="group" aria-label="网关二级导航">
+      <div class="gw-glass-pill" id="gwGlassPill" aria-hidden="true"><span class="tab-pill-sheen" aria-hidden="true"></span></div>
+      <button type="button" class="gw-glass-tab on" aria-pressed="true" aria-current="page" data-gw-tab="0" onclick="setGwSheetPage(0, true)">
+        <span>观测</span>
+      </button>
+      <button type="button" class="gw-glass-tab" aria-pressed="false" data-gw-tab="1" onclick="setGwSheetPage(1, true)">
+        <span>路由</span>
+      </button>
+      <button type="button" class="gw-glass-tab" aria-pressed="false" data-gw-tab="2" onclick="setGwSheetPage(2, true)">
+        <span>接入</span>
+      </button>
+    </nav>
+  </div>
+  <div class="pop-body gw-pager-body" id="gwSheetBody">
+    <div class="gw-pager-track" id="gwPagerTrack" role="region" aria-label="网关分页内容">
+      <div class="gw-pane" id="gwPaneObserve" data-gw-page="0" role="region" aria-label="网关观测">
+        <div class="gw-subtabs" id="gwObserveSubNav" role="group" aria-label="观测视图切换">
+          <button type="button" class="gw-subtab on" data-sub="analytics" aria-pressed="true" onclick="setGwObserveSubTab('analytics')">消耗分析</button>
+          <button type="button" class="gw-subtab" data-sub="logs" aria-pressed="false" onclick="setGwObserveSubTab('logs')">实时日志</button>
+          <span class="gw-subtabs-ink" id="gwObserveSubInk" aria-hidden="true"></span>
         </div>
-        <div class="chat-ws-ctx-row" id="chatWsRow">
-          <button type="button" class="chat-pill-btn grow" id="chatWsBtn" onclick="openChatWsOverlay('local')">
-            <span class="chat-pill-tx" id="chatWsLabel">🗂 默认工作区</span>
-            <span class="chat-pill-sub" id="chatWsSub">工作区 ›</span>
-          </button>
-          <button type="button" class="chat-pill-btn mem-on" id="chatMemBtn" onclick="openChatMemOverlay()" aria-label="工作区跨会话记忆">
-            <span class="chat-pill-tx" id="chatMemBtnLabel">🧠 记忆</span>
-          </button>
-        </div>
-      </header>
-      <div class="chat-task-files-bar" id="chatTaskFilesBar" aria-label="当前对话任务文件"></div>
-      <div class="chat-resume-bar" id="chatResumeBanner">
-        <span class="chat-agent-meta" id="chatResumeText">检测到上次未完成的会话或后台持续推理任务</span>
-        <div class="chat-agent-ops">
-          <button type="button" class="chat-agent-btn primary" onclick="restoreUnfinishedChatDraft()">恢复会话</button>
-          <button type="button" class="chat-agent-btn" onclick="dismissUnfinishedChatDraft()">忽略</button>
-        </div>
-      </div>
-      <div class="chat-git-bar" id="chatGitPushBar">
-        <span class="chat-agent-meta" id="chatGitPushInfo">待推送 0 个改动</span>
-        <div class="chat-agent-ops">
-          <button type="button" class="chat-agent-btn primary" onclick="quickPushStagedPrompt()">Commit 推送</button>
-          <button type="button" class="chat-agent-btn" onclick="checkGhActionsStatus()">CI/Actions</button>
-        </div>
-      </div>
-      <details class="chat-plan-box" id="chatPlanBox">
-        <summary><span id="chatPlanTitle">工作台验收清单与任务计划</span><span class="chat-pill-sub" id="chatPlanPct">0/0 ▾</span></summary>
-        <div class="chat-plan-list" id="chatPlanList"></div>
-      </details>
-      <div class="chat-agent-strip" id="chatAgentStrip">
-        <div class="chat-agent-left">
-          <i class="mini-spin" id="chatAgentSpin"></i>
-          <span class="chat-agent-meta" id="chatAgentMeta" role="status" aria-live="polite">执行中…</span>
-          <span class="chat-interject-tag" id="chatInterjectBadge" style="display:none">插话 0</span>
-        </div>
-        <div class="chat-agent-ops">
-          <button type="button" class="chat-agent-btn primary" id="chatAgentContBtn" style="display:none" onclick="continueChatAgentSteps()">继续执行</button>
-          <button type="button" class="chat-agent-btn" id="chatAgentPauseBtn" onclick="toggleChatAgentPause()">暂停</button>
-          <button type="button" class="chat-agent-btn danger" id="chatAgentStopBtn" onclick="stopChatRun()">停止</button>
-        </div>
-      </div>
-      <div class="chat-draw-bar" id="chatDrawBar">
-        <span class="chat-pk-meta" id="chatDrawBarMeta">🎨 未选画图模型 · 点选模型</span>
-        <div class="chat-agent-ops">
-          <button type="button" class="chat-agent-btn" id="chatDrawRatioBtn" onclick="cycleChatDrawRatio()">比例:自动</button>
-          <button type="button" class="chat-agent-btn" onclick="openChatModelOverlay('draw')">选模型</button>
-          <button type="button" class="chat-agent-btn" onclick="toggleChatDrawMode(false)">退出</button>
-        </div>
-      </div>
-      <div class="chat-pk-bar" id="chatPkBar">
-        <span class="chat-pk-meta" id="chatPkMeta">⚔️ 双模型 PK：自动对比 2 个模型</span>
-        <div class="chat-agent-ops">
-          <button type="button" class="chat-agent-btn" onclick="openChatModelOverlay('pkB')">选模型B</button>
-          <button type="button" class="chat-agent-btn" onclick="toggleChatPkMode(false)">退出</button>
-        </div>
-      </div>
-      <div class="chat-messages" id="chatMessages"></div>
-      <div class="chat-composer-wrap" id="chatComposerWrap">
-        <button type="button" class="chat-scroll-bottom-btn" id="chatScrollBottomBtn" onclick="snapChatScrollToBottom(true)">↓ 回到底部</button>
-        <div class="chat-up-pop" id="chatUpPopover" role="dialog" aria-modal="true" aria-hidden="true" inert aria-label="快捷选项"></div>
-        <div class="chat-preset-row" id="chatPresetRow"></div>
-        <div class="chat-chips-row" id="chatCtxChips" style="display:none"></div>
-        <div class="chat-composer-card">
-          <textarea id="chatInput" class="chat-input" rows="1" aria-label="发送消息给镜站助手" placeholder="发消息给镜站…" oninput="onChatInputResize(this);if(typeof updateChatDrawRatioLiveHint==='function')updateChatDrawRatioLiveHint();" onfocus="onChatInputFocus(true);if(typeof closeChatUpBar==='function')closeChatUpBar();" onblur="onChatInputFocus(false)"></textarea>
-          <input type="file" id="chatImgFileInput" accept="image/*" multiple style="display:none" onchange="onChatBrowserImagesPicked(this)">
-          <input type="file" id="chatAnyFileInput" multiple style="display:none" onchange="onChatBrowserFilesPicked(this)">
-          <div class="chat-comp-custom-row" id="chatCompCustomRow"><span class="chat-comp-custom" id="chatCompCustom"></span></div>
-          <div class="chat-comp-bar">
-            <div class="chat-comp-left" id="chatCompLeft">
-              <button type="button" class="chat-mode-pill on" id="chatModeBtn" onclick="toggleChatUpBar('mode')">任务<span class="pill-caret">▴</span></button>
-              <button type="button" class="chat-mode-pill" id="chatThinkBtn" onclick="toggleChatUpBar('think')">思考:自动<span class="pill-caret">▴</span></button>
-              <button type="button" class="chat-mode-pill" id="chatWebBtn" onclick="toggleChatWebSearch()">🌐 联网</button>
+        <div class="gw-obs-panel on" id="gwPaneAnalytics" role="region" aria-label="网关消耗分析">
+          <div class="gw-an-top-row gw-tier3-bar">
+            <div class="gw-an-seg gw-an-range-seg gw-lite-seg" id="gwAnRangeSeg" role="group" aria-label="统计时间范围">
+              <div class="pill-seg-thumb"><span class="gl-seg-sheen" aria-hidden="true"></span></div>
+              <button type="button" class="gw-an-btn on" data-range="today" aria-pressed="true" onclick="setGwAnRange('today')">今日</button>
+              <button type="button" class="gw-an-btn" data-range="7d" aria-pressed="false" onclick="setGwAnRange('7d')">7天</button>
+              <button type="button" class="gw-an-btn" data-range="30d" aria-pressed="false" onclick="setGwAnRange('30d')">30天</button>
             </div>
-            <button type="button" class="chat-img-quick-btn" id="chatAttachQuickBtn" onclick="toggleChatUpBar('attach')" aria-label="添加照片或文件" title="添加照片或文件">📎</button>
-            <button type="button" class="chat-more-btn" id="chatToolMoreBtn" onclick="toggleChatUpBar('more')" aria-label="更多功能与自定义工具栏">＋</button>
-            <button type="button" class="chat-send-btn" id="chatSendBtn" onclick="onChatSendOrStop()">发送</button>
+            <button type="button" class="gw-mini-btn gw-lite-action" onclick="refreshGwRuntimeStatusAsync(true)" aria-label="刷新消耗数据"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg><span>刷新</span></button>
+          </div>
+        <div class="gw-an-kpis" id="gwAnKpiGrid"></div>
+        <div class="gw-sec-card gw-an-chart-card">
+          <div class="gw-an-chart-head">
+            <div class="gw-an-chart-title" id="gwAnChartTitle">Token 消耗折线趋势</div>
+            <div class="gw-an-chart-meta" id="gwAnChartMeta">滑动图表查看明细</div>
+          </div>
+          <div class="gw-an-seg gw-an-metric-seg" id="gwAnMetricSeg" role="group" aria-label="折线图指标">
+            <div class="pill-seg-thumb"></div>
+            <button type="button" class="gw-an-btn on" data-metric="tokens" aria-pressed="true" onclick="setGwAnMetric('tokens')">Token量</button>
+            <button type="button" class="gw-an-btn" data-metric="ttft" aria-pressed="false" onclick="setGwAnMetric('ttft')">首字速度</button>
+            <button type="button" class="gw-an-btn" data-metric="cost" aria-pressed="false" onclick="setGwAnMetric('cost')">官网实扣</button>
+          </div>
+          <div class="gw-an-chart-box" id="gwAnChartBox">
+            <div class="gw-an-chart-svg" id="gwAnChartSvg"></div>
+            <div class="gw-an-chart-tip" id="gwAnChartTip" aria-live="polite"></div>
           </div>
         </div>
+        <div class="gw-sec-head-row" style="margin-top:0.25rem">
+          <span class="gw-sec-label" style="margin:0">模型消耗与首字速度</span>
+          <span class="gw-stat-mini" id="gwAnModelCount">0 模型</span>
+        </div>
+        <div class="gw-sec-card gw-an-list-card" id="gwAnModelList"></div>
+        <div class="gw-sec-head-row" style="margin-top:0.25rem">
+          <span class="gw-sec-label" style="margin:0">站点分摊与健康度</span>
+          <span class="gw-stat-mini" id="gwAnStationCount">0 站点</span>
+        </div>
+        <div class="gw-sec-card gw-an-list-card" id="gwAnStationList"></div>
+
+        </div>
+        <div class="gw-obs-panel" id="gwPaneLogs" role="region" aria-label="网关实时日志" hidden>
+          <div class="gw-an-top-row gw-tier3-bar">
+            <div class="gw-an-seg gw-log-filter-seg gw-lite-seg" id="gwLogFilterSeg" role="group" aria-label="日志筛选">
+              <div class="pill-seg-thumb"><span class="gl-seg-sheen" aria-hidden="true"></span></div>
+              <button type="button" class="gw-an-btn on" data-lf="all" aria-pressed="true" onclick="setGwLogFilter('all')">全部</button>
+              <button type="button" class="gw-an-btn" data-lf="ok" aria-pressed="false" onclick="setGwLogFilter('ok')">成功</button>
+              <button type="button" class="gw-an-btn" data-lf="failover" aria-pressed="false" onclick="setGwLogFilter('failover')">切站</button>
+              <button type="button" class="gw-an-btn" data-lf="err" aria-pressed="false" onclick="setGwLogFilter('err')">异常</button>
+            </div>
+            <div class="gw-log-ops">
+              <button type="button" class="gw-mini-btn gw-lite-action" onclick="refreshGwRuntimeStatusAsync(true)" aria-label="刷新实时日志">刷新</button>
+              <button type="button" class="gw-mini-btn gw-mini-btn-warn gw-lite-action" onclick="clearGwRuntimeLogs()" aria-label="清空实时日志">清空</button>
+            </div>
+          </div>
+          <div class="gw-log-head-box">
+            <div class="gw-stat-strip" id="gwStatSummary">0 请求</div>
+          </div>
+          <div class="gw-sec-card gw-active-card" id="gwActiveLogsBox" hidden></div>
+          <div class="gw-sec-card gw-breaker-card" id="gwBreakerBoard" hidden></div>
+          <div class="gw-sec-card gw-log-card" id="gwLogsList"></div>
+        </div>
       </div>
-    </section>
+      <div class="gw-pane" id="gwPaneRoute" data-gw-page="1" role="region" aria-label="网关路由与模型">
+        <div class="gw-sec-label">auto/ 全局路由策略</div>
+        <div class="gw-sec-card">
+          <div class="gw-seg gw-seg-4" id="gwStrategySeg" role="group" aria-label="路由策略">
+            <div class="pill-seg-thumb"><span class="gl-seg-sheen" aria-hidden="true"></span></div>
+            <button type="button" class="gw-seg-btn on" aria-pressed="true" data-st="smart" onclick="setGwStrategy('smart')">智能</button>
+            <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="cost" onclick="setGwStrategy('cost')">省钱</button>
+            <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="order" onclick="setGwStrategy('order')">顺延</button>
+            <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="rotate" onclick="setGwStrategy('rotate')">轮询</button>
+          </div>
+          <div class="gw-strategy-hint" id="gwStrategyHint">按健康度与历史延迟自动择优，优先命中低延迟畅通节点</div>
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">仅导出已测畅通模型（推荐）</div>
+          <div class="gw-row-sub">避免把未验证或失效模型暴露给外部客户端</div>
+        </div>
+        <label class="ar-sw"><input type="checkbox" id="gwOptOnlyOk" checked onchange="onGwToggleOnlyOk(this.checked)" aria-label="仅导出已测畅通模型"></label>
+      </div>
+
+        </div>
+        <div class="gw-sec-head-row">
+          <span class="gw-sec-label" style="margin:0">对外暴露模型清单</span>
+          <div class="gw-tab-mini" id="gwModelViewSeg">
+            <div class="pill-seg-thumb"><span class="gl-seg-sheen" aria-hidden="true"></span></div>
+            <button type="button" class="gw-tab-btn on" data-mv="auto" onclick="setGwModelView('auto')">auto/ 聚合组</button>
+            <button type="button" class="gw-tab-btn" data-mv="provider" onclick="setGwModelView('provider')">按站点</button>
+          </div>
+        </div>
+        <div class="gw-mdl-search-row"><input id="gwModelSearch" class="f-input gw-mdl-search-inp" type="search" placeholder="筛选暴露模型或站点…" autocomplete="off" aria-label="筛选暴露模型或站点" oninput="renderGatewayModelsPreview({reuseRoutes:true})"></div>
+        <div class="gw-sec-card gw-mdl-card" id="gwModelsPreviewList"></div>
+        <div class="gw-sec-label">高级路由编排与体检</div>
+    <details class="mirror-panel" id="routeDesk">
+      <summary>按模型检查路由</summary>
+      <p>检查本机候选、匹配策略、价格与到期排除原因，不发起真实调用。运行时仍会根据实时熔断与健康度选择上游。</p>
+      <input id="routeName" type="text" class="mirror-query" autocomplete="off" aria-label="完整模型名称" placeholder="输入完整模型名，可含 auto/ 前缀" oninput="document.getElementById('routeResult').textContent=''">
+      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="mirrorDesk.inspectRoute()">检查候选</button></div>
+      <div id="routeResult" class="mirror-note" aria-live="polite"></div>
+    </details>
+    <details class="mirror-panel" id="gwPolicyDesk">
+      <summary>模型独立策略（优先级 / 成本 / 延迟 / 稳定性 / 到期）</summary>
+      <p>按完整模型名或前缀通配（如 claude-*）覆盖全局策略。成本策略下未填写价格的站点不会默认为免费。</p>
+      <input id="gwPolPattern" type="text" class="mirror-query" autocomplete="off" aria-label="模型名称或前缀" placeholder="模型名或前缀通配，如 claude-*">
+      <select id="gwPolStrategy" class="mirror-query mirror-cat-sel" aria-label="独立路由策略">
+        <option value="priority">指定优先级</option>
+        <option value="cost">成本优先（无价格不默认免费）</option>
+        <option value="latency">低延迟优先</option>
+        <option value="stability">稳定性优先</option>
+        <option value="expiry">近期到期优先</option>
+        <option value="smart">智能择优</option>
+        <option value="order">固定顺序</option>
+        <option value="rotate">轮询均衡</option>
+      </select>
+      <input id="gwPolPreferred" type="text" class="mirror-query mirror-cat-sel" autocomplete="off" aria-label="优先站点标识" placeholder="可选：优先站点 slug 或 ID，多个用逗号分隔">
+      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="addGwModelPolicy()">保存模型策略</button></div>
+      <div id="gwPolicyList"></div>
+    </details>
+    <details class="mirror-panel" id="gwAliasDesk">
+      <summary>虚拟模型别名 / 场景预设（如 dsh-main / fast / coding）</summary>
+      <p>为 DSH Go / 外部客户端提供稳定模型别名：客户端固定填别名，网关自动映射目标模型、策略与优先站点，并自动暴露到 /v1/models。</p>
+      <input id="gwAliasName" type="text" class="mirror-query" autocomplete="off" aria-label="虚拟模型别名" placeholder="别名，如 dsh-main / coding / fast">
+      <input id="gwAliasTarget" type="text" class="mirror-query mirror-cat-sel" autocomplete="off" aria-label="目标模型" placeholder="目标模型，如 auto/claude-sonnet-4-6 或 auto">
+      <select id="gwAliasStrategy" class="mirror-query mirror-cat-sel" aria-label="别名路由策略">
+        <option value="">沿用全局策略</option>
+        <option value="smart">智能择优</option>
+        <option value="priority">指定优先级</option>
+        <option value="cost">成本优先（无价不免）</option>
+        <option value="latency">低延迟优先</option>
+        <option value="stability">稳定性优先</option>
+        <option value="rotate">轮询均衡</option>
+      </select>
+      <input id="gwAliasPreferred" type="text" class="mirror-query mirror-cat-sel" autocomplete="off" aria-label="别名优先站点" placeholder="可选：优先站点 slug 或 ID（逗号分隔）">
+      <label class="gw-chk-row" style="margin:6px 0"><input type="checkbox" id="gwAliasSameProto" checked><span>优先同协议直通（减少跨协议转换损耗）</span></label>
+      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="addGwModelAlias()">保存虚拟模型别名</button></div>
+      <div id="gwAliasList"></div>
+    </details>
+      </div>
+      <div class="gw-pane" id="gwPaneOverview" data-gw-page="2" role="region" aria-label="网关接入与总控">
+        <div id="gwHealthAlertBanner" class="gw-health-alert" style="display:none" role="alert" aria-live="polite"></div>
+        <div class="gw-sec-card gw-mirror-hero-card">
+          <div class="gw-row">
+            <div class="gw-row-main">
+              <div class="gw-row-title">启用本地聚合网关</div>
+              <div class="gw-row-sub" id="gwRunHint">前台保活 · 统一提供 OpenAI / Responses / Messages 接口</div>
+            </div>
+            <label class="ar-sw"><input type="checkbox" id="gwOptEnabled" onchange="onGwToggleEnabled(this.checked)" aria-label="启用本地聚合网关"></label>
+          </div>
+          <div class="gw-row">
+            <div class="gw-row-main">
+              <div class="gw-row-title">允许局域网连接（0.0.0.0）</div>
+              <div class="gw-row-sub">同 Wi-Fi 下电脑可直连，转发与模型接口强制校验下方密钥</div>
+            </div>
+            <label class="ar-sw"><input type="checkbox" id="gwOptLan" onchange="onGwToggleLan(this.checked)" aria-label="允许局域网设备连接"></label>
+          </div>
+          <div class="gw-row">
+            <div class="gw-row-main">
+              <div class="gw-row-title">监听端口</div>
+              <div class="gw-row-sub mono" id="gwLocalUrlPreview">http://127.0.0.1:18080/v1</div>
+            </div>
+            <div class="gw-port-wrap">
+              <input id="gwOptPort" class="gw-port-input" type="number" min="1024" max="65535" value="18080" aria-label="网关监听端口" onchange="onGwPortChange(this.value)">
+              <button type="button" class="gw-mini-btn" onclick="copyGwLocalUrl()">复制</button>
+            </div>
+          </div>
+          <div class="gw-row" id="gwLanUrlRow" style="display:none">
+            <div class="gw-row-main">
+              <div class="gw-row-title">局域网地址</div>
+              <div class="gw-row-sub mono" id="gwLanUrlPreview">正在获取局域网 IP…</div>
+            </div>
+            <div class="gw-port-wrap">
+              <button type="button" class="gw-mini-btn" onclick="refreshGwLanIps(true)">刷新</button>
+              <button type="button" class="gw-mini-btn on" onclick="copyGwLanUrl()">复制</button>
+            </div>
+          </div>
+          <div class="gw-key-box">
+            <div class="gw-key-top">
+              <span class="gw-key-lbl">本地网关密钥（Bearer / x-api-key）</span>
+              <div class="gw-key-ops">
+                <button type="button" class="gw-text-btn" id="gwKeyVisBtn" onclick="toggleGwKeyReveal()">显示</button>
+                <button type="button" class="gw-text-btn warn" onclick="resetGwApiKey()">重置</button>
+              </div>
+            </div>
+            <div class="gw-key-val-row">
+              <code class="gw-key-val" id="gwKeyDisplay">sk-jz-••••••••</code>
+              <button type="button" class="gw-mini-btn on" onclick="copyGwApiKey()">复制</button>
+            </div>
+          </div>
+          <div class="gw-btn-pair">
+            <button type="button" class="btn btn-primary gw-act-btn" id="gwSelfTestBtn" onclick="runGwSelfTest()">发起连通测试</button>
+          </div>
+      <div class="gw-btn-pair" id="gwBrowserSyncWrap" hidden aria-hidden="true" style="display:none">
+        <button type="button" class="btn btn-soft gw-act-btn" onclick="copyGwBrowserSyncScript()">复制 Chrome 签到同步脚本</button>
+      </div>
+
+          <div class="gw-test-echo" id="gwSelfTestEcho" style="display:none"></div>
+        </div>
+        <details class="adv-details gw-fold-card" id="gwShieldDetails">
+          <summary class="adv-summary">
+            <span class="adv-sum-left">护盾与全客户端兼容策略</span>
+            <span class="adv-sum-right"><span id="gwShieldBadge">自动请求头 · 无限续聊 · 跨协议</span><span class="adv-chev">›</span></span>
+          </summary>
+          <div class="adv-body">
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">跨协议自动互译（OpenAI ↔ Anthropic）</div>
+          <div class="gw-row-sub">客户端发 /v1/messages 或 /v1/chat/completions 时自动适配异构上游（含 SSE 流式）</div>
+        </div>
+        <label class="ar-sw"><input type="checkbox" id="gwOptCrossProto" checked onchange="onGwToggleCrossProto(this.checked)" aria-label="开启跨协议自动互译"></label>
+      </div>
+
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">会话亲和（保缓存）与首字节前无感切站</div>
+          <div class="gw-row-sub">同会话粘滞原站点提升缓存命中；遇空流 / 拒答 / 402 / 5xx 首字节前无感换站</div>
+        </div>
+        <label class="ar-sw"><input type="checkbox" id="gwOptAffinity" checked onchange="onGwToggleAffinity(this.checked)" aria-label="开启会话亲和与首字节前无感切站"></label>
+      </div>
+
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">手机/全客户端自动请求头兼容</div>
+          <div class="gw-row-sub">自动剔除手机原始 UA 并注入标准客户端头，403/拒收自动换头自学习</div>
+        </div>
+        <select id="gwOptHeaderProfile" class="mirror-query mirror-cat-sel" style="width:auto;max-width:9.5rem;flex:none" onchange="onGwHeaderProfileChange(this.value)" aria-label="选择客户端请求头自动兼容档案">
+          <option value="auto">智能自动(自学习)</option>
+          <option value="claude">Claude CLI</option>
+          <option value="opencode">OpenCode</option>
+          <option value="codex">Codex CLI</option>
+          <option value="cherry">Cherry Studio</option>
+          <option value="cursor">Cursor</option>
+          <option value="cline">Cline (VSCode)</option>
+          <option value="roo">Roo Code</option>
+          <option value="kilo">Kilo Code</option>
+          <option value="copilot">GitHub Copilot</option>
+          <option value="grok-cli">Grok CLI</option>
+          <option value="trae">Trae</option>
+          <option value="qoder">Qoder</option>
+          <option value="minimal">仅标准 OpenAI</option>
+        </select>
+      </div>
+
+      <div class="gw-row">
+        <div class="gw-row-main">
+          <div class="gw-row-title">无限续聊（突破 100 轮限制）</div>
+          <div class="gw-row-sub">满阈值自动分块折卷历史并换新会话 ID，支持几百上千轮不断聊（含遇错自愈与跨站接力）</div>
+        </div>
+        <select id="gwOptTurnGuard" class="mirror-query mirror-cat-sel" style="width:auto;max-width:10.5rem;flex:none" onchange="onGwTurnGuardChange(this.value)" aria-label="长对话突破轮数限制策略">
+          <option value="80">无限续聊 (满80轮折卷)</option>
+          <option value="50">无限续聊 (满50轮折卷)</option>
+          <option value="0">仅遇错换会话自愈</option>
+          <option value="off">关闭</option>
+        </select>
+      </div>
+
+          </div>
+        </details>
+        <div class="gw-sec-card gw-tls-wrap" style="padding:0;background:transparent;border:none;box-shadow:none">
+      <div class="gw-row" id="gwLanTlsRow" style="display:none">
+        <div class="gw-row-main">
+          <div class="gw-row-title">局域网 TLS 加密（自签证书）</div>
+          <div class="gw-row-sub">仅局域网强制 https；新建自签证书 SAN 包含当前私网局域网 IP，客户端须按下方指纹 pinning，已有证书不静默换证；本机回环仍走 http</div>
+          <div class="gw-row-sub mono" id="gwTlsFingerprint" style="display:none">证书指纹：开启并启动网关后显示</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+          <button type="button" class="gw-mini-btn" onclick="resetGwTlsCert()" aria-label="重置局域网 TLS 证书">重置证书</button>
+          <label class="ar-sw"><input type="checkbox" id="gwOptLanTls" onchange="onGwToggleLanTls(this.checked)" aria-label="开启局域网 TLS 加密"></label>
+        </div>
+      </div>
+
+        </div>
+      <details class="adv-details" id="gwAdvDetails" style="margin-top:8px">
+        <summary class="adv-summary">
+          <span>稳定性高级策略</span>
+          <span class="adv-sum-right"><span id="gwAdvBadge">四段超时 · 自动续写 · 熔断缓存</span><span class="adv-chev">›</span></span>
+        </summary>
+        <div class="adv-body">
+          <div class="gw-row" style="padding-top:4px">
+            <div class="gw-row-main">
+              <div class="gw-row-title">非流式长输出截断自动续写</div>
+              <div class="gw-row-sub">命中 finish_reason=length 时自动续写拼接（最多 3 轮，内置复读熔断闸）</div>
+            </div>
+            <label class="ar-sw"><input type="checkbox" id="gwOptAutoCont" onchange="onGwToggleAutoContinue(this.checked)" aria-label="开启非流式截断自动续写"></label>
+          </div>
+          <div class="f-row" style="margin-top:8px">
+            <div class="f-label lab">四段超时覆盖（秒，填 0 = 智能自适应，思考模型自动放宽）</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <div>
+                <div class="f-cred-hint" style="margin:0 0 4px">连接超时 (秒)</div>
+                <input id="gwOptToConnect" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=默认" aria-label="网关连接超时秒数" onchange="onGwTimeoutsChange()">
+              </div>
+              <div>
+                <div class="f-cred-hint" style="margin:0 0 4px">首字节 TTFB (秒)</div>
+                <input id="gwOptToFirst" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=默认" aria-label="网关首字节超时秒数" onchange="onGwTimeoutsChange()">
+              </div>
+              <div>
+                <div class="f-cred-hint" style="margin:0 0 4px">流空闲 Stall (秒)</div>
+                <input id="gwOptToIdle" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=45s/90s" aria-label="网关流空闲超时秒数" onchange="onGwTimeoutsChange()">
+              </div>
+              <div>
+                <div class="f-cred-hint" style="margin:0 0 4px">非流式完整体 (秒)</div>
+                <input id="gwOptToBody" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=默认" aria-label="网关非流式响应体超时秒数" onchange="onGwTimeoutsChange()">
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+    <details class="mirror-panel" id="gwClientDesk">
+      <summary>客户端独立密钥与预算控制</summary>
+      <p>为不同外部工具签发可撤销、限模型范围与限额度的独立密钥。密钥加密保存于本机凭据库，并发预扣失败自动回滚。</p>
+      <input id="gwCliName" type="text" class="mirror-query" autocomplete="off" aria-label="客户端名称" placeholder="客户端名称，如 Cursor / Claude Code">
+      <input id="gwCliModels" type="text" class="mirror-query mirror-cat-sel" autocomplete="off" aria-label="允许模型范围" placeholder="可选：允许模型（逗号分隔，支持 gpt-4o*，留空不限）">
+      <div class="perf-ops">
+        <input id="gwCliBudgetReq" type="number" min="0" class="mirror-query" style="flex:1 1 6em" aria-label="请求次数限额" placeholder="请求次数限额（0不限）">
+        <input id="gwCliBudgetTok" type="number" min="0" class="mirror-query" style="flex:1 1 6em" aria-label="Token 限额" placeholder="Token 限额（0不限）">
+      </div>
+      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="addGwClient()">签发独立密钥</button></div>
+      <div id="gwClientList"></div>
+    </details>
+      </div>
+    </div>
+  </div>
+</div>
+</section>
     <section id="toolsView" aria-hidden="true" inert>
       <header class="topbar" id="toolsTopbar">
         <div class="topbar-left"><div class="topbar-brand">运维工具</div></div>
@@ -134,19 +389,15 @@
 <div class="glass-dock-wrap">
   <nav class="liquid-tabbar" id="liquidTabbar" aria-label="主导航">
     <div class="tab-liquid-pill"><span class="tab-pill-sheen" aria-hidden="true"></span></div>
-    <button class="tab-item active" id="navStations" onclick="switchTab('stations')">
+    <button class="tab-item active" id="navStations" onclick="switchTab('stations')" aria-current="page">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1" fill="currentColor"/><circle cx="7" cy="17" r="1" fill="currentColor"/></svg>
       <span>站点</span>
     </button>
-    <button class="tab-item" id="navChat" onclick="switchTab('chat')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><polyline points="9 9 7 11 9 13"/><polyline points="15 9 17 11 15 13"/></svg>
-      <span>助手</span>
+    <button class="tab-item" id="navGateway" onclick="switchTab('gateway')" aria-current="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2.5 12h3M18.5 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg>
+      <span>网关</span>
     </button>
-    <button class="tab-item" id="navCommunity" onclick="openCommunity()">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-      <span>分享</span>
-    </button>
-    <button class="tab-item" id="navTools" onclick="switchTab('tools')">
+    <button class="tab-item" id="navTools" onclick="switchTab('tools')" aria-current="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
       <span>工具</span>
     </button>
@@ -197,6 +448,7 @@
 <div id="editSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="编辑站点">
   <div class="pop-head"><div class="rename-title" id="editTitle">添加中转站</div><button class="mo-close" onclick="closeEdit()" aria-label="关闭">✕</button></div>
   <div class="pop-body">
+  <button type="button" class="add-cm-banner" id="addCommunityBanner" onclick="closeEdit();if(typeof openCommunity==='function')openCommunity()"><span class="add-cm-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span><span class="add-cm-txt"><b>去分享社区发现现成站点</b><small>浏览站方公告与公益/付费中转，一键添加</small></span><span class="chev">›</span></button>
   <div class="f-row" id="fPresetWrap">
     <div class="f-label lab">站点定位</div>
     <div class="ov-grp-presets" id="fPresetRow">
@@ -257,6 +509,10 @@
         <option value="2">付费主力兜底</option>
       </select>
       <input id="fLowBalThresh" class="f-input" type="number" step="0.5" min="0" placeholder="低余额阈值（选填）" aria-label="单站低余额预警阈值">
+    </div>
+    <div class="f-bill-grid f-bill-extra">
+      <input id="fKnownPrice" class="f-input" type="number" step="0.0001" min="0" placeholder="单价 $/1K tok（成本排序）" aria-label="网关已知单价">
+      <input id="fGwPriorityWeight" class="f-input" type="number" step="1" min="-1000" max="1000" placeholder="路由权重（-1000~1000）" aria-label="网关路由优先级权重">
     </div>
     <div class="f-bill-extra" id="fCustomSymRow" style="display:none">
       <input id="fCustomSym" class="f-input" type="text" maxlength="6" placeholder="自定义符号，如 💎 或 豆" aria-label="自定义货币符号">
@@ -1198,285 +1454,6 @@
 
 
 <!-- ===== v4.1.10：本地聚合网关配置与路由抽屉（Rust 原生转发 · 本机/局域网 · auto/ 智能路由） ===== -->
-<div id="gatewayBackdrop" class="backdrop2" onclick="closeGatewaySheet()"></div>
-<div id="gatewaySheet" class="sheet2 gw-sheet gw-sheet-paged" role="dialog" aria-modal="true" aria-label="本地聚合网关">
-  <div class="pop-head gw-sheet-head">
-    <div>
-      <div class="rename-title">本地聚合网关</div>
-      <div class="gw-head-sub" id="gwHeadSubLine">Rust 转发 · auto/ 聚合路由</div>
-    </div>
-    <div class="gw-head-right">
-      <span class="mini-pill" id="gwHeadStatusPill">未启动</span>
-      <button type="button" class="mo-close" onclick="closeGatewaySheet()" aria-label="关闭">✕</button>
-    </div>
-  </div>
-  <div class="pop-body gw-pager-body" id="gwSheetBody">
-    <div class="gw-pager-track" id="gwPagerTrack" role="region" aria-label="网关分页内容">
-      <div class="gw-pane" id="gwPaneOverview" data-gw-page="0" role="region" aria-label="网关总控">
-<div id="gwHealthAlertBanner" class="gw-health-alert" style="display:none" role="alert" aria-live="polite"></div>
-<div class="gw-sec-card">
-      <div class="gw-row">
-        <div class="gw-row-main">
-          <div class="gw-row-title">启用本地聚合网关</div>
-          <div class="gw-row-sub" id="gwRunHint">前台保活 · 统一提供 OpenAI / Responses / Messages 接口</div>
-        </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptEnabled" onchange="onGwToggleEnabled(this.checked)" aria-label="启用本地聚合网关"></label>
-      </div>
-      <div class="gw-row">
-        <div class="gw-row-main">
-          <div class="gw-row-title">允许局域网连接（0.0.0.0）</div>
-          <div class="gw-row-sub">同 Wi-Fi 下电脑可直连，转发与模型接口强制校验下方密钥</div>
-        </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptLan" onchange="onGwToggleLan(this.checked)" aria-label="允许局域网设备连接"></label>
-      </div>
-      <div class="gw-row" id="gwLanTlsRow" style="display:none">
-        <div class="gw-row-main">
-          <div class="gw-row-title">局域网 TLS 加密（自签证书）</div>
-          <div class="gw-row-sub">仅局域网强制 https；新建自签证书 SAN 包含当前私网局域网 IP，客户端须按下方指纹 pinning，已有证书不静默换证；本机回环仍走 http</div>
-          <div class="gw-row-sub mono" id="gwTlsFingerprint" style="display:none">证书指纹：开启并启动网关后显示</div>
-        </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptLanTls" onchange="onGwToggleLanTls(this.checked)" aria-label="开启局域网 TLS 加密"></label>
-      </div>
-      <div class="gw-row">
-        <div class="gw-row-main">
-          <div class="gw-row-title">监听端口</div>
-          <div class="gw-row-sub mono" id="gwLocalUrlPreview">http://127.0.0.1:18080/v1</div>
-        </div>
-        <div class="gw-port-wrap">
-          <input id="gwOptPort" class="gw-port-input" type="number" min="1024" max="65535" value="18080" aria-label="网关监听端口" onchange="onGwPortChange(this.value)">
-          <button type="button" class="gw-mini-btn" onclick="copyGwLocalUrl()">复制</button>
-        </div>
-      </div>
-      <div class="gw-row" id="gwLanUrlRow" style="display:none">
-        <div class="gw-row-main">
-          <div class="gw-row-title">局域网地址</div>
-          <div class="gw-row-sub mono" id="gwLanUrlPreview">正在获取局域网 IP…</div>
-        </div>
-        <div class="gw-port-wrap">
-          <button type="button" class="gw-mini-btn" onclick="refreshGwLanIps(true)">刷新</button>
-          <button type="button" class="gw-mini-btn on" onclick="copyGwLanUrl()">复制</button>
-        </div>
-      </div>
-      <div class="gw-key-box">
-        <div class="gw-key-top">
-          <span class="gw-key-lbl">本地网关密钥（Bearer / x-api-key）</span>
-          <div class="gw-key-ops">
-            <button type="button" class="gw-text-btn" id="gwKeyVisBtn" onclick="toggleGwKeyReveal()">显示</button>
-            <button type="button" class="gw-text-btn warn" onclick="resetGwApiKey()">重置</button>
-          </div>
-        </div>
-        <div class="gw-key-val-row">
-          <code class="gw-key-val" id="gwKeyDisplay">sk-jz-••••••••</code>
-          <button type="button" class="gw-mini-btn on" onclick="copyGwApiKey()">复制</button>
-        </div>
-      </div>
-      <div class="gw-btn-pair">
-        <button type="button" class="btn btn-soft gw-act-btn" onclick="copyGwClientConfig()">复制连接配置</button>
-        <button type="button" class="btn btn-primary gw-act-btn" id="gwSelfTestBtn" onclick="runGwSelfTest()">发起连通测试</button>
-      </div>
-      <div class="gw-btn-pair" id="gwBrowserSyncWrap" hidden aria-hidden="true" style="display:none">
-        <button type="button" class="btn btn-soft gw-act-btn" onclick="copyGwBrowserSyncScript()">复制 Chrome 签到同步脚本</button>
-      </div>
-      <div class="gw-test-echo" id="gwSelfTestEcho" style="display:none"></div>
-    </div>
-
-    <div class="gw-sec-label">auto/ 智能路由策略</div>
-    <div class="gw-sec-card">
-      <div class="gw-seg gw-seg-4" id="gwStrategySeg" role="group" aria-label="路由策略">
-        <div class="pill-seg-thumb"></div>
-        <button type="button" class="gw-seg-btn on" aria-pressed="true" data-st="smart" onclick="setGwStrategy('smart')">智能</button>
-        <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="cost" onclick="setGwStrategy('cost')">省钱</button>
-        <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="order" onclick="setGwStrategy('order')">顺延</button>
-        <button type="button" class="gw-seg-btn" aria-pressed="false" data-st="rotate" onclick="setGwStrategy('rotate')">轮询</button>
-      </div>
-      <div class="gw-strategy-hint" id="gwStrategyHint">按健康度与历史延迟自动择优，优先命中低延迟畅通节点</div>
-      <div class="gw-row">
-        <div class="gw-row-main">
-          <div class="gw-row-title">跨协议自动互译（OpenAI ↔ Anthropic）</div>
-          <div class="gw-row-sub">客户端发 /v1/messages 或 /v1/chat/completions 时自动适配异构上游（含 SSE 流式）</div>
-        </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptCrossProto" checked onchange="onGwToggleCrossProto(this.checked)" aria-label="开启跨协议自动互译"></label>
-      </div>
-      <div class="gw-row">
-        <div class="gw-row-main">
-          <div class="gw-row-title">仅导出已测畅通模型（推荐）</div>
-          <div class="gw-row-sub">避免把未验证或失效模型暴露给外部客户端</div>
-        </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptOnlyOk" checked onchange="onGwToggleOnlyOk(this.checked)" aria-label="仅导出已测畅通模型"></label>
-      </div>
-      <div class="gw-row">
-        <div class="gw-row-main">
-          <div class="gw-row-title">会话亲和（保缓存）与首字节前无感切站</div>
-          <div class="gw-row-sub">同会话粘滞原站点提升缓存命中；遇空流 / 拒答 / 402 / 5xx 首字节前无感换站</div>
-        </div>
-        <label class="ar-sw"><input type="checkbox" id="gwOptAffinity" checked onchange="onGwToggleAffinity(this.checked)" aria-label="开启会话亲和与首字节前无感切站"></label>
-      </div>
-      <details class="adv-details" id="gwAdvDetails" style="margin-top:8px">
-        <summary class="adv-summary">
-          <span>稳定性高级策略</span>
-          <span class="adv-sum-right"><span id="gwAdvBadge">四段超时 · 自动续写 · 熔断缓存</span><span class="adv-chev">›</span></span>
-        </summary>
-        <div class="adv-body">
-          <div class="gw-row" style="padding-top:4px">
-            <div class="gw-row-main">
-              <div class="gw-row-title">非流式长输出截断自动续写</div>
-              <div class="gw-row-sub">命中 finish_reason=length 时自动续写拼接（最多 3 轮，内置复读熔断闸）</div>
-            </div>
-            <label class="ar-sw"><input type="checkbox" id="gwOptAutoCont" onchange="onGwToggleAutoContinue(this.checked)" aria-label="开启非流式截断自动续写"></label>
-          </div>
-          <div class="f-row" style="margin-top:8px">
-            <div class="f-label lab">四段超时覆盖（秒，填 0 = 智能自适应，思考模型自动放宽）</div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-              <div>
-                <div class="f-cred-hint" style="margin:0 0 4px">连接超时 (秒)</div>
-                <input id="gwOptToConnect" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=默认" aria-label="网关连接超时秒数" onchange="onGwTimeoutsChange()">
-              </div>
-              <div>
-                <div class="f-cred-hint" style="margin:0 0 4px">首字节 TTFB (秒)</div>
-                <input id="gwOptToFirst" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=默认" aria-label="网关首字节超时秒数" onchange="onGwTimeoutsChange()">
-              </div>
-              <div>
-                <div class="f-cred-hint" style="margin:0 0 4px">流空闲 Stall (秒)</div>
-                <input id="gwOptToIdle" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=45s/90s" aria-label="网关流空闲超时秒数" onchange="onGwTimeoutsChange()">
-              </div>
-              <div>
-                <div class="f-cred-hint" style="margin:0 0 4px">非流式完整体 (秒)</div>
-                <input id="gwOptToBody" class="f-input" type="number" min="0" max="3600" value="0" placeholder="0=默认" aria-label="网关非流式响应体超时秒数" onchange="onGwTimeoutsChange()">
-              </div>
-            </div>
-          </div>
-        </div>
-      </details>
-    </div>
-
-    <div class="gw-sec-head-row">
-      <span class="gw-sec-label" style="margin:0">对外暴露模型清单</span>
-      <div class="gw-tab-mini" id="gwModelViewSeg">
-        <div class="pill-seg-thumb"></div>
-        <button type="button" class="gw-tab-btn on" data-mv="auto" onclick="setGwModelView('auto')">auto/ 聚合组</button>
-        <button type="button" class="gw-tab-btn" data-mv="provider" onclick="setGwModelView('provider')">按站点</button>
-      </div>
-    </div>
-    <details class="mirror-panel" id="routeDesk">
-      <summary>按模型检查路由</summary>
-      <p>检查本机候选、匹配策略、价格与到期排除原因，不发起真实调用。运行时仍会根据实时熔断与健康度选择上游。</p>
-      <input id="routeName" type="text" class="mirror-query" autocomplete="off" aria-label="完整模型名称" placeholder="输入完整模型名，可含 auto/ 前缀" oninput="document.getElementById('routeResult').textContent=''">
-      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="mirrorDesk.inspectRoute()">检查候选</button></div>
-      <div id="routeResult" class="mirror-note" aria-live="polite"></div>
-    </details>
-    <details class="mirror-panel" id="gwPolicyDesk">
-      <summary>模型独立策略（优先级 / 成本 / 延迟 / 稳定性 / 到期）</summary>
-      <p>按完整模型名或前缀通配（如 claude-*）覆盖全局策略。成本策略下未填写价格的站点不会默认为免费。</p>
-      <input id="gwPolPattern" type="text" class="mirror-query" autocomplete="off" aria-label="模型名称或前缀" placeholder="模型名或前缀通配，如 claude-*">
-      <select id="gwPolStrategy" class="mirror-query mirror-cat-sel" aria-label="独立路由策略">
-        <option value="priority">指定优先级</option>
-        <option value="cost">成本优先（无价格不默认免费）</option>
-        <option value="latency">低延迟优先</option>
-        <option value="stability">稳定性优先</option>
-        <option value="expiry">近期到期优先</option>
-        <option value="smart">智能择优</option>
-        <option value="order">固定顺序</option>
-        <option value="rotate">轮询均衡</option>
-      </select>
-      <input id="gwPolPreferred" type="text" class="mirror-query mirror-cat-sel" autocomplete="off" aria-label="优先站点标识" placeholder="可选：优先站点 slug 或 ID，多个用逗号分隔">
-      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="addGwModelPolicy()">保存模型策略</button></div>
-      <div id="gwPolicyList"></div>
-    </details>
-    <details class="mirror-panel" id="gwClientDesk">
-      <summary>客户端独立密钥与预算控制</summary>
-      <p>为不同外部工具签发可撤销、限模型范围与限额度的独立密钥。密钥加密保存于本机凭据库，并发预扣失败自动回滚。</p>
-      <input id="gwCliName" type="text" class="mirror-query" autocomplete="off" aria-label="客户端名称" placeholder="客户端名称，如 Cursor / Claude Code">
-      <input id="gwCliModels" type="text" class="mirror-query mirror-cat-sel" autocomplete="off" aria-label="允许模型范围" placeholder="可选：允许模型（逗号分隔，支持 gpt-4o*，留空不限）">
-      <div class="perf-ops">
-        <input id="gwCliBudgetReq" type="number" min="0" class="mirror-query" style="flex:1 1 6em" aria-label="请求次数限额" placeholder="请求次数限额（0不限）">
-        <input id="gwCliBudgetTok" type="number" min="0" class="mirror-query" style="flex:1 1 6em" aria-label="Token 限额" placeholder="Token 限额（0不限）">
-      </div>
-      <div class="perf-ops"><button type="button" class="btn btn-ghost" onclick="addGwClient()">签发独立密钥</button></div>
-      <div id="gwClientList"></div>
-    </details>
-    <div class="gw-mdl-search-row"><input id="gwModelSearch" class="f-input gw-mdl-search-inp" type="search" placeholder="筛选暴露模型或站点…" autocomplete="off" oninput="onGwModelSearchInput()" aria-label="筛选对外暴露模型或站点"></div>
-    <div class="gw-sec-card gw-mdl-card" id="gwModelsPreviewList"></div>
-      </div>
-      <div class="gw-pane" id="gwPaneAnalytics" data-gw-page="1" role="region" aria-label="网关消耗分析">
-        <div class="gw-an-top-row">
-          <div class="gw-an-seg gw-an-range-seg" id="gwAnRangeSeg" role="group" aria-label="统计时间范围">
-            <div class="pill-seg-thumb"></div>
-            <button type="button" class="gw-an-btn on" data-range="today" aria-pressed="true" onclick="setGwAnRange('today')">今日</button>
-            <button type="button" class="gw-an-btn" data-range="7d" aria-pressed="false" onclick="setGwAnRange('7d')">7天</button>
-            <button type="button" class="gw-an-btn" data-range="30d" aria-pressed="false" onclick="setGwAnRange('30d')">30天</button>
-          </div>
-          <button type="button" class="gw-mini-btn" onclick="refreshGwRuntimeStatusAsync(true)" aria-label="刷新消耗数据">刷新</button>
-        </div>
-        <div class="gw-an-kpis" id="gwAnKpiGrid"></div>
-        <div class="gw-sec-card gw-an-chart-card">
-          <div class="gw-an-chart-head">
-            <div class="gw-an-chart-title" id="gwAnChartTitle">Token 消耗折线趋势</div>
-            <div class="gw-an-chart-meta" id="gwAnChartMeta">滑动图表查看明细</div>
-          </div>
-          <div class="gw-an-seg gw-an-metric-seg" id="gwAnMetricSeg" role="group" aria-label="折线图指标">
-            <div class="pill-seg-thumb"></div>
-            <button type="button" class="gw-an-btn on" data-metric="tokens" aria-pressed="true" onclick="setGwAnMetric('tokens')">Token量</button>
-            <button type="button" class="gw-an-btn" data-metric="ttft" aria-pressed="false" onclick="setGwAnMetric('ttft')">首字速度</button>
-            <button type="button" class="gw-an-btn" data-metric="cost" aria-pressed="false" onclick="setGwAnMetric('cost')">额度消耗</button>
-          </div>
-          <div class="gw-an-chart-box" id="gwAnChartBox">
-            <div class="gw-an-chart-svg" id="gwAnChartSvg"></div>
-            <div class="gw-an-chart-tip" id="gwAnChartTip" aria-live="polite"></div>
-          </div>
-        </div>
-        <div class="gw-sec-head-row" style="margin-top:0.25rem">
-          <span class="gw-sec-label" style="margin:0">模型消耗与首字速度</span>
-          <span class="gw-stat-mini" id="gwAnModelCount">0 模型</span>
-        </div>
-        <div class="gw-sec-card gw-an-list-card" id="gwAnModelList"></div>
-        <div class="gw-sec-head-row" style="margin-top:0.25rem">
-          <span class="gw-sec-label" style="margin:0">站点分摊与健康度</span>
-          <span class="gw-stat-mini" id="gwAnStationCount">0 站点</span>
-        </div>
-        <div class="gw-sec-card gw-an-list-card" id="gwAnStationList"></div>
-      </div>
-      <div class="gw-pane" id="gwPaneLogs" data-gw-page="2" role="region" aria-label="网关实时日志">
-        <div class="gw-an-seg gw-log-filter-seg" id="gwLogFilterSeg" role="group" aria-label="日志筛选">
-          <div class="pill-seg-thumb"></div>
-          <button type="button" class="gw-an-btn on" data-lf="all" aria-pressed="true" onclick="setGwLogFilter('all')">全部</button>
-          <button type="button" class="gw-an-btn" data-lf="ok" aria-pressed="false" onclick="setGwLogFilter('ok')">成功</button>
-          <button type="button" class="gw-an-btn" data-lf="failover" aria-pressed="false" onclick="setGwLogFilter('failover')">切站</button>
-          <button type="button" class="gw-an-btn" data-lf="err" aria-pressed="false" onclick="setGwLogFilter('err')">异常</button>
-        </div>
-<div class="gw-log-head-box">
-      <div class="gw-sec-head-row" style="margin:0">
-        <span class="gw-sec-label" style="margin:0">实时转发日志</span>
-        <div class="gw-log-ops">
-          <button type="button" class="gw-mini-btn" onclick="refreshGwRuntimeStatusAsync(true)">刷新</button>
-          <button type="button" class="gw-mini-btn gw-mini-btn-warn" onclick="clearGwRuntimeLogs()">清空</button>
-        </div>
-      </div>
-      <div class="gw-stat-strip" id="gwStatSummary">0 请求</div>
-    </div>
-    <div class="gw-sec-card gw-log-card" id="gwLogsList"></div>
-      </div>
-    </div>
-  </div>
-  <div class="gw-glass-dock-wrap" aria-label="网关页面导航">
-    <nav class="gw-glass-dock" id="gwGlassNav" role="group" aria-label="网关二级导航">
-      <div class="gw-glass-pill" id="gwGlassPill" aria-hidden="true"><span class="tab-pill-sheen" aria-hidden="true"></span></div>
-      <button type="button" class="gw-glass-tab on" aria-pressed="true" aria-current="page" data-gw-tab="0" onclick="setGwSheetPage(0, true)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3m-2.6-6.4-2.1 2.1m-6.6 6.6-2.1 2.1m0-10.8 2.1 2.1m6.6 6.6 2.1 2.1"/></svg>
-        <span>总控</span>
-      </button>
-      <button type="button" class="gw-glass-tab" aria-pressed="false" data-gw-tab="1" onclick="setGwSheetPage(1, true)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg>
-        <span>消耗</span>
-        <span class="gw-tab-dot" id="gwAnTabDot" aria-hidden="true"></span>
-      </button>
-      <button type="button" class="gw-glass-tab" aria-pressed="false" data-gw-tab="2" onclick="setGwSheetPage(2, true)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
-        <span>日志</span>
-        <span class="gw-tab-badge" id="gwLogTabBadge" hidden>0</span>
-      </button>
-    </nav>
-  </div>
-</div>
 <!-- ===== v4.1.10：全站多资产构成抽屉 ===== -->
 <!-- ===== v4.2.1：异常提醒中心抽屉（聚合站点与网关待处理异常，不挤占首页主屏） ===== -->
 <div id="alertCenterBackdrop" class="backdrop2" onclick="closeAlertCenterSheet()"></div>
@@ -1515,7 +1492,7 @@
     <div class="mo-head">
       <div>
         <div class="mo-title">消耗账本</div>
-        <div class="mo-sub lab" id="spendLedgerSub">余额净消耗与服务端今日扣费自动记账</div>
+        <div class="mo-sub lab" id="spendLedgerSub">仅汇总站点官网真实扣费（无余额差估算）</div>
       </div>
       <button type="button" class="mo-close" onclick="closeSpendLedger()" aria-label="关闭">✕</button>
     </div>
@@ -1546,7 +1523,7 @@
   <div class="pop-body">
     <div class="upd-card">
       <div class="upd-head-row">
-        <div class="upd-ver" id="updCurVer">当前 v4.2.1</div>
+        <div class="upd-ver" id="updCurVer">当前 v4.2.2</div>
         <span class="upd-badge" id="updStatusBadge">未检查</span>
       </div>
       <div class="f-cred-hint" id="updMetaLine">自动检测官方 GitHub 最新版，一键下载校验并拉起系统覆盖安装</div>
@@ -1831,327 +1808,48 @@
   </div>
 </div>
 
-<div id="chatModelOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="选择中转站模型" onclick="if(event.target===this)closeChatModelOverlay()">
-  <div class="pop-card">
-    <div class="mo-head"><div><div class="mo-title" id="chatModelTitle">全站模型与备用链</div><div class="mo-sub lab" id="chatModelSub">聚合已配置密钥的中转站</div></div><div class="mo-head-ops"><button type="button" class="mini-act" id="chatModelPriceBtn" onclick="pullAllStationsPricing()">拉倍率</button><button type="button" class="mini-act on" id="chatModelProbeAllBtn" onclick="runChatAllModelsProbe()">测连通</button><button class="mo-close" onclick="closeChatModelOverlay()" aria-label="关闭">✕</button></div></div>
-    <div class="chat-backup-box" id="chatBackupBox">
-      <div class="chat-backup-sw-row">
-        <label><input type="checkbox" id="chatAutoSelectChk" onchange="toggleChatAutoSelectModel(this.checked)"><span>✨ 智能自动选模（按提问类型、费率与实测速度选模）</span></label>
-      </div>
-      <div class="chat-strat-row" id="chatAutoStratRow">
-        <button type="button" class="chat-strat-btn" data-st="cheap" onclick="setChatAutoStrategy('cheap')">💰 省钱优先</button>
-        <button type="button" class="chat-strat-btn on" data-st="balanced" onclick="setChatAutoStrategy('balanced')">⚖️ 均衡推荐</button>
-        <button type="button" class="chat-strat-btn" data-st="flagship" onclick="setChatAutoStrategy('flagship')">👑 旗舰质量</button>
-      </div>
-      <div class="chat-backup-sw-row">
-        <label><input type="checkbox" id="chatAutoSwitchChk" onchange="toggleChatAutoSwitch(this.checked)"><span>自动故障转移（限流/掉线/欠费无感切站）</span></label>
-      </div>
-      <div class="chat-backup-sw-row" style="font-weight:500;color:var(--sub)">
-        <label><input type="checkbox" id="chatAllowPaidFailoverChk" onchange="toggleChatPaidFailover(this.checked)"><span>允许切至备用链中的其他/高价站点</span></label>
-      </div>
-      <div class="chat-backup-chips" id="chatBackupChainWrap"></div>
-    </div>
-    <div class="mo-search" style="display:flex;align-items:center;gap:0.4375rem"><input id="chatModelSearch" class="f-input" style="flex:1;min-width:0" type="search" placeholder="搜索模型名或站点名…" autocomplete="off" oninput="onChatModelSearchInput()" aria-label="搜索全站模型名或站点名"><button type="button" class="mini-act" id="chatModelOnlyOkBtn" style="flex:none;height:2.75rem;padding:0 0.6875rem" onclick="toggleChatModelOnlyOk()">仅看畅通</button></div>
-    <div class="mo-list" id="chatModelList"></div>
-  </div>
-</div>
 
-<div id="chatWsOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="手机存档工作区与连接器" onclick="if(event.target===this)closeChatWsOverlay()">
-  <div class="pop-card">
-    <div class="mo-head"><div><div class="mo-title">手机存档工作区</div><div class="mo-sub lab" id="chatWsModalSub">多工作区彻底隔离会话与记忆 · 支持手机存档导入导出</div></div><button class="mo-close" onclick="closeChatWsOverlay()" aria-label="关闭">✕</button></div>
-    <div class="pop-body">
-      <div class="conn-tabs" id="connProviderTabs">
-        <button type="button" class="conn-tab on" data-prov="local" onclick="selectConnectorTab('local')">手机工作区</button>
-        <button type="button" class="conn-tab" data-prov="github" onclick="selectConnectorTab('github')">GitHub</button>
-        <button type="button" class="conn-tab" data-prov="gitee" onclick="selectConnectorTab('gitee')">Gitee</button>
-        <button type="button" class="conn-tab" data-prov="gitlab" onclick="selectConnectorTab('gitlab')">GitLab</button>
-        <button type="button" class="conn-tab" data-prov="gitea" onclick="selectConnectorTab('gitea')">Gitea</button>
-        <button type="button" class="conn-tab" data-prov="custom" onclick="selectConnectorTab('custom')">自定义API</button>
-      </div>
-      <div id="connGitPane" style="display:none">
-        <div class="f-row" id="connBaseWrap" style="display:none"><div class="f-label lab" id="connBaseLabel">平台实例地址</div><input id="connBaseInput" class="f-input" type="url" placeholder="https://gitlab.com" autocomplete="off" aria-label="代码托管平台实例地址"></div>
-        <div class="f-row">
-          <div class="f-label lab" id="connTokLabel">访问令牌（Keystore 硬件加密）</div>
-          <div class="f-row-flex"><input id="connTokInput" class="f-input" type="password" placeholder="粘贴 Token" autocomplete="off" style="flex:1" aria-label="代码托管平台访问令牌"><button type="button" class="btn btn-primary" style="flex:none;padding:0 14px" onclick="connConnectAndListRepos()">连接并列仓库</button></div>
-          <div class="f-cred-hint" id="connTokHint">连接后自动列出你的仓库，点一下即可挂载</div>
-        </div>
-        <div id="connReposWrap" style="display:none;margin-bottom:8px">
-          <div class="f-row-flex" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">
-            <span class="f-label lab" style="margin:0">我的仓库（点选挂载）</span>
-            <input id="connRepoFilter" class="f-input" type="search" aria-label="筛选仓库" placeholder="筛选仓库…" oninput="onConnRepoFilterInput()">
-          </div>
-          <div id="connReposList" style="border:1px solid var(--hair2);border-radius:10px;padding:0 8px"></div>
-        </div>
-        <details class="adv-details" id="connManualDetails">
-          <summary class="adv-summary"><span>手动输入仓库名 / 分支直连</span><span class="adv-sum-right"><span>快速指定</span><span class="adv-chev">›</span></span></summary>
-          <div class="adv-body">
-            <div class="f-row f-row-flex"><input id="ghRepoInput" class="f-input" type="text" placeholder="owner/repo" autocomplete="off" style="flex:1.6" aria-label="仓库名称 owner/repo"><input id="ghBranchInput" class="f-input" type="text" placeholder="main" autocomplete="off" style="flex:1" aria-label="仓库分支名"></div>
-            <div class="f-row f-row-flex"><button type="button" class="btn btn-primary" onclick="connectManualGitRepo()">直接挂载仓库</button><button type="button" class="btn btn-soft" onclick="checkGhActionsStatus()">CI / Actions</button></div>
-          </div>
-        </details>
-        <div id="ghStagedBox" style="display:none;margin-top:8px;padding:8px;border-radius:10px;background:var(--livebg)">
-          <div class="f-cred-hint" id="ghStagedInfo" style="color:var(--green);font-weight:650"></div>
-          <div class="f-row f-row-flex" style="margin-top:6px"><input id="ghCommitMsg" class="f-input" type="text" placeholder="Commit 说明，如：feat: update via MirrorStation" aria-label="Git 提交说明"><button type="button" class="btn btn-primary" style="flex:none;padding:0 14px" onclick="commitAndPushGhStaged()">Commit 推送</button></div>
-        </div>
-      </div>
-      <div id="connCustomPane" style="display:none">
-        <div class="f-row"><div class="f-label lab">连接器名称</div><input id="customConnName" class="f-input" type="text" placeholder="如：构建服务器 / MCP 网关" aria-label="自定义连接器名称"></div>
-        <div class="f-row"><div class="f-label lab">接口基址（Base URL）</div><input id="customConnUrl" class="f-input" type="url" placeholder="https://api.example.com" aria-label="自定义连接器接口基址"></div>
-        <div class="f-row"><div class="f-label lab">Bearer 令牌（可选，存 Keystore）</div><input id="customConnTok" class="f-input" type="password" placeholder="留空表示免鉴权或保持原令牌" aria-label="自定义连接器 Bearer 令牌"></div>
-        <div class="f-row f-row-flex"><button type="button" class="btn btn-primary" onclick="saveCustomConnector()">保存并启用连接器</button></div>
-      </div>
-      <div id="connLocalPane">
-        <div class="ws-iso-banner ok"><span>🔒 每个工作区拥有独立的会话历史、文件与跨会话记忆，互不污染</span></div>
-        <div class="ws-create-row">
-          <input id="chatNewWsNameInput" class="f-input" type="text" maxlength="28" placeholder="新工作区名称，如：写作 / 编程 / 财务…" autocomplete="off" aria-label="新建工作区名称">
-          <button type="button" class="btn btn-primary" onclick="chatCreateEmptyWorkspace()">＋ 新建</button>
-        </div>
-        <div class="f-row f-row-flex" style="margin-bottom:0.5rem">
-          <button type="button" class="btn btn-soft" onclick="chatImportWorkspaceArchive()">📥 导入手机存档</button>
-          <button type="button" class="btn btn-ghost" onclick="chatPickSafFolder()">📁 挂载手机目录</button>
-        </div>
-        <div class="f-row f-row-flex" style="margin-bottom:0.625rem">
-          <button type="button" class="btn btn-ghost" onclick="chatImportZipWorkspace()">📦 导入 ZIP 工程</button>
-          <button type="button" class="btn btn-ghost" onclick="ensureDefaultWorkstationActive(true)">🏠 切回默认工作区</button>
-        </div>
-        <div class="f-label lab" style="margin-top:4px">我的存档工作区（点击即切换）</div>
-        <div id="chatWsLocalList"></div>
-      </div>
-    </div>
-  </div>
-</div>
 
-<div id="chatSessOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="会话历史" onclick="if(event.target===this)closeChatSessOverlay()">
-  <div class="pop-card">
-    <div class="mo-head"><div><div class="mo-title" id="chatSessTitle">当前工作区会话</div><div class="mo-sub lab" id="chatSessSub">仅显示本工作区会话 · 隔离防污染</div></div><div class="mo-head-ops"><button type="button" class="mini-act" onclick="closeChatSessOverlay();openChatWsOverlay('local')">切工作区</button><button type="button" class="mini-act on" onclick="createNewChatSession(true);closeChatSessOverlay()">新建</button><button class="mo-close" onclick="closeChatSessOverlay()" aria-label="关闭">✕</button></div></div>
-    <div class="mo-search"><input id="chatSessSearch" class="f-input" type="search" placeholder="搜索本工作区会话标题或内容…" autocomplete="off" oninput="onChatSessSearchInput()" aria-label="搜索当前工作区会话"></div>
-    <div class="mo-list" id="chatSessList"></div>
-  </div>
-</div>
 
 <!-- ===== v4.0.43：当前工作区跨会话记忆管理弹窗（严格不跨工作区） ===== -->
-<div id="chatMemOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="工作区跨会话记忆" onclick="if(event.target===this)closeChatMemOverlay()">
-  <div class="pop-card">
-    <div class="mo-head">
-      <div>
-        <div class="mo-title" id="chatMemTitle">工作区跨会话记忆</div>
-        <div class="mo-sub lab" id="chatMemSub">同工作区跨会话共享 · 严禁跨工作区</div>
-      </div>
-      <button class="mo-close" onclick="closeChatMemOverlay()" aria-label="关闭">✕</button>
-    </div>
-    <div class="pop-body">
-      <div class="ws-iso-banner" id="chatMemScopeBanner">🔒 隔离范围：默认工作区</div>
-      <div class="bk-opt-box" style="margin-bottom:0.625rem">
-        <label class="bk-opt-row">
-          <input type="checkbox" id="chatMemEnabledChk" checked onchange="toggleCurrentWorkspaceMemory(this.checked)">
-          <span class="bk-opt-txt">
-            <span class="bk-opt-title">开启本工作区跨会话记忆</span>
-            <span class="bk-opt-sub">自动记忆本工作区偏好、背景与近期会话要点；切换到其他工作区时完全不可见</span>
-          </span>
-        </label>
-      </div>
-      <div class="ws-create-row">
-        <input id="chatMemAddInput" class="f-input" type="text" maxlength="180" placeholder="手动添加一条本工作区长期记忆…" autocomplete="off" aria-label="添加本工作区长期记忆">
-        <button type="button" class="btn btn-primary" onclick="addManualWorkspaceMemory()">添加</button>
-      </div>
-      <div class="f-label lab">已记住的要点（仅本工作区生效）</div>
-      <div id="chatMemList"></div>
-    </div>
-    <div class="pop-foot">
-      <div class="rename-actions">
-        <button type="button" class="btn btn-danger-soft" onclick="clearCurrentWorkspaceMemory()">清空本工作区记忆</button>
-        <button type="button" class="btn btn-primary" onclick="closeChatMemOverlay()">完成</button>
-      </div>
-    </div>
-  </div>
-</div>
 
-<div id="chatFilesOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="工作区文件与任务附件" onclick="if(event.target===this)closeChatFilesOverlay()">
-  <div class="pop-card">
-    <div class="mo-head"><div><div class="mo-title" id="chatFilesTitle">工作站文件</div><div class="mo-sub lab" id="chatFilesSub">支持任意格式文件直传 · 照片/文档/压缩包/二进制均可直接添加</div></div><div class="mo-head-ops"><button type="button" class="mini-act" onclick="refreshChatFilesList()">刷新</button><button class="mo-close" onclick="closeChatFilesOverlay()" aria-label="关闭">✕</button></div></div>
-    <div style="padding:8px 14px 4px;display:flex;gap:8px;flex-wrap:wrap">
-      <button type="button" class="btn btn-primary" style="flex:1;min-height:38px" onclick="chatPickPhoneFiles()">📱 从手机添加文件</button>
-      <button type="button" class="btn btn-soft" style="flex:1;min-height:38px" onclick="togglePasteSnippetBox()">📋 粘贴代码片段</button>
-    </div>
-    <div id="chatPasteBox" style="display:none;padding:6px 14px 8px;border-bottom:1px solid var(--hair2)">
-      <input id="chatPasteName" class="f-input" type="text" placeholder="文件名，如 main.py / app.js / index.html" style="margin-bottom:6px" aria-label="粘贴代码片段的文件名">
-      <textarea id="chatPasteBody" class="f-textarea" style="min-height:4.5rem;font-family:var(--mono);font-size:12px" placeholder="粘贴代码、报错日志或文档内容…" aria-label="粘贴代码、日志或文档内容"></textarea>
-      <div style="display:flex;gap:8px;margin-top:6px">
-        <button type="button" class="btn btn-primary" style="flex:1;min-height:34px" onclick="confirmPasteSnippetFile(false)">附加到当前任务</button>
-        <button type="button" class="btn btn-soft" style="flex:1;min-height:34px" onclick="confirmPasteSnippetFile(true)">写入工作区并附加</button>
-      </div>
-    </div>
-    <div class="mo-search" id="chatFilesSearchWrap"><input id="chatFilesSearch" class="f-input" type="search" placeholder="搜索当前工作区文件…" autocomplete="off" oninput="onChatFilesSearchInput()" aria-label="搜索当前工作区文件"></div>
-    <div class="mo-list" id="chatFilesList"></div>
-  </div>
-</div>
 
-<div id="chatCfgBackdrop" class="backdrop2" onclick="closeChatCfgSheet()"></div>
-<div id="chatCfgSheet" class="sheet2" role="dialog" aria-modal="true" aria-label="工作台设置">
-  <div class="pop-head"><div class="rename-title">工作台设置</div><button class="mo-close" onclick="closeChatCfgSheet()" aria-label="关闭">✕</button></div>
-  <div class="pop-body">
-    <div class="f-row"><div class="f-label lab">系统提示词（System Prompt）</div><textarea id="chatSysPromptInput" class="f-textarea" style="min-height:3.8rem" placeholder="留空使用内置工作台工程师提示词…" aria-label="工作台系统提示词"></textarea></div>
-    <div class="f-row f-row-flex">
-      <div><div class="f-label lab">温度(0~1.5)</div><input id="chatTempInput" class="f-input" type="number" step="0.1" min="0" max="1.5" value="0.2" aria-label="模型采样温度"></div>
-      <div><div class="f-label lab">步数上限(0=500)</div><input id="chatMaxStepsInput" class="f-input" type="number" step="1" min="0" max="999" value="0" aria-label="最大自主执行步数上限"></div>
-      <div><div class="f-label lab">持续阀(步)</div><input id="chatContValveInput" class="f-input" type="number" step="1" min="1" max="200" value="15" aria-label="持续模式确认阈值步数"></div>
-    </div>
-    <div class="f-row">
-      <div class="f-label lab">联网搜索增强 Key（Tavily，选填）</div>
-      <input id="chatSearchKeyInput" class="f-input" type="password" placeholder="留空用内置搜索（Bing/DDG）" autocomplete="off" aria-label="Tavily 联网搜索增强密钥">
-      <div class="f-cred-hint" id="chatSearchKeyHint">内置零密钥联网与搜图开箱即用；填 Tavily Key 可进一步提速</div>
-    </div>
-    <div class="f-label lab" style="margin-top:0.25rem">常用自动化</div>
-    <div class="bk-opt-box">
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoSelectModel" checked><span class="bk-opt-txt"><span class="bk-opt-title">✨ 智能自动选模（全局默认）</span><span class="bk-opt-sub">与选模弹窗联动；发问时按任务类型与实测延迟择优路由，手动指定模型后自动暂停</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoCompact" checked><span class="bk-opt-txt"><span class="bk-opt-title">工作站滚动上下文压缩</span><span class="bk-opt-sub">保活任务目标与近期操作，自动压缩早期工具日志以支撑长任务；关闭后不强行压缩</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptToolAutoApprove" onchange="cycleToolAutoApproveCheckbox(this)"><span class="bk-opt-txt"><span class="bk-opt-title">⚡ 工具免确认自动执行（三态）</span><span class="bk-opt-sub">三态点击循环：半选＝默认策略（高权限逐次确认、低风险自动）→ 开启＝全部免确认 → 关闭＝全部逐次确认。专项开关（控屏/Shell/文件）已开时优先于本开关不勾，本开关不覆盖专项；删站、破坏性命令、密钥移除、支付/发送类动作始终强制确认</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptAutoApply"><span class="bk-opt-txt"><span class="bk-opt-title">自动应用文件修改（含删除文件 · 可撤回）</span><span class="bk-opt-sub">改文件/删文件免 Diff 卡直接写盘，保留聚合快照一键撤回；接触外部数据时自动暂停</span></span></label>
-    </div>
-    <div class="f-label lab" style="margin-top:0.75rem">隐私与上下文</div>
-    <div class="bk-opt-box">
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptCrossSessMemory"><span class="bk-opt-txt"><span class="bk-opt-title">跨会话记忆（全局总开关）<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭；开启后同工作区长期记忆随请求发送，各工作区仍可在记忆弹窗单独开关</span></span></label>
-      <label class="bk-opt-row"><input type="checkbox" id="chatOptShareStationsCtx"><span class="bk-opt-txt"><span class="bk-opt-title">发送全站余额 / 网址 / 账本明细<span class="bk-sens-tag">隐私</span></span><span class="bk-opt-sub">默认关闭：每轮仅发站点名称，station_get_overview 亦只返名称；开启后每轮附带完整余额、网址与账本明细</span></span></label>
-    </div>
-    <details class="adv-details" id="chatCfgDangerDetails" style="margin-top:0.75rem">
-      <summary class="adv-summary">
-        <span>高危极客能力（Shell / Root 控屏）</span>
-        <span class="adv-sum-right"><span>默认关闭</span><span class="adv-chev">›</span></span>
-      </summary>
-      <div class="adv-body" style="padding-top:0.25rem">
-        <div class="bk-opt-box">
-          <label class="bk-opt-row"><input type="checkbox" id="chatOptShellEnable"><span class="bk-opt-txt"><span class="bk-opt-title">允许原生 Shell 终端工具<span class="bk-sens-tag">进阶</span></span><span class="bk-opt-sub">Python/JS 已默认内置免外部软件运行；此项仅在需执行系统/Termux 命令时开启</span></span></label>
-          <label class="bk-opt-row"><input type="checkbox" id="chatOptShellRoot"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 使用 Root（su）权限<span class="bk-sens-tag">高危</span></span><span class="bk-opt-sub">仅在已 Root 设备需要高权限调试时开启</span></span></label>
-          <label class="bk-opt-row"><input type="checkbox" id="chatOptShellAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Shell 免确认自动执行（含 Root）</span><span class="bk-opt-sub">普通 Shell/Root 命令免逐次确认连续执行；破坏性判定靠关键词黑名单，存在漏判局限（编码/拼接等可能绕过），关闭总开关立即中止</span></span></label>
-          <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneEnable" onchange="onPhoneControlToggleImmediate(this.checked)"><span class="bk-opt-txt"><span class="bk-opt-title">允许 Root 视觉控屏<span class="bk-sens-tag">Root</span></span><span class="bk-opt-sub">开启后可实时看图操控应用；关闭后立即强制中止所有在途控屏任务</span></span></label>
-          <label class="bk-opt-row"><input type="checkbox" id="chatOptPhoneAuto"><span class="bk-opt-txt"><span class="bk-opt-title">Root 控屏免确认自动执行</span><span class="bk-opt-sub">低中风险控屏动作连续自动执行；删除/支付/发送/卸载/疑似密钥与电源键始终强制确认。归一化不能消除同音字/拆字等变体绕过，通知栏随时可急停</span></span></label>
-        </div>
-      </div>
-    </details>
-  </div>
-  <div class="pop-foot"><div class="rename-actions"><button class="btn btn-ghost" onclick="closeChatCfgSheet()">取消</button><button class="btn btn-primary" onclick="saveChatCfgForm()">保存</button></div></div>
-</div>
 
 <!-- ===== v4.0.32：内置 Python / Node.js 程序运行输出弹窗（零外部软件） ===== -->
-<div id="chatRunModal" class="pop-root" role="dialog" aria-modal="true" aria-label="内置程序运行器" onclick="if(event.target===this)closeChatRunModal()">
-  <div class="pop-card">
-    <div class="mo-head">
-      <div><div class="mo-title" id="chatRunTitle">运行程序</div><div class="mo-sub lab" id="chatRunSub">内置沙盒引擎 · 免外部软件</div></div>
-      <button class="mo-close" onclick="closeChatRunModal()" aria-label="关闭">✕</button>
-    </div>
-    <div class="pop-body">
-      <div class="chat-shell-out" id="chatRunOut" style="min-height:11rem;border-radius:10px">准备运行…</div>
-    </div>
-    <div class="pop-foot">
-      <div class="rename-actions">
-        <button type="button" class="btn btn-ghost" onclick="rerunLastBuiltInCode()">重新运行</button>
-        <button type="button" class="btn btn-primary" id="chatRunFixBtn" style="display:none" onclick="sendRunErrorsToCodex()">让助手修复报错</button>
-      </div>
-    </div>
-  </div>
-</div>
 
 <!-- ===== v4.0.31/32：内置 HTML/CSS/JS 实时程序预览沙盒 ===== -->
-<div id="chatPreviewOverlay" role="dialog" aria-modal="true" aria-label="程序运行预览">
-  <header class="prev-bar">
-    <span class="prev-title" id="chatPreviewTitle">index.html</span>
-    <div class="prev-ops">
-      <button type="button" class="mini-act" id="chatPrevOrientBtn" onclick="togglePreviewLandscape()">横屏</button>
-      <button type="button" class="mini-act" onclick="reloadChatPreview()">重跑</button>
-      <button type="button" class="mini-act on" id="chatPrevFixBtn" style="display:none" onclick="sendPreviewErrorsToCodex()">让助手修复报错</button>
-      <button type="button" class="mo-close" onclick="closeChatPreview()" aria-label="关闭预览">✕</button>
-    </div>
-  </header>
-  <div id="chatPreviewFrame" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--sub);font-size:13px;padding:24px;text-align:center">程序预览已在独立隔离原生沙盒中运行</div>
-  <div class="prev-console" id="chatPreviewConsole" style="display:none">
-    <div class="prev-console-head">
-      <span id="chatPreviewConTitle">运行控制台</span>
-      <button type="button" class="gw-text-btn" onclick="clearPreviewConsole()">清空</button>
-    </div>
-    <div class="prev-console-log" id="chatPreviewConLog"></div>
-  </div>
-</div>
 
 <!-- ===== v4.0.32：内置高清看图弹窗（支持一键跳转手机浏览器打开原网页） ===== -->
-<div id="chatImgViewer" role="dialog" aria-modal="true" aria-label="查看图片" onclick="if(event.target===this)closeChatImageViewer()">
-  <div class="imgv-bar">
-    <span class="imgv-title" id="chatImgVTitle">图片预览</span>
-    <button type="button" class="mo-close" onclick="closeChatImageViewer()" aria-label="关闭" style="color:#fff">✕</button>
-  </div>
-  <div class="imgv-stage"><img id="chatImgVEl" alt="预览图" decoding="async"></div>
-  <div class="imgv-foot">
-    <button type="button" class="btn btn-primary" onclick="downloadActiveChatImage()">⬇ 保存原图</button>
-    <button type="button" class="btn btn-soft" id="chatImgVOpenBtn" onclick="openChatImageSource()">原网页 ↗</button>
-    <button type="button" class="btn btn-soft" onclick="copyChatImageUrl()">复制链接</button>
-  </div>
-</div>
 
 <!-- ===== v4.0.39：内置手绘与截图标注画板（HTML5 Canvas · 支持粗细切换与草图生图） ===== -->
-<div id="chatSketchOverlay" role="dialog" aria-modal="true" aria-label="手绘与截图标注画板">
-  <header class="sketch-bar">
-    <span class="sketch-title">✏️ 手绘 / 截图标注画板</span>
-    <div class="prev-ops">
-      <button type="button" class="mini-act" onclick="sketchUndo()">撤销</button>
-      <button type="button" class="mini-act" onclick="sketchClear()">清空</button>
-      <button type="button" class="mo-close" onclick="closeChatSketchBoard()" aria-label="关闭画板">✕</button>
-    </div>
-  </header>
-  <div class="sketch-stage" id="chatSketchStage">
-    <canvas id="chatSketchCanvas" width="960" height="960" role="img" aria-label="手绘与截图标注画板，请使用工具栏选择画笔或底图进行标注">您的浏览器不支持画板 Canvas</canvas>
-    <input type="file" id="chatSketchBgInput" accept="image/*" style="display:none" onchange="onSketchBgFilePicked(this)">
-  </div>
-  <div class="sketch-tools">
-    <div class="sketch-row">
-      <button type="button" class="sketch-tool-btn on" data-tool="pen" onclick="setSketchTool('pen')">✏️ 画笔</button>
-      <button type="button" class="sketch-tool-btn" data-tool="rect" onclick="setSketchTool('rect')">⬜ 红框</button>
-      <button type="button" class="sketch-tool-btn" data-tool="arrow" onclick="setSketchTool('arrow')">↗ 箭头</button>
-      <button type="button" class="sketch-tool-btn" data-tool="eraser" onclick="setSketchTool('eraser')">🧽 橡皮</button>
-      <button type="button" class="sketch-tool-btn" id="sketchSizeBtn" onclick="cycleSketchSize()">笔触:中</button>
-      <button type="button" class="sketch-tool-btn" onclick="triggerSketchBgPick()">🖼 导入底图</button>
-    </div>
-    <div class="sketch-row" style="justify-content:space-between">
-      <div style="display:inline-flex;align-items:center;gap:0.4375rem" id="sketchColorRow">
-        <button type="button" class="sketch-dot on" data-c="#ef4444" style="background:#ef4444" onclick="setSketchColor('#ef4444')" aria-label="红"></button>
-        <button type="button" class="sketch-dot" data-c="#f59e0b" style="background:#f59e0b" onclick="setSketchColor('#f59e0b')" aria-label="橙"></button>
-        <button type="button" class="sketch-dot" data-c="#10b981" style="background:#10b981" onclick="setSketchColor('#10b981')" aria-label="绿"></button>
-        <button type="button" class="sketch-dot" data-c="#3b82f6" style="background:#3b82f6" onclick="setSketchColor('#3b82f6')" aria-label="蓝"></button>
-        <button type="button" class="sketch-dot" data-c="#111827" style="background:#111827" onclick="setSketchColor('#111827')" aria-label="黑"></button>
-        <button type="button" class="sketch-dot" data-c="#ffffff" style="background:#ffffff;box-shadow:inset 0 0 0 1px rgba(0,0,0,.22)" onclick="setSketchColor('#ffffff')" aria-label="白"></button>
-      </div>
-      <div style="display:inline-flex;gap:0.3125rem;flex:none">
-        <button type="button" class="mini-act" onclick="saveSketchToPhoneDownloads()">⬇存图</button>
-        <button type="button" class="mini-act" onclick="attachSketchToChat(true)">🎨草图生图</button>
-        <button type="button" class="mini-act on" onclick="attachSketchToChat(false)">✓ 附加</button>
-      </div>
-    </div>
-  </div>
-</div>
 
 <!-- ===== v4.0.38：自定义角色与常用提示词库弹窗 ===== -->
-<div id="chatPromptsOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="自定义角色与提示词库" onclick="if(event.target===this)closeChatPromptsOverlay()">
-  <div class="pop-card">
-    <div class="mo-head">
-      <div><div class="mo-title">自定义角色与提示词库</div><div class="mo-sub lab">持久化保存 · 点击即填入或套用角色</div></div>
-      <div class="mo-head-ops"><button type="button" class="mini-act" onclick="resetDefaultChatPrompts()">恢复默认</button><button class="mo-close" onclick="closeChatPromptsOverlay()" aria-label="关闭">✕</button></div>
+
+<!-- ===== v4.0.38：站点客户端配置一键导出弹窗（受敏感鉴权保护） ===== -->
+<div id="gwQuickChatOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="网关单轮试聊" onclick="if(event.target===this)closeGwQuickChat()">
+  <div class="pop-card gw-qc-card">
+    <div class="pop-head">
+      <div class="rename-title">单轮模型试聊</div>
+      <button type="button" class="mo-close" onclick="closeGwQuickChat()" aria-label="关闭">✕</button>
     </div>
-    <div class="pop-body">
+    <div class="pop-body gw-qc-body">
       <div class="f-row">
-        <div class="f-label lab" id="promptFormTitle">新增提示词 / 角色</div>
-        <input id="promptTitleInput" class="f-input" type="text" maxlength="24" placeholder="名称，如：🔧 排错专家 / 📑 周报助手" style="margin-bottom:6px" aria-label="提示词或角色名称">
-        <textarea id="promptContentInput" class="f-textarea" style="min-height:4.2rem" placeholder="输入提示词模板或角色设定内容…" aria-label="提示词模板或角色设定内容"></textarea>
-        <label class="switch-row compact" style="margin-top:4px"><input type="checkbox" id="promptIsRoleChk"><span class="sw-tx">作为系统角色（点击直接设为 System Prompt）</span></label>
-        <div class="f-row-flex" style="margin-top:6px">
-          <button type="button" class="btn btn-primary" id="promptSaveBtn" onclick="saveChatPromptItem()">保存提示词</button>
-          <button type="button" class="btn btn-ghost" id="promptCancelEditBtn" style="display:none" onclick="cancelEditChatPrompt()">取消编辑</button>
-        </div>
+        <div class="f-label lab">测试通道 / 模型</div>
+        <select id="gwQcTargetSel" class="f-input" aria-label="选择测试通道与模型"></select>
       </div>
-      <div class="f-label lab">已保存列表</div>
-      <div id="chatPromptsList"></div>
+      <div class="f-row">
+        <div class="f-label lab">单轮测试提示词</div>
+        <textarea id="gwQcPromptInp" class="f-input gw-qc-ta" rows="2" placeholder="输入一句话测试模型真实回复质量与延迟，留空发送默认问候" aria-label="单轮测试提示词"></textarea>
+      </div>
+      <div class="gw-qc-actions">
+        <button type="button" class="btn btn-primary" id="gwQcSendBtn" onclick="runGwQuickChat()">发送测试</button>
+        <button type="button" class="btn btn-ghost" onclick="copyGwQuickChatOut()">复制回复</button>
+      </div>
+      <div class="gw-qc-meta mono" id="gwQcMeta">直连本地网关或所选站点单轮验证 · 零历史负担</div>
+      <pre class="gw-qc-out" id="gwQcOutBox">点击「发送测试」查看实测回复与耗时…</pre>
     </div>
   </div>
 </div>
-
-<!-- ===== v4.0.38：站点客户端配置一键导出弹窗（受敏感鉴权保护） ===== -->
 <div id="exportCfgOverlay" class="pop-root" role="dialog" aria-modal="true" aria-label="导出客户端配置" onclick="if(event.target===this)closeExportCfgOverlay()">
   <div class="pop-card">
     <div class="mo-head">
@@ -2176,6 +1874,24 @@
   </div>
 </div>
 
+<!-- ===== 网关转发日志实时诊断详情弹窗 ===== -->
+<div id="gwLogDetailModal" class="pop-root" role="dialog" aria-modal="true" aria-label="转发诊断详情" onclick="if(event.target===this)closeGwLogDetail()">
+  <div class="pop-card">
+    <div class="mo-head">
+      <div><div class="mo-title" id="gwLogDetTitle">转发诊断详情</div><div class="mo-sub lab" id="gwLogDetSub">脱敏路由、耗时、缓存与费用核算</div></div>
+      <button type="button" class="mo-close" onclick="closeGwLogDetail()" aria-label="关闭诊断详情">✕</button>
+    </div>
+    <div class="pop-body" id="gwLogDetBody"></div>
+    <div class="pop-foot">
+      <div class="rename-actions">
+        <button type="button" class="btn btn-ghost" onclick="copyGwLogDetail()">复制诊断</button>
+        <button type="button" class="btn btn-soft" id="gwLogDetInspectBtn" onclick="inspectFromGwLogDetail()">排查此模型路由</button>
+        <button type="button" class="btn btn-primary" onclick="closeGwLogDetail()">关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- 隐藏内置运行沙盒容器（Python WASM / JS V8） -->
 <div id="jzRunnerHost" aria-hidden="true"></div>
 
@@ -2190,4 +1906,3 @@
 </div>
 
 <div id="toast" role="status" aria-live="polite" onclick="hideToast()"><span class="toast-dot" id="toastDot"></span><span id="toastText">界面预览 · 数据待接入</span></div>
-

@@ -325,7 +325,7 @@ section('LiZi 后台形状：meta 下发 + ACT 两层 iframe 自定义全等 dis
       'regionBtnOf', 'exactCustomBtn', 'structKind', 'srcTag', 'elDesc', 'disWait', 'allDocsMeta',
       'bodyAll', 'findCustomExact', 'findCustomVariant', 'normCustomTxt', 'customVariantKind', 'isRealControl', 'isBadAncestor', 'topRect', 'normRegion',
       'inCkRegion', 'regionBtnIn', 'exactStable', 'waitWord', 'regionPrompt',
-      'resolveExactTarget', 'docFrameItem']) {
+      'resolveExactTarget', 'docFrameItem', 'stripDynAmt']) {
       try { vm.runInContext(extractFn(act, fn), ctx); } catch (e) { /* 缺失在断言暴露 */ }
     }
     // 两层 iframe 形状：顶层 sidebar「每日签到」span + doc2 真按钮「立即签到」disabled

@@ -1,0 +1,20 @@
+{
+  "updatedAt": "2027-01-01",
+  "claudeCliVer": "2.1.358",
+  "claudeCliUa": "claude-cli/2.1.358 (external, cli)",
+  "anthropicSdkVer": "1.25.0",
+  "codexCliVer": "0.180.0",
+  "codexCliUa": "codex_cli_rs/0.180.0 (Linux 6.6.0; aarch64) xterm-256color",
+  "codexVscodeUa": "codex_vscode/0.180.0 (Linux 6.6.0; aarch64)",
+  "opencodeUa": "opencode/2.6.7",
+  "cherryStudioUa": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) CherryStudio/2.2.12 Chrome/134.0.6998.179 Electron/35.1.5 Safari/537.36",
+  "openaiJsUa": "OpenAI/JS 7.83.0",
+  "cursorUa": "Cursor/0.46.11 (darwin arm64)",
+  "clineUa": "vscode/1.96.2 Cline/3.2.3 (darwin arm64)",
+  "rooCodeUa": "vscode/1.96.2 Roo-Code/3.18.0 (darwin arm64)",
+  "kiloCodeUa": "vscode/1.96.2 Kilo-Code/4.60.0 (darwin arm64)",
+  "copilotUa": "GitHubCopilotChat/0.23.2",
+  "grokCliUa": "grok-cli/0.1.8 (darwin arm64)",
+  "traeUa": "Trae/1.2.7 (darwin arm64)",
+  "qoderUa": "Qoder/0.9.4 (darwin arm64)"
+}

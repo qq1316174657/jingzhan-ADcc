@@ -49,11 +49,15 @@ function ensureGwInit() {
       failover: true,
       crossProtocol: true,
       autoContinue: false,
+      clientHeaderProfile: 'auto',
+      turnLimitGuard: true,
+      turnFoldThreshold: 80,
       connectTimeoutSec: 0,
       firstByteTimeoutSec: 0,
       idleTimeoutSec: 0,
       bodyTimeoutSec: 0,
       modelPolicies: [],
+      modelAliases: [],
       clients: []
     };
   }
@@ -102,6 +106,15 @@ function ensureGwInit() {
         gwCfg.affinity = o.affinity !== false;
         gwCfg.failover = o.failover !== false;
         gwCfg.crossProtocol = o.crossProtocol !== false;
+        var _gwAllowProf = { auto: 1, claude: 1, opencode: 1, codex: 1, cherry: 1, cursor: 1, cline: 1, roo: 1, kilo: 1, copilot: 1, 'grok-cli': 1, trae: 1, qoder: 1, minimal: 1 };
+        if (_gwAllowProf[o.clientHeaderProfile]) {
+          gwCfg.clientHeaderProfile = o.clientHeaderProfile;
+        }
+        gwCfg.turnLimitGuard = o.turnLimitGuard !== false;
+        if (o.turnFoldThreshold != null && isFinite(Number(o.turnFoldThreshold))) {
+          var _tf = Math.round(Number(o.turnFoldThreshold));
+          gwCfg.turnFoldThreshold = _tf === 0 ? 0 : Math.max(20, Math.min(200, _tf));
+        }
         gwCfg.autoContinue = !!o.autoContinue;
         var _clampTo = function (v) { var n = parseInt(v, 10); return (!isNaN(n) && n > 0 && n <= 3600) ? n : 0; };
         gwCfg.connectTimeoutSec = _clampTo(o.connectTimeoutSec);
@@ -114,6 +127,17 @@ function ensureGwInit() {
               modelPattern: String(p.modelPattern).trim().slice(0, 128),
               strategy: ['smart','cost','order','rotate','priority','latency','stability','expiry'].indexOf(p.strategy) >= 0 ? p.strategy : 'smart',
               preferredRoutes: Array.isArray(p.preferredRoutes) ? p.preferredRoutes.map(function (x) { return String(x || '').trim(); }).filter(Boolean).slice(0, 16) : []
+            };
+          });
+        }
+        if (Array.isArray(o.modelAliases)) {
+          gwCfg.modelAliases = o.modelAliases.filter(function (a) { return a && typeof a.alias === 'string' && a.alias.trim() && typeof a.targetModel === 'string' && a.targetModel.trim(); }).slice(0, 64).map(function (a) {
+            return {
+              alias: String(a.alias).trim().slice(0, 64),
+              targetModel: String(a.targetModel).trim().slice(0, 128),
+              strategy: ['smart','cost','order','rotate','priority','latency','stability','expiry'].indexOf(a.strategy) >= 0 ? a.strategy : '',
+              preferredRoutes: Array.isArray(a.preferredRoutes) ? a.preferredRoutes.map(function (x) { return String(x || '').trim(); }).filter(Boolean).slice(0, 16) : [],
+              preferSameProtocol: a.preferSameProtocol !== false
             };
           });
         }
@@ -397,7 +421,8 @@ function _gwRecordLiveModelOk(st, actId, model, ms, ts, state) {
   if (isImg && typeof drawModelHealth === 'object' && drawModelHealth) {
     var dKey = st.id + '::' + actId + '::' + model;
     var prevD = drawModelHealth[dKey];
-    if (!prevD || !prevD.ok || effTs > (Number(prevD.at) || 0)) {
+    var prevDAt = (prevD && Number(prevD.at)) || 0;
+    if (!prevD || (effTs > prevDAt)) {
       if (!prevD || !prevD.ok) state.promoted = true;
       drawModelHealth[dKey] = { ok: true, at: effTs, respOnly: !!(prevD && prevD.respOnly), viaGateway: true };
       state.healthDirty = true;
@@ -405,7 +430,8 @@ function _gwRecordLiveModelOk(st, actId, model, ms, ts, state) {
   } else if (!isImg && typeof chatModelHealth === 'object' && chatModelHealth) {
     var hKey = st.id + '::' + actId + '::' + model;
     var prevH = chatModelHealth[hKey];
-    if (!prevH || !prevH.ok || effTs > (Number(prevH.at) || 0)) {
+    var prevHAt = (prevH && Number(prevH.at)) || 0;
+    if (!prevH || (effTs > prevHAt)) {
       if (!prevH || !prevH.ok) state.promoted = true;
       chatModelHealth[hKey] = { ok: true, ms: effMs, at: effTs, failCount: 0, transient: false, reason: '' };
       state.healthDirty = true;
@@ -819,6 +845,29 @@ function buildGatewayRoutesPayload() {
         uid: String(cred.userId || cred.webUserId || ''),
         customHeaders: custH,
         probeCache: _probeCache,
+        modelProbes: (function () {
+          var mp = {};
+          if (vmap && typeof vmap === 'object') {
+            Object.keys(vmap).forEach(function (mn) {
+              if (isDeletedM(mn)) return;
+              var vr = vmap[mn];
+              if (!vr || !vr.ok) return;
+              var ps = vr.probe && typeof vr.probe === 'object' ? vr.probe : null;
+              if (ps && (ps.shape || ps.path || ps.compat || ps.ua || ps.streamOnly)) {
+                mp[mn] = {
+                  shape: ps.shape || '',
+                  path: ps.path || '',
+                  compat: ps.compat || '',
+                  ua: ps.ua || '',
+                  streamOnly: !!ps.streamOnly
+                };
+              } else if (vr.protocol) {
+                mp[mn] = { shape: String(vr.protocol), path: '', compat: '', ua: '', streamOnly: false };
+              }
+            });
+          }
+          return mp;
+        })(),
         knownPricePer1k: (st.knownPricePer1k != null && st.knownPricePer1k !== '' && isFinite(Number(st.knownPricePer1k)) && Number(st.knownPricePer1k) >= 0) ? Number(st.knownPricePer1k) : null,
         expireAtMs: (function () {
           var rawExp = (a && a.subExpireAt) || st.subExpireAt || '';
@@ -992,10 +1041,9 @@ function syncGwUiAll() {
       if (cO !== cN) card.innerHTML = nw.innerHTML;
     }
   }
-  var sh = document.getElementById('gatewaySheet');
-  if (sh && sh.classList.contains('open')) {
-    renderGatewaySheetBody();
-  }
+  if (typeof ViewSync !== 'undefined' && ViewSync && typeof ViewSync.markDirty === 'function') ViewSync.markDirty('gwPulse');
+  else if (typeof syncOverviewGwPulseInPlace === 'function') syncOverviewGwPulseInPlace();
+  if (isGatewayViewActive()) renderGatewaySheetBody();
 }
 
 var _gwDeferredUntilUnlock = false;
@@ -1027,12 +1075,16 @@ function buildGatewayStartPayload(routes) {
   onlyVerified: !!gwCfg.onlyVerified,
   crossProtocol: !!gwCfg.crossProtocol,
   autoContinue: !!gwCfg.autoContinue,
+  clientHeaderProfile: gwCfg.clientHeaderProfile || 'auto',
+  turnLimitGuard: gwCfg.turnLimitGuard !== false,
+  turnFoldThreshold: gwCfg.turnFoldThreshold == null ? 80 : Number(gwCfg.turnFoldThreshold),
   connectTimeoutSec: Number(gwCfg.connectTimeoutSec) || 0,
   firstByteTimeoutSec: Number(gwCfg.firstByteTimeoutSec) || 0,
   idleTimeoutSec: Number(gwCfg.idleTimeoutSec) || 0,
   bodyTimeoutSec: Number(gwCfg.bodyTimeoutSec) || 0,
   routes: routes,
   modelPolicies: Array.isArray(gwCfg.modelPolicies) ? gwCfg.modelPolicies : [],
+  modelAliases: Array.isArray(gwCfg.modelAliases) ? gwCfg.modelAliases : [],
   clients: Array.isArray(gwCfg.clients) ? gwCfg.clients.filter(function (c) { return c && c.id && c.apiKey && c.apiKey.length >= 16; }) : []
 };
 }
@@ -1079,16 +1131,28 @@ function applyGatewayStartResult(res, routes, silent, stAfter) {
     }
     gwRuntime.running = true;
     gwRuntime.port = Number(res.port) || gwCfg.port;
+    gwRuntime.portFallback = !!res.portFallback;
+    gwRuntime.requestedPort = Number(res.requestedPort) || gwCfg.port;
     gwRuntime.allowLan = !!res.allowLan;
     gwRuntime.lanTls = !!res.lanTls;
-    if (typeof res.tlsFingerprint === 'string' && res.tlsFingerprint) { gwCfg.tlsFingerprint = res.tlsFingerprint; saveGwCfg(); }
+    var _portCfgChanged = false;
+    if (res.portFallback && gwRuntime.port && Number(gwCfg.port) !== gwRuntime.port) {
+      gwCfg.port = gwRuntime.port;
+      _portCfgChanged = true;
+    }
+    if (typeof res.tlsFingerprint === 'string' && res.tlsFingerprint) { gwCfg.tlsFingerprint = res.tlsFingerprint; _portCfgChanged = true; }
+    if (_portCfgChanged) saveGwCfg();
     gwRuntime.autoModels = Number(res.autoModels) || 0;
     gwRuntime.providerModels = Number(res.providerModels) || 0;
     gwRuntime.routeCount = res.routeCount == null ? routes.length : Number(res.routeCount) || 0;
     gwRuntime._syncOk = true;
     syncGwUiAll();
     if (!silent) {
-      tipMsg('本地聚合网关已启动（端口 ' + gwRuntime.port + (gwCfg.allowLan ? ' · 局域网可用' : '') + '）');
+      if (res.portFallback && gwRuntime.requestedPort && gwRuntime.requestedPort !== gwRuntime.port) {
+        tipMsg('本地聚合网关已启动（原端口 ' + gwRuntime.requestedPort + ' 被占用，已自动顺延至 ' + gwRuntime.port + (gwCfg.allowLan ? ' · 局域网可用' : '') + '）', 4200);
+      } else {
+        tipMsg('本地聚合网关已启动（端口 ' + gwRuntime.port + (gwCfg.allowLan ? ' · 局域网可用' : '') + '）');
+      }
     }
     return true;
   }
@@ -1144,11 +1208,11 @@ function queueGatewayMutation(work) {
   });
   return run;
 }
-function startOrRestartGatewayAsync(silent) {
+function startOrRestartGatewayAsync(silent, opts) {
   ++_gwLifecycleGen;
-  return queueGatewayMutation(function () { return runGatewayStart(silent); });
+  return queueGatewayMutation(function () { return runGatewayStart(silent, opts); });
 }
-async function runGatewayStart(silent) {
+async function runGatewayStart(silent, opts) {
   ensureGwInit();
   if (typeof isAppLockedNow === 'function' && isAppLockedNow()) {
     _gwDeferredUntilUnlock = true;
@@ -1157,9 +1221,23 @@ async function runGatewayStart(silent) {
   if (!hasNativeGateway()) return startOrRestartGateway(silent);
   var routes = buildGatewayRoutesPayload();
   refreshGwLanIps(false);
-  var res = await callNativeGatewayAsync('gateway_start', buildGatewayStartPayload(routes));
+  var payload = buildGatewayStartPayload(routes);
+  if (opts && opts.resetTlsCert) payload.resetTlsCert = true;
+  var res = await callNativeGatewayAsync('gateway_start', payload);
   var stAfter = (res && res.ok) ? null : await callNativeGatewayAsync('gateway_status', {});
   return applyGatewayStartResult(res, routes, silent, stAfter);
+}
+async function resetGwTlsCert() {
+  if (typeof appConfirm === 'function') {
+    var okR = await appConfirm('重新签发局域网自签证书并写入当前私网 IP SAN？原有 pinning 客户端需要更新证书指纹。', { title: '重置局域网 TLS 证书', okText: '确认重置', danger: true });
+    if (!okR) return;
+  }
+  doHaptic('warn');
+  gwCfg.lanTls = true;
+  saveGwCfg();
+  var ok = await startOrRestartGatewayAsync(false, { resetTlsCert: true });
+  if (ok) tipMsg('局域网 TLS 证书已重置并生效', 2600, 'ok');
+  renderGatewaySheetBody();
 }
 
 function stopGatewayAsync(silent) {
@@ -1241,12 +1319,16 @@ async function sendGatewayRoutes() {
     onlyVerified: !!gwCfg.onlyVerified,
     crossProtocol: !!gwCfg.crossProtocol,
     autoContinue: !!gwCfg.autoContinue,
+    clientHeaderProfile: gwCfg.clientHeaderProfile || 'auto',
+    turnLimitGuard: gwCfg.turnLimitGuard !== false,
+    turnFoldThreshold: gwCfg.turnFoldThreshold == null ? 80 : Number(gwCfg.turnFoldThreshold),
     connectTimeoutSec: Number(gwCfg.connectTimeoutSec) || 0,
     firstByteTimeoutSec: Number(gwCfg.firstByteTimeoutSec) || 0,
     idleTimeoutSec: Number(gwCfg.idleTimeoutSec) || 0,
     bodyTimeoutSec: Number(gwCfg.bodyTimeoutSec) || 0,
     routes: routes,
     modelPolicies: Array.isArray(gwCfg.modelPolicies) ? gwCfg.modelPolicies : [],
+    modelAliases: Array.isArray(gwCfg.modelAliases) ? gwCfg.modelAliases : [],
     clients: Array.isArray(gwCfg.clients) ? gwCfg.clients.filter(function (c) { return c && c.id && c.apiKey && c.apiKey.length >= 16; }) : []
   };
   var res = await callNativeGatewayAsync('gateway_sync_routes', payload);
@@ -1327,6 +1409,10 @@ function applyGwStatusResult(st, showTip, opts) {
     gwRuntime.affinityHits = Number(st.affinityHits) || 0;
     gwRuntime.translatedCount = Number(st.translatedCount) || 0;
     gwRuntime.breakerOpenCount = Number(st.breakerOpenCount) || 0;
+    gwRuntime.breakers = Array.isArray(st.breakers) ? st.breakers : [];
+    gwRuntime.activeRequests = Array.isArray(st.activeRequests) ? st.activeRequests : [];
+    gwRuntime.inFlightTotal = Number(st.inFlightTotal) || gwRuntime.activeRequests.length;
+    gwRuntime.recentRpm = Number(st.recentRpm) || 0;
     gwRuntime.learnedCount = Number(st.learnedCount) || 0;
     gwRuntime.logs = Array.isArray(st.logs) ? st.logs : [];
     gwRuntime.clientUsage = (st.clientUsage && typeof st.clientUsage === 'object') ? st.clientUsage : {};
@@ -1347,10 +1433,15 @@ function applyGwStatusResult(st, showTip, opts) {
     return;
   }
   if (opts.logsOnly) {
-    renderGatewayLogs();
-    renderGwClients();
-    if (typeof renderGatewayHealthBanner === 'function') renderGatewayHealthBanner();
-    if (typeof renderGatewayAnalytics === 'function') renderGatewayAnalytics();
+    var _onObservePage = (typeof gwActivePage === 'undefined' || gwActivePage === 0);
+    var _obsSub = (typeof gwObserveSubTab === 'string') ? gwObserveSubTab : 'analytics';
+    if (_onObservePage) {
+      if (_obsSub === 'logs') renderGatewayLogs();
+      else if (typeof renderGatewayAnalytics === 'function') renderGatewayAnalytics();
+    } else if (gwActivePage === 2) {
+      renderGwClients();
+      if (typeof renderGatewayHealthBanner === 'function') renderGatewayHealthBanner();
+    }
     if (typeof syncGwHeadAndDockBadges === 'function') syncGwHeadAndDockBadges();
     if (typeof syncOverviewAlertBellInPlace === 'function') syncOverviewAlertBellInPlace();
   } else syncGwUiAll();
@@ -1704,6 +1795,37 @@ function onGwToggleAutoContinue(on) {
   syncGwUiAll();
 }
 
+function onGwHeaderProfileChange(val) {
+  var allow = { auto: 1, claude: 1, opencode: 1, codex: 1, cherry: 1, cursor: 1, cline: 1, roo: 1, kilo: 1, copilot: 1, 'grok-cli': 1, trae: 1, qoder: 1, minimal: 1 };
+  gwCfg.clientHeaderProfile = allow[val] ? val : 'auto';
+  saveGwCfg();
+  doHaptic('tick');
+  if (gwRuntime.running) syncGatewayRoutesNow();
+  syncGwUiAll();
+  var labels = {
+    auto: '智能自动（被拒自学习）', claude: 'Claude CLI', opencode: 'OpenCode', codex: 'Codex CLI',
+    cherry: 'Cherry Studio', cursor: 'Cursor', cline: 'Cline (VSCode)', roo: 'Roo Code',
+    kilo: 'Kilo Code', copilot: 'GitHub Copilot', 'grok-cli': 'Grok CLI', trae: 'Trae', qoder: 'Qoder',
+    minimal: '仅标准 OpenAI'
+  };
+  tipMsg('网关请求头兼容：' + (labels[gwCfg.clientHeaderProfile] || '智能自动'));
+}
+
+function onGwTurnGuardChange(val) {
+  if (val === 'off') {
+    gwCfg.turnLimitGuard = false;
+  } else {
+    gwCfg.turnLimitGuard = true;
+    var n = parseInt(val, 10);
+    gwCfg.turnFoldThreshold = (n === 0) ? 0 : (isFinite(n) && n >= 20 ? Math.min(200, n) : 80);
+  }
+  saveGwCfg();
+  doHaptic('tick');
+  if (gwRuntime.running) syncGatewayRoutesNow();
+  syncGwUiAll();
+  tipMsg(!gwCfg.turnLimitGuard ? '已关闭无限续聊破轮数限制' : (gwCfg.turnFoldThreshold > 0 ? ('无限续聊：每满 ' + gwCfg.turnFoldThreshold + ' 轮自动分块折卷并换新会话 ID') : '无限续聊：仅遇轮数限制报错时自动换会话自愈'));
+}
+
 async function onGwTimeoutsChange() {
   var rd = function (id) {
     var el = document.getElementById(id);
@@ -1724,10 +1846,17 @@ async function onGwTimeoutsChange() {
     : (gwRuntime.running ? '超时策略已保存并生效' : '超时策略已保存，网关下次启动时生效'));
 }
 
+var _gwModelSearchTimer = null;
+var _gwCachedPreviewRoutes = null;
+var _gwCachedPreviewAt = 0;
 function onGwModelSearchInput() {
   var el = document.getElementById('gwModelSearch');
   gwModelSearchQ = el ? String(el.value || '').trim().toLowerCase() : '';
-  renderGatewayModelsPreview();
+  if (_gwModelSearchTimer) clearTimeout(_gwModelSearchTimer);
+  _gwModelSearchTimer = setTimeout(function () {
+    _gwModelSearchTimer = null;
+    renderGatewayModelsPreview({ reuseRoutes: true });
+  }, 110);
 }
 function clearGwModelSearch() {
   var el = document.getElementById('gwModelSearch');
@@ -1771,7 +1900,7 @@ async function clearGwRuntimeLogs() {
   var rClr = await callNativeGatewayAsync('gateway_clear_logs', {});
   if (rClr && !rClr.ok) { tipMsg('清空日志失败'); return; }
   gwRuntime.logs = [];
-  _gwLastLogSig = '';
+  _gwLastLogSig = _gwLastActiveSig = _gwLastBreakerSig = _gwLastAnalyticsSig = '';
   _gwTelemCache = { seen: {}, hours: {}, days: {}, models: {}, stations: {} };
   try { localStorage.removeItem(GW_TELEM_LS); } catch (eClrT) { typeof diagSwallow === 'function' && diagSwallow('17:telemClear', eClrT); }
   applyGwStationStatsWriteback({});
@@ -1978,10 +2107,15 @@ async function runGwSelfTest() {
 }
 /* GW_SELF_TEST_END */
 
-function renderGatewayModelsPreview() {
+function renderGatewayModelsPreview(opts) {
   var box = document.getElementById('gwModelsPreviewList');
   if (!box) return;
-  var routes = buildGatewayRoutesPayload();
+  var nowTs = Date.now();
+  var routes = (opts && opts.reuseRoutes && _gwCachedPreviewRoutes && (nowTs - _gwCachedPreviewAt) < 4000)
+    ? _gwCachedPreviewRoutes
+    : buildGatewayRoutesPayload();
+  _gwCachedPreviewRoutes = routes;
+  _gwCachedPreviewAt = nowTs;
   var sum = summarizeGwRouteGroups(routes);
   var proxyErrHtml = stations.filter(function (st) { return st && st._gwProxyError; })
     .map(function (st) { return '<div class="gw-empty">⚠ ' + esc(st.name || st.id) + '：' + esc(st._gwProxyError) + '</div>'; }).join('');
@@ -2059,15 +2193,247 @@ function renderGatewayModelsPreview() {
   }
 }
 
+var _gwIncLogFilter = '';
+var _gwIncHeadKey = '';
+
+function _gwLogItemKey(lg) {
+  if (!lg) return '';
+  return (lg.at || 0) + '|' + (lg.status || 0) + '|' + (lg.ms || 0) + '|' + (lg.requestedModel || lg.actualModel || '') + '|' + (lg.stationName || '');
+}
+
+var _gwLastActiveSig = '';
+var _gwLastBreakerSig = '';
+var _gwLastAnalyticsSig = '';
+/* v8: 真实输出 TPS 与中转站后台口径一致：output_tokens / total_duration（不再扣减 TTFT，
+   避免思考/推理模型把已生成 reasoning tokens 的等待期从分母扣掉导致 TPS 虚高 30%~55%）。 */
+function calcGwLogGenMs(lg) {
+  if (!lg) return 0;
+  var cT = Number(lg.completionTokens || 0);
+  var totalMs = Number(lg.ms || 0);
+  if (cT < 1 || totalMs < 100) return 0;
+  return totalMs;
+}
+function calcGwLogTps(lg) {
+  var totalMs = calcGwLogGenMs(lg);
+  if (!totalMs) return 0;
+  var tps = (Number(lg.completionTokens || 0) * 1000) / totalMs;
+  if (!isFinite(tps) || tps <= 0 || tps > 1000) return 0;
+  return tps;
+}
+function calcGwCacheHitPct(promptTokens, cachedTokens) {
+  var pT = Number(promptTokens || 0), cacheT = Number(cachedTokens || 0);
+  if (pT <= 0 || cacheT <= 0) return 0;
+  return Math.min(100, Math.round((cacheT / pT) * 100));
+}
+function fmtGwTps(tps) {
+  if (!(tps > 0 && isFinite(tps))) return '';
+  return (tps >= 100 ? Math.round(tps) : tps.toFixed(1)) + ' tok/s';
+}
+function fmtGwRemainSec(sec) {
+  var s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s >= 3600) return Math.floor(s / 3600) + '小时' + Math.floor((s % 3600) / 60) + '分';
+  if (s >= 60) return Math.floor(s / 60) + '分' + (s % 60) + '秒';
+  return s + '秒';
+}
+async function unblockGwBreakerByKey(key, kind, routeKey, label) {
+  if (!key || !hasNativeGateway()) return;
+  try {
+    var r = await callNativeGatewayAsync('gateway_unblock_route', {
+      key: String(key),
+      kind: String(kind || ''),
+      routeKey: String(routeKey || '')
+    });
+    if (r && r.ok) {
+      _gwLastBreakerSig = '';
+      doHaptic('tick');
+      tipMsg('已解封 ' + (label || '通道'));
+      await refreshGwRuntimeStatusAsync(false, { logsOnly: true });
+    } else {
+      tipMsg('解封失败：' + String((r && (r.error || r.message)) || '未知错误'), 2800, 'warn');
+    }
+  } catch (eUb) {
+    diagSwallow('17:unblockKey', eUb);
+    tipMsg('解封调用异常', 2400, 'warn');
+  }
+}
+async function unblockAllGwBreakers() {
+  if (!hasNativeGateway()) return;
+  try {
+    var r = await callNativeGatewayAsync('gateway_unblock_route', { all: true });
+    if (r && r.ok) {
+      _gwLastBreakerSig = '';
+      doHaptic('tick');
+      tipMsg('已一键解封全部熔断与冷却通道（共 ' + (Number(r.cleared) || 0) + ' 项）');
+      await refreshGwRuntimeStatusAsync(false, { logsOnly: true });
+    } else {
+      tipMsg('解封失败：' + String((r && (r.error || r.message)) || '未知错误'), 2800, 'warn');
+    }
+  } catch (eUbAll) {
+    diagSwallow('17:unblockAll', eUbAll);
+    tipMsg('全部解封异常', 2400, 'warn');
+  }
+}
+function _gwBindBreakerBoardClick(box) {
+  if (!box || box._gwBreakerClickBound) return;
+  box._gwBreakerClickBound = true;
+  box.addEventListener('click', function (ev) {
+    var btn = ev && ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('button.gw-unblock-btn') : null;
+    if (!btn) return;
+    if (btn.getAttribute('data-unblock-all') === '1') {
+      unblockAllGwBreakers();
+      return;
+    }
+    var k = btn.getAttribute('data-unblock-key') || '';
+    if (!k) return;
+    unblockGwBreakerByKey(
+      k,
+      btn.getAttribute('data-unblock-kind') || '',
+      btn.getAttribute('data-unblock-rk') || '',
+      btn.getAttribute('data-unblock-label') || ''
+    );
+  });
+}
+function renderGwActiveRequestsBoard() {
+  var box = document.getElementById('gwActiveLogsBox');
+  if (!box) return;
+  var list = Array.isArray(gwRuntime.activeRequests) ? gwRuntime.activeRequests : [];
+  if (!list.length) {
+    if (_gwLastActiveSig !== 'empty' || !box.hidden) {
+      _gwLastActiveSig = 'empty';
+      box.hidden = true;
+      box.innerHTML = '';
+    }
+    return;
+  }
+  var sig = list.slice(0, 12).map(function (it) {
+    return (it.id || 0) + '|' + (it.stage || '') + '|' + (it.stationName || '') + '|' + (it.actualModel || '') + '|' + Math.floor((Number(it.elapsedMs) || 0) / 500) + '|' + (it.ttftMs || 0);
+  }).join(';');
+  if (_gwLastActiveSig === sig && !box.hidden && box.innerHTML) return;
+  _gwLastActiveSig = sig;
+  box.hidden = false;
+  var stageMap = { routing: '路由择优中', connecting: '连接上游中', streaming: '流式吐字中', aggregating: '聚合非流式中' };
+  var rows = list.slice(0, 12).map(function (it) {
+    var mdl = String(it.requestedModel || it.actualModel || '未知模型');
+    var mdlStripped = mdl.replace(/^auto\//i, '').trim();
+    var stName = String(it.stationName || '选站中');
+    var stageTxt = stageMap[it.stage] || '处理中';
+    var elapsedTxt = fmtLatencyMs(Number(it.elapsedMs) || 0);
+    var ttftTxt = Number(it.ttftMs) > 0 ? (' · TTFT ' + fmtLatencyMs(it.ttftMs)) : '';
+    var cliTxt = (it.clientName && it.clientName !== 'master') ? (' · ' + it.clientName) : '';
+    var actDiff = (it.actualModel && it.actualModel !== mdl && it.actualModel !== mdlStripped) ? (' → ' + it.actualModel) : '';
+    return '<div class="gw-active-row">' +
+      '<div class="gw-active-main">' +
+        '<div class="gw-active-mdl">' + esc(mdl + actDiff) + '</div>' +
+        '<div class="gw-active-sub">' + esc(stName + ' · 已耗时 ' + elapsedTxt + ttftTxt + cliTxt) + '</div>' +
+      '</div>' +
+      '<span class="mini-pill info">' + esc(stageTxt) + '</span>' +
+    '</div>';
+  }).join('');
+  box.innerHTML =
+    '<div class="gw-board-head">' +
+      '<div class="gw-board-title"><span class="gw-live-dot" aria-hidden="true"></span><span>实时进行中 · ' + list.length + ' 条请求</span></div>' +
+      '<span class="mini-pill ok">每秒刷新</span>' +
+    '</div>' + rows;
+}
+function renderGwBreakerBoard() {
+  var box = document.getElementById('gwBreakerBoard');
+  if (!box) return;
+  _gwBindBreakerBoardClick(box);
+  var list = Array.isArray(gwRuntime.breakers) ? gwRuntime.breakers : [];
+  if (!list.length) {
+    if (_gwLastBreakerSig !== 'empty' || !box.hidden) {
+      _gwLastBreakerSig = 'empty';
+      box.hidden = true;
+      box.innerHTML = '';
+    }
+    return;
+  }
+  var sig = list.slice(0, 20).map(function (it) {
+    return (it.kind || '') + '|' + (it.key || '') + '|' + Math.ceil((Number(it.remainSec) || 0) / 5) + '|' + (it.failures || 0);
+  }).join(';');
+  if (_gwLastBreakerSig === sig && !box.hidden && box.innerHTML) return;
+  _gwLastBreakerSig = sig;
+  box.hidden = false;
+  var reasonMap = {
+    circuit_open: '熔断保护', cooldown: '失败冷却', station_cooldown: '整站冷却',
+    key_cooldown: '单 Key 冷却', model_gone: '模型不可用', net: '网络异常',
+    timeout: '首字超时', 'ttft-timeout': '首字超时', 'empty-sse': '空流异常'
+  };
+  var rows = list.slice(0, 20).map(function (it) {
+    var rLabel = reasonMap[it.reason] || String(it.reason || '冷却中');
+    var remTxt = fmtGwRemainSec(it.remainSec);
+    var failTxt = Number(it.failures) > 1 ? (' · 连续失败 ' + it.failures + ' 次') : '';
+    var itemLabel = (it.stationName || '站点') + (it.model ? (' · ' + it.model) : '');
+    return '<div class="gw-breaker-row">' +
+      '<div class="gw-breaker-main">' +
+        '<div class="gw-breaker-st">' + esc(itemLabel) + '</div>' +
+        '<div class="gw-breaker-sub">' + esc(rLabel + ' · 剩余 ' + remTxt + failTxt) + '</div>' +
+      '</div>' +
+      '<button type="button" class="gw-unblock-btn" data-unblock-key="' + esc(it.key || '') + '" data-unblock-kind="' + esc(it.kind || '') + '" data-unblock-rk="' + esc(it.routeKey || '') + '" data-unblock-label="' + esc(itemLabel) + '" aria-label="立即解封 ' + esc(itemLabel) + '">解封</button>' +
+    '</div>';
+  }).join('');
+  box.innerHTML =
+    '<div class="gw-board-head">' +
+      '<div class="gw-board-title"><span>熔断与冷却明细（' + list.length + ' 项）</span></div>' +
+      '<button type="button" class="gw-unblock-btn" data-unblock-all="1" aria-label="一键解封全部熔断和冷却通道">全部解封</button>' +
+    '</div>' + rows;
+}
+function buildGwLogRowHtml(lg, idx) {
+  var ok = lg.status >= 200 && lg.status < 300;
+  var tags = '';
+  if (lg.translated) tags += '<span class="mini-pill info">跨协议</span>';
+  if (lg.failoverUsed) tags += '<span class="mini-pill warn">自动切站</span>';
+  if (lg.affinityHit) tags += '<span class="mini-pill ok">缓存亲和</span>';
+  if (lg.stream) tags += '<span class="mini-pill">流式</span>';
+  if (lg.policyUsed) tags += '<span class="mini-pill">' + esc(lg.policyUsed) + '</span>';
+  if (lg.clientName && lg.clientName !== 'master') tags += '<span class="mini-pill info">' + esc(lg.clientName) + '</span>';
+  var tpsVal = ok ? calcGwLogTps(lg) : 0;
+  var tpsStr = fmtGwTps(tpsVal);
+  if (tpsStr) tags += '<span class="mini-pill ok">' + esc(tpsStr) + '</span>';
+  var detailParts = [fmtTime(lg.at), lg.attempts || lg.stationName || ''];
+  if (Number(lg.ttftMs) > 0) detailParts.push('TTFT ' + fmtLatencyMs(lg.ttftMs));
+  detailParts.push('总 ' + fmtLatencyMs(lg.ms || 0));
+  var usageHtml = '';
+  if (Number(lg.totalTokens) > 0) {
+    var pT = Number(lg.promptTokens || 0), cT = Number(lg.completionTokens || 0), cacheT = Number(lg.cachedTokens || 0);
+    var pStr = typeof _gwFmtTokensCompact === 'function' ? _gwFmtTokensCompact(pT) : String(pT);
+    var cStr = typeof _gwFmtTokensCompact === 'function' ? _gwFmtTokensCompact(cT) : String(cT);
+    var cachePct = calcGwCacheHitPct(pT, cacheT);
+    var cacheTag = cacheT > 0 ? (' 缓' + (typeof _gwFmtTokensCompact === 'function' ? _gwFmtTokensCompact(cacheT) : String(cacheT)) + (cachePct > 0 ? ('/' + cachePct + '%') : '')) : '';
+    usageHtml = ' <span class="gw-log-usage">· ' + esc(pStr + '/' + cStr + ' tok' + cacheTag) + '</span>';
+  }
+  var errLine = (!ok && lg.errorSummary) ? ('<div class="gw-log-err">原因：' + esc(lg.errorSummary) + '</div>') : '';
+  var _foTrim = String(lg.failoverReason || '').trim();
+  var _attTrim = String(lg.attempts || '').trim();
+  var foLine = (_foTrim && _foTrim !== _attTrim && (_foTrim.indexOf('->') >= 0 || lg.failoverUsed)) ? ('<div class="gw-rule-meta">回退链：' + esc(_foTrim) + '</div>') : '';
+  var _logMdlRaw = String(lg.requestedModel || lg.actualModel || '');
+  return '<div class="gw-log-row clickable" role="button" tabindex="0" onclick="openGwLogDetail(' + idx + ')" aria-label="查看 ' + esc(_logMdlRaw) + ' 诊断详情">' +
+    '<div class="gw-log-top">' +
+      '<span class="gw-log-mdl">' + esc(_logMdlRaw) + '</span>' +
+      '<span class="gw-log-top-r"><span class="mini-pill ' + (ok ? 'ok' : 'err') + '">' + (lg.status || 'ERR') + '</span><span class="gw-log-chev" aria-hidden="true">›</span></span>' +
+    '</div>' +
+    '<div class="gw-log-sub">' +
+      '<span>' + esc(detailParts.filter(Boolean).join(' · ')) + usageHtml + '</span>' +
+      '<span class="gw-log-tags">' + tags + '</span>' +
+    '</div>' + errLine + foLine +
+  '</div>';
+}
+
 function renderGatewayLogs() {
+  renderGwActiveRequestsBoard();
+  renderGwBreakerBoard();
   var statEl = document.getElementById('gwStatSummary');
   var _allLogsCnt = Array.isArray(gwRuntime.logs) ? gwRuntime.logs.length : 0;
+  var _actCnt = Array.isArray(gwRuntime.activeRequests) ? gwRuntime.activeRequests.length : 0;
+  var _brkCnt = Array.isArray(gwRuntime.breakers) ? gwRuntime.breakers.length : (gwRuntime.breakerOpenCount || 0);
   if (statEl) {
     var _logPrefix = (_allLogsCnt !== gwRuntime.totalRequests && _allLogsCnt > 0) ? ('日志 ' + _allLogsCnt + ' 条 · ') : '';
     statEl.textContent = _logPrefix + gwRuntime.totalRequests + ' 请求 · ' + gwRuntime.okRequests + ' 成功' +
+      (_actCnt ? (' · ' + _actCnt + ' 进行中') : '') +
+      (gwRuntime.recentRpm ? (' · ' + gwRuntime.recentRpm + ' RPM') : '') +
       (gwRuntime.failoverCount ? (' · ' + gwRuntime.failoverCount + ' 切站') : '') +
       (gwRuntime.translatedCount ? (' · ' + gwRuntime.translatedCount + ' 互译') : '') +
-      (gwRuntime.breakerOpenCount ? (' · ' + gwRuntime.breakerOpenCount + ' 熔断') : '') +
+      (_brkCnt ? (' · ' + _brkCnt + ' 熔断/冷却') : '') +
       (gwRuntime.learnedCount ? (' · ' + gwRuntime.learnedCount + ' 端点缓存') : '');
   }
   var box = document.getElementById('gwLogsList');
@@ -2085,47 +2451,47 @@ function renderGatewayLogs() {
   if (_gwLastLogSig === sig && box.innerHTML) return;
   _gwLastLogSig = sig;
   if (!logs.length) {
+    _gwIncLogFilter = lf;
+    _gwIncHeadKey = '';
+    window._gwRenderedLogsRef = [];
     box.innerHTML = allLogs.length
       ? '<div class="gw-empty">当前筛选条件下暂无匹配记录</div>'
       : '<div class="gw-empty-cta"><div>暂无转发记录 · 开启网关后即可实时记录</div><button type="button" class="btn btn-soft" onclick="gwJumpAndSelfTest()">发起一次连通测试</button></div>';
     return;
   }
   var cap = Math.min(logs.length, 120);
+  var newHeadKey = _gwLogItemKey(logs[0]);
+  if (_gwIncLogFilter === lf && _gwIncHeadKey && box.firstElementChild && box.firstElementChild.classList.contains('gw-log-row') && Array.isArray(window._gwRenderedLogsRef) && window._gwRenderedLogsRef.length < 480) {
+    var deltaCnt = -1;
+    for (var di = 0; di < Math.min(cap, 24); di++) {
+      if (_gwLogItemKey(logs[di]) === _gwIncHeadKey) { deltaCnt = di; break; }
+    }
+    if (deltaCnt > 0) {
+      var deltaHtml = '';
+      for (var dj = 0; dj < deltaCnt; dj++) {
+        var lgD = logs[dj];
+        var dIdx = window._gwRenderedLogsRef.length;
+        window._gwRenderedLogsRef.push(lgD);
+        deltaHtml += buildGwLogRowHtml(lgD, dIdx);
+      }
+      box.insertAdjacentHTML('afterbegin', deltaHtml);
+      while (box.children.length > cap && box.lastElementChild) {
+        box.removeChild(box.lastElementChild);
+      }
+      _gwIncHeadKey = newHeadKey;
+      return;
+    }
+  }
+  window._gwRenderedLogsRef = [];
   var html = '';
   for (var i = 0; i < cap; i++) {
     var lg = logs[i];
-    var ok = lg.status >= 200 && lg.status < 300;
-    var tags = '';
-    if (lg.translated) tags += '<span class="mini-pill info">跨协议</span>';
-    if (lg.failoverUsed) tags += '<span class="mini-pill warn">自动切站</span>';
-    if (lg.affinityHit) tags += '<span class="mini-pill ok">缓存亲和</span>';
-    if (lg.stream) tags += '<span class="mini-pill">流式</span>';
-    if (lg.policyUsed) tags += '<span class="mini-pill">' + esc(lg.policyUsed) + '</span>';
-    if (lg.clientName && lg.clientName !== 'master') tags += '<span class="mini-pill info">' + esc(lg.clientName) + '</span>';
-    var detailParts = [fmtTime(lg.at), lg.attempts || lg.stationName || ''];
-    if (Number(lg.ttftMs) > 0) detailParts.push('TTFT ' + fmtLatencyMs(lg.ttftMs));
-    detailParts.push('总 ' + fmtLatencyMs(lg.ms || 0));
-    var usageHtml = '';
-    if (Number(lg.totalTokens) > 0) {
-      var pT = Number(lg.promptTokens || 0), cT = Number(lg.completionTokens || 0);
-      var pStr = typeof _gwFmtTokensCompact === 'function' ? _gwFmtTokensCompact(pT) : String(pT);
-      var cStr = typeof _gwFmtTokensCompact === 'function' ? _gwFmtTokensCompact(cT) : String(cT);
-      usageHtml = ' <span class="gw-log-usage">· ' + esc(pStr + '/' + cStr + ' tok') + '</span>';
-    }
-    var errLine = (!ok && lg.errorSummary) ? ('<div class="gw-log-err">原因：' + esc(lg.errorSummary) + '</div>') : '';
-    var foLine = lg.failoverReason ? ('<div class="gw-rule-meta">回退链：' + esc(lg.failoverReason) + '</div>') : '';
-    var _logMdlRaw = String(lg.requestedModel || lg.actualModel || '');
-    html += '<div class="gw-log-row clickable" role="button" tabindex="0" onclick="jumpGwInspectModel(\'' + escJs(_logMdlRaw) + '\')" aria-label="检查 ' + esc(_logMdlRaw) + ' 路由候选">' +
-      '<div class="gw-log-top">' +
-        '<span class="gw-log-mdl">' + esc(_logMdlRaw) + '</span>' +
-        '<span class="gw-log-top-r"><span class="mini-pill ' + (ok ? 'ok' : 'err') + '">' + (lg.status || 'ERR') + '</span><span class="gw-log-chev" aria-hidden="true">›</span></span>' +
-      '</div>' +
-      '<div class="gw-log-sub">' +
-        '<span>' + esc(detailParts.filter(Boolean).join(' · ')) + usageHtml + '</span>' +
-        '<span class="gw-log-tags">' + tags + '</span>' +
-      '</div>' + errLine + foLine +
-    '</div>';
+    var _lgIdx = window._gwRenderedLogsRef.length;
+    window._gwRenderedLogsRef.push(lg);
+    html += buildGwLogRowHtml(lg, _lgIdx);
   }
+  _gwIncLogFilter = lf;
+  _gwIncHeadKey = newHeadKey;
   box.innerHTML = html;
 }
 
@@ -2168,7 +2534,7 @@ function renderGatewaySheetBody() {
   Array.prototype.forEach.call(document.querySelectorAll('#gwStrategySeg .gw-seg-btn'), function (b) {
     b.classList.toggle('on', b.getAttribute('data-st') === gwCfg.strategy); b.setAttribute('aria-pressed', b.getAttribute('data-st') === gwCfg.strategy ? 'true' : 'false');
   });
-  if (stSeg && typeof syncPillThumb === 'function') syncPillThumb(stSeg, !!(document.getElementById('gatewaySheet') && document.getElementById('gatewaySheet').classList.contains('open')));
+  if (stSeg && typeof syncPillThumb === 'function') syncPillThumb(stSeg, isGatewayViewActive());
   var cbCp = document.getElementById('gwOptCrossProto');
   if (cbCp) cbCp.checked = !!gwCfg.crossProtocol;
   var cbOk = document.getElementById('gwOptOnlyOk');
@@ -2177,6 +2543,12 @@ function renderGatewaySheetBody() {
   if (cbAf) cbAf.checked = !!gwCfg.affinity;
   var cbAc = document.getElementById('gwOptAutoCont');
   if (cbAc) cbAc.checked = !!gwCfg.autoContinue;
+  var selHp = document.getElementById('gwOptHeaderProfile');
+  if (selHp && document.activeElement !== selHp) selHp.value = gwCfg.clientHeaderProfile || 'auto';
+  var selTg = document.getElementById('gwOptTurnGuard');
+  if (selTg && document.activeElement !== selTg) {
+    selTg.value = (gwCfg.turnLimitGuard === false) ? 'off' : String(gwCfg.turnFoldThreshold === 50 ? 50 : (gwCfg.turnFoldThreshold === 0 ? 0 : 80));
+  }
   var setToInp = function (id, val) {
     var el = document.getElementById(id);
     if (el && document.activeElement !== el) el.value = String(Number(val) || 0);
@@ -2190,14 +2562,15 @@ function renderGatewaySheetBody() {
     b.classList.toggle('on', b.getAttribute('data-mv') === gwModelViewMode);
   });
   if (mvSeg2 && typeof syncPillThumb === 'function') syncPillThumb(mvSeg2, false);
-  renderGatewayModelsPreview();
-  renderGwModelPolicies();
-  renderGwClients();
-  renderGatewayLogs();
-  if (typeof renderGatewayHealthBanner === 'function') renderGatewayHealthBanner();
-  if (typeof renderGatewayAnalytics === 'function') renderGatewayAnalytics();
-  if (typeof syncGwHeadAndDockBadges === 'function') syncGwHeadAndDockBadges();
-  if (typeof syncOverviewAlertBellInPlace === 'function') syncOverviewAlertBellInPlace();
+  try { renderGatewayModelsPreview(); } catch (eGw1) { if (typeof diagSwallow === 'function') diagSwallow('17:renderGatewaySheetBody:models', eGw1); }
+  try { renderGwModelPolicies(); } catch (eGw2) { if (typeof diagSwallow === 'function') diagSwallow('17:renderGatewaySheetBody:policies', eGw2); }
+  try { renderGwModelAliases(); } catch (eGw2b) { if (typeof diagSwallow === 'function') diagSwallow('17:renderGatewaySheetBody:aliases', eGw2b); }
+  try { renderGwClients(); } catch (eGw3) { if (typeof diagSwallow === 'function') diagSwallow('17:renderGatewaySheetBody:clients', eGw3); }
+  try { renderGatewayLogs(); } catch (eGw4) { if (typeof diagSwallow === 'function') diagSwallow('17:renderGatewaySheetBody:logs', eGw4); }
+  try { if (typeof renderGatewayHealthBanner === 'function') renderGatewayHealthBanner(); } catch (eGw5) { if (typeof diagSwallow === 'function') diagSwallow('17:renderGatewaySheetBody:banner', eGw5); }
+  try { if (typeof renderGatewayAnalytics === 'function') renderGatewayAnalytics(); } catch (eGw6) { if (typeof diagSwallow === 'function') diagSwallow('17:renderGatewaySheetBody:analytics', eGw6); }
+  try { if (typeof syncGwHeadAndDockBadges === 'function') syncGwHeadAndDockBadges(); } catch (eGw7) { if (typeof diagSwallow === 'function') diagSwallow('17:renderGatewaySheetBody:badges', eGw7); }
+  try { if (typeof syncOverviewAlertBellInPlace === 'function') syncOverviewAlertBellInPlace(); } catch (eGw8) { if (typeof diagSwallow === 'function') diagSwallow('17:renderGatewaySheetBody:bell', eGw8); }
 }
 
 function goFixWarnStationsFromGateway() {
@@ -2327,6 +2700,137 @@ function removeGwModelPolicy(idx) {
   tipMsg('已删除模型策略');
 }
 
+/* ---------- 虚拟模型别名 / 场景预设管理 ---------- */
+function renderGwModelAliases() {
+  var box = document.getElementById('gwAliasList');
+  if (!box) return;
+  var list = Array.isArray(gwCfg.modelAliases) ? gwCfg.modelAliases : [];
+  if (!list.length) {
+    box.innerHTML = '<div class="gw-rule-meta">未配置虚拟模型别名（例如把 dsh-main 映射到 auto/claude-sonnet-4-6，客户端一次配置长期稳定）。</div>';
+    return;
+  }
+  box.innerHTML = list.map(function (a, idx) {
+    var stTxt = a.strategy ? (' · ' + (GW_POLICY_LABELS[a.strategy] || a.strategy)) : '';
+    var prefTxt = (a.preferredRoutes && a.preferredRoutes.length) ? (' · 优先：' + a.preferredRoutes.join(' → ')) : '';
+    var protoTxt = a.preferSameProtocol !== false ? ' · 同协议优先' : '';
+    return '<div class="gw-rule-row">' +
+      '<div class="gw-rule-head"><span class="gw-rule-title">' + esc(a.alias) + ' → ' + esc(a.targetModel) + '</span>' +
+      '<button type="button" class="gw-text-btn warn" onclick="removeGwModelAlias(' + idx + ')">删除</button></div>' +
+      '<div class="gw-rule-meta">虚拟模型' + esc(stTxt + prefTxt + protoTxt) + '</div>' +
+    '</div>';
+  }).join('');
+}
+function addGwModelAlias() {
+  ensureGwInit();
+  var aEl = document.getElementById('gwAliasName');
+  var tEl = document.getElementById('gwAliasTarget');
+  var sEl = document.getElementById('gwAliasStrategy');
+  var pEl = document.getElementById('gwAliasPreferred');
+  var spEl = document.getElementById('gwAliasSameProto');
+  var alias = aEl ? aEl.value.trim() : '';
+  var target = tEl ? tEl.value.trim() : '';
+  if (!alias || !target) { tipMsg('请填写虚拟模型别名与目标模型'); return; }
+  if (alias.toLowerCase() === 'auto') { tipMsg('auto 为系统保留名，请使用其他别名如 dsh-main'); return; }
+  var strat = sEl ? sEl.value : '';
+  var prefs = pEl ? pEl.value.split(/[,，\s]+/).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 16) : [];
+  var sameProto = spEl ? !!spEl.checked : true;
+  gwCfg.modelAliases = (Array.isArray(gwCfg.modelAliases) ? gwCfg.modelAliases : []).filter(function (x) {
+    return !x || String(x.alias).toLowerCase() !== alias.toLowerCase();
+  });
+  gwCfg.modelAliases.push({ alias: alias.slice(0, 64), targetModel: target.slice(0, 128), strategy: strat, preferredRoutes: prefs, preferSameProtocol: sameProto });
+  if (aEl) aEl.value = '';
+  if (tEl) tEl.value = '';
+  if (pEl) pEl.value = '';
+  saveGwCfg();
+  renderGwModelAliases();
+  if (gwRuntime.running) syncGatewayRoutesNow();
+  tipMsg('已保存虚拟模型别名：' + alias + ' → ' + target);
+}
+function removeGwModelAlias(idx) {
+  ensureGwInit();
+  if (!Array.isArray(gwCfg.modelAliases)) return;
+  gwCfg.modelAliases.splice(idx, 1);
+  saveGwCfg();
+  renderGwModelAliases();
+  if (gwRuntime.running) syncGatewayRoutesNow();
+  tipMsg('已删除虚拟模型别名');
+}
+
+/* ---------- 转发日志诊断详情弹窗 ---------- */
+var _gwActiveLogDet = null;
+function openGwLogDetail(idx) {
+  var list = Array.isArray(window._gwRenderedLogsRef) ? window._gwRenderedLogsRef : [];
+  var lg = list[idx];
+  if (!lg) return;
+  _gwActiveLogDet = lg;
+  var titleEl = document.getElementById('gwLogDetTitle');
+  var subEl = document.getElementById('gwLogDetSub');
+  var bodyEl = document.getElementById('gwLogDetBody');
+  var reqMdl = String(lg.requestedModel || lg.actualModel || '未知模型');
+  var actMdl = String(lg.actualModel || reqMdl);
+  var ok = lg.status >= 200 && lg.status < 300;
+  var pT = Number(lg.promptTokens || 0), cT = Number(lg.completionTokens || 0), cacheT = Number(lg.cachedTokens || 0);
+  var _hitSt = typeof _gwFindStationForLog === 'function' ? _gwFindStationForLog(lg) : null;
+  var _stOfficialTxt = typeof _gwFormatStationOfficialTodayCost === 'function' ? _gwFormatStationOfficialTodayCost(_hitSt) : '以站点官网实际扣费为准';
+  var routeMode = lg.routeMode || (lg.translated ? ('跨协议 ' + lg.translated) : '同协议直通');
+  var finReason = lg.finishReason || (ok ? 'stop' : 'error');
+  if (titleEl) titleEl.textContent = reqMdl + ' · HTTP ' + (lg.status || 'ERR');
+  if (subEl) subEl.textContent = fmtTime(lg.at) + ' · ' + (lg.path || '/v1/chat/completions') + (lg.clientName ? (' · ' + lg.clientName) : '');
+  if (bodyEl) {
+    var cells = [
+      ['命中站点', (lg.stationName || '—') + (actMdl !== reqMdl ? (' → ' + actMdl) : '')],
+      ['转发路径', routeMode + (lg.stream ? ' · 流式' : ' · 非流式')],
+      ['首字 / 总耗时', (Number(lg.ttftMs) > 0 ? fmtLatencyMs(lg.ttftMs) : '—') + ' / ' + fmtLatencyMs(lg.ms || 0)],
+      ['生效策略 / 终局', (lg.policyUsed || gwCfg.strategy || 'smart') + ' · ' + finReason],
+      ['Token（入 / 缓存 / 出）', pT + ' / ' + cacheT + ' / ' + cT],
+      ['输出 TPS / 缓存命中', (fmtGwTps(calcGwLogTps(lg)) || '—') + ' / ' + (cacheT > 0 ? (calcGwCacheHitPct(pT, cacheT) + '%') : '—')],
+      ['命中站官网今日实扣', _stOfficialTxt]
+    ];
+    var h = '<div class="gw-det-grid">' + cells.map(function (kv) {
+      return '<div class="gw-det-cell"><div class="gw-det-k">' + esc(kv[0]) + '</div><div class="gw-det-v">' + esc(kv[1]) + '</div></div>';
+    }).join('') + '</div>';
+    if (lg.attempts) h += '<div class="gw-det-box"><b>尝试链：</b>' + esc(lg.attempts) + '</div>';
+    if (lg.failoverReason) h += '<div class="gw-det-box"><b>回退原因：</b>' + esc(lg.failoverReason) + '</div>';
+    if (lg.errorSummary) h += '<div class="gw-det-box err"><b>脱敏报错摘要：</b>' + esc(lg.errorSummary) + '</div>';
+    bodyEl.innerHTML = h;
+  }
+  var modal = document.getElementById('gwLogDetailModal');
+  if (modal) {
+    modal.classList.add('open');
+    if (typeof layerPush === 'function') layerPush('gwLogDetail');
+  }
+}
+function closeGwLogDetail() {
+  var modal = document.getElementById('gwLogDetailModal');
+  if (modal) modal.classList.remove('open');
+  if (typeof layerPop === 'function') layerPop('gwLogDetail');
+}
+function inspectFromGwLogDetail() {
+  var mdl = _gwActiveLogDet ? String(_gwActiveLogDet.requestedModel || _gwActiveLogDet.actualModel || '') : '';
+  closeGwLogDetail();
+  if (mdl) jumpGwInspectModel(mdl);
+}
+function copyGwLogDetail() {
+  if (!_gwActiveLogDet) return;
+  var lg = _gwActiveLogDet;
+  var _hitStC = typeof _gwFindStationForLog === 'function' ? _gwFindStationForLog(lg) : null;
+  var _offTxtC = typeof _gwFormatStationOfficialTodayCost === 'function' ? _gwFormatStationOfficialTodayCost(_hitStC) : '以官网实际扣费为准';
+  var lines = [
+    '[镜站网关诊断]',
+    '时间: ' + fmtTime(lg.at),
+    '路径: ' + (lg.path || ''),
+    '请求模型: ' + (lg.requestedModel || '') + ' -> 实际模型: ' + (lg.actualModel || ''),
+    '站点: ' + (lg.stationName || '') + ' | 状态: ' + (lg.status || 'ERR') + ' | 终局: ' + (lg.finishReason || ''),
+    '转发方式: ' + (lg.routeMode || (lg.translated ? ('跨协议 ' + lg.translated) : '同协议直通')) + (lg.stream ? ' (SSE)' : ' (JSON)'),
+    '耗时: TTFT ' + (lg.ttftMs || 0) + 'ms / 总 ' + (lg.ms || 0) + 'ms',
+    'Token: prompt=' + (lg.promptTokens || 0) + ', cached=' + (lg.cachedTokens || 0) + ', completion=' + (lg.completionTokens || 0) + ', 官网今日实扣=' + _offTxtC,
+    lg.attempts ? ('尝试链: ' + lg.attempts) : '',
+    lg.failoverReason ? ('回退原因: ' + lg.failoverReason) : '',
+    lg.errorSummary ? ('报错摘要: ' + lg.errorSummary) : ''
+  ].filter(Boolean).join('\n');
+  copyTextWithTip(lines, '已复制脱敏诊断报告');
+}
+
 /* ---------- 4.2.0-03 客户端独立密钥、权限与预算管理 ---------- */
 function genGwClientKey() {
   var chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -2428,18 +2932,20 @@ function deleteGwClient(idx) {
   tipMsg('已删除客户端密钥「' + nm + '」');
 }
 
-function openGatewaySheet() {
+function isGatewayViewActive() {
+  return (typeof activeTab !== 'undefined' && activeTab === 'gateway')
+    && !(typeof current !== 'undefined' && current > 0)
+    && !document.body.classList.contains('cm-open');
+}
+
+function ensureGatewayTabReady(opts) {
+  opts = opts || {};
   ensureGwInit();
-  gwKeyRevealed = false;
-  _gwLastLogSig = '';
-  gwModelSearchQ = '';
-  var _gwMs = document.getElementById('gwModelSearch'); if (_gwMs) _gwMs.value = '';
-  var echo = document.getElementById('gwSelfTestEcho');
-  if (echo && !_gwSelfTestRunning) echo.style.display = 'none';
+  if (opts.resetPage) gwActivePage = 0;
+  _gwLastLogSig = _gwLastActiveSig = _gwLastBreakerSig = _gwLastAnalyticsSig = '';
   renderGatewaySheetBody();
-  openSheet2('gateway');
   if (typeof bindGwPagerAndGlassDock === 'function') bindGwPagerAndGlassDock();
-  if (typeof setGwSheetPage === 'function') setGwSheetPage(0, false);
+  if (typeof setGwSheetPage === 'function') setGwSheetPage(gwActivePage, false);
   requestAnimationFrame(function () {
     if (typeof syncPillThumb === 'function') {
       syncPillThumb(document.getElementById('gwStrategySeg'), false);
@@ -2450,11 +2956,9 @@ function openGatewaySheet() {
     }
     if (typeof syncGwGlassPill === 'function') syncGwGlassPill(gwActivePage, false);
   });
-  // 弹窗先显示，再通过原生桥获取网卡列表。快速关闭时取消这次读取。
   requestAnimationFrame(function () {
     setTimeout(function () {
-      var sh = document.getElementById('gatewaySheet');
-      if (!sh || !sh.classList.contains('open')) return;
+      if (!isGatewayViewActive()) return;
       refreshGwLanIps(false);
       refreshGwRuntimeStatusAsync(false).then(function () {
         if (gwRuntime.running) syncGatewayRoutesNow();
@@ -2462,17 +2966,22 @@ function openGatewaySheet() {
     }, 0);
   });
   if (_gwPollTimer) clearInterval(_gwPollTimer);
+  var _gwPollBusy = false;
   _gwPollTimer = setInterval(function () {
-    var sh = document.getElementById('gatewaySheet');
-    if (!sh || !sh.classList.contains('open')) {
+    if (!isGatewayViewActive()) {
       clearInterval(_gwPollTimer); _gwPollTimer = null;
       return;
     }
-    if (gwRuntime.running) refreshGwRuntimeStatusAsync(false, { logsOnly: true });
-  }, 2500);
+    if (gwRuntime.running && !_gwPollBusy) {
+      _gwPollBusy = true;
+      Promise.resolve(refreshGwRuntimeStatusAsync(false, { logsOnly: true })).finally(function () {
+        _gwPollBusy = false;
+      });
+    }
+  }, 1000);
 }
 
-function closeGatewaySheet() {
+function pauseGatewayTabIfNeeded() {
   if (_gwPollTimer) { clearInterval(_gwPollTimer); _gwPollTimer = null; }
   if (_gwSelfTestRunning) {
     _gwSelfTestGen++;
@@ -2480,7 +2989,23 @@ function closeGatewaySheet() {
     _gwSelfTestSetBtn(false);
     callNativeGatewayAsync('gateway_self_test_cancel', {});
   }
-  closeSheet2('gateway');
+}
+
+function openGatewaySheet() {
+  gwKeyRevealed = false;
+  gwModelSearchQ = '';
+  var _gwMs = document.getElementById('gwModelSearch'); if (_gwMs) _gwMs.value = '';
+  var echo = document.getElementById('gwSelfTestEcho');
+  if (echo && !_gwSelfTestRunning) echo.style.display = 'none';
+  if (typeof switchTab === 'function') switchTab('gateway');
+  ensureGatewayTabReady({ resetPage: true });
+}
+
+function closeGatewaySheet() {
+  pauseGatewayTabIfNeeded();
+  if (typeof activeTab !== 'undefined' && activeTab === 'gateway' && typeof switchTab === 'function') {
+    switchTab('stations');
+  }
 }
 
 /* 启动后恢复本地聚合网关状态。批一: 锁未解只登记延后, 不启动、
@@ -2618,34 +3143,177 @@ function _gwSaveTelemetry() {
     localStorage.setItem(GW_TELEM_LS, JSON.stringify(_gwTelemCache));
   } catch (eS) { typeof diagSwallow === 'function' && diagSwallow('17:telemSave', eS); }
 }
-function _gwEstimateLogCost(lg) {
-  var tot = Number(lg.totalTokens) || ((Number(lg.promptTokens) || 0) + (Number(lg.completionTokens) || 0));
-  if (tot <= 0) return 0;
+function _gwFindStationForLog(lg) {
+  if (!lg || !Array.isArray(stations)) return null;
   var stId = String(lg.stId || lg.stationId || '').trim();
-  var stName = String(lg.stationName || '').toLowerCase();
+  var stName = String(lg.stationName || '').trim().toLowerCase();
   var matched = null;
   for (var i = 0; i < stations.length; i++) {
     var st = stations[i];
     if (!st) continue;
-    if (stId && st.id === stId) { matched = st; break; }
-    if (!matched && stName && String(st.name || '').toLowerCase() === stName) matched = st;
+    if (stId && st.id === stId) return st;
+    if (!matched && stName && String(st.name || '').trim().toLowerCase() === stName) matched = st;
   }
-  if (!matched) return 0;
-  var kp = Number(matched.knownPricePer1k);
-  if (isFinite(kp) && kp > 0 && matched.knownPricePer1k !== null && matched.knownPricePer1k !== undefined && matched.knownPricePer1k !== '') {
-    return (tot / 1000) * kp;
+  return matched;
+}
+function _gwStationOfficialTodayCost(st) {
+  if (!st) return null;
+  var accts = (typeof ensureAccounts === 'function') ? ensureAccounts(st) : [st];
+  var stDay = (typeof stationTodayStr === 'function') ? stationTodayStr(st) : _gwLocalDateKey(Date.now());
+  var cur = (typeof dispCur === 'function') ? dispCur(st) : { key: 'USD', sym: '$' };
+  if (cur.tokens || cur.points || cur.requests || cur.custom) return null;
+  var sum = 0, hasAny = false;
+  for (var i = 0; i < accts.length; i++) {
+    var a = accts[i];
+    var lv = a && a.live;
+    if (!lv || lv.todayCost == null || !isFinite(Number(lv.todayCost))) continue;
+    var cDay = lv.todayCostDay || (lv.updatedAt ? _gwLocalDateKey(Number(lv.updatedAt)) : '');
+    if (cDay && cDay !== stDay) continue;
+    var curKey = cur.tokens ? 'TOKENS' : (cur.points ? 'POINTS' : (cur.requests ? 'REQUESTS' : (cur.displayKey || cur.key || 'USD')));
+    var val = Number(lv.todayCost);
+    if (!cur.native && !cur.tokens && !cur.points && !cur.requests && !cur.custom && cur.rate && isFinite(Number(cur.rate)) && Number(cur.rate) > 0 && curKey !== cur.key) {
+      val = val * Number(cur.rate);
+    }
+    sum += val;
+    hasAny = true;
   }
-  /* 公益站或未显式填写站点单价(knownPricePer1k)时不虚构默认单价 */
+  var outCur = cur.tokens ? 'TOKENS' : (cur.points ? 'POINTS' : (cur.requests ? 'REQUESTS' : (cur.displayKey || cur.key || 'USD')));
+  var outSym = outCur === 'USD' ? '$' : (outCur === 'CNY' ? '¥' : (cur.sym || '$'));
+  return hasAny ? { amount: sum, currency: outCur, sym: outSym } : null;
+}
+function _gwFormatStationOfficialTodayCost(st) {
+  var info = _gwStationOfficialTodayCost(st);
+  if (!info) return '官网未提供（以站方账单为准）';
+  var v = Math.max(0, Number(info.amount) || 0);
+  var numStr = v > 0 && v < 0.01 ? v.toFixed(4) : v.toFixed(2);
+  return info.sym + numStr + '（官网今日实扣）';
+}
+/* 彻底停用单次 Token×单价估算；保留只读兼容桩返回 0，金额统一取站点官网实扣 */
+function _gwEstimateLogCost() {
   return 0;
 }
-function _gwAddBucket(map, key, ts, pTok, cTok, ttft, cost, ok, failover, affinity) {
-  var b = map[key] || { req: 0, ok: 0, fo: 0, aff: 0, pTok: 0, cTok: 0, ttftSum: 0, ttftCnt: 0, cost: 0, lastAt: 0 };
+var _gwOfficialSyncAtBySt = {};
+function _gwScheduleOfficialSpendRefresh(hitStations) {
+  if (!Array.isArray(hitStations) || !hitStations.length) return;
+  if (typeof refreshStationAllAccounts !== 'function') return;
+  if (typeof refreshing !== 'undefined' && refreshing) return;
+  if (typeof isAppLockedNow === 'function' && isAppLockedNow()) return;
+  var now = Date.now();
+  var queued = [];
+  for (var i = 0; i < hitStations.length; i++) {
+    var st = hitStations[i];
+    if (!st || !st.id) continue;
+    if (now - (_gwOfficialSyncAtBySt[st.id] || 0) < 60000) continue;
+    _gwOfficialSyncAtBySt[st.id] = now;
+    queued.push(st);
+    if (queued.length >= 2) break;
+  }
+  if (!queued.length) return;
+  setTimeout(function () {
+    if ((typeof refreshing !== 'undefined' && refreshing) || (typeof isAppLockedNow === 'function' && isAppLockedNow())) return;
+    queued.forEach(function (st) {
+      try {
+        Promise.resolve(refreshStationAllAccounts(st, null, { fast: false, skipCheckinMark: true })).then(function () {
+          if (typeof isGatewayViewActive === 'function' && isGatewayViewActive()) renderGatewayAnalytics();
+        }).catch(function (ePr) { diagSwallow('17:gwSpendRefP', ePr); });
+      } catch (eRef) { diagSwallow('17:gwSpendRef', eRef); }
+    });
+  }, 1200);
+}
+function _gwCollectOfficialSpend(range, routedStationIds) {
+  var now = Date.now();
+  var todayKey = _gwLocalDateKey(now);
+  var span = range === '30d' ? 30 : (range === '7d' ? 7 : 1);
+  var dayKeys = [];
+  for (var d = span - 1; d >= 0; d--) dayKeys.push(_gwLocalDateKey(now - d * 86400000));
+  var daySet = {};
+  dayKeys.forEach(function (k) { daySet[k] = true; });
+  var hasFilter = routedStationIds && Object.keys(routedStationIds).length > 0;
+
+  function calcWithFilter(useFilter) {
+    var byDayUsd = {}, byDayCny = {};
+    var sumUsd = 0, sumCny = 0, stCount = 0;
+    var seenSt = {};
+    var ledgerTodayByStCur = {};
+    var gwLiveKeys = Object.create(null);
+    if (typeof spendLedger !== 'undefined' && spendLedger && Array.isArray(spendLedger.entries)) {
+      spendLedger.entries.forEach(function (it) {
+        if (!it || it.source !== 'server' || !it.day || !daySet[it.day] || !(it.amount > 0)) return;
+        if (it.acctKey) gwLiveKeys[it.acctKey + '|' + it.day] = true;
+        if (useFilter && (!it.stId || !routedStationIds[it.stId])) return;
+        var amt = Number(it.amount) || 0;
+        if (it.currency === 'USD') {
+          byDayUsd[it.day] = (byDayUsd[it.day] || 0) + amt;
+          if (it.stId) { seenSt[it.stId] = true; if (it.day === todayKey) ledgerTodayByStCur[it.stId + '|USD'] = (ledgerTodayByStCur[it.stId + '|USD'] || 0) + amt; }
+        } else if (it.currency === 'CNY') {
+          byDayCny[it.day] = (byDayCny[it.day] || 0) + amt;
+          if (it.stId) { seenSt[it.stId] = true; if (it.day === todayKey) ledgerTodayByStCur[it.stId + '|CNY'] = (ledgerTodayByStCur[it.stId + '|CNY'] || 0) + amt; }
+        }
+      });
+    }
+    if (typeof spendLedger !== 'undefined' && spendLedger && spendLedger.archiveByKey && typeof spendLedger.archiveByKey === 'object') {
+      Object.keys(spendLedger.archiveByKey).forEach(function (akDay) {
+        if (gwLiveKeys[akDay]) return;
+        var ar = spendLedger.archiveByKey[akDay];
+        if (!ar || !ar.day || !daySet[ar.day] || !(Number(ar.amount) > 0)) return;
+        if (useFilter && (!ar.stId || !routedStationIds[ar.stId])) return;
+        var amt = Number(ar.amount) || 0;
+        if (ar.currency === 'USD') {
+          byDayUsd[ar.day] = (byDayUsd[ar.day] || 0) + amt;
+          if (ar.stId) { seenSt[ar.stId] = true; if (ar.day === todayKey) ledgerTodayByStCur[ar.stId + '|USD'] = (ledgerTodayByStCur[ar.stId + '|USD'] || 0) + amt; }
+        } else if (ar.currency === 'CNY') {
+          byDayCny[ar.day] = (byDayCny[ar.day] || 0) + amt;
+          if (ar.stId) { seenSt[ar.stId] = true; if (ar.day === todayKey) ledgerTodayByStCur[ar.stId + '|CNY'] = (ledgerTodayByStCur[ar.stId + '|CNY'] || 0) + amt; }
+        }
+      });
+    }
+    if (Array.isArray(stations)) {
+      stations.forEach(function (st) {
+        if (!st || !st.id) return;
+        if (useFilter && !routedStationIds[st.id]) return;
+        var info = _gwStationOfficialTodayCost(st);
+        if (!info) return;
+        seenSt[st.id] = true;
+        var k = st.id + '|' + info.currency;
+        var lVal = Number(ledgerTodayByStCur[k]) || 0;
+        if (info.amount > lVal + 0.0001) {
+          var extra = info.amount - lVal;
+          if (info.currency === 'USD') byDayUsd[todayKey] = (byDayUsd[todayKey] || 0) + extra;
+          else if (info.currency === 'CNY') byDayCny[todayKey] = (byDayCny[todayKey] || 0) + extra;
+        }
+      });
+    }
+    dayKeys.forEach(function (k) {
+      sumUsd += Number(byDayUsd[k]) || 0;
+      sumCny += Number(byDayCny[k]) || 0;
+    });
+    stCount = Object.keys(seenSt).length;
+    return { sumUsd: sumUsd, sumCny: sumCny, byDayUsd: byDayUsd, byDayCny: byDayCny, stCount: stCount, scoped: useFilter };
+  }
+
+  var res = hasFilter ? calcWithFilter(true) : calcWithFilter(false);
+  if (hasFilter && res.stCount === 0 && !(res.sumUsd > 0) && !(res.sumCny > 0)) {
+    res = calcWithFilter(false);
+  }
+  var useCny = !(res.sumUsd > 0.0001) && (res.sumCny > 0.0001);
+  res.primarySym = useCny ? '¥' : '$';
+  res.primaryByDay = useCny ? res.byDayCny : res.byDayUsd;
+  res.primarySum = useCny ? res.sumCny : res.sumUsd;
+  return res;
+}
+function _gwAddBucket(map, key, ts, pTok, cTok, ttft, cost, ok, failover, affinity, cacheTok, tpsCompTok, tpsGenMs) {
+  var b = map[key] || { req: 0, ok: 0, fo: 0, aff: 0, pTok: 0, cTok: 0, cacheTok: 0, tpsCompTok: 0, tpsGenMs: 0, ttftSum: 0, ttftCnt: 0, cost: 0, lastAt: 0 };
   b.req += 1;
   if (ok) b.ok += 1;
   if (failover) b.fo += 1;
   if (affinity) b.aff += 1;
   b.pTok += pTok;
   b.cTok += cTok;
+  if (cacheTok > 0) b.cacheTok = (Number(b.cacheTok) || 0) + cacheTok;
+  if (tpsCompTok > 0 && tpsGenMs > 0) {
+    b.tpsCompTok = (Number(b.tpsCompTok) || 0) + tpsCompTok;
+    b.tpsGenMs = (Number(b.tpsGenMs) || 0) + tpsGenMs;
+  }
   if (ttft > 0) { b.ttftSum += ttft; b.ttftCnt += 1; }
   b.cost += cost;
   if (ts > b.lastAt) b.lastAt = ts;
@@ -2654,6 +3322,7 @@ function _gwAddBucket(map, key, ts, pTok, cTok, ttft, cost, ok, failover, affini
 function ingestGwTelemetry(logs, stStats) {
   var tel = _gwLoadTelemetry();
   var changed = false;
+  var hitStations = [], hitStMap = {};
   if (Array.isArray(logs) && logs.length) {
     for (var i = logs.length - 1; i >= 0; i--) {
       var lg = logs[i];
@@ -2667,27 +3336,38 @@ function ingestGwTelemetry(logs, stStats) {
       if (tot > pTok + cTok) cTok = tot - pTok;
       var ttft = Math.max(0, Number(lg.ttftMs) || 0);
       var ok = lg.status >= 200 && lg.status < 300;
-      var cost = _gwEstimateLogCost(lg);
+      var cost = 0;
+      if (ok) {
+        var _hs = _gwFindStationForLog(lg);
+        if (_hs && _hs.id && !hitStMap[_hs.id]) { hitStMap[_hs.id] = true; hitStations.push(_hs); }
+      }
+      var cacheTok = Math.max(0, Number(lg.cachedTokens) || 0);
+      var _validTps = ok ? calcGwLogTps(lg) : 0;
+      var tpsGenMs = _validTps > 0 ? calcGwLogGenMs(lg) : 0;
+      var tpsCompTok = tpsGenMs > 0 ? Math.max(0, Number(lg.completionTokens) || 0) : 0;
       var hKey = _gwLocalHourKey(lg.at);
       var dKey = _gwLocalDateKey(lg.at);
-      _gwAddBucket(tel.hours, hKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit);
-      _gwAddBucket(tel.days, dKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit);
+      _gwAddBucket(tel.hours, hKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit, cacheTok, tpsCompTok, tpsGenMs);
+      _gwAddBucket(tel.days, dKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit, cacheTok, tpsCompTok, tpsGenMs);
       var mKey = String(lg.actualModel || lg.requestedModel || 'unknown').replace(/^auto\//i, '').trim() || 'unknown';
       var sKey = String(lg.stationName || '本地上游').trim() || '本地上游';
-      _gwAddBucket(tel.models, mKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit);
-      _gwAddBucket(tel.stations, sKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit);
+      _gwAddBucket(tel.models, mKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit, cacheTok, tpsCompTok, tpsGenMs);
+      _gwAddBucket(tel.stations, sKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit, cacheTok, tpsCompTok, tpsGenMs);
       if (!tel.hours[hKey].models) tel.hours[hKey].models = {};
       if (!tel.hours[hKey].stations) tel.hours[hKey].stations = {};
       if (!tel.days[dKey].models) tel.days[dKey].models = {};
       if (!tel.days[dKey].stations) tel.days[dKey].stations = {};
-      _gwAddBucket(tel.hours[hKey].models, mKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit);
-      _gwAddBucket(tel.hours[hKey].stations, sKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit);
-      _gwAddBucket(tel.days[dKey].models, mKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit);
-      _gwAddBucket(tel.days[dKey].stations, sKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit);
+      _gwAddBucket(tel.hours[hKey].models, mKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit, cacheTok, tpsCompTok, tpsGenMs);
+      _gwAddBucket(tel.hours[hKey].stations, sKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit, cacheTok, tpsCompTok, tpsGenMs);
+      _gwAddBucket(tel.days[dKey].models, mKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit, cacheTok, tpsCompTok, tpsGenMs);
+      _gwAddBucket(tel.days[dKey].stations, sKey, lg.at, pTok, cTok, ttft, cost, ok, !!lg.failoverUsed, !!lg.affinityHit, cacheTok, tpsCompTok, tpsGenMs);
       changed = true;
     }
   }
-  if (changed) _gwSaveTelemetry();
+  if (changed) {
+    _gwSaveTelemetry();
+    if (hitStations.length) _gwScheduleOfficialSpendRefresh(hitStations);
+  }
 }
 
 function _gwFmtTokensCompact(n) {
@@ -2696,26 +3376,32 @@ function _gwFmtTokensCompact(n) {
   if (v >= 1000) return (v / 1000).toFixed(1) + 'K';
   return String(Math.round(v));
 }
-function _gwCostCurrencySymbol() {
+function _gwCostCurrencySymbol(symOverride) {
+  if (symOverride) return String(symOverride);
   var syms = {};
   if (Array.isArray(stations)) {
     for (var i = 0; i < stations.length; i++) {
       var st = stations[i];
-      if (!st || st.knownPricePer1k == null || st.knownPricePer1k === '' || !(Number(st.knownPricePer1k) > 0)) continue;
-      var cur = (typeof dispCur === 'function') ? dispCur(st) : null;
-      var sym = (cur && cur.sym) ? String(cur.sym) : '$';
-      syms[sym] = true;
+      if (!st) continue;
+      var info = _gwStationOfficialTodayCost(st);
+      if (info && info.sym) syms[info.sym] = true;
     }
   }
   var ks = Object.keys(syms);
-  return ks.length === 1 ? ks[0] : '';
+  return ks.length === 1 ? ks[0] : '$';
 }
-function _gwFmtCostCompact(c) {
+function _gwFmtCostCompact(c, symOverride) {
   var v = Math.max(0, Number(c) || 0);
   if (v === 0) return '—';
-  var sym = _gwCostCurrencySymbol();
+  var sym = _gwCostCurrencySymbol(symOverride);
   if (v < 0.01) return sym + v.toFixed(4);
   return sym + v.toFixed(2);
+}
+function _gwFmtOfficialSpendPair(usd, cny) {
+  var parts = [];
+  if (usd > 0.0001) parts.push('$' + (usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)));
+  if (cny > 0.0001) parts.push('¥' + (cny < 0.01 ? cny.toFixed(4) : cny.toFixed(2)));
+  return parts.length ? parts.join(' + ') : '—';
 }
 
 function setGwAnRange(r) {
@@ -2758,11 +3444,11 @@ function setGwLogFilter(f) {
     });
     if (typeof syncPillThumb === 'function') syncPillThumb(seg, true);
   }
-  _gwLastLogSig = '';
+  _gwLastLogSig = _gwLastActiveSig = _gwLastBreakerSig = _gwLastAnalyticsSig = '';
   renderGatewayLogs();
 }
 function jumpGwInspectModel(modelName) {
-  setGwSheetPage(0, true);
+  setGwSheetPage(1, true);
   setTimeout(function () {
     var desk = document.getElementById('routeDesk');
     var inp = document.getElementById('routeName');
@@ -2792,7 +3478,7 @@ function renderGatewayAnalytics() {
     for (var h = startH; h <= curH; h++) {
       var hk = todayKey + 'T' + String(h).padStart(2, '0');
       var hb = tel.hours[hk] || { req: 0, ok: 0, fo: 0, aff: 0, pTok: 0, cTok: 0, ttftSum: 0, ttftCnt: 0, cost: 0 };
-      buckets.push({ label: String(h).padStart(2, '0') + ':00', b: hb });
+      buckets.push({ label: String(h).padStart(2, '0') + ':00', dayKey: todayKey, b: hb });
     }
   } else {
     var span = gwAnRange === '30d' ? 30 : 7;
@@ -2800,36 +3486,60 @@ function renderGatewayAnalytics() {
       var ts = now - d * 86400000;
       var dk = _gwLocalDateKey(ts);
       var db = tel.days[dk] || { req: 0, ok: 0, fo: 0, aff: 0, pTok: 0, cTok: 0, ttftSum: 0, ttftCnt: 0, cost: 0 };
-      buckets.push({ label: dk.slice(5), b: db });
+      buckets.push({ label: dk.slice(5), dayKey: dk, b: db });
     }
   }
 
-  var sumReq = 0, sumOk = 0, sumFo = 0, sumAff = 0, sumIn = 0, sumOut = 0, sumTtft = 0, cntTtft = 0, sumCost = 0;
+  var routedStIds = {};
+  buckets.forEach(function (it) {
+    var bs0 = it && it.b && it.b.stations;
+    if (!bs0 || typeof bs0 !== 'object') return;
+    Object.keys(bs0).forEach(function (nm) {
+      var stM = _gwFindStationForLog({ stationName: nm });
+      if (stM && stM.id) routedStIds[stM.id] = true;
+    });
+  });
+  var offSpend = _gwCollectOfficialSpend(gwAnRange, routedStIds);
+  var offSpendDisp = _gwFmtOfficialSpendPair(offSpend.sumUsd, offSpend.sumCny);
+  var offSpendSub = (offSpend.sumUsd > 0.0001 || offSpend.sumCny > 0.0001)
+    ? ((offSpend.scoped ? '命中站官网实扣' : '全站官网实扣') + (offSpend.stCount > 0 ? (' · ' + offSpend.stCount + ' 站') : ''))
+    : (offSpend.stCount > 0 ? '官网今日实扣 $0.00' : '待刷新官网用量');
+
+  var sumReq = 0, sumOk = 0, sumFo = 0, sumAff = 0, sumIn = 0, sumOut = 0, sumCache = 0, sumTpsComp = 0, sumTpsGenMs = 0, sumTtft = 0, cntTtft = 0;
   buckets.forEach(function (it) {
     sumReq += it.b.req; sumOk += it.b.ok; sumFo += it.b.fo; sumAff += it.b.aff;
-    sumIn += it.b.pTok; sumOut += it.b.cTok; sumTtft += it.b.ttftSum; cntTtft += it.b.ttftCnt; sumCost += it.b.cost;
+    sumIn += it.b.pTok; sumOut += it.b.cTok; sumTtft += it.b.ttftSum; cntTtft += it.b.ttftCnt;
+    sumCache += Number(it.b.cacheTok) || 0;
+    sumTpsComp += Number(it.b.tpsCompTok) || 0;
+    sumTpsGenMs += Number(it.b.tpsGenMs) || 0;
   });
+  var _anSig = gwAnRange + '|' + gwAnMetric + '|' + buckets.length + '|' + sumReq + '|' + sumOk + '|' + sumIn + '|' + sumOut + '|' + sumCache + '|' + sumTpsComp + '|' + sumTpsGenMs + '|' + sumTtft + '|' + offSpendDisp + '|' + offSpendSub;
+  if (_gwLastAnalyticsSig === _anSig && kpiEl.innerHTML && svgBox.innerHTML) return;
+  _gwLastAnalyticsSig = _anSig;
   var sumTok = sumIn + sumOut;
   var inPct = sumTok > 0 ? Math.round((sumIn / sumTok) * 100) : 50;
   var avgTtft = cntTtft > 0 ? Math.round(sumTtft / cntTtft) : 0;
   var okRate = sumReq > 0 ? Math.round((sumOk / sumReq) * 100) : 100;
+  var _avgTpsRaw = (sumTpsComp > 0 && sumTpsGenMs >= 100) ? ((sumTpsComp * 1000) / sumTpsGenMs) : 0;
+  var _avgTpsTxt = (_avgTpsRaw > 0 && _avgTpsRaw <= 1000) ? fmtGwTps(_avgTpsRaw) : '';
+  var _cacheHitPct = calcGwCacheHitPct(sumIn, sumCache);
 
   kpiEl.innerHTML =
     '<div class="gw-an-kpi">' +
-      '<div class="gw-an-kpi-lbl"><span>Token 用量</span><span class="mini-pill info">入 ' + inPct + '%</span></div>' +
+      '<div class="gw-an-kpi-lbl"><span>Token 用量</span><span class="mini-pill ' + (_cacheHitPct > 0 ? 'ok' : 'info') + '">' + (_cacheHitPct > 0 ? ('缓存 ' + _cacheHitPct + '%') : ('入 ' + inPct + '%')) + '</span></div>' +
       '<div class="gw-an-kpi-val">' + esc(_gwFmtTokensCompact(sumTok)) + '</div>' +
       '<div class="gw-an-split-bar"><div class="gw-an-split-in" style="width:' + inPct + '%"></div><div class="gw-an-split-out" style="width:' + (100 - inPct) + '%"></div></div>' +
-      '<div class="gw-an-kpi-sub">入 ' + esc(_gwFmtTokensCompact(sumIn)) + ' · 出 ' + esc(_gwFmtTokensCompact(sumOut)) + '</div>' +
+      '<div class="gw-an-kpi-sub">入 ' + esc(_gwFmtTokensCompact(sumIn)) + ' · 出 ' + esc(_gwFmtTokensCompact(sumOut)) + (sumCache > 0 ? (' · 缓 ' + esc(_gwFmtTokensCompact(sumCache))) : '') + '</div>' +
     '</div>' +
     '<div class="gw-an-kpi">' +
-      '<div class="gw-an-kpi-lbl"><span>首字速度</span><span class="mini-pill ' + (avgTtft > 0 && avgTtft <= 1200 ? 'ok' : (avgTtft > 3000 ? 'warn' : '')) + '">TTFT</span></div>' +
+      '<div class="gw-an-kpi-lbl"><span>首字 / 输出 TPS</span><span class="mini-pill ' + (avgTtft > 0 && avgTtft <= 1200 ? 'ok' : (avgTtft > 3000 ? 'warn' : '')) + '">TTFT</span></div>' +
       '<div class="gw-an-kpi-val">' + (avgTtft > 0 ? esc(fmtLatencyMs(avgTtft)) : '—') + '</div>' +
-      '<div class="gw-an-kpi-sub">' + (cntTtft > 0 ? ('采样 ' + cntTtft + ' 次首包') : '调用后自动记录') + '</div>' +
+      '<div class="gw-an-kpi-sub">' + (_avgTpsTxt ? ('均速 ' + esc(_avgTpsTxt) + (cntTtft > 0 ? (' · ' + cntTtft + '次') : '')) : (cntTtft > 0 ? ('采样 ' + cntTtft + ' 次首包') : '调用后自动记录')) + '</div>' +
     '</div>' +
     '<div class="gw-an-kpi">' +
-      '<div class="gw-an-kpi-lbl"><span>预估消耗</span><span class="mini-pill ' + (okRate >= 95 ? 'ok' : 'warn') + '">' + okRate + '%</span></div>' +
-      '<div class="gw-an-kpi-val">' + esc(_gwFmtCostCompact(sumCost)) + '</div>' +
-      '<div class="gw-an-kpi-sub">' + (sumCost > 0 ? '按站点单价估算' : '公益/未配单价不计') + '</div>' +
+      '<div class="gw-an-kpi-lbl"><span>官网实扣</span><span class="mini-pill ' + (okRate >= 95 ? 'ok' : 'warn') + '">' + okRate + '%</span></div>' +
+      '<div class="gw-an-kpi-val">' + esc(offSpendDisp) + '</div>' +
+      '<div class="gw-an-kpi-sub">' + esc(offSpendSub) + '</div>' +
     '</div>' +
     '<div class="gw-an-kpi">' +
       '<div class="gw-an-kpi-lbl"><span>调用频次</span>' + (sumFo > 0 ? ('<span class="mini-pill warn">' + sumFo + ' 切站</span>') : '<span class="mini-pill ok">稳定</span>') + '</div>' +
@@ -2840,20 +3550,28 @@ function renderGatewayAnalytics() {
   // Interactive SVG Trend Line Chart
   var titleEl = document.getElementById('gwAnChartTitle');
   var metaEl = document.getElementById('gwAnChartMeta');
-  var metricTitles = { tokens: 'Token 消耗折线趋势', ttft: '首字速度 TTFT 趋势 (ms)', cost: '预估额度消耗趋势' };
+  var metricTitles = { tokens: 'Token 消耗折线趋势', ttft: '首字速度 TTFT 趋势 (ms)', cost: '站点官网实扣消耗趋势' };
   if (titleEl) titleEl.textContent = metricTitles[gwAnMetric] || metricTitles.tokens;
 
-  var vals = buckets.map(function (it) {
+  var vals = buckets.map(function (it, bi) {
     if (gwAnMetric === 'ttft') return it.b.ttftCnt > 0 ? Math.round(it.b.ttftSum / it.b.ttftCnt) : 0;
-    if (gwAnMetric === 'cost') return Number(it.b.cost.toFixed(4));
+    if (gwAnMetric === 'cost') {
+      var dVal = Number(offSpend.primaryByDay && offSpend.primaryByDay[it.dayKey]) || 0;
+      if (gwAnRange === 'today') return bi === buckets.length - 1 ? Number(dVal.toFixed(4)) : 0;
+      return Number(dVal.toFixed(4));
+    }
     return it.b.pTok + it.b.cTok;
   });
   var maxV = 0;
   for (var vi = 0; vi < vals.length; vi++) if (vals[vi] > maxV) maxV = vals[vi];
   if (metaEl) {
-    metaEl.innerHTML = sumReq > 0
-      ? '左右滑动折线查看明细'
-      : '<button type="button" class="gw-text-btn" onclick="gwJumpAndSelfTest()">发起测试点亮 ›</button>';
+    if (gwAnMetric === 'cost' && gwAnRange === 'today') {
+      metaEl.textContent = '官网按自然日统计 · 切 7天/30天 看逐日趋势';
+    } else {
+      metaEl.innerHTML = (sumReq > 0 || (gwAnMetric === 'cost' && maxV > 0))
+        ? '左右滑动折线查看明细'
+        : '<button type="button" class="gw-text-btn" onclick="gwJumpAndSelfTest()">发起测试点亮 ›</button>';
+    }
   }
 
   var W = 320, H = 148, pL = 36, pR = 12, pT = 14, pB = 24;
@@ -2869,14 +3587,14 @@ function renderGatewayAnalytics() {
     var x = pL + (n > 1 ? (pW * pi / (n - 1)) : pW / 2);
     var y = pT + pH - ((vals[pi] / effMax) * pH);
     pts.push(x.toFixed(1) + ',' + y.toFixed(1));
-    _gwChartPoints.push({ x: x, y: y, idx: pi, label: buckets[pi].label, val: vals[pi], b: buckets[pi].b });
+    _gwChartPoints.push({ x: x, y: y, idx: pi, label: buckets[pi].label, val: vals[pi], b: buckets[pi].b, costSym: offSpend.primarySym, officialCost: Number(offSpend.primaryByDay && offSpend.primaryByDay[buckets[pi].dayKey]) || 0 });
   }
   var areaPts = (pL.toFixed(1) + ',' + (pT + pH).toFixed(1)) + ' ' + pts.join(' ') + ' ' + ((pL + pW).toFixed(1) + ',' + (pT + pH).toFixed(1));
 
   var gridLines = [0, 0.5, 1].map(function (r) {
     var gy = (pT + pH * (1 - r)).toFixed(1);
     var rv = effMax * r;
-    var lbl = gwAnMetric === 'ttft' ? (Math.round(rv) + 'ms') : (gwAnMetric === 'cost' ? (_gwCostCurrencySymbol() + rv.toFixed(rv < 1 ? 2 : 1)) : _gwFmtTokensCompact(rv));
+    var lbl = gwAnMetric === 'ttft' ? (Math.round(rv) + 'ms') : (gwAnMetric === 'cost' ? (_gwCostCurrencySymbol(offSpend.primarySym) + rv.toFixed(rv < 1 ? 2 : 1)) : _gwFmtTokensCompact(rv));
     return '<line x1="' + pL + '" y1="' + gy + '" x2="' + (W - pR) + '" y2="' + gy + '" stroke="var(--hair)" stroke-dasharray="3 3"/>' +
            '<text x="' + (pL - 5) + '" y="' + (Number(gy) + 3.5) + '" text-anchor="end" fill="var(--dim)" font-size="9">' + esc(lbl) + '</text>';
   }).join('');
@@ -2954,7 +3672,7 @@ function renderGatewayAnalytics() {
           '<div class="gw-an-bar-track"><div class="gw-an-bar-fill" style="width:' + pct + '%"></div></div>' +
           '<div class="gw-an-row-sub">' +
             '<span>' + r.req + ' 次调用 · ' + (r.ttft > 0 ? ('首字 ' + esc(fmtLatencyMs(r.ttft))) : '首字 —') + '</span>' +
-            '<span>入 ' + esc(_gwFmtTokensCompact(r.pTok)) + ' / 出 ' + esc(_gwFmtTokensCompact(r.cTok)) + (r.cost > 0 ? (' · ' + esc(_gwFmtCostCompact(r.cost))) : '') + '</span>' +
+            '<span>入 ' + esc(_gwFmtTokensCompact(r.pTok)) + ' / 出 ' + esc(_gwFmtTokensCompact(r.cTok)) + '</span>' +
           '</div>' +
         '</div>';
       }).join('');
@@ -2985,29 +3703,31 @@ function renderGatewayAnalytics() {
       stMap[k] = { name: k, req: s.req, ok: s.ok, tok: (s.pTok || 0) + (s.cTok || 0), ttftSum: s.ttftSum || 0, ttftCnt: s.ttftCnt || 0, ewmaSum: 0, ewmaWeight: 0 };
     });
   }
-  var liveAgg = {};
-  Object.keys(gwRuntime.stationStats || {}).forEach(function (rk) {
-    var rs = gwRuntime.stationStats[rk];
-    if (!rs || !rs.totalReq) return;
-    var nm = rs.stName || rk;
-    var la = liveAgg[nm] || { req: 0, ok: 0, tok: 0, ewmaSum: 0, ewmaWeight: 0 };
-    la.req += Number(rs.totalReq) || 0;
-    la.ok += Number(rs.okReq) || 0;
-    la.tok += (Number(rs.promptTokens) || 0) + (Number(rs.completionTokens) || 0);
-    if (Number(rs.ewmaMs) > 0) {
-      la.ewmaSum += Number(rs.ewmaMs) * (Number(rs.totalReq) || 1);
-      la.ewmaWeight += Number(rs.totalReq) || 1;
-    }
-    liveAgg[nm] = la;
-  });
-  Object.keys(liveAgg).forEach(function (nm) {
-    var la = liveAgg[nm];
-    var cur = stMap[nm] || { name: nm, req: 0, ok: 0, tok: 0, ttftSum: 0, ttftCnt: 0, ewmaSum: 0, ewmaWeight: 0 };
-    if (la.req > cur.req) { cur.req = la.req; cur.ok = la.ok; }
-    if (la.tok > cur.tok) cur.tok = la.tok;
-    cur.ewmaSum = la.ewmaSum; cur.ewmaWeight = la.ewmaWeight;
-    stMap[nm] = cur;
-  });
+  if (gwAnRange === 'all' || (!hasScopedSt && gwAnRange === 'today')) {
+    var liveAgg = {};
+    Object.keys(gwRuntime.stationStats || {}).forEach(function (rk) {
+      var rs = gwRuntime.stationStats[rk];
+      if (!rs || !rs.totalReq) return;
+      var nm = rs.stName || rk;
+      var la = liveAgg[nm] || { req: 0, ok: 0, tok: 0, ewmaSum: 0, ewmaWeight: 0 };
+      la.req += Number(rs.totalReq) || 0;
+      la.ok += Number(rs.okReq) || 0;
+      la.tok += (Number(rs.promptTokens) || 0) + (Number(rs.completionTokens) || 0);
+      if (Number(rs.ewmaMs) > 0) {
+        la.ewmaSum += Number(rs.ewmaMs) * (Number(rs.totalReq) || 1);
+        la.ewmaWeight += Number(rs.totalReq) || 1;
+      }
+      liveAgg[nm] = la;
+    });
+    Object.keys(liveAgg).forEach(function (nm) {
+      var la = liveAgg[nm];
+      var cur = stMap[nm] || { name: nm, req: 0, ok: 0, tok: 0, ttftSum: 0, ttftCnt: 0, ewmaSum: 0, ewmaWeight: 0 };
+      if (la.req > cur.req) { cur.req = la.req; cur.ok = la.ok; }
+      if (la.tok > cur.tok) cur.tok = la.tok;
+      cur.ewmaSum = la.ewmaSum; cur.ewmaWeight = la.ewmaWeight;
+      stMap[nm] = cur;
+    });
+  }
   var stRows = Object.keys(stMap).map(function (k) {
     var s = stMap[k];
     return {
@@ -3025,6 +3745,9 @@ function renderGatewayAnalytics() {
       stBox.innerHTML = stRows.slice(0, 8).map(function (s) {
         var rate = s.req > 0 ? Math.round((s.ok / s.req) * 100) : 100;
         var latLabel = s.ttft > 0 ? ('首字 ' + esc(fmtLatencyMs(s.ttft))) : (s.ewma > 0 ? ('总延迟 ' + esc(fmtLatencyMs(s.ewma))) : '延迟 —');
+        var _stObj = _gwFindStationForLog({ stationName: s.name });
+        var _stOff = _gwStationOfficialTodayCost(_stObj);
+        var _offTag = _stOff ? (' · 官网今日 ' + _gwFmtCostCompact(_stOff.amount, _stOff.sym)) : '';
         return '<div class="gw-an-row">' +
           '<div class="gw-an-row-top">' +
             '<span class="gw-an-row-name">' + esc(s.name) + '</span>' +
@@ -3032,7 +3755,7 @@ function renderGatewayAnalytics() {
           '</div>' +
           '<div class="gw-an-row-sub">' +
             '<span>' + s.req + ' 请求 · ' + latLabel + '</span>' +
-            '<span>' + (s.tok > 0 ? esc(_gwFmtTokensCompact(s.tok) + ' tok') : '0 tok') + '</span>' +
+            '<span>' + esc((s.tok > 0 ? (_gwFmtTokensCompact(s.tok) + ' tok') : '0 tok') + _offTag) + '</span>' +
           '</div>' +
         '</div>';
       }).join('');
@@ -3047,18 +3770,7 @@ function syncGwHeadAndDockBadges() {
     pill.textContent = running ? ('运行中 :' + (gwRuntime.port || gwCfg.port)) : '未启动';
     pill.className = 'mini-pill ' + (running ? 'ok' : '');
   }
-  var dot = document.getElementById('gwAnTabDot');
-  if (dot) dot.classList.toggle('on', (gwRuntime.totalRequests || 0) > 0);
-  var badge = document.getElementById('gwLogTabBadge');
-  if (badge) {
-    var n = (gwRuntime.logs || []).length;
-    if (n > 0) {
-      badge.hidden = false;
-      badge.textContent = n > 99 ? '99+' : String(n);
-    } else {
-      badge.hidden = true;
-    }
-  }
+  syncGwShieldBadge();
 }
 
 function syncGwGlassPill(pageFloat, dragging) {
@@ -3072,11 +3784,75 @@ function syncGwGlassPill(pageFloat, dragging) {
   pill.style.transform = 'translate3d(' + (clamped * slotW).toFixed(2) + 'px, 0, 0)';
 }
 
+var gwObserveSubTab = 'analytics';
+
+function syncGwObserveSubInk() {
+  var nav = document.getElementById('gwObserveSubNav');
+  var ink = document.getElementById('gwObserveSubInk');
+  if (!nav || !ink) return;
+  var active = nav.querySelector('.gw-subtab.on');
+  if (!active) return;
+  var nw = nav.clientWidth || 0;
+  if (nw <= 0) return;
+  var w = Math.max(44, Math.min(72, Math.round(active.offsetWidth * 0.42)));
+  var cx = active.offsetLeft + (active.offsetWidth - w) / 2;
+  ink.style.width = w + 'px';
+  ink.style.transform = 'translate3d(' + cx.toFixed(1) + 'px, 0, 0)';
+}
+
+function setGwObserveSubTab(sub, silent) {
+  var next = (sub === 'logs') ? 'logs' : 'analytics';
+  var changed = next !== gwObserveSubTab;
+  gwObserveSubTab = next;
+  var nav = document.getElementById('gwObserveSubNav');
+  if (nav) {
+    Array.prototype.forEach.call(nav.querySelectorAll('.gw-subtab'), function (btn) {
+      var on = btn.getAttribute('data-sub') === next;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  var anEl = document.getElementById('gwPaneAnalytics');
+  var lgEl = document.getElementById('gwPaneLogs');
+  if (anEl) { anEl.classList.toggle('on', next === 'analytics'); anEl.hidden = (next !== 'analytics'); }
+  if (lgEl) { lgEl.classList.toggle('on', next === 'logs'); lgEl.hidden = (next !== 'logs'); }
+  if (changed && !silent && typeof doHaptic === 'function') doHaptic('tick');
+  if (next === 'analytics') {
+    renderGatewayAnalytics();
+    requestAnimationFrame(function () {
+      syncGwObserveSubInk();
+      if (typeof syncPillThumb === 'function') {
+        syncPillThumb(document.getElementById('gwAnRangeSeg'), false);
+        syncPillThumb(document.getElementById('gwAnMetricSeg'), false);
+      }
+    });
+  } else {
+    renderGatewayLogs();
+    if (changed && gwRuntime.running && isGatewayViewActive()) {
+      refreshGwRuntimeStatusAsync(false, { logsOnly: true });
+    }
+    requestAnimationFrame(function () {
+      syncGwObserveSubInk();
+      if (typeof syncPillThumb === 'function') syncPillThumb(document.getElementById('gwLogFilterSeg'), false);
+    });
+  }
+}
+
+function syncGwShieldBadge() {
+  var b = document.getElementById('gwShieldBadge');
+  if (!b) return;
+  var parts = [];
+  parts.push(gwCfg.clientHeaderProfile && gwCfg.clientHeaderProfile !== 'auto' ? ('头:' + gwCfg.clientHeaderProfile) : '自动请求头');
+  parts.push(gwCfg.turnLimitGuard ? (gwCfg.turnFoldThreshold > 0 ? ('满' + gwCfg.turnFoldThreshold + '轮破限') : '遇错破限') : '破限关');
+  if (gwCfg.crossProtocol) parts.push('跨协议');
+  if (gwCfg.affinity) parts.push('亲和');
+  b.textContent = parts.join(' · ');
+}
+
 function gwJumpAndSelfTest() {
-  setGwSheetPage(0, true);
+  setGwSheetPage(2, true);
   setTimeout(function () {
-    var sh = document.getElementById('gatewaySheet');
-    if (sh && sh.classList.contains('open') && typeof runGwSelfTest === 'function') runGwSelfTest();
+    if (isGatewayViewActive() && typeof runGwSelfTest === 'function') runGwSelfTest();
   }, 260);
 }
 
@@ -3100,19 +3876,18 @@ function setGwSheetPage(idx, smooth) {
   });
   syncGwGlassPill(target, false);
   if (changed && smooth && typeof doHaptic === 'function') doHaptic('tick');
-  if (target === 1) {
-    renderGatewayAnalytics();
+  if (target === 0) {
+    setGwObserveSubTab(gwObserveSubTab, true);
+  } else if (target === 1) {
+    renderGatewayModelsPreview({ reuseRoutes: true });
     requestAnimationFrame(function () {
       if (typeof syncPillThumb === 'function') {
-        syncPillThumb(document.getElementById('gwAnRangeSeg'), false);
-        syncPillThumb(document.getElementById('gwAnMetricSeg'), false);
+        syncPillThumb(document.getElementById('gwStrategySeg'), false);
+        syncPillThumb(document.getElementById('gwModelViewSeg'), false);
       }
     });
   } else if (target === 2) {
-    renderGatewayLogs();
-    requestAnimationFrame(function () {
-      if (typeof syncPillThumb === 'function') syncPillThumb(document.getElementById('gwLogFilterSeg'), false);
-    });
+    syncGwShieldBadge();
   }
 }
 
@@ -3146,15 +3921,16 @@ function bindGwPagerAndGlassDock() {
             b.setAttribute('aria-pressed', on ? 'true' : 'false');
             if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
           });
-          if (nearest === 1) {
-            renderGatewayAnalytics();
+          if (nearest === 0) {
+            setGwObserveSubTab(gwObserveSubTab, true);
+          } else if (nearest === 1) {
+            renderGatewayModelsPreview({ reuseRoutes: true });
             if (typeof syncPillThumb === 'function') {
-              syncPillThumb(document.getElementById('gwAnRangeSeg'), false);
-              syncPillThumb(document.getElementById('gwAnMetricSeg'), false);
+              syncPillThumb(document.getElementById('gwStrategySeg'), false);
+              syncPillThumb(document.getElementById('gwModelViewSeg'), false);
             }
           } else if (nearest === 2) {
-            renderGatewayLogs();
-            if (typeof syncPillThumb === 'function') syncPillThumb(document.getElementById('gwLogFilterSeg'), false);
+            syncGwShieldBadge();
           }
         }
       });
@@ -3285,9 +4061,10 @@ function bindGwPagerAndGlassDock() {
       if (tip) {
         var b = best.b;
         var avgT = b.ttftCnt > 0 ? fmtLatencyMs(Math.round(b.ttftSum / b.ttftCnt)) : '—';
+        var _tipCostStr = best.officialCost > 0.0001 ? _gwFmtCostCompact(best.officialCost, best.costSym) : '—';
         tip.innerHTML = '<strong>' + esc(best.label) + '</strong> · ' + b.req + ' 次<br>' +
           'Token：' + esc(_gwFmtTokensCompact(b.pTok + b.cTok)) + '（入 ' + esc(_gwFmtTokensCompact(b.pTok)) + ' / 出 ' + esc(_gwFmtTokensCompact(b.cTok)) + '）<br>' +
-          '首字：' + esc(avgT) + ' · 额度：' + esc(_gwFmtCostCompact(b.cost));
+          '首字：' + esc(avgT) + ' · 官网实扣：' + esc(_tipCostStr);
         var pxX = (best.x / 320) * r.width;
         var tipLeft = pxX > r.width * 0.52 ? Math.max(4, pxX - 188) : Math.min(r.width - 184, pxX + 10);
         tip.style.left = Math.max(4, tipLeft).toFixed(0) + 'px';

@@ -275,21 +275,8 @@
   }
 
   function initMascotEyes() {
-    if (_mascotBound) return;
+    /* ADR-002: #chatInput 已随 AI 助手退役，不再挂载全局 focus/input 眼神监听器 */
     _mascotBound = true;
-    document.addEventListener('focusin', function (ev) {
-      if (ev.target && ev.target.id === 'chatInput' && canAnimate(false)) setMascotGaze(0, 2.5);
-    }, true);
-    document.addEventListener('focusout', function (ev) {
-      if (ev.target && ev.target.id === 'chatInput') setMascotGaze(0, 0);
-    }, true);
-    document.addEventListener('input', function (ev) {
-      if (ev.target && ev.target.id === 'chatInput' && canAnimate(false)) {
-        var len = String(ev.target.value || '').length;
-        var gx = Math.max(-2.2, Math.min(2.2, ((len % 16) - 8) * 0.26));
-        setMascotGaze(gx, 2.6);
-      }
-    }, true);
   }
 
   /* 8. PK Street Race (VS Flash + Live TPS Bar) */
@@ -376,13 +363,17 @@
     frameId = 0;
     slowFrames = lastFrame && now - lastFrame > 40 ? slowFrames + 1 : 0;
     lastFrame = now;
-    if (slowFrames >= 2 || document.hidden || !canAnimate(false) || document.body.classList.contains('scrolling')) {
+    var allIntro = rolling.size > 0;
+    if (allIntro) rolling.forEach(function (t) { if (!t.isIntro) allIntro = false; });
+    var slowLimit = allIntro ? 5 : 2;
+    if (slowFrames >= slowLimit || document.hidden || !canAnimate(false) || document.body.classList.contains('scrolling')) {
       completeUpdates(); return;
     }
     rolling.forEach(function (t, el) {
       if (!el.isConnected || Number(el.dataset.count) !== t.parts.target) { rolling.delete(el); return; }
       var u = Math.max(0, Math.min(1, (now - t.start) / t.ms));
-      t.value = t.parts.target + (t.from - t.parts.target) * Math.pow(1 - u, 3);
+      var easePow = t.isIntro ? 4 : 3;
+      t.value = t.parts.target + (t.from - t.parts.target) * Math.pow(1 - u, easePow);
       paintNumber(t, t.value);
       if (u >= 1) rolling.delete(el);
     });
@@ -404,8 +395,9 @@
       if (!isFinite(p.target)) return;
       var key = numberKey(el, scope);
       var old = key && prev && prev.get(key);
-      if (intro && el.matches('#ovHeroBal, #ovHeroSpend') && p.target > 0) {
-        old = {target:0, prefix:p.prefix, suffix:p.suffix};
+      if (intro && el.matches('#ovHeroBal, #ovThirdVal, #ovHeroSpend, .ov-cat-bal, .mini .m-bal') && p.target > 0) {
+        var introStart = el.matches('#ovHeroBal, #ovThirdVal, #ovHeroSpend') ? 0 : (p.target * 0.58);
+        old = {target:introStart, prefix:p.prefix, suffix:p.suffix};
       }
       if (key) next.set(key, p);
       var running = rolling.get(el);
@@ -419,20 +411,21 @@
     });
     values.set(root, next);
     // 所有可见性读取都在写入前完成。屏外数字和超额的行直接显示最终值。
-    var budget = 6 - rolling.size;
+    var budget = (intro ? 10 : 6) - rolling.size;
     changes.forEach(function (t) {
       t.play = t.should && budget > 0 && isVisible(t.el.getBoundingClientRect());
       if (t.play) budget--;
     });
     // 折叠保护已用掉的时间计入本次滚动。保留轻动效的最短时长，局部预览不消耗整页记录。
-    var start = performance.now(), duration = canAnimate(true) ? 300 : 150;
+    var start = performance.now();
+    var duration = intro ? (canAnimate(true) ? 620 : 320) : (canAnimate(true) ? 300 : 150);
     if (!subset && deferredAt.has(root)) {
       duration = Math.max(150, duration - (start - deferredAt.get(root)));
       deferredAt.delete(root);
     }
     changes.forEach(function (t) {
       if (t.play) {
-        t.start = start; t.ms = duration;
+        t.start = start; t.ms = duration; t.isIntro = !!intro;
         rolling.set(t.el, t);
         if (!intro && t.from != null && t.from !== t.parts.target) {
           onNumberRoll(t.el, t.from, t.parts.target, t.parts);

@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 pub mod bg_engine;
 pub mod crypto;
 pub mod gateway;

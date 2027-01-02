@@ -3,11 +3,21 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
-pub const CODEX_CLI_VERSION: &str = "0.179.0";
-pub const CODEX_CLI_UA: &str = "codex_cli_rs/0.179.0 (Linux 6.6.0; aarch64) xterm-256color";
-pub const CODEX_VSCODE_UA: &str = "codex_vscode/0.179.0 (Linux 6.6.0; aarch64)";
-pub const CLAUDE_CLI_UA: &str = "claude-cli/2.1.355 (external, cli)";
+pub const CODEX_CLI_VERSION: &str = "0.180.0";
+pub const CODEX_CLI_UA: &str = "codex_cli_rs/0.180.0 (Linux 6.6.0; aarch64) xterm-256color";
+pub const CODEX_VSCODE_UA: &str = "codex_vscode/0.180.0 (Linux 6.6.0; aarch64)";
+pub const CLAUDE_CLI_UA: &str = "claude-cli/2.1.358 (external, cli)";
 pub const OPENCODE_UA: &str = "opencode/2.6.7";
+pub const CHERRY_STUDIO_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) CherryStudio/2.2.12 Chrome/134.0.6998.179 Electron/35.1.5 Safari/537.36";
+pub const OPENAI_JS_UA: &str = "OpenAI/JS 7.83.0";
+pub const CURSOR_UA: &str = "Cursor/0.46.11 (darwin arm64)";
+pub const CLINE_UA: &str = "vscode/1.96.2 Cline/3.2.3 (darwin arm64)";
+pub const ROO_CODE_UA: &str = "vscode/1.96.2 Roo-Code/3.18.0 (darwin arm64)";
+pub const KILO_CODE_UA: &str = "vscode/1.96.2 Kilo-Code/4.60.0 (darwin arm64)";
+pub const COPILOT_UA: &str = "GitHubCopilotChat/0.23.2";
+pub const GROK_CLI_UA: &str = "grok-cli/0.1.8 (darwin arm64)";
+pub const TRAE_UA: &str = "Trae/1.2.7 (darwin arm64)";
+pub const QODER_UA: &str = "Qoder/0.9.4 (darwin arm64)";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,7 +80,7 @@ pub fn build_client_headers_json(req_json: &str) -> String {
             h.insert("anthropic-beta".to_string(), Value::String("claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,prompt-caching-2024-07-31".to_string()));
             h.insert("anthropic-dangerous-direct-browser-access".to_string(), Value::String("true".to_string()));
             h.insert("x-stainless-lang".to_string(), Value::String("js".to_string()));
-            h.insert("x-stainless-package-version".to_string(), Value::String("1.24.0".to_string()));
+            h.insert("x-stainless-package-version".to_string(), Value::String("1.25.0".to_string()));
             h.insert("x-stainless-os".to_string(), Value::String("Linux".to_string()));
             h.insert("x-stainless-arch".to_string(), Value::String("arm64".to_string()));
             h.insert("x-stainless-runtime".to_string(), Value::String("node".to_string()));
@@ -87,12 +97,39 @@ pub fn build_client_headers_json(req_json: &str) -> String {
     } else if u.starts_with("AiCode") || u.starts_with("aicode") {
         h.insert("X-Title".to_string(), Value::String("AiCode".to_string()));
         h.insert("x-aicode-client".to_string(), Value::String("aicode".to_string()));
-    } else if u.starts_with("RooCode") {
+    } else if u.starts_with("Cursor/") {
+        let ver = u.split('/').nth(1).and_then(|s| s.split_whitespace().next()).filter(|s| !s.is_empty()).unwrap_or("0.46.11");
+        h.insert("x-cursor-client-version".to_string(), Value::String(ver.to_string()));
+        h.insert("x-cursor-checksum".to_string(), Value::String("00000000000000000000000000000000".to_string()));
+        h.insert("x-ghost-mode".to_string(), Value::String("true".to_string()));
+    } else if u.starts_with("RooCode") || u.contains("Roo-Code/") {
         h.insert("HTTP-Referer".to_string(), Value::String("https://roocode.com".to_string()));
         h.insert("X-Title".to_string(), Value::String("Roo Code".to_string()));
-    } else if u.starts_with("Cline") {
+        let ver = u.split("Roo-Code/").nth(1).and_then(|s| s.split_whitespace().next()).filter(|s| !s.is_empty()).unwrap_or("3.18.0");
+        h.insert("x-roo-version".to_string(), Value::String(ver.to_string()));
+    } else if u.starts_with("Cline") || u.contains("Cline/") {
         h.insert("HTTP-Referer".to_string(), Value::String("https://cline.bot".to_string()));
         h.insert("X-Title".to_string(), Value::String("Cline".to_string()));
+        h.insert("x-vscode-client".to_string(), Value::String("cline".to_string()));
+        let ver = u.split("Cline/").nth(1).and_then(|s| s.split_whitespace().next()).filter(|s| !s.is_empty()).unwrap_or("3.2.3");
+        h.insert("x-cline-version".to_string(), Value::String(ver.to_string()));
+    } else if u.contains("Kilo-Code/") || u.starts_with("opencode-kilo") {
+        let ver = u.split("Kilo-Code/").nth(1).and_then(|s| s.split_whitespace().next()).filter(|s| !s.is_empty()).unwrap_or("4.60.0");
+        h.insert("x-kilo-version".to_string(), Value::String(ver.to_string()));
+    } else if u.starts_with("GitHubCopilotChat/") {
+        let ver = u.split('/').nth(1).and_then(|s| s.split_whitespace().next()).filter(|s| !s.is_empty()).unwrap_or("0.23.2");
+        h.insert("editor-version".to_string(), Value::String("vscode/1.96.2".to_string()));
+        h.insert("editor-plugin-version".to_string(), Value::String(format!("copilot-chat/{}", ver)));
+        h.insert("copilot-integration-id".to_string(), Value::String("vscode-chat".to_string()));
+    } else if u.starts_with("grok-cli/") {
+        h.insert("x-grok-client".to_string(), Value::String("cli".to_string()));
+    } else if u.starts_with("Trae/") {
+        h.insert("x-trae-client".to_string(), Value::String("ide".to_string()));
+    } else if u.starts_with("Qoder/") {
+        h.insert("x-qoder-client".to_string(), Value::String("ide".to_string()));
+    } else if u.contains("CherryStudio") || u.starts_with("cherry-studio") {
+        h.insert("HTTP-Referer".to_string(), Value::String("https://cherry-ai.com".to_string()));
+        h.insert("X-Title".to_string(), Value::String("Cherry Studio".to_string()));
     }
 
     let uid_trim = req.uid.trim();
@@ -285,7 +322,25 @@ pub fn parse_station_snapshot_json(family: &str, raw_body: &str, quota_per_unit:
          safe_sum_opt(pick_f64(obj, &["usedBasicBalance"]), pick_f64(obj, &["usedBindBalance"])),
          pick_f64(obj, &["totalRequest"]).map(|x| x.round() as i64))
     } else if fam == "chatgpt2api" || fam == "generic" {
-        (pick_f64(obj, &["balance_points", "points", "balance", "credit", "credits"]), None, None)
+        let bal_pts = pick_f64(obj, &[
+            "remaining_credits", "remaining_credit", "credit_balance", "available_credit", "available_credits",
+            "usable_credits", "usable_points", "balance_points", "point_balance", "points_balance",
+            "compute_points", "user_credits", "user_credit", "points", "credits", "credit", "balance"
+        ]).or_else(|| {
+            for sub in ["wallet", "account", "credit_info", "credits_info", "balance_info", "quota_info", "user"] {
+                if let Some(so) = obj.get(sub).and_then(|v| v.as_object()) {
+                    if let Some(v) = pick_f64(so, &[
+                        "remaining_credits", "remaining_credit", "credit_balance", "available_credit", "available_credits",
+                        "usable_credits", "usable_points", "balance_points", "point_balance", "points_balance",
+                        "compute_points", "user_credits", "user_credit", "points", "credits", "credit", "balance"
+                    ]) {
+                        return Some(v);
+                    }
+                }
+            }
+            None
+        });
+        (bal_pts, None, None)
     } else {
         (pick_f64(obj, &["quota"]).map(|q| q / unit).filter(|v| v.is_finite()),
          pick_f64(obj, &["used_quota"]).map(|u| u / unit).filter(|v| v.is_finite()),

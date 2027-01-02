@@ -81,6 +81,9 @@
     fxMode = (m === 'soft' || m === 'simple') ? m : 'jelly';
     try { localStorage.setItem(FX_LS, fxMode); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('08:79', e); }
     applyFxMode();
+    if (fxMode === 'simple' && typeof MirrorMotionCore !== 'undefined' && MirrorMotionCore && typeof MirrorMotionCore.cancelAll === 'function') {
+      MirrorMotionCore.cancelAll();
+    }
     var row = document.getElementById('fxRow');
     if (row) {
       var st = row.querySelector('.ar-state');
@@ -258,10 +261,25 @@
   }
   applyDisplayScale();
   var _dispResizeT = null;
-  window.addEventListener('resize', function () {
+  var _lastDispResizeW = window.innerWidth || document.documentElement.clientWidth || 0;
+  var _lastDispFontPct = readSystemFontPct();
+  /* v15: 软键盘弹起/收起只改变窗口高度（innerHeight），不改变宽度或系统字号；
+     屏蔽高度变化触发的 applyDisplayScale，杜绝加站输入时全局缩放/compact-controls 布局抖动 */
+  function scheduleDisplayScaleOnWidthOrFontChange(force) {
+    var curW = window.innerWidth || document.documentElement.clientWidth || 0;
+    var curFont = readSystemFontPct();
+    if (!force && Math.abs(curW - _lastDispResizeW) < 2 && curFont === _lastDispFontPct) return;
+    _lastDispResizeW = curW;
+    _lastDispFontPct = curFont;
     clearTimeout(_dispResizeT);
     _dispResizeT = setTimeout(applyDisplayScale, 120);
+  }
+  window.addEventListener('resize', function () {
+    scheduleDisplayScaleOnWidthOrFontChange(false);
   });
+  window.__jzOnNativeConfigChanged = function () {
+    scheduleDisplayScaleOnWidthOrFontChange(true);
+  };
   window.__nativeDark = function (on) { nativeDark = !!on; applyDark(resolveTheme()); };
   function followScheme() { applyDark(resolveTheme()); }
   if (schemeMQ.addEventListener) schemeMQ.addEventListener('change', followScheme);
@@ -278,6 +296,7 @@
   }
   function setFinal(pg) {
     if (!pg) return;
+    if (window.MirrorMotionCore && typeof MirrorMotionCore.syncNumbers === 'function') return MirrorMotionCore.syncNumbers(pg);
     if (window.MirrorUpdates) return MirrorUpdates.syncNumbers(pg);
     Array.prototype.forEach.call(pg.querySelectorAll('[data-count]'), function (el) {
       var p = numParts(el);
@@ -312,6 +331,7 @@
   var scrim = document.getElementById('pageScrim');
   current = i;
   document.body.classList.toggle('detail-open', i > 0);
+  if (typeof syncNativeBackIntercept === 'function') syncNativeBackIntercept();
   if (!reduceMotion.matches && fxMode !== 'simple') markDetailSliding(320);
   else document.body.classList.remove('detail-sliding');
   if (host) {
@@ -502,12 +522,12 @@ function goHome() { if (current !== 0) goPage(0); }
       }
       if (scrollEndT) return;
       scrollEndT = setTimeout(function checkScrollEnd() {
-        var remain = 120 - (Date.now() - _lastScrollAt);
+        var remain = 260 - (Date.now() - _lastScrollAt);
         if (remain > 0) { scrollEndT = setTimeout(checkScrollEnd, remain); return; }
         scrollEndT = null;
         document.body.classList.remove('scrolling');
         if (typeof flushDeferredUiSyncs === 'function') flushDeferredUiSyncs();
-      }, 120);
+      }, 260);
     }, { capture: true, passive: true });
   })();
 
@@ -683,41 +703,18 @@ function goHome() { if (current !== 0) goPage(0); }
       if (cmH0) { cmH0.classList.remove('dragging'); cmH0.style.transform = ''; }
       if (vp0) { vp0.classList.remove('dragging'); vp0.style.transform = ''; }
       if (bar) { bar.classList.remove('dragging', 'bar-pressing', 'bar-jelly'); var pill = bar.querySelector('.tab-liquid-pill'); if (pill) pill.style.transform = ''; }
-      var _cmHost = document.getElementById('communityHost');
-      if (_cmHost && _cmHost.classList.contains('open')) {
-        if (tr) { tr.classList.toggle('at-chat', activeTab === 'chat'); tr.classList.toggle('at-tools', activeTab === 'tools'); }
-        if (bar) { bar.classList.remove('at-chat', 'at-tools'); bar.classList.add('at-community'); }
-      } else {
-        applyTabTrackClasses(tr, bar, activeTab);
-      }
+      applyTabTrackClasses(tr, bar, activeTab);
     };
     function applySwipeFrame() {
       swipeRaf = null; if (!ts || !ts.locked) return;
       var dx = ts.dx, w = ts.w, idx = tabIndexOf(activeTab), effDx = dx;
-      var _cmH = document.getElementById('communityHost');
-      var _cmOpen = !!(_cmH && _cmH.classList.contains('open'));
-      if (_cmOpen) {
-        /* 分享与底层视口 1:1 跟手同步平移，与 #tabTrack 手感完全一致 */
-        var _vp = document.getElementById('tabViewport');
-        _cmH.classList.add('dragging');
-        _cmH.style.transform = 'translate3d(' + dx.toFixed(1) + 'px, 0, 0)';
-        if (ts.tr) {
-          ts.tr.classList.add('cm-snap');
-          ts.tr.classList.toggle('at-tools', dx < 0);
-          ts.tr.classList.toggle('at-chat', dx >= 0);
-          ts.tr.style.transform = '';
-        }
-        if (_vp) {
-          _vp.classList.add('dragging');
-          var vpDx = (dx < 0 ? w : -w) + dx;
-          _vp.style.transform = 'translate3d(' + vpDx.toFixed(1) + 'px, 0, 0)';
-        }
-        if (ts.pill) { var _tgt2 = dx < 0 ? 3 : 1; var _f2 = Math.max(0, Math.min(1, Math.abs(dx) / w)); ts.pill.style.transform = 'translate3d(' + ((2 + (_tgt2 - 2) * _f2) * 100).toFixed(2) + '%, 0, 0)'; }
-        return;
-      }
       if ((idx === 0 && dx > 0) || (idx === 2 && dx < 0)) effDx = dx * 0.22;
       if (ts.tr) ts.tr.style.transform = 'translate3d(' + (-idx * w + effDx).toFixed(1) + 'px, 0, 0)';
-      if (ts.pill) { var _slot = idx === 2 ? 3 : idx; var _tgt = dx < 0 ? (idx === 0 ? 1 : 3) : (idx === 2 ? 1 : 0); var _f = Math.max(0, Math.min(1, Math.abs(dx) / w)); ts.pill.style.transform = 'translate3d(' + ((_slot + (_tgt - _slot) * _f) * 100).toFixed(2) + '%, 0, 0)'; }
+      if (ts.pill) {
+        var _tgt = dx < 0 ? Math.min(2, idx + 1) : Math.max(0, idx - 1);
+        var _f = Math.max(0, Math.min(1, Math.abs(dx) / w));
+        ts.pill.style.transform = 'translate3d(' + ((idx + (_tgt - idx) * _f) * 100).toFixed(2) + '%, 0, 0)';
+      }
     }
     function cleanupTabSwipeVisual(d) {
       document.body.classList.remove('tab-sliding');
@@ -733,11 +730,9 @@ function goHome() { if (current !== 0) goPage(0); }
     document.addEventListener('touchstart', function (e) {
       var _cmHost = document.getElementById('communityHost');
       var _cmOpen = !!(_cmHost && _cmHost.classList.contains('open'));
-      if (current !== 0 || manageMode || dragSortActive || renameOpen || e.touches.length !== 1) return;
-      if (layerStack.length && (!_cmOpen || layerStack.length > 1 || layerStack[0] !== 'community')) return;
-      /* 分享页内正文滑动切四栏目（19 模块 touch 处理），底栏区域滑动切主页面 */
-      if (_cmOpen && e.touches[0].clientY < (window.innerHeight || 844) - 84) return;
-      if (dockScrubActive || (e.target && e.target.closest && e.target.closest('#liquidTabbar, .seg-wrap, .ov-mode-seg, .theme-seg, .gw-seg, .gw-tab-mini, .ledger-chart-sw, .disp-presets, .auto-mode-bar, .acct-strip, .chat-preset-row, .det-remark-tags, .sketch-row, .chat-code-body, .chat-diff-body, .chat-shell-out, .chat-chips-row, .chat-comp-left, .conn-tabs, .md-tbl-wrap, .md-table-wrap, textarea, input'))) return;
+      if (current !== 0 || manageMode || dragSortActive || renameOpen || _cmOpen || e.touches.length !== 1) return;
+      if (layerStack.length) return;
+      if (dockScrubActive || (e.target && e.target.closest && e.target.closest('#liquidTabbar, #gwPagerTrack, #gwGlassNav, .seg-wrap, .ov-mode-seg, .theme-seg, .gw-seg, .gw-tab-mini, .ledger-chart-sw, .disp-presets, .auto-mode-bar, .acct-strip, .det-remark-tags, .conn-tabs, .md-tbl-wrap, textarea, input'))) return;
       var t = e.touches[0];
       if (t.clientX < 18) return;
       var bar = document.getElementById('liquidTabbar');
@@ -786,26 +781,21 @@ function goHome() { if (current !== 0) goPage(0); }
       var dt = Math.max(1, Date.now() - d.st);
       var vel = Math.abs(d.dx) / dt;
       var pass = Math.abs(d.dx) > w * 0.20 || vel > 0.32;
-      var _cmH = document.getElementById('communityHost');
-      var _cmOpen2 = !!(_cmH && _cmH.classList.contains('open'));
-      var curPos = _cmOpen2 ? 2 : (activeTab === 'tools' ? 3 : tabIndexOf(activeTab));
-      var nextPos = curPos;
-      if (d.dx < -22 && pass && curPos < 3) nextPos = curPos + 1;
-      else if (d.dx > 22 && pass && curPos > 0) nextPos = curPos - 1;
-      if (nextPos === curPos) {
-        if (d.tr && Math.abs(d.dx) > 4 && !_cmOpen2 && !reduceMotion.matches && fxMode !== 'simple' && window.MirrorMotion) {
-          var curIdx0 = tabIndexOf(activeTab);
-          var eff0 = ((curIdx0 === 0 && d.dx > 0) || (curIdx0 === 2 && d.dx < 0)) ? (d.dx * 0.22) : d.dx;
+      var curIdx = tabIndexOf(activeTab);
+      var nextIdx = curIdx;
+      if (d.dx < -22 && pass && curIdx < 2) nextIdx = curIdx + 1;
+      else if (d.dx > 22 && pass && curIdx > 0) nextIdx = curIdx - 1;
+      if (nextIdx === curIdx) {
+        if (d.tr && Math.abs(d.dx) > 4 && !reduceMotion.matches && fxMode !== 'simple' && window.MirrorMotion) {
+          var eff0 = ((curIdx === 0 && d.dx > 0) || (curIdx === 2 && d.dx < 0)) ? (d.dx * 0.22) : d.dx;
           cleanupTabSwipeVisual(d);
-          MirrorMotion.springSettle(d.tr, { fromX: -curIdx0 * w + eff0, toX: -curIdx0 * w, preset: 'snap' });
+          MirrorMotion.springSettle(d.tr, { fromX: -curIdx * w + eff0, toX: -curIdx * w, preset: 'snap' });
         } else {
           cleanupTabSwipeVisual(d);
         }
         return;
       } /* 取消滑动：弹性回位不切页 */
-      if (nextPos === 2 && !_cmOpen2) { cleanupTabSwipeVisual(d); if (typeof openCommunity === 'function') openCommunity(); return; }
-      var nextI = nextPos === 3 ? 2 : nextPos;
-      switchTab(TAB_ORDER[nextI]);
+      switchTab(TAB_ORDER[nextIdx]);
     }
     document.addEventListener('touchend', endTabSwipe, { passive: true });
     document.addEventListener('touchcancel', abortTabSwipe, { passive: true });
@@ -813,14 +803,14 @@ function goHome() { if (current !== 0) goPage(0); }
 
   /* ---------- Glasmio 液态玻璃底栏按住拖选（Navigation Selection Drag） ---------- */
   function glasmioDockMetrics(localX, innerW, velPxPerMs) {
-    var w = Math.max(4, Number(innerW) || 320);
-    var slotW = w / 4;
-    var maxX = slotW * 3;
+    var w = Math.max(3, Number(innerW) || 300);
+    var slotW = w / 3;
+    var maxX = slotW * 2;
     var rawX = (Number(localX) || 0) - slotW * 0.5;
     var clampedX = rawX;
     if (rawX < 0) clampedX = rawX * 0.22;
     else if (rawX > maxX) clampedX = maxX + (rawX - maxX) * 0.22;
-    var slot = Math.max(0, Math.min(3, Math.round(Math.max(0, Math.min(maxX, rawX)) / slotW)));
+    var slot = Math.max(0, Math.min(2, Math.round(Math.max(0, Math.min(maxX, rawX)) / slotW)));
     var vAbs = Math.min(2.2, Math.abs(Number(velPxPerMs) || 0));
     var stretch = Math.min(0.14, vAbs * 0.085);
     var sx = +(1.07 + stretch).toFixed(3);
@@ -834,14 +824,12 @@ function goHome() { if (current !== 0) goPage(0); }
   (function bindGlasmioDockScrub() {
     var bar = document.getElementById('liquidTabbar');
     if (!bar) return;
-    var navIds = ['navStations', 'navChat', 'navCommunity', 'navTools'];
+    var navIds = ['navStations', 'navGateway', 'navTools'];
     var sc = null, scRaf = null, liftTimer = null;
 
     function currentDockSlot() {
-      var cmH = document.getElementById('communityHost');
-      if (cmH && cmH.classList.contains('open')) return 2;
-      if (activeTab === 'tools') return 3;
-      if (activeTab === 'chat') return 1;
+      if (activeTab === 'tools') return 2;
+      if (activeTab === 'gateway') return 1;
       return 0;
     }
 
@@ -910,12 +898,8 @@ function goHome() { if (current !== 0) goPage(0); }
       if (!commit) return;
       var endX = (typeof finalX === 'number' && isFinite(finalX)) ? finalX : d.curX;
       var tgtSlot = glasmioDockMetrics(endX - d.innerLeft, d.innerW, d.vel).slot;
-      if (tgtSlot === 2) {
-        if (typeof openCommunity === 'function') openCommunity();
-      } else {
-        var tabName = tgtSlot === 3 ? 'tools' : (tgtSlot === 1 ? 'chat' : 'stations');
-        if (typeof switchTab === 'function') switchTab(tabName);
-      }
+      var tabName = tgtSlot === 2 ? 'tools' : (tgtSlot === 1 ? 'gateway' : 'stations');
+      if (typeof switchTab === 'function') switchTab(tabName);
       if (window.MirrorJelly && currentDockSlot() === tgtSlot) {
         var v = Date.now() - d.lastT < 90 ? d.vel : 0;
         MirrorJelly.dock(d.pill, tgtSlot, glasmioDockMetrics(endX - d.innerLeft, d.innerW, v), v);
@@ -1681,8 +1665,6 @@ function goHome() { if (current !== 0) goPage(0); }
       gwCliModels: function () { if (typeof addGwClient === 'function') addGwClient(); },
       kKey: function () { if (typeof addKeyEdit === 'function') addKeyEdit(); },
       pwPass: function () { if (typeof savePwEdit === 'function') savePwEdit(); },
-      chatMemAddInput: function () { if (typeof addManualWorkspaceMemory === 'function') addManualWorkspaceMemory(); },
-      chatNewWsNameInput: function () { if (typeof chatCreateEmptyWorkspace === 'function') chatCreateEmptyWorkspace(); },
       acctNewLabel: function () { if (typeof addAccountFromSheet === 'function') addAccountFromSheet(false); }
     };
     document.addEventListener('keydown', function (e) {

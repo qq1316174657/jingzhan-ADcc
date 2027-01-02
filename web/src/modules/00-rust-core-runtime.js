@@ -35,7 +35,7 @@
       var direct = parseSafe(MuseBridge.getEngineInfo());
       if (direct && typeof direct === 'object') return direct;
     }
-    return { engine: 'java-fallback', phase: 8, version: '4.2.1' };
+    return { engine: 'java-fallback', phase: 8, version: '4.2.2' };
   }
   function parseCheckinResponse(family, httpStatus, rawBody) {
     if (typeof window !== 'undefined' && window.MuseBridge && typeof MuseBridge.rustParseCheckinResponse === 'function') {
@@ -106,7 +106,8 @@
     'relayDailyCk', 'relayAutoCkCatchup', 'relayNodeLatency', 'relayCkLedgerAggV1',
     'relaySpendLedgerV1', 'relayLocalGwCfgV1', 'relayOvViewModeV1', 'relayOvCustomGrpV1', 'relayOvGrpCollapsedV1',
     'relayChatCfg_v3', 'relayChatConnectors_v2', 'relayChatWsMeta_v1',
-    'relayChatPersistCompat_v1', 'relayChatPrompts_v1', 'relayModelSpeed_v1', 'relayRemarkTagsV1'
+    'relayChatPersistCompat_v1', 'relayChatPrompts_v1', 'relayModelSpeed_v1', 'relayRemarkTagsV1',
+    'jz_ui_custom_v1', 'jz_low_bal_cfg_v1', 'jz_ignored_alerts_v1', 'relaySpManifest_v1', 'relaySpState_v1'
   ];
   var KV_SET = {};
   for (var _ki = 0; _ki < KV_KEYS.length; _ki++) KV_SET[KV_KEYS[_ki]] = true;
@@ -356,7 +357,7 @@
   }
 
   function collectLocalStorageSnapshot() {
-    var snap = { appVersion: 'v4.2.1', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
+    var snap = { appVersion: 'v4.2.2', kv: collectKvMapFromLocalStorage(), telemetry: {}, drafts: {} };
     try {
       var stRaw = localStorage.getItem('relayStations');
       if (stRaw) {
@@ -672,6 +673,13 @@
         var pending = _dbStPending; _dbStPending = null;
         if (pending) dbAsync('db.syncStations', { stations: pending, prune: true });
       }, 1200);
+    },
+    syncStationsNow: function (stationsArr) {
+      if (!_dbReady || _dbReadOnly || !Array.isArray(stationsArr)) return false;
+      if (_dbStSyncTimer) { clearTimeout(_dbStSyncTimer); _dbStSyncTimer = null; }
+      _dbStPending = null;
+      var res = dbSync('db.syncStations', { stations: stationsArr, prune: true });
+      return !!(res && res.ok && !res.skipped);
     },
     syncLedgerAsync: function (ledgerArr, aggObj) {
       if (!_dbReady || !Array.isArray(ledgerArr)) return;

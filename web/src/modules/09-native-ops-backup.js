@@ -214,8 +214,7 @@
     var r = await requestNativeBiometric('敏感操作验证', reason || '请验证身份以继续');
     if (r && r.ok) {
       _bioUnlockedUntil = Date.now() + 15000;
-      if (typeof _nativePolicyReconcilePending !== 'undefined' && _nativePolicyReconcilePending &&
-          typeof reconcileNativePolicies === 'function') reconcileNativePolicies();
+      if (typeof syncNativeShellPolicy === 'function') syncNativeShellPolicy(false, false);
       return true;
     }
     tipMsg('身份验证未通过 · 已取消操作');
@@ -278,8 +277,7 @@
         if (typeof recoverPendingWebLogin === 'function') { try { recoverPendingWebLogin(); } catch (eRecL) { typeof diagSwallow === 'function' && diagSwallow('09:181', eRecL); } }
         try { claimPendingPickerResult(); } catch (ePk) { typeof diagSwallow === 'function' && diagSwallow('09:182', ePk); }
         if (typeof restoreGatewayAfterBoot === 'function') { try { restoreGatewayAfterBoot(); } catch (eGw) { typeof diagSwallow === 'function' && diagSwallow('09:183', eGw); } }
-        if (typeof _nativePolicyReconcilePending !== 'undefined' && _nativePolicyReconcilePending &&
-            typeof reconcileNativePolicies === 'function') reconcileNativePolicies();
+        if (typeof syncNativeShellPolicy === 'function') syncNativeShellPolicy(false, false);
         var _tv0 = document.getElementById('tabViewport'); if (_tv0) _tv0.removeAttribute('inert');
         var _dh0 = document.getElementById('detailHost');
         if (_dh0) { if (_dh0.getAttribute('aria-hidden') === 'true') _dh0.setAttribute('inert', ''); else _dh0.removeAttribute('inert'); }
@@ -331,10 +329,10 @@
     if (window.MuseBridge && typeof MuseBridge.setAppLockedRuntime === 'function') { try { MuseBridge.setAppLockedRuntime(true); } catch (eL) { typeof diagSwallow === 'function' && diagSwallow('09:214', eL); } }
     if (typeof Store !== 'undefined' && typeof Store.clearCache === 'function') Store.clearCache();
     if (typeof clearGwKeysInMemoryOnLock === 'function') { try { clearGwKeysInMemoryOnLock(); } catch (eGwLock) { typeof diagSwallow === 'function' && diagSwallow('09:gwKeyLock', eGwLock); } }
-    ['chatPreviewOverlay', 'chatSketchOverlay', 'chatImgViewer', 'updateSheet'].forEach(function (oid) {
+    ['gwQuickChatOverlay', 'gwLogDetailModal', 'exportCfgOverlay', 'updateSheet'].forEach(function (oid) {
       var oel = document.getElementById(oid); if (oel) oel.classList.remove('open');
     });
-    if (typeof closeChatUpBar === 'function') closeChatUpBar();
+    
     ['tabViewport', 'detailHost'].forEach(function (id0) { var el0 = document.getElementById(id0); if (el0) el0.setAttribute('inert', ''); });
     var mask = document.getElementById('appLockMask');
     if (mask) mask.classList.add('show');
@@ -1066,6 +1064,7 @@
   function consumeNativeBgUpdates() {
     if (!window.MuseBridge) return;
     if (typeof Store !== 'undefined' && typeof Store.clearCache === 'function') Store.clearCache();
+    if (typeof invalidateAcctLsSyncCache === 'function') invalidateAcctLsSyncCache();
     var hasBatchPeek = (typeof MuseBridge.peekBgUpdatesBatch === 'function' && typeof MuseBridge.ackBgUpdatesSelective === 'function');
     var usePeekAck = hasBatchPeek || (typeof MuseBridge.peekBgUpdates === 'function' && (typeof MuseBridge.ackBgUpdatesSelective === 'function' || typeof MuseBridge.ackBgUpdates === 'function'));
     if (!usePeekAck && typeof MuseBridge.consumeBgUpdates !== 'function') return;
@@ -1153,24 +1152,37 @@
           if (up.checkinDone && !isCheckinDisabled(st, acct)) {
             var rawCkDay = (typeof up.checkinDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(up.checkinDay)) ? up.checkinDay : '';
             resolvedCkDay = resolveBgRecordBizDay(vst, up, rawCkDay, Number(up.checkinAt || up.at) || 0);
-            if (!vst.checkinDay || resolvedCkDay >= vst.checkinDay) { vst.checkin = 'done'; vst.checkinDay = resolvedCkDay; recNeedsStation = true; }
+            if (!vst.checkinDay || resolvedCkDay >= vst.checkinDay) {
+              if (typeof markCheckinDone === 'function' && resolvedCkDay === _stTodayBg) {
+                markCheckinDone(vst);
+              } else {
+                vst.checkin = 'done';
+                vst.checkinDay = resolvedCkDay;
+                if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(vst);
+              }
+              recNeedsStation = true;
+            }
           }
           if (Array.isArray(up.deltaLedger) && up.deltaLedger.length) {
             up.deltaLedger.forEach(function (dl) {
               if (!dl) return;
-              var dlAmt = (dl.usd > 0.0001) ? dl.usd : ((dl.points > 0.0001) ? dl.points : ((dl.cny > 0.0001) ? dl.cny : 0));
+              var dlIsPts = !(dl.usd > 0.0001) && (dl.points > 0.0001);
+              var dlAmt = (dl.nativeAmt > 0.0001) ? dl.nativeAmt
+                : ((dl.usd > 0.0001) ? dl.usd : (dlIsPts ? dl.points : ((dl.cny > 0.0001) ? dl.cny : 0)));
               if (dlAmt > 0.0001) {
                 var dlDay = dl.day || up.checkinDay || '';
                 if (dl.at) dlDay = resolveBgRecordBizDay(vst, up, dlDay, dl.at);
                 else if (resolvedCkDay && (!dl.day || dl.day === up.checkinDay)) dlDay = resolvedCkDay;
-                if (!recordCkIncome(vst, dlAmt, 'bg', dlDay)) recLedgerOk = false; else anyUiChanged = true;
+                if (!recordCkIncome(vst, dlAmt, 'bg', dlDay, dlIsPts ? { forcePoints: true } : undefined)) recLedgerOk = false; else anyUiChanged = true;
               }
             });
           } else {
-            var bgAmt = (up.deltaUsd > 0.0001) ? up.deltaUsd : ((up.deltaPoints > 0.0001) ? up.deltaPoints : ((up.deltaCny > 0.0001) ? up.deltaCny : 0));
+            var bgIsPts = !(up.deltaUsd > 0.0001) && (up.deltaPoints > 0.0001);
+            var bgAmt = (up.deltaNative > 0.0001) ? up.deltaNative
+              : ((up.deltaUsd > 0.0001) ? up.deltaUsd : (bgIsPts ? up.deltaPoints : ((up.deltaCny > 0.0001) ? up.deltaCny : 0)));
             if (bgAmt > 0.0001) {
               var dDay = resolvedCkDay || resolveBgRecordBizDay(vst, up, up.deltaDay || up.checkinDay || '', up.checkinAt || up.at);
-              if (!recordCkIncome(vst, bgAmt, 'bg', dDay)) recLedgerOk = false; else anyUiChanged = true;
+              if (!recordCkIncome(vst, bgAmt, 'bg', dDay, bgIsPts ? { forcePoints: true } : undefined)) recLedgerOk = false; else anyUiChanged = true;
             }
           }
           if (isFreshBg && !_bgStale) {
@@ -2091,6 +2103,11 @@
     } catch (e) { return false; }
   }
   function saveWebDavForm(silent) {
+    if (typeof _wdBusy !== 'undefined' && _wdBusy) {
+      setWdStatusNote('WebDAV 正在上传或下载，请等待当前任务完成后再修改配置', 'warn');
+      if (!silent) tipMsg('WebDAV 同步进行中，暂不可修改或清除口令');
+      return false;
+    }
     var url = document.getElementById('wdUrl').value.trim();
     var user = document.getElementById('wdUser').value.trim();
     var pass = document.getElementById('wdPass').value;
@@ -2105,22 +2122,52 @@
       return false;
     }
     var prevWdSnap = Object.assign({}, webDavInfo);
+    var _wdNormOrigin = function (u) {
+      try { var s = String(u || '').trim(); if (!s) return ''; if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) s = 'https://' + s; return new URL(s).origin.toLowerCase(); }
+      catch (eU) { return String(u || '').trim().toLowerCase(); }
+    };
+    var _wdTargetChanged = !!(prevWdSnap.url && (_wdNormOrigin(prevWdSnap.url) !== _wdNormOrigin(url) || String(prevWdSnap.user || '').trim() !== user));
+    if (prevWdSnap.hasPass && _wdTargetChanged && !pass) {
+      setWdStatusNote('修改 WebDAV 地址或用户名时，为防凭据泄漏必须重新输入密码（旧配置已保留）', 'warn');
+      if (!silent) tipMsg('更换 WebDAV 目标或用户名时请重新输入密码');
+      return false;
+    }
     webDavInfo.url = url; webDavInfo.user = user; webDavInfo.remoteFile = rfile; webDavInfo.autoDaily = autoD;
     if (pass) webDavInfo.hasPass = true;
+    else if (_wdTargetChanged) webDavInfo.hasPass = false;
     if (clearEnc) webDavInfo.hasEncPass = false;
     else if (encP) webDavInfo.hasEncPass = true;
     if (window.MuseBridge) {
       try {
+        var saveOk = true;
         if (typeof MuseBridge.saveWebDavConfigEx === 'function') {
-          MuseBridge.saveWebDavConfigEx(url, user, pass, rfile, autoD, encP, clearEnc);
+          saveOk = MuseBridge.saveWebDavConfigEx(url, user, pass, rfile, autoD, encP, clearEnc) !== false;
         } else if (typeof MuseBridge.saveWebDavConfig === 'function') {
-          MuseBridge.saveWebDavConfig(url, user, pass, rfile, autoD, encP);
+          saveOk = MuseBridge.saveWebDavConfig(url, user, pass, rfile, autoD, encP) !== false;
+        }
+        if (!saveOk) {
+          throw new Error('原生配置或密码安全区原子保存失败，旧配置已保留');
         }
         if (typeof MuseBridge.getWebDavConfig === 'function') {
           var verifyRaw = MuseBridge.getWebDavConfig();
           var verifyObj = parseJsonSafe(verifyRaw);
           if (verifyObj && verifyObj.locked) {
             throw new Error('应用已锁定，无法保存 WebDAV 配置');
+          }
+          if (verifyObj && typeof verifyObj === 'object') {
+            var wantUrlNorm = url ? (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url) ? url : ('https://' + url)) : '';
+            if (String(verifyObj.url || '') !== wantUrlNorm || String(verifyObj.user || '') !== user) {
+              throw new Error('WebDAV 目标回读不一致，保存未生效');
+            }
+            if (pass && !verifyObj.hasPass) {
+              throw new Error('WebDAV 密码未能写入安全区，已回滚');
+            }
+            if (clearEnc && verifyObj.hasEncPass) {
+              throw new Error('加密口令清除未生效，请重试');
+            }
+            if (encP && !verifyObj.hasEncPass) {
+              throw new Error('加密口令未能写入安全区，请重试');
+            }
           }
         }
       } catch (e) {
@@ -2294,9 +2341,10 @@
          云端文件若为明文（无保险库暂存）按明文规则（自动化偏好不生效）。 */
       guardSensitiveAction('从 WebDAV 导入备份').then(function (okGuard) {
         if (!okGuard) return;
+        var wdEncrypted = !!(res.encrypted || parsed.vaultStageId);
         confirmAndImportBackup(parsed, 'WebDAV/' + (res.name || 'backup.json'), {
-        encrypted: !!parsed.vaultStageId,
-        sourceLabel: 'WebDAV 云端备份' + (parsed.vaultStageId ? '（加密）' : '（明文）'),
+          encrypted: wdEncrypted,
+          sourceLabel: 'WebDAV 云端备份' + (wdEncrypted ? '（加密）' : '（明文）'),
           rawLen: backupUtf8ByteLen(String(res.content || ''))
         });
       });
@@ -2705,6 +2753,7 @@
   window.__mirrorOnNativeResume = function () {
     consumeNativeBgUpdates();
     if (!isAppLockedNow()) {
+      if (typeof ensureCredCacheWarm === 'function') ensureCredCacheWarm();
       if (_pendingLockedShareUrl) {
         var _su = _pendingLockedShareUrl;
         _pendingLockedShareUrl = '';
@@ -2766,10 +2815,13 @@
     if (!clean) return null;
     var out = {}, n = 0;
     Object.keys(clean).forEach(function (k) {
+      var allowed = (typeof isPublicAllowlistedHeaderKey === 'function')
+        ? isPublicAllowlistedHeaderKey(k)
+        : /^(?:user-agent|accept|accept-language|accept-encoding|content-type|referer|origin|x-requested-with|http-referer|x-title|cache-control|pragma|anthropic-version|anthropic-beta|openai-beta|openai-organization|openai-project)$/i.test(String(k || '').trim());
       var sens = (typeof isSensitiveHeaderKey === 'function')
         ? isSensitiveHeaderKey(k)
-        : /authorization|cookie|token|secret|api[-_]?key/i.test(k);
-      if (!sens) { out[k] = clean[k]; n++; }
+        : /auth|session|password|passwd|pwd|credential|cred|cookie|token|secret|key|jwt|bearer|signature/i.test(String(k || ''));
+      if (allowed && !sens) { out[k] = clean[k]; n++; }
     });
     return n ? out : null;
   }
@@ -3444,15 +3496,9 @@
     /* P1 恢复暂存回滚：导入前快照站点/账本/偏好/被触碰的凭据条目，
        半途失败整体回滚并如实报失败，不再半截落盘还恒报「导入完成」。
        B1 修复：带聊天会话导入前先执行纯只读 hydrate 再拍快照，回滚时同步恢复 _chatSessionsHydrated，绝不毒化状态 */
-    var _preImportChatHydrated = (typeof isChatSessionsHydrated === 'function') ? !!isChatSessionsHydrated() : false;
-    if (data && data.extras && Array.isArray(data.extras.chatSessions) && data.extras.chatSessions.length
-        && !_preImportChatHydrated && typeof hydrateChatSessionsReadOnly === 'function') {
-      try { hydrateChatSessionsReadOnly(); } catch (eHydPre) { typeof diagSwallow === 'function' && diagSwallow('09:preSnapHydrate', eHydPre); }
-    }
     var _snap = null;
     try {
       _snap = {
-        chatSessionsHydrated: (typeof isChatSessionsHydrated === 'function') ? !!isChatSessionsHydrated() : _preImportChatHydrated,
         stations: JSON.parse(JSON.stringify(stations)),
         ckLedger: JSON.parse(JSON.stringify(ckLedger)),
         ckLedgerAgg: JSON.parse(JSON.stringify(ckLedgerAgg)),
@@ -3505,9 +3551,6 @@
           chatSessions.length = 0;
           _snap.chatSessions.forEach(function (s0) { chatSessions.push(s0); });
         }
-        if (typeof setChatSessionsHydratedFlag === 'function') {
-          setChatSessionsHydratedFlag(!!_snap.chatSessionsHydrated);
-        }
         if (_snap.chatWsMemories && typeof chatWsMemories !== 'undefined' && chatWsMemories && typeof chatWsMemories === 'object') {
           Object.keys(chatWsMemories).forEach(function (k0) { delete chatWsMemories[k0]; });
           Object.assign(chatWsMemories, _snap.chatWsMemories);
@@ -3551,8 +3594,8 @@
         var _origKeyCount = curKeys.length;
         var curMeta = keyMetaOf(curC).slice();
         var mergedC;
-        if (vaultStageId) {
-          // Encrypted backup: whitelist safe credential fields
+        if (trustedEncrypted) {
+          // Encrypted backup: whitelist safe credential fields (even when 0 passwords were saved)
           mergedC = Object.assign({}, curC);
           ['token', 'userId', 'webUserId', 'webToken', 'webRefresh', 'webAccessToken', 'sessionOk', 'sessionAt'].forEach(function (fk) {
             if (srcA.cred[fk] !== undefined && !mergedC[fk]) mergedC[fk] = srcA.cred[fk];
@@ -3642,7 +3685,7 @@
       var cleanCkPage = sanitizeImportCkPage(item.ckPage, org);
       var cleanKeyPage = sanitizeImportCkPage(item.keyPage, org);
       var cleanCkApi = sanitizeImportCkApi(item.ckApi, org, null);
-      var cleanProxy = vaultStageId ? sanitizeImportProxy(item.proxy) : null;
+      var cleanProxy = trustedEncrypted ? sanitizeImportProxy(item.proxy) : null;
       /* P1 导入匹配不得并错站：origId 命中但域名不同（备份来自别站/
          站点已换域名）绝不合并凭据；仅同域名、名称不同也不合并
          （同域名多站/改名站并错的代价是密钥进错站），一律新建站。 */
@@ -3672,7 +3715,10 @@
         var cleanImpAnc = normalizeCkAnchor(item.ckBtnAnchor);
         if (cleanImpAnc && !normalizeCkAnchor(exist.ckBtnAnchor)) exist.ckBtnAnchor = cleanImpAnc;
         if (cleanCkApi && !exist.ckApi) exist.ckApi = cleanCkApi;
-        if (item.reloginCk) exist.reloginCk = true; if (Number(item.ckDelaySec) > 0 && !(Number(exist.ckDelaySec) > 0)) exist.ckDelaySec = Math.min(30, Math.round(Number(item.ckDelaySec)));
+        var _normCkDelay = function (v) { var n = Number(v); return (isFinite(n) && n > 0) ? Math.min(30, Math.round(n)) : undefined; };
+        if (item.reloginCk) exist.reloginCk = true;
+        var _impDelayE = _normCkDelay(item.ckDelaySec);
+        if (_impDelayE > 0 && !(Number(exist.ckDelaySec) > 0)) exist.ckDelaySec = _impDelayE;
         if ((item.reloginMode === 'github' || item.reloginMode === 'linuxdo' || item.reloginMode === 'password') && !exist.reloginMode) exist.reloginMode = item.reloginMode;
         if (typeof item.visitCk === 'boolean' && exist.visitCk === undefined) exist.visitCk = item.visitCk;
         if (item.ckNeedVisible) exist.ckNeedVisible = true;
@@ -3710,21 +3756,54 @@
         if (Array.isArray(item.accounts) && item.accounts.length) {
           var exAccts = ensureAccounts(exist);
           var prevActiveId = exist.activeAcctId;
+          var matchedAcctIds = Object.create(null);
           var findByLabel = function (lbl) {
             var hits = [];
             for (var fi = 0; fi < exAccts.length; fi++) {
-              if (String(exAccts[fi].label || '主号').trim() === lbl) hits.push(exAccts[fi]);
+              if (!matchedAcctIds[exAccts[fi].id] && String(exAccts[fi].label || '主号').trim() === lbl) hits.push(exAccts[fi]);
             }
             /* P1 同名账号多个时不猜第一个（凭据并错号），新建账号承接 */
             return hits.length === 1 ? hits[0] : null;
+          };
+          var srcKeyOf = function (sa) {
+            var ak0 = sa && sa.acctKey ? String(sa.acctKey).trim() : '';
+            if (ak0) return ak0;
+            var oi0 = sa && sa.origId ? String(sa.origId).trim() : '';
+            return oi0 ? ((item.origId ? String(item.origId).trim() : org) + '|' + oi0) : '';
+          };
+          var pickImportTarget = function (sa, lbl, idx) {
+            var sk = srcKeyOf(sa);
+            var oid = sa && sa.origId ? String(sa.origId).trim() : '';
+            var t = null;
+            /* v10-B07: 优先按源账号强身份（importSrcKey / 同名同 id）一对一匹配，确保重复导入幂等且不破坏 B01 隔离 */
+            if (sk) {
+              for (var si = 0; si < exAccts.length; si++) {
+                if (!matchedAcctIds[exAccts[si].id] && exAccts[si].importSrcKey === sk) { t = exAccts[si]; break; }
+              }
+            }
+            if (!t && oid) {
+              for (var oi = 0; oi < exAccts.length; oi++) {
+                var candO = exAccts[oi];
+                if (matchedAcctIds[candO.id]) continue;
+                if ((candO.importSrcId && candO.importSrcId === oid && String(candO.label || '主号').trim() === lbl)
+                    || (candO.id === oid && String(candO.label || '主号').trim() === lbl)) {
+                  t = candO; break;
+                }
+              }
+            }
+            if (!t) t = findByLabel(lbl);
+            if (!t && idx === 0 && exAccts.length === 1 && item.accounts.length === 1 && !matchedAcctIds[exAccts[0].id]) t = exAccts[0];
+            if (!t) t = makeImportedSubAccount(exist, lbl);
+            if (sk && !t.importSrcKey) t.importSrcKey = sk;
+            if (oid && !t.importSrcId) t.importSrcId = oid;
+            matchedAcctIds[t.id] = true;
+            return t;
           };
           var exAcctIdMap = Object.create(null);
           for (var eai = 0; eai < item.accounts.length; eai++) {
             var srcA = item.accounts[eai] || {};
             var eLbl = String(srcA.label || '主号').trim().slice(0, 20) || '主号';
-            var targetA = findByLabel(eLbl);
-            if (!targetA && eai === 0 && exAccts.length === 1 && item.accounts.length === 1) targetA = exAccts[0];
-            if (!targetA) targetA = makeImportedSubAccount(exist, eLbl);
+            var targetA = pickImportTarget(srcA, eLbl, eai);
             if (srcA.origId) exAcctIdMap[srcA.origId] = targetA.id;
             applyAcctSensitive(exist, targetA, srcA);
           }
@@ -3748,7 +3827,7 @@
           ckSteps: (function () { var s = normalizeCkSteps(item.ckSteps); return s.length ? s : null; })(),
           ckBtnAnchor: normalizeCkAnchor(item.ckBtnAnchor) || null,
           ckApi: cleanCkApi,
-          reloginCk: !!item.reloginCk, reloginMode: (item.reloginMode === 'github' || item.reloginMode === 'linuxdo' || item.reloginMode === 'password') ? item.reloginMode : undefined, visitCk: typeof item.visitCk === 'boolean' ? item.visitCk : undefined, ckNeedVisible: !!item.ckNeedVisible, ckApiFirst: ckApiFirstImportValue(item, null) ? true : undefined,
+          reloginCk: !!item.reloginCk, reloginMode: (item.reloginMode === 'github' || item.reloginMode === 'linuxdo' || item.reloginMode === 'password') ? item.reloginMode : undefined, visitCk: typeof item.visitCk === 'boolean' ? item.visitCk : undefined, ckNeedVisible: !!item.ckNeedVisible, ckApiFirst: ckApiFirstImportValue(item, null) ? true : undefined, ckDelaySec: (isFinite(Number(item.ckDelaySec)) && Number(item.ckDelaySec) > 0) ? Math.min(30, Math.round(Number(item.ckDelaySec))) : undefined,
           checkinDisabled: !!item.checkinDisabled,
           remark: normalizeRemark(item.remark || '') || null,
           customGroup: (typeof normalizeCustomGroup === 'function' ? normalizeCustomGroup(item.customGroup || '') : '') || null,
@@ -3775,14 +3854,23 @@
         ensureAccounts(ns);
         if (Array.isArray(item.accounts) && item.accounts.length) {
           var acctIdMap = Object.create(null);
+          var stampNewSrc = function (dstA, sa) {
+            var ak0 = sa && sa.acctKey ? String(sa.acctKey).trim() : '';
+            var oi0 = sa && sa.origId ? String(sa.origId).trim() : '';
+            var sk0 = ak0 || (oi0 ? ((item.origId ? String(item.origId).trim() : org) + '|' + oi0) : '');
+            if (sk0) dstA.importSrcKey = sk0;
+            if (oi0) dstA.importSrcId = oi0;
+          };
           var mainA = item.accounts[0] || {};
           var mainLbl = String(mainA.label || '').trim();
           if (mainLbl) ns.accounts[0].label = mainLbl.slice(0, 20);
+          stampNewSrc(ns.accounts[0], mainA);
           if (mainA.origId) acctIdMap[mainA.origId] = ns.accounts[0].id;
           applyAcctSensitive(ns, ns.accounts[0], mainA);
           for (var ai = 1; ai < item.accounts.length; ai++) {
             var subSrc = item.accounts[ai] || {};
             var subA = makeImportedSubAccount(ns, subSrc.label);
+            stampNewSrc(subA, subSrc);
             if (subSrc.origId) acctIdMap[subSrc.origId] = subA.id;
             applyAcctSensitive(ns, subA, subSrc);
           }
@@ -3801,7 +3889,7 @@
           ns.activeAcctId = finalAcct.id;
           hydrateAccountToStation(ns, finalAcct);
         }
-        if (vaultStageId && item.customHeaders) splitAndStoreStationCustomHeaders(ns, item.customHeaders);
+        if (trustedEncrypted && item.customHeaders) splitAndStoreStationCustomHeaders(ns, item.customHeaders);
         stations.push(ns);
         addedSt++;
       }
@@ -3809,7 +3897,8 @@
     (function mergeImportedLedgerTransactionally() {
       var hasLgArr = Array.isArray(data.ledger) && data.ledger.length > 0;
       var hasAggSeen = !!(data.ledgerAgg && data.ledgerAgg.seen && typeof data.ledgerAgg.seen === 'object' && Object.keys(data.ledgerAgg.seen).length > 0);
-      if (!hasLgArr && !hasAggSeen) return;
+      var hasAggDays = !!(data.ledgerAgg && data.ledgerAgg.days && typeof data.ledgerAgg.days === 'object' && Object.keys(data.ledgerAgg.days).length > 0);
+      if (!hasLgArr && !hasAggSeen && !hasAggDays) return;
       function remapLedgerAcctKey(rawKey, fallbackStId) {
         var k = String(rawKey || '').trim();
         if (k && acctKeyRemap[k]) return acctKeyRemap[k];
@@ -3822,20 +3911,80 @@
         if (!k && fallbackStId) return stIdRemap[fallbackStId] || fallbackStId;
         return k;
       }
+      /* v10-B02: 保留已有 ckLedgerAgg.days 归档历史基线，仅对确证新增/替换的 seen 记录做增量合并，
+         绝不拿已裁剪的 seen 重建覆盖全部历史 days */
+      var nextDays = {};
+      var hasBaseDays = false;
+      if (ckLedgerAgg && ckLedgerAgg.days && typeof ckLedgerAgg.days === 'object') {
+        Object.keys(ckLedgerAgg.days).forEach(function (dkDay) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(dkDay)) return;
+          var bv = ckLedgerAgg.days[dkDay];
+          if (!bv || typeof bv !== 'object') return;
+          nextDays[dkDay] = {
+            usd: isFinite(Number(bv.usd)) && Number(bv.usd) > 0 ? Number(Number(bv.usd).toFixed(6)) : 0,
+            cnt: Math.max(0, Math.round(Number(bv.cnt) || 0)),
+            allCnt: Math.max(0, Math.round(Number(bv.allCnt) || 0))
+          };
+          hasBaseDays = true;
+        });
+      }
+      function applyAggDelta(oldRec, newRec) {
+        if (oldRec && oldRec.day) {
+          var ob = nextDays[oldRec.day];
+          if (ob) {
+            if (!oldRec.nonUsd && Number(oldRec.usd) > 0) {
+              ob.usd = Math.max(0, Number(((ob.usd || 0) - Number(oldRec.usd)).toFixed(6)));
+              ob.cnt = Math.max(0, (ob.cnt || 0) - 1);
+            }
+            ob.allCnt = Math.max(0, (ob.allCnt || 0) - 1);
+          }
+        }
+        if (newRec && newRec.day) {
+          var nb = nextDays[newRec.day];
+          if (!nb) { nb = { usd: 0, cnt: 0, allCnt: 0 }; nextDays[newRec.day] = nb; }
+          nb.allCnt = (nb.allCnt || 0) + 1;
+          if (!newRec.nonUsd && Number(newRec.usd) > 0) {
+            nb.usd = Number(((nb.usd || 0) + Number(newRec.usd)).toFixed(6));
+            nb.cnt = (nb.cnt || 0) + 1;
+          }
+        }
+      }
       var nextSeen = Object.create(null);
+      var nextArchivedSeen = Object.create(null);
+      function normAggSeenKey(rawK, dayStr) {
+        var ekParts = String(rawK || '').split('|');
+        var ekAcct = (ekParts.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(ekParts[ekParts.length - 2]))
+          ? ekParts.slice(0, -2).join('|')
+          : (ekParts.length >= 2 ? ekParts.slice(0, -1).join('|') : (ekParts[0] || 'u'));
+        return (ekAcct || 'u') + '|' + dayStr;
+      }
+      if (ckLedgerAgg && ckLedgerAgg.archivedSeen && typeof ckLedgerAgg.archivedSeen === 'object') {
+        Object.keys(ckLedgerAgg.archivedSeen).forEach(function (ak0) {
+          var av = ckLedgerAgg.archivedSeen[ak0];
+          if (!av || typeof av.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(av.day)) return;
+          var akNorm = normAggSeenKey(ak0, av.day);
+          var aNonUsd = !!av.nonUsd;
+          var aUsd = aNonUsd ? 0 : (isFinite(Number(av.usd)) && Number(av.usd) > 0 ? Number(av.usd) : 0);
+          if (!nextArchivedSeen[akNorm] || (!aNonUsd && aUsd > (Number(nextArchivedSeen[akNorm].usd) || 0))) {
+            nextArchivedSeen[akNorm] = { day: av.day, usd: aUsd, nonUsd: aNonUsd };
+          }
+        });
+      }
       if (ckLedgerAgg && ckLedgerAgg.seen && typeof ckLedgerAgg.seen === 'object') {
         Object.keys(ckLedgerAgg.seen).forEach(function (ek) {
           var ev = ckLedgerAgg.seen[ek];
           if (!ev || typeof ev.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(ev.day)) return;
-          var ekParts = ek.split('|');
-          var ekAcct = (ekParts.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(ekParts[ekParts.length - 2]))
-            ? ekParts.slice(0, -2).join('|')
-            : (ekParts.length >= 2 ? ekParts.slice(0, -1).join('|') : (ekParts[0] || 'u'));
-          var ekNorm = (ekAcct || 'u') + '|' + ev.day;
+          var ekNorm = normAggSeenKey(ek, ev.day);
           var nonUsd = !!ev.nonUsd;
           var usdV = nonUsd ? 0 : (isFinite(Number(ev.usd)) && Number(ev.usd) > 0 ? Number(ev.usd) : 0);
-          if (!nextSeen[ekNorm] || usdV > (Number(nextSeen[ekNorm].usd) || 0)) {
-            nextSeen[ekNorm] = { day: ev.day, usd: usdV, nonUsd: nonUsd };
+          var rec = { day: ev.day, usd: usdV, nonUsd: nonUsd };
+          if (!nextSeen[ekNorm]) {
+            nextSeen[ekNorm] = rec;
+            if (!hasBaseDays) applyAggDelta(null, rec);
+          } else if (usdV > (Number(nextSeen[ekNorm].usd) || 0)) {
+            var prevS = nextSeen[ekNorm];
+            nextSeen[ekNorm] = rec;
+            if (!hasBaseDays) applyAggDelta(prevS, rec);
           }
         });
       }
@@ -3860,7 +4009,10 @@
         var xDk = (x.acctKey || x.stId || x.stName || 'u') + '|' + x.day;
         if (x.acctKey) seenLg[x.acctKey + '|' + x.day + '|' + xm.curIso] = true;
         if (!nextSeen[xDk] || (!xm.isNonUsd && xm.usdNum > (Number(nextSeen[xDk].usd) || 0))) {
-          nextSeen[xDk] = { day: x.day, usd: xm.isNonUsd ? (nextSeen[xDk] ? Number(nextSeen[xDk].usd) || 0 : 0) : xm.usdNum, nonUsd: nextSeen[xDk] ? (nextSeen[xDk].nonUsd && xm.isNonUsd) : xm.isNonUsd };
+          var prevL = nextSeen[xDk] || null;
+          var newL = { day: x.day, usd: xm.isNonUsd ? (prevL ? Number(prevL.usd) || 0 : 0) : xm.usdNum, nonUsd: prevL ? (prevL.nonUsd && xm.isNonUsd) : xm.isNonUsd };
+          nextSeen[xDk] = newL;
+          if (!hasBaseDays || !nextDays[x.day]) applyAggDelta(prevL, newL);
         }
       });
       var aggChanged = false;
@@ -3881,11 +4033,17 @@
             ckLedger.push(clonedLg);
             restoredLedger++;
           }
-          if (!nextSeen[dk]) {
-            nextSeen[dk] = { day: it.day, usd: im.usdNum, nonUsd: im.isNonUsd };
+          var existRec = nextSeen[dk] || nextArchivedSeen[dk];
+          if (!existRec) {
+            var addRec = { day: it.day, usd: im.usdNum, nonUsd: im.isNonUsd };
+            nextSeen[dk] = addRec;
+            applyAggDelta(null, addRec);
             aggChanged = true;
-          } else if (!im.isNonUsd && im.usdNum > (Number(nextSeen[dk].usd) || 0)) {
-            nextSeen[dk] = { day: it.day, usd: im.usdNum, nonUsd: false };
+          } else if (!im.isNonUsd && im.usdNum > (Number(existRec.usd) || 0)) {
+            var upRec = { day: it.day, usd: im.usdNum, nonUsd: false };
+            if (nextSeen[dk]) nextSeen[dk] = upRec;
+            else nextArchivedSeen[dk] = upRec;
+            applyAggDelta(existRec, upRec);
             aggChanged = true;
           }
         });
@@ -3900,27 +4058,65 @@
             : (rawParts.length >= 2 ? rawParts.slice(0, -1).join('|') : (rawParts[0] || ''));
           var mappedAcct = remapLedgerAcctKey(rawAcctPart, '');
           var normDk = (mappedAcct || rawAcctPart || 'u') + '|' + sv.day;
-          if (nextSeen[normDk]) return;
           var isNonUsd = !!sv.nonUsd;
           var usdNum = isNonUsd ? 0 : (isFinite(Number(sv.usd)) && Number(sv.usd) > 0 ? Number(sv.usd) : 0);
-          nextSeen[normDk] = { day: sv.day, usd: usdNum, nonUsd: isNonUsd };
-          aggChanged = true;
+          var existS = nextSeen[normDk] || nextArchivedSeen[normDk];
+          if (!existS) {
+            var seenRec = { day: sv.day, usd: usdNum, nonUsd: isNonUsd };
+            nextSeen[normDk] = seenRec;
+            applyAggDelta(null, seenRec);
+            aggChanged = true;
+          } else if (!isNonUsd && usdNum > (Number(existS.usd) || 0)) {
+            var upS = { day: sv.day, usd: usdNum, nonUsd: false };
+            if (nextSeen[normDk]) nextSeen[normDk] = upS;
+            else nextArchivedSeen[normDk] = upS;
+            applyAggDelta(existS, upS);
+            aggChanged = true;
+          }
+        });
+      }
+      if (data.ledgerAgg && data.ledgerAgg.archivedSeen && typeof data.ledgerAgg.archivedSeen === 'object') {
+        Object.keys(data.ledgerAgg.archivedSeen).forEach(function (rawAk) {
+          var asv = data.ledgerAgg.archivedSeen[rawAk];
+          if (!asv || typeof asv.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(asv.day)) return;
+          var rawPartsA = rawAk.split('|');
+          var rawAcctA = (rawPartsA.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(rawPartsA[rawPartsA.length - 2]))
+            ? rawPartsA.slice(0, -2).join('|')
+            : (rawPartsA.length >= 2 ? rawPartsA.slice(0, -1).join('|') : (rawPartsA[0] || ''));
+          var mappedAcctA = remapLedgerAcctKey(rawAcctA, '');
+          var normAk = (mappedAcctA || rawAcctA || 'u') + '|' + asv.day;
+          var aNon = !!asv.nonUsd;
+          var aUsd = aNon ? 0 : (isFinite(Number(asv.usd)) && Number(asv.usd) > 0 ? Number(asv.usd) : 0);
+          var existA = nextSeen[normAk] || nextArchivedSeen[normAk];
+          if (!existA) {
+            var newA = { day: asv.day, usd: aUsd, nonUsd: aNon };
+            nextArchivedSeen[normAk] = newA;
+            if (!nextDays[asv.day]) applyAggDelta(null, newA);
+            aggChanged = true;
+          } else if (!aNon && aUsd > (Number(existA.usd) || 0)) {
+            var upA = { day: asv.day, usd: aUsd, nonUsd: false };
+            if (nextSeen[normAk]) nextSeen[normAk] = upA;
+            else nextArchivedSeen[normAk] = upA;
+            applyAggDelta(existA, upA);
+            aggChanged = true;
+          }
+        });
+      }
+      if (hasAggDays) {
+        Object.keys(data.ledgerAgg.days).forEach(function (impDay) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(impDay) || nextDays[impDay]) return;
+          var idv = data.ledgerAgg.days[impDay];
+          if (!idv || typeof idv !== 'object') return;
+          var iUsd = isFinite(Number(idv.usd)) && Number(idv.usd) > 0 ? Number(Number(idv.usd).toFixed(6)) : 0;
+          var iAll = Math.max(0, Math.round(Number(idv.allCnt) || 0));
+          if (iUsd > 0 || iAll > 0) {
+            nextDays[impDay] = { usd: iUsd, cnt: Math.max(0, Math.round(Number(idv.cnt) || 0)), allCnt: iAll };
+            aggChanged = true;
+          }
         });
       }
       if (restoredLedger || aggChanged) {
-        var nextDays = {};
-        Object.keys(nextSeen).forEach(function (k) {
-          var e = nextSeen[k];
-          if (!e || !e.day) return;
-          var b = nextDays[e.day];
-          if (!b) { b = { usd: 0, cnt: 0, allCnt: 0 }; nextDays[e.day] = b; }
-          b.allCnt += 1;
-          if (!e.nonUsd && e.usd > 0) {
-            b.usd = Number((b.usd + Number(e.usd)).toFixed(6));
-            b.cnt += 1;
-          }
-        });
-        ckLedgerAgg = { days: nextDays, seen: nextSeen };
+        ckLedgerAgg = { days: nextDays, seen: nextSeen, archivedSeen: nextArchivedSeen };
         if (restoredLedger) {
           ckLedger.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
           if (ckLedger.length > 2000) ckLedger = ckLedger.slice(-2000);
@@ -4162,23 +4358,17 @@
           try { if (typeof chatCfg !== 'undefined') Object.assign(chatCfg, ccIn); } catch (eCcI2) { typeof diagSwallow === 'function' && diagSwallow('09:2999', eCcI2); }
           /* 导入重置必须同步原生并中止在途危险任务,不留 JS 关/原生开分叉 */
           try {
-            if (typeof clearAllSessionAutoApprove === 'function') clearAllSessionAutoApprove();
-            else if (typeof _chatSessAutoApproveMap !== 'undefined') {
+            if (typeof _chatSessAutoApproveMap !== 'undefined') {
               Object.keys(_chatSessAutoApproveMap).forEach(function (kS) { delete _chatSessAutoApproveMap[kS]; });
             }
             if (typeof syncNativeShellPolicy === 'function') syncNativeShellPolicy(false, false);
-            if (typeof abortAllShellTasks === 'function') abortAllShellTasks();
-            if (typeof abortAllPhoneControlTasks === 'function') abortAllPhoneControlTasks('备份导入已重置危险开关');
-            else if (typeof syncNativePhoneControlSwitch === 'function') syncNativePhoneControlSwitch(false);
+            
           } catch (eCcSync) { typeof diagSwallow === 'function' && diagSwallow('09:importPolicySync', eCcSync); }
-          restoredExtras.push('聊天配置（危险开关已重置并同步原生、在途 Shell/控屏已中止）');
+          restoredExtras.push('聊天配置（危险开关已重置并同步原生、在途 Shell 已中止）');
         }
         if (Array.isArray(ex.chatSessions) && ex.chatSessions.length
             && typeof chatSessions !== 'undefined' && Array.isArray(chatSessions)) {
           /* B1 / P0-01：确保已完成纯只读 hydrate（无副作用，不新建空白会话、不提前落盘），且合并导入绝不触发全局 prune */
-          if (typeof hydrateChatSessionsReadOnly === 'function') {
-            try { hydrateChatSessionsReadOnly(); } catch (eHydImp) { typeof diagSwallow === 'function' && diagSwallow('09:hydrateBeforeImport', eHydImp); }
-          }
           var byId = {};
           chatSessions.forEach(function (s) { if (s && s.id) byId[s.id] = s; });
           var VALID_ROLES = { user: 1, assistant: 1, system: 1, tool: 1 };
@@ -4364,12 +4554,7 @@
     } catch (eExtras) { importWarnings.push('网关/聊天/工作区 extras 恢复失败'); }
     if (saveStations('now') === false) throw new Error('站点数据保存失败');
     /* P0-01 & P0-02：站点落盘确认后再持久化聊天会话、工作区元数据与工作区记忆，且导入合并绝不全局 prune */
-    if (_deferredChatPersist && typeof saveChatSessions === 'function') {
-      try {
-        var chatSaveOk = saveChatSessions(null, true, { noPrune: true });
-        if (chatSaveOk === false) importWarnings.push('聊天会话写入数据库失败，请重启核对');
-      } catch (eChatPost) { importWarnings.push('聊天会话保存异常'); }
-    }
+
     if (_deferredWsMetaPersist) {
       try { localStorage.setItem('relayChatWsMeta_v1', JSON.stringify(_deferredWsMetaPersist)); }
       catch (eMetaPost) { importWarnings.push('工作区元数据保存失败'); }
@@ -4377,8 +4562,7 @@
     if (_deferredWsMemPersistCount > 0) {
       var memOk = true;
       try {
-        if (typeof saveChatWsMemoriesNow === 'function') memOk = saveChatWsMemoriesNow();
-        else localStorage.setItem('relayChatWsMem_v1', JSON.stringify(chatWsMemories || {}));
+        localStorage.setItem('relayChatWsMem_v1', JSON.stringify((typeof chatWsMemories !== 'undefined' && chatWsMemories) || {}));
       } catch (eMemPost) { memOk = false; }
       if (memOk) restoredExtras.push('工作区记忆 ' + _deferredWsMemPersistCount + ' 条');
       else importWarnings.push('工作区记忆落盘失败');
@@ -4403,7 +4587,7 @@
         if (appliedCnt > 0) stations.forEach(function (st) { hydrateAccountToStation(st, activeAcctOf(st)); });
       } catch (eSv) { importWarnings.push('登录密码恢复失败，需重新登录'); }
     }
-    if (vaultStageId && data.cookies && typeof data.cookies === 'object' && window.MuseBridge && typeof MuseBridge.importSensitiveCookies === 'function') {
+    if (trustedEncrypted && data.cookies && typeof data.cookies === 'object' && window.MuseBridge && typeof MuseBridge.importSensitiveCookies === 'function') {
       try {
         var allowedOrgSet = Object.create(null);
         data.stations.forEach(function (itSt) {
@@ -4501,7 +4685,7 @@
     if (stash.kind === 'chatImages' && pl.ok && Array.isArray(pl.images) && pl.images.length
         && typeof chatAttachedImages !== 'undefined') {
       pl.images.slice(0, Math.max(0, 4 - chatAttachedImages.length)).forEach(function (im) { chatAttachedImages.push(im); });
-      if (typeof syncChatPinnedChips === 'function') syncChatPinnedChips();
+      
       tipMsg('已恢复上次选择的图片并附加');
       return;
     }
@@ -4512,7 +4696,6 @@
     if (pl.cancelled) { tipMsg('上次文件选择已取消'); return; }
     if (pl.ok) {
       tipMsg('已恢复并完成上次文件操作' + (pl.filename || pl.path || pl.name ? ('：' + (pl.filename || pl.path || pl.name)) : ''));
-      if (typeof refreshLocalWorkspacesList === 'function') { try { refreshLocalWorkspacesList(); } catch (eR) { typeof diagSwallow === 'function' && diagSwallow('09:3252', eR); } }
     } else {
       tipMsg('上次文件操作未完成：' + (pl.error || '未知错误'), 3600);
     }

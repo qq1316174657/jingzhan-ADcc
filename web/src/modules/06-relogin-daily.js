@@ -478,7 +478,8 @@
   }
   async function ensureSub2FreshToken(st, cred, leadSec) {
     if (!st || sub2NoRefreshSkip(st) || stationFamily(st) !== 'sub2') return false;
-    var c = cred || getCred(st) || {};
+    var cDisk = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
+    var c = cred ? Object.assign(cred, cDisk) : cDisk;
     if (!c.webRefresh && !c.webRefreshPending) return false;
     if (!c.webToken && !c.webRefreshPending) return false;
     var expMs = parseJwtExpMs(c.webToken) || (Number(c.webTokenExp) > 1e12 ? Number(c.webTokenExp) : 0);
@@ -488,7 +489,7 @@
     var stRes = 'skip';
     try { stRes = await trySub2TokenRefreshLocked(st); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('06:376', e); }
     if (stRes === 'ok') {
-      var fresh = getCred(st) || {};
+      var fresh = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
       if (cred) {
         if (fresh.webToken) cred.webToken = fresh.webToken;
         if (fresh.webRefresh) cred.webRefresh = fresh.webRefresh;
@@ -577,10 +578,9 @@
     var webOrigin = siteOrigin(st);
     var apiOrigin = originOf(st.apiHost || st.siteUrl || '');
     var isActiveAcct = !st._isRunner || (st._parentSt && st._parentSt.activeAcctId === st._acctId);
-    if (isPeer && !isActiveAcct) return 'skip';
-    if (!hasWebLs()) return 'skip';
-    // P0-4: 优先消费待核轮换令牌（webRefreshPending），避免重放已作废的旧 rt
-    var cInitRt = getCred(st) || {};
+    // P0-4 + L-P0-2: 优先消费待核轮换令牌（webRefreshPending），其次消费凭据库最新落盘的 webRefresh（避免重放 WebView 残留旧 rt1 导致 Sub2 整家族吊销）；
+    // 同源非活跃账号不读 WebView，直接走纯 HTTP 凭据刷新路径。
+    var cInitRt = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
     var refreshExpectGen = Number(cInitRt.credGen || 0) || 0;
     if (cInitRt.webRefreshManualRequired) {
       st.reloginBlock = 'cross-account';
@@ -588,17 +588,11 @@
       return 'dead';
     }
     var usingPending = !!(cInitRt.webRefreshPending);
-    var rt = usingPending ? String(cInitRt.webRefreshPending) : '';
+    var rt = usingPending ? String(cInitRt.webRefreshPending) : (cInitRt.webRefresh ? String(cInitRt.webRefresh) : '');
     var cap = null;
-    if (!rt) {
+    if (!rt && (!isPeer || isActiveAcct) && hasWebLs()) {
       try { cap = await webCaptureNative(webOrigin + '/'); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('06:492', e); }
       rt = (cap && !cap.error && cap.refresh) ? cap.refresh : '';
-      if (rt && isPeer) {
-        if (cInitRt.webRefresh && cInitRt.webRefresh !== rt) return 'skip';
-      }
-      if (!rt && !isPeer && (!cap || cap.error)) {
-        if (cInitRt.webRefresh) rt = cInitRt.webRefresh;
-      }
     }
     if (!rt) return 'skip';
     var res = null;
@@ -617,7 +611,7 @@
     var nrt = d.refresh_token || d.refreshToken || '';
     // P0-4: 刷新成功拿到轮换后的新 rt（即使 at 为空或后续 /auth/me 杀进程）立即 write-ahead 同步落盘待核槽
     if (res && res.status >= 200 && res.status < 300 && nrt) {
-      var waCred = getCred(st) || {};
+      var waCred = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
       if ((Number(waCred.credGen || 0) || 0) !== refreshExpectGen) return 'skip'; /* CAS: 手动登录已推进代次，旧刷新不得覆盖 */
       waCred.webRefreshPending = nrt;
       waCred.webRefreshPendingAt = Date.now();
@@ -631,7 +625,7 @@
       refreshExpectGen = Number(waCred.credGen || refreshExpectGen) || refreshExpectGen;
     }
     if (res && res.status >= 200 && res.status < 300 && at) {
-      var cred0 = getCred(st) || {};
+      var cred0 = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
       var expId = cred0.webUserId || cred0.userId || null;
       var expEmail = cred0.webUserEmail || cred0.email || '';
       if (!expId && !expEmail && cred0.webUserRaw) {
@@ -657,7 +651,7 @@
       var identityComparable = !!((expId && gotId0 != null) || (expEmail && gotEmail0));
       var identityBindable = !!(!expId && !expEmail && (gotId0 != null || gotEmail0));
       if (!identityComparable && !identityBindable) {
-        var cUnv = getCred(st) || {};
+        var cUnv = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
         if ((Number(cUnv.credGen || 0) || 0) === refreshExpectGen && nrt) {
           cUnv.webRefreshQuarantined = nrt;
           cUnv.webRefreshPending = nrt;
@@ -678,7 +672,7 @@
         if ((expId && gotId != null && String(gotId) !== String(expId)) ||
             (expEmail && gotEmail && String(gotEmail).toLowerCase() !== String(expEmail).toLowerCase())) {
           // P0-4: 身份校验不符——保存待核令牌并清除旧 webRefresh，绝不再重放旧 rt
-          var cMis = getCred(st) || {};
+          var cMis = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
           var nextMc = (Number(cMis.identityMismatchCount) || 0) + 1;
           var sinceMc = Number(cMis.identityMismatchSince) || Date.now();
           cMis.identityMismatchCount = nextMc;
@@ -717,7 +711,7 @@
           return 'skip';
         }
       }
-      var cred = getCred(st) || {};
+      var cred = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
       if ((Number(cred.credGen || 0) || 0) !== refreshExpectGen) return 'skip'; /* CAS: 手动登录优先 */
       if (identityBindable) {
         if (gotId0 != null) cred.webUserId = gotId0;
@@ -745,9 +739,10 @@
         return 'skip';
       }
       saveNativeAcctLsSnapshot(st, cred);
+      if (typeof invalidateAcctLsSyncCache === 'function') invalidateAcctLsSyncCache(webOrigin, akSub);
       var isCurrentlyActive = !st._isRunner || (st._parentSt && st._parentSt.activeAcctId === st._acctId);
       if (hasWebLs() && (!isPeer || isCurrentlyActive)) {
-        var lsOut = { auth_token: at };
+        var lsOut = { auth_token: at, token: at, access_token: at };
         if (nrt) lsOut.refresh_token = nrt;
         try {
           await withOriginWebLock(webOrigin, function () {
@@ -767,7 +762,7 @@
     if (res && res.status >= 200 && res.status < 300) {
       // P0-4: access_token 为空但新 rt 已轮换时，新 rt 已落盘为 webRefresh，不标记 sub2NoRefresh 也不丢新 rt
       if (nrt) {
-        var cRtOnly = getCred(st) || {};
+        var cRtOnly = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
         if (_lockLost() || (Number(cRtOnly.credGen || 0) || 0) !== refreshExpectGen) return 'skip';
         cRtOnly.webRefresh = nrt;
         delete cRtOnly.webRefreshPending;
@@ -790,7 +785,7 @@
       var isDeadSem = /invalid_grant|refresh[_ ]?token[^a-z]*(invalid|revoked|expired)|token[^a-z]*(revoked|family)/i.test(errText)
         || (res.status === 403 && typeof isAuthDead403 === 'function' && isAuthDead403(res));
       if (isDeadSem) {
-        var cDead = getCred(st) || {};
+        var cDead = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
         if (_lockLost() || (Number(cDead.credGen || 0) || 0) !== refreshExpectGen) return 'skip';
         if (usingPending && cDead.webRefreshPending === rt) {
           delete cDead.webRefreshPending;

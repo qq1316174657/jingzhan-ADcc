@@ -1027,17 +1027,32 @@ pub async fn run_api_pipeline_json(payload_json: &str) -> String {
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
         .unwrap_or_default();
+    let mut push_origin_host = |s: &str| {
+        let tr = s.trim();
+        if tr.is_empty() { return; }
+        let host = if let Ok(u) = reqwest::Url::parse(tr) {
+            u.host_str().map(|h| h.to_ascii_lowercase())
+        } else {
+            Some(tr.to_ascii_lowercase())
+        };
+        if let Some(hs) = host {
+            if !hs.is_empty() && !allow.iter().any(|x| x.eq_ignore_ascii_case(&hs)) {
+                allow.push(hs);
+            }
+        }
+    };
     if let Some(origs) = pack["match"]["origins"].as_array() {
         for v in origs {
-            if let Some(s) = v.as_str() {
-                if let Ok(u) = reqwest::Url::parse(s.trim()) {
-                    if let Some(h) = u.host_str() {
-                        let hs = h.to_ascii_lowercase();
-                        if !allow.iter().any(|x| x.eq_ignore_ascii_case(&hs)) {
-                            allow.push(hs);
-                        }
-                    }
+            if let Some(s) = v.as_str() { push_origin_host(s); }
+        }
+    } else if let Some(orig_obj) = pack["match"]["origins"].as_object() {
+        for (_k, arr) in orig_obj {
+            if let Some(a) = arr.as_array() {
+                for v in a {
+                    if let Some(s) = v.as_str() { push_origin_host(s); }
                 }
+            } else if let Some(s) = arr.as_str() {
+                push_origin_host(s);
             }
         }
     }
@@ -1379,9 +1394,10 @@ pub async fn run_api_pipeline_json(payload_json: &str) -> String {
                 }
             }
             let is_last = step_idx + 1 >= steps.len();
+            let has_continue = !is_last && step["continueWhen"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false);
             let verdict = adjudicate_step_with_method(step, &resp, code, &public_vars, step_method);
             let outcome = verdict["outcome"].as_str().unwrap_or("ambiguous");
-            if outcome == "ok" || outcome == "already" || outcome == "expired" || outcome == "absent" {
+            if outcome == "already" || outcome == "expired" || outcome == "absent" || (outcome == "ok" && !has_continue) {
                 return verdict.to_string();
             }
             if is_last {

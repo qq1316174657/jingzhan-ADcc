@@ -188,7 +188,7 @@ function renderModelItems(force) {
   if (Array.isArray(st.deletedModels) && st.deletedModels.length && !q) {
     items.push('<div class="mo-item"><span class="mo-name">已手动删除 ' + st.deletedModels.length + ' 个模型<span class="mo-tag"> · 拉取不再加回</span></span><span class="mo-ops"><button class="mini-act" onclick="restoreDeletedModels()">恢复</button></span></div>');
   }
-  morphHtmlInPlace(document.getElementById('moList'), items.length ? items.join('') : '<div class="mo-empty">没有匹配的模型</div>', { listSelector: '.mo-item', animateRemove: true });
+  morphHtmlInPlace(document.getElementById('moList'), items.length ? items.join('') : '<div class="mo-empty">没有匹配的模型</div>', { listSelector: '.mo-item', animateRemove: false });
 }
 var _moTestingMap = {};
 async function testSingleModelByIdx(idx) {
@@ -208,29 +208,62 @@ async function testSingleModelByIdx(idx) {
     tipMsg('检测引擎尚未就绪');
     return;
   }
+  if (window.MuseBridge && typeof MuseBridge.clearDnsCache === 'function') {
+    try { MuseBridge.clearDnsCache(); } catch (eDnsM) { typeof diagSwallow === 'function' && diagSwallow('07:clearDnsSingleModel', eDnsM); }
+  }
   _moTestingMap[tk] = true;
   doHaptic('tick');
   renderModelItems();
+  var actA = activeAcctOf(st);
+  var vst = (typeof makeAcctRunner === 'function' && actA) ? makeAcctRunner(st, actA) : st;
+  var realKs = typeof keysOf === 'function' ? keysOf(cred) : [];
+  var prefK = (typeof pickPrimaryKey === 'function') ? pickPrimaryKey(cred) : '';
+  var orderedKs = ks.slice();
+  if (prefK && orderedKs.indexOf(prefK) > 0) {
+    orderedKs = [prefK].concat(orderedKs.filter(function (x) { return x !== prefK; }));
+  }
   var t0 = Date.now();
   try {
-    var r = null;
-    for (var _tkI = 0; _tkI < ks.length; _tkI++) {
-      r = await probeExplicitModelWithKey(st, Object.assign({}, cred, { apiKey: ks[_tkI], keys: [ks[_tkI]] }), m);
-      if (r && (r.ok || r.skipped)) break;
-      if (!(r && (r.keyRejected || r.permDenied || r.modelMissing))) break;
+    var r = null, bestR = null, bestRank = -1, winKey = '', winRealIdx = -1;
+    for (var _tkI = 0; _tkI < orderedKs.length; _tkI++) {
+      var curK = orderedKs[_tkI];
+      var curR = await probeExplicitModelWithKey(vst, Object.assign({}, cred, { apiKey: curK, keys: [curK] }), m);
+      if (curR && (curR.ok || curR.skipped)) {
+        r = curR;
+        winKey = curK;
+        winRealIdx = realKs.indexOf(curK);
+        break;
+      }
+      var curRk = (typeof probeVerdictRank === 'function') ? probeVerdictRank(curR, (curR && curR.protocol) || 'chat') : 0;
+      if (!bestR || curRk > bestRank) { bestR = curR; bestRank = curRk; }
+      if (curR && (curR.aborted || curR.accountBanned || curR.netFail)) break;
     }
+    if (!r) r = bestR || { ok: false, text: '不通 · 接口异常' };
     var ms = (r && Number(r.ms) > 0) ? Number(r.ms) : Math.max(1, Date.now() - t0);
+    if (r.ok && winRealIdx >= 0 && typeof noteKeyResult === 'function') {
+      noteKeyResult(vst, winRealIdx, 'ok', r.web ? 'probe+web' : undefined, 'callable');
+    }
     if (!st._modelVerifyMap || typeof st._modelVerifyMap !== 'object') st._modelVerifyMap = {};
     if (!st._modelVerifyMap[ak] || typeof st._modelVerifyMap[ak] !== 'object') st._modelVerifyMap[ak] = {};
-    st._modelVerifyMap[ak][m] = {
+    var vmInfo = {
       ok: !!(r && r.ok),
       skipped: !!(r && r.skipped),
       ms: ms,
       stream: !!(r && r.stream),
+      web: !!(r && r.web),
+      protocol: (r && r.protocol) || null,
+      keyTail: (r && r.ok && winKey && typeof keyTail === 'function') ? keyTail(winKey) : null,
       respModel: (r && r.respModel) || null,
       text: (r && r.ok) ? '' : String((r && r.text) || '不通').slice(0, 120),
       at: Date.now()
     };
+    st._modelVerifyMap[ak][m] = vmInfo;
+    if (vst !== st && typeof commitAcctRunner === 'function') {
+      commitAcctRunner(vst, { skipFields: ['testModel', 'testModelStale', 'testModelPendingVerify'] });
+    }
+    if (typeof syncConnFromModelProbe === 'function' && actA) {
+      syncConnFromModelProbe(st, actA, m, vmInfo, { noUi: true });
+    }
     saveStations();
     if (r && r.ok) {
       doHaptic('ok');
@@ -485,19 +518,9 @@ function closeModels() {
       close: function () { closeDataAdvSheet(); }
     },
     diag: { isOpen: function () { return document.getElementById('diagOverlay').classList.contains('open'); }, close: function () { closeDiagOverlay(); } },
-    chatModel: { isOpen: function () { return document.getElementById('chatModelOverlay').classList.contains('open'); }, close: function () { closeChatModelOverlay(); } },
-    chatWs: { isOpen: function () { return document.getElementById('chatWsOverlay').classList.contains('open'); }, close: function () { closeChatWsOverlay(); } },
-    chatSess: { isOpen: function () { return document.getElementById('chatSessOverlay').classList.contains('open'); }, close: function () { closeChatSessOverlay(); } },
-    chatMem: { isOpen: function () { return document.getElementById('chatMemOverlay').classList.contains('open'); }, close: function () { closeChatMemOverlay(); } },
-    chatFiles: { isOpen: function () { return document.getElementById('chatFilesOverlay').classList.contains('open'); }, close: function () { closeChatFilesOverlay(); } },
-    chatCfg: { isOpen: function () { return document.getElementById('chatCfgSheet').classList.contains('open'); }, close: function () { closeChatCfgSheet(); } },
-    chatPreview: { isOpen: function () { return document.getElementById('chatPreviewOverlay').classList.contains('open'); }, close: function () { closeChatPreview(); } },
-    chatRun: { isOpen: function () { return document.getElementById('chatRunModal').classList.contains('open'); }, close: function () { closeChatRunModal(); } },
-    chatImgV: { isOpen: function () { return document.getElementById('chatImgViewer').classList.contains('open'); }, close: function () { closeChatImageViewer(); } },
-    chatSketch: { isOpen: function () { return document.getElementById('chatSketchOverlay').classList.contains('open'); }, close: function () { closeChatSketchBoard(); } },
-    chatPrompts: { isOpen: function () { return document.getElementById('chatPromptsOverlay').classList.contains('open'); }, close: function () { closeChatPromptsOverlay(); } },
-    exportCfg: { isOpen: function () { return document.getElementById('exportCfgOverlay').classList.contains('open'); }, close: function () { closeExportCfgOverlay(); } },
-    chatUpPop: { isOpen: function () { var el = document.getElementById('chatUpPopover'); return !!(el && el.classList.contains('open')); }, close: function () { if (typeof closeChatUpBar === 'function') closeChatUpBar(); } },
+    exportCfg: { isOpen: function () { var el = document.getElementById('exportCfgOverlay'); return !!(el && el.classList.contains('open')); }, close: function () { if (typeof closeExportCfgOverlay === 'function') closeExportCfgOverlay(); } },
+    gwLogDetail: { isOpen: function () { var el = document.getElementById('gwLogDetailModal'); return !!(el && el.classList.contains('open')); }, close: function () { if (typeof closeGwLogDetail === 'function') closeGwLogDetail(); } },
+    gwQuickChat: { isOpen: function () { var el = document.getElementById('gwQuickChatOverlay'); return !!(el && el.classList.contains('open')); }, close: function () { if (typeof closeGwQuickChat === 'function') closeGwQuickChat(); } },
     appConfirm: {
       isOpen: function () { var e = document.getElementById('appConfirmSheet'); return !!(e && e.classList.contains('open')); },
       close: function () { if (typeof appConfirmResolve === 'function') appConfirmResolve(false); }
@@ -564,7 +587,7 @@ function closeModels() {
   var _JZ_ESC_OWNED = { appConfirm: 1, appSelect: 1, appDateTime: 1 };
   var _JZ_NO_FOCUS_LAYER = { manage: 1, community: 1 };
   function jzLayerEl(name) {
-    var special = { models: 'modelOverlay', chatImgV: 'chatImgViewer', community: 'communityHost' };
+    var special = { models: 'modelOverlay', gwQuickChat: 'gwQuickChatOverlay', gwLogDetail: 'gwLogDetailModal', community: 'communityHost' };
     return document.getElementById(special[name] || (name + 'Sheet')) ||
       document.getElementById(name + 'Overlay') || null;
   }
@@ -595,23 +618,50 @@ function closeModels() {
     if (back && document.contains(back) && !(el && el.contains(back)) && !back.closest('[inert]')) target = back;
     if (!target) {
       var navId = (typeof activeTab !== 'undefined' && activeTab === 'tools') ? 'navTools'
-        : ((typeof activeTab !== 'undefined' && activeTab === 'chat') ? 'navChat' : 'navStations');
+        : ((typeof activeTab !== 'undefined' && activeTab === 'gateway') ? 'navGateway' : 'navStations');
       target = document.getElementById(navId);
     }
     if (target) { try { target.focus({ preventScroll: true }); } catch (eF) { try { target.focus(); } catch (eF2) { typeof diagSwallow === 'function' && diagSwallow('a11y-focus', eF2); } } }
     else if (cur && cur !== document.body) { try { cur.blur(); } catch (eB) { typeof diagSwallow === 'function' && diagSwallow('a11y-blur', eB); } }
+  }
+  var _lastNativeBackIntercept = null;
+  function hasAnyNativeBackTarget() {
+    if (typeof isAppLockedNow === 'function' && isAppLockedNow()) return false;
+    for (var i = layerStack.length - 1; i >= 0; i--) {
+      var def = LAYER_DEFS[layerStack[i]];
+      if (def && def.isOpen()) return true;
+    }
+    var cmH = document.getElementById('communityHost');
+    if (cmH && cmH.classList.contains('open')) return true;
+    if (typeof current !== 'undefined' && current !== 0) return true;
+    if (typeof activeTab !== 'undefined' && activeTab !== 'stations') return true;
+    return false;
+  }
+  function syncNativeBackIntercept(force) {
+    var want = hasAnyNativeBackTarget();
+    if (!force && want === _lastNativeBackIntercept) return;
+    _lastNativeBackIntercept = want;
+    if (window.MuseBridge && typeof MuseBridge.setBackInterceptActive === 'function') {
+      try { MuseBridge.setBackInterceptActive(want); } catch (eSyncB) { typeof diagSwallow === 'function' && diagSwallow('07:syncBack', eSyncB); }
+    }
   }
   function layerPush(name) {
     var wasInStack = layerStack.indexOf(name) >= 0;
     layerPop(name, true);
     layerStack.push(name);
     if (!wasInStack) jzLayerFocusIn(name);
+    syncNativeBackIntercept();
+    setTimeout(function () { syncNativeBackIntercept(); }, 0);
   }
   function layerPop(name, silent) {
     var i = layerStack.lastIndexOf(name);
     if (i >= 0) {
       layerStack.splice(i, 1);
       if (!silent) jzLayerFocusReturn(name);
+    }
+    if (!silent) {
+      syncNativeBackIntercept();
+      setTimeout(function () { syncNativeBackIntercept(); }, 0);
     }
   }
   document.addEventListener('keydown', function (e) {
@@ -650,29 +700,40 @@ function closeModels() {
     }
   });
 function handleNativeBack() {
-  if (isAppLockedNow()) return false;
+  if (isAppLockedNow()) { syncNativeBackIntercept(true); return false; }
+  var consumed = false;
   while (layerStack.length) {
     var topName = layerStack[layerStack.length - 1];
     var def = LAYER_DEFS[topName];
-    if (def && def.isOpen()) { def.close(); return true; }
+    if (def && def.isOpen()) { def.close(); consumed = true; break; }
     layerStack.pop();
   }
-  var cmHost = document.getElementById('communityHost');
-  if (cmHost && cmHost.classList.contains('open')) {
-    var subOrder = ['communityMineMenu', 'communityMineEdit', 'communityAnnDetail', 'communityApiCfg', 'communityShare', 'communityCustomSt', 'communityAct'];
-    for (var si = 0; si < subOrder.length; si++) {
-      var sdef = LAYER_DEFS[subOrder[si]];
-      if (sdef && sdef.isOpen()) { sdef.close(); return true; }
+  if (!consumed) {
+    var cmHost = document.getElementById('communityHost');
+    if (cmHost && cmHost.classList.contains('open')) {
+      var subOrder = ['communityMineMenu', 'communityMineEdit', 'communityAnnDetail', 'communityApiCfg', 'communityShare', 'communityCustomSt', 'communityAct'];
+      for (var si = 0; si < subOrder.length; si++) {
+        var sdef = LAYER_DEFS[subOrder[si]];
+        if (sdef && sdef.isOpen()) { sdef.close(); consumed = true; break; }
+      }
+      if (!consumed) {
+        if (typeof closeCommunity === 'function') closeCommunity();
+        consumed = true;
+      }
+    } else if (current !== 0) {
+      goHome();
+      consumed = true;
+    } else if (activeTab !== 'stations') {
+      /* v3.0：不在站点 Tab → 先回站点 Tab，消费本次返回（交接文档 §2
+         返回键优先级：抽屉/确认弹窗 → 详情页 → 整理模式 → 非首 Tab
+         → 系统退出；整理模式在层栈里、优先级高于 Tab 切换） */
+      switchTab('stations');
+      consumed = true;
     }
-    if (typeof closeCommunity === 'function') closeCommunity();
-    return true;
   }
-  if (current !== 0) { goHome(); return true; }
-  /* v3.0：不在站点 Tab → 先回站点 Tab，消费本次返回（交接文档 §2
-     返回键优先级：抽屉/确认弹窗 → 详情页 → 整理模式 → 非首 Tab
-     → 系统退出；整理模式在层栈里、优先级高于 Tab 切换） */
-  if (activeTab !== 'stations') { switchTab('stations'); return true; }
-  return false;
+  syncNativeBackIntercept(true);
+  setTimeout(function () { syncNativeBackIntercept(); }, 20);
+  return consumed;
 }
   window.handleNativeBack = handleNativeBack;
   window.__layerStack = layerStack; /* 测试钩子 */
@@ -1030,6 +1091,9 @@ function handleNativeBack() {
     Store.del(credKeyOf(st, target));
     if (hasVault()) { try { MuseBridge.vaultDel(vaultKeyOf(st, target)); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('07:905', e); } }
     clearNativeAcctSessionAllOrigins(st, delAk);
+    if (window.MuseBridge && typeof MuseBridge.deleteAccountProfile === 'function') {
+      try { MuseBridge.deleteAccountProfile(delAk); } catch (eDelProf1) { typeof diagSwallow === 'function' && diagSwallow('07:delProf1', eDelProf1); }
+    }
     if (window.MuseBridge && typeof MuseBridge.acctLsClear === 'function') {
       try { MuseBridge.acctLsClear(siteOrigin(st), delAk); } catch (eL1) { typeof diagSwallow === 'function' && diagSwallow('07:908', eL1); }
     }
@@ -1291,6 +1355,7 @@ function handleNativeBack() {
     var nkAdd = document.getElementById('fNoKeyReq'); if (nkAdd) nkAdd.checked = false;
     var apAdd = document.getElementById('fAllowPrivateHost'); if (apAdd) apAdd.checked = false;
     var ckDisAdd = document.getElementById('fCkDisabled'); if (ckDisAdd) ckDisAdd.checked = true;
+    var cmAddB = document.getElementById('addCommunityBanner'); if (cmAddB) cmAddB.style.display = '';
     var pwAdd = document.getElementById('fPresetWrap'); if (pwAdd) pwAdd.style.display = '';
     Array.prototype.forEach.call(document.querySelectorAll('#fPresetRow .ov-grp-preset'), function (b) {
       b.classList.toggle('on', b.getAttribute('data-preset') === 'paid_relay');
@@ -1324,6 +1389,7 @@ function handleNativeBack() {
     document.getElementById('fName').value = st.name;
     document.getElementById('fUrl').value = st.webUrl || st.siteUrl;
     formPresetKind = st.providerKind || detectProviderKind(st) || '';
+    var cmEdB = document.getElementById('addCommunityBanner'); if (cmEdB) cmEdB.style.display = 'none';
     var pwEd = document.getElementById('fPresetWrap'); if (pwEd) pwEd.style.display = 'none';
     var rmEd = document.getElementById('fRemark'); if (rmEd) rmEd.value = st.remark || '';
     var cgEd = document.getElementById('fCustomGroup'); if (cgEd) cgEd.value = st.customGroup || '';
@@ -1338,6 +1404,10 @@ function handleNativeBack() {
     if (ctEd) ctEd.value = (st.costTier === 0 || st.costTier === 1 || st.costTier === 2) ? String(st.costTier) : 'auto';
     var lbEd = document.getElementById('fLowBalThresh');
     if (lbEd) lbEd.value = (st.lowBalThreshold != null && Number(st.lowBalThreshold) > 0) ? String(st.lowBalThreshold) : '';
+    var kpPriceEd = document.getElementById('fKnownPrice');
+    if (kpPriceEd) kpPriceEd.value = (st.knownPricePer1k != null && st.knownPricePer1k !== '' && isFinite(Number(st.knownPricePer1k))) ? String(st.knownPricePer1k) : '';
+    var gwPriEd = document.getElementById('fGwPriorityWeight');
+    if (gwPriEd) gwPriEd.value = (st.gwPriorityWeight != null && isFinite(Number(st.gwPriorityWeight))) ? String(st.gwPriorityWeight) : '';
     var csEd = document.getElementById('fCustomSym'); if (csEd) csEd.value = st.customSymbol || '';
     var seEd = document.getElementById('fSubExpireAt'); if (seEd) seEd.value = st.subExpireAt || '';
     var nkEd = document.getElementById('fNoKeyReq'); if (nkEd) nkEd.checked = !!st.noKeyRequired;
@@ -1521,6 +1591,20 @@ function handleNativeBack() {
       if (seIn) st.subExpireAt = seIn; else delete st.subExpireAt;
       var nkInEl = document.getElementById('fNoKeyReq');
       st.noKeyRequired = !!(nkInEl && nkInEl.checked);
+      var kpPriceIn = document.getElementById('fKnownPrice');
+      if (kpPriceIn) {
+        var kpv = String(kpPriceIn.value || '').trim();
+        var kpn = kpv === '' ? NaN : parseFloat(kpv);
+        if (isFinite(kpn) && kpn >= 0) st.knownPricePer1k = Number(kpn.toFixed(6));
+        else delete st.knownPricePer1k;
+      }
+      var gwPriIn = document.getElementById('fGwPriorityWeight');
+      if (gwPriIn) {
+        var gpv = String(gwPriIn.value || '').trim();
+        var gpn = gpv === '' ? NaN : parseInt(gpv, 10);
+        if (isFinite(gpn)) st.gwPriorityWeight = Math.max(-1000, Math.min(1000, gpn));
+        else delete st.gwPriorityWeight;
+      }
       var apInEl = document.getElementById('fAllowPrivateHost');
       st.allowPrivateHost = !!(apInEl && apInEl.checked);
       if (formPresetKind) st.providerKind = formPresetKind;
@@ -1568,6 +1652,8 @@ function handleNativeBack() {
         billingMode: (document.getElementById('fBillingMode') && document.getElementById('fBillingMode').value) || 'prepaid',
         costTier: (function () { var el = document.getElementById('fCostTier'); var v = el ? el.value : 'auto'; return (v === '0' || v === '1' || v === '2') ? parseInt(v, 10) : null; })(),
         lowBalThreshold: (function () { var el = document.getElementById('fLowBalThresh'); var v = el ? parseFloat(el.value) : 0; return (isFinite(v) && v > 0) ? Number(v.toFixed(2)) : null; })(),
+        knownPricePer1k: (function () { var el = document.getElementById('fKnownPrice'); var s = el ? String(el.value || '').trim() : ''; var v = s === '' ? NaN : parseFloat(s); return (isFinite(v) && v >= 0) ? Number(v.toFixed(6)) : null; })(),
+        gwPriorityWeight: (function () { var el = document.getElementById('fGwPriorityWeight'); var s = el ? String(el.value || '').trim() : ''; var v = s === '' ? NaN : parseInt(s, 10); return isFinite(v) ? Math.max(-1000, Math.min(1000, v)) : null; })(),
         subExpireAt: (document.getElementById('fSubExpireAt') && document.getElementById('fSubExpireAt').value) || null,
         noKeyRequired: !!(document.getElementById('fNoKeyReq') && document.getElementById('fNoKeyReq').checked),
         allowPrivateHost: !!(document.getElementById('fAllowPrivateHost') && document.getElementById('fAllowPrivateHost').checked),
@@ -1677,42 +1763,54 @@ function handleNativeBack() {
       tipMsg('保存失败 · 请检查本地存储空间后重试');
       return;
     }
+    /* v15: 保存后先主动失焦收起软键盘，再关闭抽屉并错峰触发后台刷新，
+       避免 Android 17 / iQOO 键盘 adjustResize 与详情页挂载/网络重绘同帧撞车引发闪退或布局错位 */
+    try {
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+      }
+    } catch (eBlur) { typeof diagSwallow === 'function' && diagSwallow('07:saveBlur', eBlur); }
+    var wasNewStation = !editingId;
     closeEdit();
     if (manageMode) toggleManage();
     renderAll(st.id);
     tipMsg('已保存');
     /* 保存后自动拉一次（独立 runner，不强行抢切用户当前浏览页）；v3.9.29 新增站点自动拉取模型列表 */
-    var c2 = getCred(st);
     var svId = st.id;
-    var hasRefreshCred = !!(c2 && (callKeysOf(c2, st).length ||
-               (st.webLogin && hasAnyAuth(st, c2))));
-    if (hasRefreshCred) {
-      var svAcct = activeAcctOf(st);
-      var vstS = makeAcctRunner(st, svAcct);
-      vstS.state = 'loading';
-      commitAcctRunner(vstS);
-      syncDetailInPlace(svId);
-      syncOverviewInPlace(true);
-      refreshStation(vstS).then(function () {
-        if (!byId(svId)) return;
+    setTimeout(function () {
+      var stAfter = byId(svId);
+      if (!stAfter) return;
+      var c2 = getCred(stAfter);
+      var hasRefreshCred = !!(c2 && (callKeysOf(c2, stAfter).length ||
+                 (stAfter.webLogin && hasAnyAuth(stAfter, c2))));
+      if (hasRefreshCred) {
+        var svAcct = activeAcctOf(stAfter);
+        var vstS = makeAcctRunner(stAfter, svAcct);
+        vstS.state = 'loading';
         commitAcctRunner(vstS);
         syncDetailInPlace(svId);
         syncOverviewInPlace(true);
-        syncToolsBodyInPlace();
-        var curAfter = byId(svId);
-        if (curAfter && !(curAfter.models && curAfter.models.length)) {
-          pullModelsOne(svId, { silent: true }).then(function () {
+        refreshStation(vstS).then(function () {
+          if (!byId(svId)) return;
+          commitAcctRunner(vstS);
+          syncDetailInPlace(svId);
+          syncOverviewInPlace(true);
+          syncToolsBodyInPlace();
+          var curAfter = byId(svId);
+          if (curAfter && !(curAfter.models && curAfter.models.length)) {
+            pullModelsOne(svId, { silent: true }).then(function () {
+              autoAdaptStationHeadersSilently(svId);
+            }).catch(function () { autoAdaptStationHeadersSilently(svId); });
+          } else {
             autoAdaptStationHeadersSilently(svId);
-          }).catch(function () { autoAdaptStationHeadersSilently(svId); });
-        } else {
+          }
+        }).catch(function (eSw) { typeof diagSwallow === 'function' && diagSwallow('07:1570', eSw); });
+      } else if (wasNewStation || !(stAfter.models && stAfter.models.length)) {
+        pullModelsOne(svId, { silent: true }).then(function () {
           autoAdaptStationHeadersSilently(svId);
-        }
-      }).catch(function (eSw) { typeof diagSwallow === 'function' && diagSwallow('07:1570', eSw); });
-    } else if (!editingId || !(st.models && st.models.length)) {
-      pullModelsOne(svId, { silent: true }).then(function () {
-        autoAdaptStationHeadersSilently(svId);
-      }).catch(function (eSw) { typeof diagSwallow === 'function' && diagSwallow('07:1574', eSw); });
-    }
+        }).catch(function (eSw) { typeof diagSwallow === 'function' && diagSwallow('07:1574', eSw); });
+      }
+    }, 160);
   }
   var _autoAdaptInFlight = {};
   async function autoAdaptStationHeadersSilently(stId, forceRun) {
@@ -1868,7 +1966,10 @@ function handleNativeBack() {
       tipMsg('正在以「' + (actA.label || '当前账号') + '」登录态打开站内密钥页…', 2400);
       await withOriginWebLock(siteOrigin(runner), async function () {
         switchNativeAcctSession(runner);
-        await syncAcctWebStorage(runner, cred, { skipLock: true });
+        /* P3: 单账号站内密钥页开窗不死等 4s 离屏 webLs，最多等 500ms 即刻弹出 */
+        var _keyLsP = syncAcctWebStorage(runner, cred, { skipLock: true });
+        if (typeof hasSameOriginPeer === 'function' && hasSameOriginPeer(runner)) await _keyLsP;
+        else await Promise.race([_keyLsP, sleepMs(500)]);
         var _keyHost = hostOf(keyUrl) || originOf(keyUrl) || '';
         var wres = await openWebNative(keyUrl, 'keys', acctDisplayName(st, actA) + ' · 站内密钥页' + (_keyHost ? (' · ' + _keyHost) : ''), null, ak);
         if (wres && wres.keyPage && /^https?:\/\//i.test(String(wres.keyPage))) {
@@ -2835,6 +2936,9 @@ function handleNativeBack() {
         writeCredTombstone(delSt, a);
         try { Store.del(credKeyOf(delSt, a)); } catch (eDel) { typeof diagSwallow === 'function' && diagSwallow('07:doDelete:cred', eDel); }
         if (hasVault()) { try { MuseBridge.vaultDel(vaultKeyOf(delSt, a)); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('07:2434', e); } }
+        if (window.MuseBridge && typeof MuseBridge.deleteAccountProfile === 'function') {
+          try { MuseBridge.deleteAccountProfile(dak); } catch (eDelProf2) { typeof diagSwallow === 'function' && diagSwallow('07:delProf2', eDelProf2); }
+        }
         if (window.MuseBridge && typeof MuseBridge.acctSessionClear === 'function') {
           try { MuseBridge.acctSessionClear(siteOrigin(delSt), dak); } catch (eD1) { typeof diagSwallow === 'function' && diagSwallow('07:2436', eD1); }
           var apiHostOrgDel = delSt.apiHost ? originOf(delSt.apiHost) : '';

@@ -218,14 +218,15 @@ pub async fn webdav_download(req: WebDavRequest) -> String {
         Ok(v) if v.is_object() => v,
         _ => return json!({"ok": false, "status": code, "message": "云端返回非 JSON 内容，请检查 WebDAV 地址或文件名"}).to_string(),
     };
+    let mut was_encrypted = false;
     if probe.get("schema").and_then(|v| v.as_str()) == Some("jingzhan-encrypted-v1") {
         if req.enc_pass.is_empty() { return json!({"ok": false, "needPassword": true, "message": "云端备份已加密，请在上方填入加密口令后重试"}).to_string(); }
         match decrypt_backup_with_password(&raw, &req.enc_pass) {
-            Ok(plain) => raw = plain,
+            Ok(plain) => { raw = plain; was_encrypted = true; },
             Err(_) => return json!({"ok": false, "needPassword": true, "message": "解密失败，请核对云端加密口令是否正确"}).to_string(),
         }
     }
-    json!({"ok": true, "status": code, "name": rfile, "content": raw}).to_string()
+    json!({"ok": true, "status": code, "name": rfile, "content": raw, "encrypted": was_encrypted}).to_string()
 }
 
 #[cfg(test)]

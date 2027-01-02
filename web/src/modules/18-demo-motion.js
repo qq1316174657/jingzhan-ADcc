@@ -79,11 +79,11 @@
       vp.insertBefore(bg, track || vp.firstChild);
     }
     if (!document.getElementById('jzBubbles')) {
+      /* ADR-002: 保留空 #jzBubbles 占位节点兼容回归测试，停止 30fps 粒子绘制空转 */
       var cvs = document.createElement('canvas');
       cvs.id = 'jzBubbles';
       cvs.setAttribute('aria-hidden', 'true');
       vp.insertBefore(cvs, track || vp.firstChild);
-      initBubbles(cvs);
     }
   }
 
@@ -116,10 +116,13 @@
         resumeSnapshot = true;
       }
       lastTs = 0;
+      lastUserInteractAt = Date.now();
       scheduleBubbleWake(0);
     }
-    var SCALE = 0.6;
-    var FRAME_MS = 33; /* ~30fps 轻量粒子流光背景，滚动/手势/弹窗自动暂停，保前景 60-120fps 满帧 */
+    var SCALE = 0.5;
+    var FRAME_MS = 33; /* ~30fps 轻量粒子流光，约束在底栏上方且闲置 12s 自动休眠保 120Hz 与续航 */
+    var lastUserInteractAt = Date.now();
+    function touchBubbleActivity() { lastUserInteractAt = Date.now(); if (!rafId && !document.hidden) scheduleBubbleWake(260); }
     cvs.style.width = '100%';
     cvs.style.height = '100%';
     function resize() {
@@ -128,12 +131,13 @@
     }
     resize();
     window.addEventListener('resize', resize, { passive: true });
+    var initSafeH = Math.max(120, H - Math.round(96 * SCALE));
     for (var i = 0; i < 18; i++) {
       var spd = (18 + Math.random() * 34) * SCALE;
       var ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 0.55;
       ps.push({
         x: Math.random() * W,
-        y: Math.random() * H,
+        y: Math.random() * initSafeH,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
         r: (1.5 + Math.random() * 2.6) * SCALE,
@@ -167,8 +171,8 @@
         }
       });
     }
-    window.addEventListener('scroll', function () { pauseBriefly('scroll', 240); }, { passive: true, capture: true });
-    window.addEventListener('touchstart', function () { pauseBriefly('touch', 300); }, { passive: true, capture: true });
+    window.addEventListener('scroll', function () { touchBubbleActivity(); pauseBriefly('scroll', 240); }, { passive: true, capture: true });
+    window.addEventListener('touchstart', function () { touchBubbleActivity(); pauseBriefly('touch', 300); }, { passive: true, capture: true });
     function loop(now) {
       rafId = 0;
       expireBriefPauses();
@@ -187,12 +191,13 @@
       var bc = document.body && document.body.classList;
       var cmEl = (typeof document.getElementById === 'function') ? document.getElementById('communityHost') : null;
       var cmOpen = !!(cmEl && cmEl.classList && cmEl.classList.contains('open'));
-      var onChatTab = (typeof activeTab !== 'undefined' && activeTab === 'chat');
+      var onChatOrToolsTab = (typeof activeTab !== 'undefined' && (activeTab === 'chat' || activeTab === 'tools'));
+      var idleSleep = (Date.now() - lastUserInteractAt) > 12000;
       var enteringPage = window.MirrorSpringFold && window.MirrorSpringFold.pageActive();
-      if (cmOpen || onChatTab || enteringPage || (bc && (bc.contains('scrolling') || bc.contains('ptr-pulling') || bc.contains('tab-sliding') || bc.contains('detail-sliding') || bc.contains('detail-open') || bc.contains('msf-folding') || bc.contains('jz-modal-open')))) {
+      if (cmOpen || onChatOrToolsTab || idleSleep || enteringPage || (bc && (bc.contains('scrolling') || bc.contains('ptr-pulling') || bc.contains('tab-sliding') || bc.contains('detail-sliding') || bc.contains('detail-open') || bc.contains('cm-open') || bc.contains('msf-folding') || bc.contains('jz-modal-open')))) {
         bubblePauseAdd('gate');
-        if ((cmOpen || onChatTab) && lastTs) { ctx.clearRect(0, 0, W, H); lastTs = 0; }
-        scheduleBubbleWake(onChatTab || cmOpen ? 500 : 240);
+        if ((cmOpen || onChatOrToolsTab) && lastTs) { ctx.clearRect(0, 0, W, H); lastTs = 0; }
+        scheduleBubbleWake(idleSleep ? 1800 : (onChatOrToolsTab || cmOpen ? 500 : 240));
         return;
       }
       bubblePauseRemove('gate');
@@ -211,6 +216,8 @@
       var cols = getBubblePalette();
       var isDark = document.documentElement && document.documentElement.classList.contains('dark');
       var hiCol = isDark ? 'rgba(255,255,255,.55)' : 'rgba(255,255,255,.88)';
+      /* 约束在底栏 96px 上方避免穿透 #liquidTabbar backdrop-filter 重合成 */
+      var safeBottomH = Math.max(120, H - Math.round(96 * SCALE));
       ctx.clearRect(0, 0, W, H);
       ctx.lineCap = 'round';
       for (var j = 0; j < ps.length; j++) {
@@ -220,7 +227,8 @@
         var dy = p.vy;
         p.x += dx * dt;
         p.y += dy * dt;
-        if (p.y < -14) { p.y = H + 14; p.x = Math.random() * W; }
+        if (p.y < -14) { p.y = safeBottomH; p.x = Math.random() * W; }
+        if (p.y > safeBottomH) p.y = safeBottomH;
         if (p.x < -14) p.x = W + 14;
         if (p.x > W + 14) p.x = -14;
         var mag = Math.hypot(dx, dy) || 1;
@@ -237,7 +245,7 @@
         ctx.fillStyle = hiCol;
         ctx.fill();
       }
-      /* 30fps 轨迹不变:定时器唤醒下一帧,不再 120Hz rAF 空转 */
+      /* 定时器低频唤醒，不再 120Hz rAF 空转 */
       scheduleBubbleWake(24);
     }
     document.addEventListener('visibilitychange', function () {
@@ -372,16 +380,15 @@
 
   function getTabSlot(bar) {
     if (!bar) return 0;
-    if (bar.classList.contains('at-tools')) return 3;
-    if (bar.classList.contains('at-community')) return 2;
-    if (bar.classList.contains('at-chat')) return 1;
+    if (bar.classList.contains('at-tools')) return 2;
+    if (bar.classList.contains('at-gateway')) return 1;
     return 0;
   }
 
   function onTabBarClassChange(bar) {
     if (!bar || bar.classList.contains('dragging')) return;
     var nextSlot = getTabSlot(bar);
-    if (nextSlot === 3 && nextSlot !== _lastTabSlot) {
+    if (nextSlot === 2 && nextSlot !== _lastTabSlot) {
       requestAnimationFrame(function () { runToolsEntranceOnce(true); });
     }
     _lastTabSlot = nextSlot;

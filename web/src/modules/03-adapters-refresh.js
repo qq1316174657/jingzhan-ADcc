@@ -106,31 +106,37 @@
     }
     function extractDeepGenericBalance(rootObj) {
       /* P1 余额误报：只认剩余/可用口径，total/free/paid/gift 前缀是总量或分项、score/coin 是积分游戏字段，拿来当余额必误报 */
-      var ptsKeys = ['balance_points', 'remaining_credits', 'remaining_credit', 'credit_balance', 'available_credit', 'available_credits', 'compute_points', 'points', 'credits', 'remain_quota', 'left_quota'];
+      var ptsKeys = ['remaining_credits', 'remaining_credit', 'credit_balance', 'available_credit', 'available_credits', 'usable_credits', 'usable_points', 'balance_points', 'point_balance', 'points_balance', 'compute_points', 'user_credits', 'user_credit', 'credits', 'credit', 'points', 'remain_quota', 'left_quota'];
       var usdKeys = ['available_balance', 'remain_balance', 'wallet_balance', 'user_balance', 'balance'];
-      var subKeys = ['wallet', 'account', 'quota_info', 'balance_info', 'credit_info', 'credits_info', 'user', 'data', 'stats', 'summary'];
-      var foundPts = null, foundUsd = null, foundCur = '';
+      var subKeys = ['wallet', 'account', 'quota_info', 'balance_info', 'credit_info', 'credits_info', 'user', 'data', 'summary'];
+      var foundPts = null, foundPtsExplicit = false, foundUsd = null, foundCur = '';
       function walk(o, depth) {
-        if (!o || typeof o !== 'object' || depth > 4) return;
+        if (!o || typeof o !== 'object' || Array.isArray(o) || depth > 4) return;
+        if (o.delta != null || o.change != null || o.unit_price != null || o.price != null) return;
         if (!foundCur && typeof o.currency === 'string' && o.currency.trim()) foundCur = o.currency.trim().toUpperCase();
         for (var i = 0; i < usdKeys.length; i++) {
           var v = numOrNull(o[usdKeys[i]]);
           if (v != null && v > -1e8 && v < 1e8) {
-            if (foundUsd == null || (foundUsd === 0 && v > 0)) foundUsd = v;
+            if (foundUsd == null) foundUsd = v;
           }
         }
         for (var j = 0; j < ptsKeys.length; j++) {
           var v2 = numOrNull(o[ptsKeys[j]]);
           if (v2 != null && v2 > -1e8 && v2 < 1e8) {
-            if (foundPts == null || (foundPts === 0 && v2 > 0)) foundPts = v2;
+            var isExpP = j < 11;
+            if (foundPts == null || (!foundPtsExplicit && isExpP)) {
+              foundPts = v2;
+              if (isExpP) foundPtsExplicit = true;
+            }
           }
         }
         for (var s = 0; s < subKeys.length; s++) {
-          if (o[subKeys[s]] && typeof o[subKeys[s]] === 'object') walk(o[subKeys[s]], depth + 1);
+          var sv = o[subKeys[s]];
+          if (sv && typeof sv === 'object' && !Array.isArray(sv)) walk(sv, depth + 1);
         }
       }
       walk(rootObj, 0);
-      return { usd: foundUsd, pts: foundPts, cur: foundCur };
+      return { usd: foundUsd, pts: foundPts, ptsExplicit: foundPtsExplicit, cur: foundCur };
     }
     async function tryReadRenderedDomBalance(targetUrl) {
       if (typeof hasWebAct !== 'function' || !hasWebAct() || typeof webActNative !== 'function') return null;
@@ -211,10 +217,9 @@
       if (uObj.username || uObj.name || uObj.display_name) cred.webUserName = String(uObj.username || uObj.name || uObj.display_name);
       try { cred.webUserRaw = JSON.stringify(uObj); } catch (eU) { typeof diagSwallow === 'function' && diagSwallow('03:205', eU); }
       if (!skipCkMark) noteCheckinFromUser(st, uObj);
-      var pickedVal = (balUsd != null && balUsd !== 0) ? balUsd
-        : ((balPts != null && balPts !== 0) ? balPts
-          : (balUsd != null ? balUsd : balPts));
-      var pickedIsPts = (balPts != null && balPts !== 0 && !(balUsd != null && balUsd !== 0)) || (balPts != null && balUsd == null);
+      var preferPts = !!(deepB.ptsExplicit || st.dispType === 'POINTS' || (!deepB.cur && balPts != null));
+      var pickedIsPts = (preferPts && balPts != null) || (balPts != null && balUsd == null);
+      var pickedVal = pickedIsPts ? balPts : ((balUsd != null) ? balUsd : balPts);
       if (pickedVal != null && pickedVal !== 0) {
         st.genStyle = 'profile';
         if (deepB.cur === 'CNY') st.voCurrency = 'CNY';
@@ -493,7 +498,7 @@
       if (!probe && ki >= 4 && mergedIds.length) { if (batch) batch.partial = true; break; }
       var mUid = (stationFamily(st) === 'newapi') ? (cred.userId || cred.webUserId || '') : '';
       var customUaM = stationCustomUserAgent(st);
-      var initUa = customUaM || st.probeUa || 'OpenAI/JS 4.77.0';
+      var initUa = customUaM || st.probeUa || 'OpenAI/JS 7.83.0';
       var _noKeyM = isNoKeySentinel(keys[ki]);
       var mHeaders = Object.assign(
         _noKeyM ? { 'Accept': 'application/json' } : { 'Authorization': 'Bearer ' + keys[ki], 'Accept': 'application/json' },
@@ -1695,12 +1700,27 @@
     if (t.charAt(0) !== '{' && t.charAt(0) !== '[') return true;
     try { JSON.parse(t); return false; } catch (e) { return true; }
   }
+  var PUBLIC_CUSTOM_HEADER_ALLOWLIST = {
+    'user-agent': 1, 'accept': 1, 'accept-language': 1, 'accept-encoding': 1,
+    'content-type': 1, 'referer': 1, 'origin': 1, 'x-requested-with': 1,
+    'http-referer': 1, 'x-title': 1, 'cache-control': 1, 'pragma': 1,
+    'anthropic-version': 1, 'anthropic-beta': 1,
+    'openai-beta': 1, 'openai-organization': 1, 'openai-project': 1,
+    'x-stainless-lang': 1, 'x-stainless-os': 1, 'x-stainless-arch': 1,
+    'x-goog-api-client': 1, 'x-client-name': 1, 'x-client-version': 1,
+    'x-app-name': 1, 'x-app-version': 1
+  };
+  var SENSITIVE_HEADER_FAMILY_RE = /auth|session|sessid|(?:^|[-_])sid(?:$|[-_])|password|passwd|pwd|credential|cred|cookie|token|secret|key|jwt|bearer|signature|ticket|grant|oauth|passport|access[-_]?id/i;
+  function isPublicAllowlistedHeaderKey(k) {
+    var low = String(k || '').trim().toLowerCase();
+    return !!(low && PUBLIC_CUSTOM_HEADER_ALLOWLIST[low] && !SENSITIVE_HEADER_FAMILY_RE.test(low));
+  }
   function isSensitiveHeaderKey(k) {
     var low = String(k || '').trim().toLowerCase();
-    return low === 'authorization' || low === 'proxy-authorization' || low === 'cookie'
-      || low === 'x-api-key' || low === 'x-goog-api-key' || low === 'api-key'
-      || low === 'private-token' || low === 'x-csrf-token' || low === 'x-auth-session'
-      || low === 'x-auth-token' || /token|secret|key/.test(low);
+    if (!low) return false;
+    if (SENSITIVE_HEADER_FAMILY_RE.test(low)) return true;
+    /* JZ-02 fail-closed: unknown custom header keys default to sensitive Vault storage */
+    return !PUBLIC_CUSTOM_HEADER_ALLOWLIST[low];
   }
   function sanitizeCustomHeaders(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -1716,14 +1736,35 @@
     });
     return count > 0 ? out : null;
   }
+  var _sensHeadersCache = Object.create(null);
+  function invalidateStationSensHeadersCache(stId) {
+    if (stId) delete _sensHeadersCache[stId];
+    else _sensHeadersCache = Object.create(null);
+  }
   function splitAndStoreStationCustomHeaders(st, raw) {
+    if (st && st.id) delete _sensHeadersCache[st.id];
     if (typeof clearDiagRedactions === 'function') clearDiagRedactions();
     var clean = sanitizeCustomHeaders(raw);
     if (!clean) {
+      var delOk = true;
       if (st && st.id && window.MuseBridge && typeof MuseBridge.deleteStationSensitiveHeaders === 'function') {
-        try { MuseBridge.deleteStationSensitiveHeaders(st.id); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('03:1645', e); }
+        try {
+          delOk = MuseBridge.deleteStationSensitiveHeaders(st.id) !== false;
+          if (delOk && typeof MuseBridge.getStationSensitiveHeaders === 'function') {
+            var verifyEmpty = MuseBridge.getStationSensitiveHeaders(st.id);
+            if (verifyEmpty && String(verifyEmpty).trim().length > 2 && String(verifyEmpty).trim() !== '{}') delOk = false;
+          }
+        } catch (e) { delOk = false; typeof diagSwallow === 'function' && diagSwallow('03:1645', e); }
       }
-      if (st) { st.customHeaders = null; st.hasSensitiveHeaders = false; }
+      if (st) {
+        if (!delOk) {
+          st._hdrVaultClearFailed = true;
+          return st.customHeaders || null;
+        }
+        delete st._hdrVaultClearFailed;
+        st.customHeaders = null;
+        st.hasSensitiveHeaders = false;
+      }
       return null;
     }
     var pubH = {}, sensH = {}, pubCnt = 0, sensCnt = 0;
@@ -1763,11 +1804,16 @@
     if (!st) return null;
     var pub = sanitizeCustomHeaders(st.customHeaders) || {};
     var sens = {};
-    if (st.id && window.MuseBridge && typeof MuseBridge.getStationSensitiveHeaders === 'function') {
-      try {
-        var sr = MuseBridge.getStationSensitiveHeaders(st.id);
-        if (sr && sr.length > 2) sens = sanitizeCustomHeaders(JSON.parse(sr)) || {};
-      } catch (e) { typeof diagSwallow === 'function' && diagSwallow('03:1686', e); }
+    if (st.id && st.hasSensitiveHeaders !== false && window.MuseBridge && typeof MuseBridge.getStationSensitiveHeaders === 'function') {
+      if (Object.prototype.hasOwnProperty.call(_sensHeadersCache, st.id)) {
+        sens = _sensHeadersCache[st.id] || {};
+      } else {
+        try {
+          var sr = MuseBridge.getStationSensitiveHeaders(st.id);
+          if (sr && sr.length > 2) sens = sanitizeCustomHeaders(JSON.parse(sr)) || {};
+          _sensHeadersCache[st.id] = sens;
+        } catch (e) { typeof diagSwallow === 'function' && diagSwallow('03:1686', e); }
+      }
     }
     var merged = Object.assign({}, pub, sens);
     return Object.keys(merged).length > 0 ? merged : null;
@@ -2208,7 +2254,7 @@
       if (uid0) { headers['New-API-User'] = String(uid0); if (st.veloera) headers['Veloera-User'] = String(uid0); }
     }
     var customUaPk = stationCustomUserAgent(st);
-    var pkUa0 = customUaPk || st.probeUa || 'OpenAI/JS 4.77.0';
+    var pkUa0 = customUaPk || st.probeUa || 'OpenAI/JS 7.83.0';
     headers = Object.assign(headers, buildClientIdentityHeaders(pkUa0, pkUa0.indexOf('claude-cli') === 0 ? 'messages' : 'chat', { stId: st && st.id }));
     var res;
     try {
@@ -3029,7 +3075,7 @@ function renderKeysList() {
     var fastMode = !!(opts && opts.fast);
     var isAborted = function () { return !!(opts && ((opts.abortCtl && opts.abortCtl.stopped) || (typeof opts.isStopped === 'function' && opts.isStopped()))); };
     if (isAborted()) return 'skip';
-    var cred = getCred(st) || {};
+    var cred = (typeof getCredFresh === 'function' ? getCredFresh(st) : getCred(st)) || {};
     var startSessionAt = Number(cred.sessionAt) || 0;
     var attempted = false;
     var okData = false;
@@ -3060,7 +3106,9 @@ function renderKeysList() {
     /* v2.2.1：双路错误分开记，详情页分开显示，不许后一路覆盖前一路的原因 */
     st.tokenError = null;
     st.sessionError = null;
+    delete st._modelsOnlyUpdated;
     var sessionNeedLogin = false;
+    var sessionFailed = false;
     var dnsAborted = false;
     /* 1) New API / Veloera 系统访问令牌（手动填写或登录后自动绑定，免 Cookie 长期保活） */
     var tokUid0 = cred.userId || cred.webUserId;
@@ -3136,6 +3184,7 @@ function renderKeysList() {
           // 本轮跳过探活≠掉线：不无探活判失效，保留上次确认状态，
           // 明示待核验；自动重登资格由 sessionOk 明确 false 触发。
           attempted = true;
+          sessionFailed = true;
           st._droppedUnprobed = true;
           if (!(st.loginCheck && st.loginCheck.state === 'expired')) {
             syncAcctLoginState(st, 'net', { skipCred: true, text: '登录态待核验（本轮跳过探活，未判失效）' });
@@ -3212,6 +3261,7 @@ function renderKeysList() {
               st.lastFail = _rawNetFail || null;
             }
             if (isDnsError(e)) dnsAborted = true;
+            sessionFailed = true;
             st.sessionError = (e && e.message) || '读取失败';
             // 拥堵/超时保留上次确认状态：此前 ok/sessionOk 不打成
             // error/needlogin，余额走 stale 标记明示旧数。
@@ -3240,7 +3290,16 @@ function renderKeysList() {
           applyStationModelsCatalog(st, models, { complete: !partial, source: 'key' });
         }
         if (!attempted) { attempted = true; okData = !!(models && models.length); st.state = okData ? 'ok' : 'error'; }
-        else if (models && models.length && !sessionNeedLogin) { okData = true; st.state = 'ok'; }
+        else if (models && models.length && !sessionNeedLogin) {
+          /* L3: 登录态读数已失败（超时/人机盾/拥堵）时，纯 Key 拉回模型只更新模型目录，
+             不得洗白 okData/st.state 为 ok 假报「已更新 · 实时数据」 */
+          if (st.webLogin && sessionFailed) {
+            st._modelsOnlyUpdated = true;
+          } else {
+            okData = true;
+            st.state = 'ok';
+          }
+        }
         var _bmRef = billingModeOf(st);
         if (okData && (_bmRef === 'payg' || _bmRef === 'unmetered')) {
           if (!st.live) st.live = { balance: null, totalCost: null, requests: null, todayCost: null, sess: null, cumMissing: true };
@@ -3293,7 +3352,7 @@ function renderKeysList() {
             /* v3.9.5 根因修复：Web 登录会话明确 401/403 掉线时，钥额度
                绝不许把 st.state 覆盖成 ok（否则重登校验误判已登录、详情页
                假报实时数据并隐藏掉线原因） */
-            if (!okData && !sessionNeedLogin) { okData = true; st.state = 'ok'; }
+            if (!okData && !sessionNeedLogin && !(st.webLogin && sessionFailed && st.live.balance == null)) { okData = true; st.state = 'ok'; }
           }
         }
       } catch (e) { typeof diagSwallow === 'function' && diagSwallow('03:3108', e); }
@@ -3317,7 +3376,8 @@ function renderKeysList() {
       : null;
     if (statusP) { try { await Promise.race([statusP, sleepMs(2500)]); } catch (e) { typeof diagSwallow === 'function' && diagSwallow('03:3121', e); } }
     if (isAborted()) return 'skip';
-    if (okData && st.live && st.live.todayCost != null && isFinite(Number(st.live.todayCost)) && Number(st.live.todayCost) > 0.0001) {
+    /* v10-B05: 放行 0 值权威日消费，确保官网冲正/退款归零时能同步更新账本 */
+    if (okData && st.live && st.live.todayCost != null && isFinite(Number(st.live.todayCost)) && Number(st.live.todayCost) >= 0) {
       if (typeof syncServerTodayCostToSpendLedger === 'function') {
         try { syncServerTodayCostToSpendLedger(st, Number(st.live.todayCost)); } catch (eSp) { typeof diagSwallow === 'function' && diagSwallow('03:3125', eSp); }
       }
@@ -3469,6 +3529,7 @@ function renderKeysList() {
     if (!opts.silentTip) {
       tipMsg(r === 'ok' ? (pfx + '已更新 · ' + fmtTime(Date.now()))
         : r === 'needlogin' ? (pfx + (vst.reloginBlock ? '需本人重新登录' : '登录已失效'))
+        : vst._modelsOnlyUpdated ? (pfx + '模型已更新 · 登录态读取超时')
         : (pfx + '接口异常 · 请稍后再试'));
     }
     return r;
@@ -3489,7 +3550,7 @@ function renderKeysList() {
     loginCheckingMap[ak] = true;
     syncDetailInPlace(id);
     var vst = makeAcctRunner(st, actA);
-    var cred = getCred(vst) || {};
+    var cred = (typeof getCredFresh === 'function' ? getCredFresh(vst) : getCred(vst)) || {};
     var disp = acctDisplayName(st, actA);
     var tip = '';
     var tipType = 'warn';
@@ -3793,7 +3854,8 @@ function renderKeysList() {
         cred.webToken = probe.bearer;
       }
       if (probe.userId !== undefined && probe.userId !== null &&
-          String(probe.userId) !== '' && String(probe.userId) !== '-1') {
+          String(probe.userId) !== '' && String(probe.userId) !== '-1' &&
+          !(freshUser && freshUser.id !== undefined && freshUser.id !== null && String(freshUser.id) !== '')) {
         cred.webUserId = String(probe.userId);
       }
       if (!deferState && probe.via === 'cookie' && !(hasSameOriginPeer(st) && cred.webToken)) {
@@ -3836,9 +3898,12 @@ function renderKeysList() {
         delete cred.apiKey;
       }
     }
+    var _probeAuthRejected = !!(probe && Array.isArray(probe.hits) && probe.hits.some(function (h) {
+      return h && (h.path === '/api/user/self' || h.path === '/api/v1/auth/me') && (h.status === 401 || h.status === 403);
+    }));
     var _verified = !!(res.ok && (freshUser || (probe && probe.refreshed &&
       typeof probe.refreshed.access_token === 'string' && probe.refreshed.access_token.length >= 10) ||
-      (res.verified === true && (!probe || !Array.isArray(probe.hits) || !probe.hits.length))));
+      (res.verified === true && !_probeAuthRejected)));
     cred._loginVerified = _verified;
     /* 单有历史令牌不能证明本次网页登录成功。 */
     if (_verified) cred.sessionOk = true;
@@ -3937,9 +4002,17 @@ function renderKeysList() {
       var _probe = 'unknown';
       try {
         var _vstProbe = makeAcctRunner(st, actA);
-        var _probeRes = await refreshStation(_vstProbe, { verifySession: true, fast: true, skipCheckinMark: true, forceBalance: true });
-        _probe = _probeRes === 'ok' ? 'ok' : (_probeRes === 'needlogin' ? 'dead' : 'unknown');
-        commitAcctRunner(_vstProbe);
+        /* P3: 清前探活硬超时 2200ms，慢网/人机盾绝不卡死打开登录窗 */
+        var _probeCtl = typeof makeBatchAbort === 'function' ? makeBatchAbort() : null;
+        var _probeP = refreshStation(_vstProbe, { verifySession: true, fast: true, skipCheckinMark: true, forceBalance: true, abortCtl: _probeCtl });
+        var _probeRes = await Promise.race([
+          _probeP,
+          sleepMs(2200).then(function () { if (_probeCtl) _probeCtl.stop(); return 'timeout'; })
+        ]);
+        if (_probeRes !== 'timeout') {
+          _probe = _probeRes === 'ok' ? 'ok' : (_probeRes === 'needlogin' ? 'dead' : 'unknown');
+          commitAcctRunner(_vstProbe);
+        }
       } catch (eProbe) { typeof diagSwallow === 'function' && diagSwallow('03:doLogin:probe', eProbe); }
       if (loginCleanDecision({ clean: needClean, clearOAuth: wantClearOAuth, hasAuth: true, probe: _probe }) === 'keep') {
         needClean = false;
@@ -3961,7 +4034,8 @@ function renderKeysList() {
         ? Object.assign({}, getCredFor(st, actA) || {}) : null;
       if (needClean) {
         tipMsg(wantClearOAuth ? '正在清除站点与第三方登录态…' : '正在清除旧登录态…');
-        await prepareCleanWebLogin(st, { isLogout: !!opts.isLogout, clearOAuth: wantClearOAuth, preserveRefresh: !wantClearOAuth && !opts.isLogout });
+        var _cleanPresRefresh = !wantClearOAuth && !opts.isLogout && !hasPeer && !(typeof isReloginCk === 'function' && isReloginCk(st)) && !opts.cleanLogin;
+        await prepareCleanWebLogin(st, { isLogout: !!opts.isLogout, clearOAuth: wantClearOAuth, cleanLogin: !_cleanPresRefresh, preserveRefresh: _cleanPresRefresh });
         if (!byId(id)) return { status: 'gone' };
       }
       if (!wantClearOAuth) {
@@ -4250,10 +4324,18 @@ function renderKeysList() {
       tipMsg('仅 Android 镜站客户端支持内置浏览器查看');
       return;
     }
-    if (restoreOAuthCookieSnapshot(st) === false) { tipMsg('第三方登录态恢复失败，已中止打开，请重试', 3800, 'err'); return; }
+    /* P1/P3: 查看普通站点登录态无需同步阻塞 4 域 OAuth 恢复；仅查看 GitHub/Linux.do 才前置恢复 OAuth */
+    if (kind !== 'builtin_site') {
+      if (restoreOAuthCookieSnapshot(st) === false) { tipMsg('第三方登录态恢复失败，已中止打开，请重试', 3800, 'err'); return; }
+    }
     if (kind === 'builtin_site') {
       try { switchNativeAcctSession(st); } catch (e2) { typeof diagSwallow === 'function' && diagSwallow('03:3973', e2); }
-      try { await syncAcctWebStorage(st, getCred(st) || {}); } catch (e3) { typeof diagSwallow === 'function' && diagSwallow('03:3974', e3); }
+      /* P3: 单账号避免被 4s 离屏 webLs 阻塞开窗，同源多账号保留完整同步防串号 */
+      try {
+        var _lsSyncP = syncAcctWebStorage(st, getCred(st) || {});
+        if (hasSameOriginPeer(st)) await _lsSyncP;
+        else await Promise.race([_lsSyncP, sleepMs(500)]);
+      } catch (e3) { typeof diagSwallow === 'function' && diagSwallow('03:3974', e3); }
       var uSite = siteOrigin(st) + '/';
       var beforeBrowseBal = readLiveBal(st);
       var bres = await openWebNative(uSite, 'browse', acctDisplayName(st, actA) + ' · 登录态查看', null, ak);
@@ -4411,6 +4493,17 @@ function renderKeysList() {
     var outR = { x: r3(x), y: r3(y), w: r3(w), h: r3(h) };
     var sy = Number(raw.sy);
     if (isFinite(sy) && sy >= 0 && sy < 100000) outR.sy = Math.round(sy);
+    var fsy = Number(raw.fsy);
+    if (isFinite(fsy) && fsy >= 0 && fsy < 100000) outR.fsy = Math.round(fsy);
+    var csy = Number(raw.csy);
+    if (isFinite(csy) && csy >= 0 && csy < 100000) outR.csy = Math.round(csy);
+    if (typeof raw.csel === 'string' && raw.csel.trim() && raw.csel.trim().length <= 180) outR.csel = raw.csel.trim();
+    var fx = Number(raw.fx), fy = Number(raw.fy), fw = Number(raw.fw), fh = Number(raw.fh);
+    if (isFinite(fx) && isFinite(fy) && isFinite(fw) && isFinite(fh) && fw >= 0.02 && fh >= 0.015 && fx >= -0.05 && fy >= -0.05 && fx <= 1.05 && fy <= 1.05) {
+      outR.fx = r3(fx); outR.fy = r3(fy); outR.fw = r3(fw); outR.fh = r3(fh);
+    }
+    if (typeof raw.bsel === 'string' && raw.bsel.trim() && raw.bsel.trim().length <= 200) outR.bsel = raw.bsel.trim();
+    if (typeof raw.bkw === 'string' && raw.bkw.trim() && raw.bkw.trim().length <= 40) outR.bkw = raw.bkw.trim();
     return outR;
   }
   /* iframe 层级路径：[{sel,src}] 自顶层向内，最多 4 层。只记同源相对
