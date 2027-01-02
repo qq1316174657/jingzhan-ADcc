@@ -4,11 +4,52 @@ use crate::protocol::{
     parse_station_snapshot_json, CLAUDE_CLI_UA, CODEX_CLI_UA, OPENCODE_UA,
 };
 use crate::security::{is_http_or_https_url, origin_of_url};
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 const MAX_CLOCK_OFFSET_MS: i64 = 14 * 3600 * 1000;
+
+fn parse_jwt_exp_ms(tok: &str) -> Option<i64> {
+    let mut parts = tok.trim().split('.');
+    let _hdr = parts.next()?;
+    let payload = parts.next()?;
+    let _sig = parts.next()?;
+    if parts.next().is_some() || payload.is_empty() { return None; }
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    let val: Value = serde_json::from_slice(&decoded).ok()?;
+    let exp_s = val.get("exp").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))?;
+    if exp_s > 1_000_000_000 { Some(exp_s.saturating_mul(1000)) } else { None }
+}
+
+fn extract_generic_points_val(root: &Value) -> Option<f64> {
+    const KEYS: &[&str] = &[
+        "remaining_credits", "remaining_credit", "credit_balance", "available_credit", "available_credits",
+        "usable_credits", "usable_points", "balance_points", "point_balance", "points_balance",
+        "compute_points", "user_credits", "user_credit", "points", "credits", "credit", "balance",
+    ];
+    const SUBS: &[&str] = &["data", "user", "wallet", "account", "credit_info", "credits_info", "balance_info", "quota_info", "summary"];
+    fn walk(v: &Value, depth: usize) -> Option<f64> {
+        if depth > 3 { return None; }
+        let obj = v.as_object()?;
+        if obj.contains_key("delta") || obj.contains_key("change") || obj.contains_key("unit_price") || obj.contains_key("price") { return None; }
+        for &k in KEYS {
+            if let Some(fv) = obj.get(k).and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.trim().parse::<f64>().ok()))) {
+                if fv.is_finite() && fv >= 0.0 && fv < 1e8 { return Some(fv); }
+            }
+        }
+        for &sk in SUBS {
+            if let Some(sv) = obj.get(sk) {
+                if sv.is_object() { if let Some(found) = walk(sv, depth + 1) { return Some(found); } }
+            }
+        }
+        None
+    }
+    walk(root, 0)
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -461,6 +502,7 @@ pub struct BgAccountSyncReq {
     #[serde(default)] pub is_points: bool,
     #[serde(default)] pub is_tokens: bool,
     #[serde(default)] pub is_vo_cny: bool,
+    #[serde(default)] pub native_currency: String,
     #[serde(default)] pub do_refresh: bool,
     #[serde(default)] pub do_probe_key: bool,
     #[serde(default)] pub do_checkin: bool,
@@ -546,6 +588,7 @@ struct BgCtx {
     /// Set-Cookie must not be applied yet (mismatch = quarantine, not apply).
     defer_sc_persist: bool,
     bg_page_api_order: String,
+    ck_api_reward: Option<f64>,
     persist_cb: Option<TokenPersistCb>,
     skip_reason: String,
     checkin_method: String,
@@ -1713,8 +1756,7 @@ async fn query_balance(ctx: &mut BgCtx) -> BalResult {
                             out.status = p_code;
                             if (200..300).contains(&p_code) {
                                 if let Ok(pj) = serde_json::from_str::<Value>(&p_txt) {
-                                    let pd = pj.get("data").filter(|v| v.is_object()).unwrap_or(&pj);
-                                    if let Some(b) = pd.get("balance_points").and_then(|v| v.as_f64()) {
+                                    if let Some(b) = extract_generic_points_val(&pj) {
                                         out.balance = Some(b);
                                     }
                                 }
@@ -1738,9 +1780,7 @@ async fn query_balance(ctx: &mut BgCtx) -> BalResult {
             out.checked_in_hint = checked_in_hint_from(&txt);
             if let Some(b) = snap_balance("generic", &txt, qpu) { out.balance = Some(b); return out; }
             if let Ok(pj) = serde_json::from_str::<Value>(&txt) {
-                let pd = pj.get("data").filter(|v| v.is_object()).unwrap_or(&pj);
-                out.balance = pd.get("balance").and_then(|v| v.as_f64())
-                    .or_else(|| pd.get("balance_points").and_then(|v| v.as_f64()));
+                out.balance = extract_generic_points_val(&pj);
             }
         }
         return out;
@@ -1853,7 +1893,7 @@ async fn probe_api_key(ctx: &mut BgCtx) -> String {
     let url = format!("{}/models", api_base);
     let mut uas: Vec<String> = Vec::new();
     if !ctx.req.probe_ua.trim().is_empty() { uas.push(ctx.req.probe_ua.trim().to_string()); }
-    else { uas.push("OpenAI/JS 4.77.0".to_string()); }
+    else { uas.push(crate::protocol::OPENAI_JS_UA.to_string()); }
     for fb in [CODEX_CLI_UA, CLAUDE_CLI_UA, OPENCODE_UA] {
         if !uas.iter().any(|x| x == fb) { uas.push(fb.to_string()); }
     }
@@ -2093,11 +2133,17 @@ async fn family_precheck(ctx: &mut BgCtx, hd: &BTreeMap<String, String>) -> &'st
         let mut saw_absent = false;
         let mut saw_site_disabled = false;
         let mut saw_blocked = false;
-        // P2: sub2 双/三端点全部尝试，前一个 404/405 或 unknown 不直接截断，继续尝试后续端点
-        for path in ["/api/v1/user/checkin/status", "/api/v1/user/checkin", "/api/checkin/status"] {
-            let (code, txt, _d, err) = ctx.http(&format!("{}{}", api, path), "GET", hd.clone(), None).await;
+        let mut saw_unauth = false;
+        let mut probes: Vec<(&str, &str)> = vec![
+            (api.as_str(), "/api/v1/user/checkin/status"),
+            (api.as_str(), "/api/v1/user/checkin"),
+            (api.as_str(), "/api/checkin/status"),
+        ];
+        if !site.is_empty() && site != api { probes.push((site.as_str(), "/api/checkin/status")); }
+        for (base_orig, path) in probes {
+            let (code, txt, _d, err) = ctx.http(&format!("{}{}", base_orig, path), "GET", hd.clone(), None).await;
             if !err.is_empty() || code == 0 { continue; }
-            if code == 401 || (code == 403 && is_auth_dead_403(&txt)) { return "unauth"; }
+            if code == 401 || (code == 403 && is_auth_dead_403(&txt)) { saw_unauth = true; continue; }
             if code == 403 { continue; }
             if code == 404 || code == 405 { saw_absent = true; continue; }
             if (200..300).contains(&code) {
@@ -2115,28 +2161,34 @@ async fn family_precheck(ctx: &mut BgCtx, hd: &BTreeMap<String, String>) -> &'st
         }
         if saw_site_disabled { return "site_disabled"; }
         if saw_blocked { return "blocked"; }
-        return if saw_absent { "absent" } else { "unknown" };
+        if saw_unauth && !saw_absent { return "unauth"; }
+        if saw_absent { return "absent"; }
+        return if saw_unauth { "unauth" } else { "unknown" };
     }
     if fam == "voapi" {
-        let (code, txt, _d, err) = ctx.http(&format!("{}/api/user/info", site), "GET", hd.clone(), None).await;
-        if !err.is_empty() || code == 0 { return "unknown"; }
-        if code == 401 || (code == 403 && is_auth_dead_403(&txt)) { return "unauth"; }
-        if code == 403 { return "unknown"; }
-        if code == 404 || code == 405 { return "absent"; }
-        if (200..300).contains(&code) {
-            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
-                match scan(&v) {
-                    Some("already") => return "already",
-                    Some("unchecked_strong") => return "unchecked_strong",
-                    Some("unchecked") => return "unchecked",
-                    Some("site_disabled") => return "site_disabled",
-                    Some("blocked") => return "blocked",
-                    _ => return "absent", // stats field not exposed
+        let mut saw_absent = false;
+        for ep in ["/api/check_in/stats", "/api/user/info"] {
+            let (code, txt, _d, err) = ctx.http(&format!("{}{}", site, ep), "GET", hd.clone(), None).await;
+            if !err.is_empty() || code == 0 { return "unknown"; }
+            if code == 401 || (code == 403 && is_auth_dead_403(&txt)) { return "unauth"; }
+            if code == 403 { continue; }
+            if code == 404 || code == 405 { saw_absent = true; continue; }
+            if (200..300).contains(&code) {
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    match scan(&v) {
+                        Some("already") => return "already",
+                        Some("unchecked_strong") => return "unchecked_strong",
+                        Some("unchecked") => return "unchecked",
+                        Some("site_disabled") => return "site_disabled",
+                        Some("blocked") => return "blocked",
+                        _ => { saw_absent = true; continue; }
+                    }
                 }
+                return "unknown";
             }
             return "unknown";
         }
-        return "unknown";
+        return if saw_absent { "absent" } else { "unknown" };
     }
     if ctx.req.veloera {
         let mut saw_404 = false;
@@ -2382,7 +2434,7 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
             }
             return "manual".to_string();
         }
-        if ctx.req.gen_style == "chatgpt2api" {
+        if ctx.req.gen_style == "chatgpt2api" && !has_ck_api {
         let mut hd = ctx.base_headers();
         if !ctx.req.web_token.is_empty() {
             hd.insert("Authorization".to_string(), format!("Bearer {}", ctx.req.web_token));
@@ -2391,7 +2443,7 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
         let (s_code, s_txt, _d, s_err) = ctx.http(&url, "GET", hd.clone(), None).await;
         if s_code == 401 { return "expired".to_string(); }
         if s_err.is_empty() && (200..300).contains(&s_code) {
-            // Status answered: only explicit checked_in=false may POST;
+            // Status answered: only explicit checked_in=false (and can_claim != false) may POST;
             // unclear state fails closed (duplicate-submit guard).
             let mut explicit_false = false;
             if let Ok(sj) = serde_json::from_str::<Value>(&s_txt) {
@@ -2399,6 +2451,11 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
                     let sd = sj.get("data").filter(|v| v.is_object()).unwrap_or(&sj);
                     if sd.get("checked_in").and_then(|v| v.as_bool()) == Some(true) {
                         return "already".to_string();
+                    }
+                    if sd.get("can_claim").and_then(|v| v.as_bool()) == Some(false) {
+                        ctx.skip_reason = "can_claim_false".to_string();
+                        ctx.diag("bg-ck", &url, s_code, "chatgpt2api 返回 can_claim=false，当前不可领");
+                        return "manual".to_string();
                     }
                     explicit_false = sd.get("checked_in").and_then(|v| v.as_bool()) == Some(false);
                 }
@@ -2643,7 +2700,9 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
         // never receives station Cookie/Bearer/New-Api-User/custom auth.
         let saved_hd = hd.clone();
         let mut refreshed_hd: Option<BTreeMap<String, String>> = None;
-        if fam == "sub2" && ctx.req.web_token_exp > 0 && now_pr + 180_000 >= ctx.req.web_token_exp
+        let sub2_eff_exp = if ctx.req.web_token_exp > 0 { ctx.req.web_token_exp } else { parse_jwt_exp_ms(&ctx.req.web_token).unwrap_or(0) };
+        if fam == "sub2"
+            && (ctx.req.web_token.is_empty() || (sub2_eff_exp > 0 && now_pr + 180_000 >= sub2_eff_exp))
             && (!ctx.req.web_refresh.is_empty() || !ctx.req.web_refresh_pending.is_empty()) {
             let _ = refresh_sub2_token(ctx).await;
             refreshed_hd = Some(ctx.auth_headers());
@@ -2744,7 +2803,15 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
                 ctx.diag("bg-ck", "precheck", 0, "预检强证据已解除 ckApi unknown 跨轮阻断");
             }
         };
-        match family_precheck(ctx, &hd).await {
+        let mut pre_fam = family_precheck(ctx, &hd).await;
+        if pre_fam == "unauth" && fam == "sub2" && ck_same_origin && refresh_sub2_token(ctx).await {
+            if !ctx.req.web_token.is_empty() {
+                hd.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
+                hd.insert("Authorization".to_string(), format!("Bearer {}", ctx.req.web_token));
+            }
+            pre_fam = family_precheck(ctx, &hd).await;
+        }
+        match pre_fam {
             "already" => { clear_pre_block(ctx); return "already".to_string(); }
             "unchecked_strong" => {
                 precheck_explicit_unchecked = true;
@@ -2837,7 +2904,13 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
         // Sub2API variant chain: POST 404/405 不证明未落账——每换一
         // 变体前先状态复核，已签收尾、明确未签才许下一 POST，
         // 状态不明/absent 一律停（retry，待下轮预检定案）
-        for alt in ["/api/checkin", "/api/v1/check-in", "/api/v1/redeem/checkin"] {
+        let mut alts: Vec<(&str, &str)> = vec![
+            (api.as_str(), "/api/checkin"),
+            (api.as_str(), "/api/v1/check-in"),
+            (api.as_str(), "/api/v1/redeem/checkin"),
+        ];
+        if !site.is_empty() && site != api { alts.insert(1, (site.as_str(), "/api/checkin")); }
+        for (alt_base, alt) in alts {
             match family_precheck(ctx, &hd).await {
                 "already" => return "already".to_string(),
                 // R09: weak evidence (can_check_in/bare) never authorizes the next POST
@@ -2848,7 +2921,7 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
                     return "retry".to_string();
                 }
             }
-            url = format!("{}{}", api, alt);
+            url = format!("{}{}", alt_base, alt);
             let r = ctx.http(&url, &method, hd.clone(), body.clone()).await;
             code = r.0; txt = r.1; err = r.3;
             if !err.is_empty() || (code != 404 && code != 405) { break; }
@@ -2879,7 +2952,7 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
         ctx.diag("bg-ck", &url, code, "签到提交结果不明确且复查未确认，已设守卫防 absent 复发重提");
         return "retry".to_string();
     }
-    if err.is_empty() && ck_same_origin && (code == 401 || code == 403) && !is_waf_shielded_java(code, &txt) {
+    if err.is_empty() && ck_same_origin && (code == 401 || (code == 403 && (fam != "sub2" || is_auth_dead_403(&txt)))) && !is_waf_shielded_java(code, &txt) {
         let using_api_tok_post = !ctx.req.api_token.is_empty() && !ctx.req.user_id.is_empty()
             && hd.values().any(|v| v == &ctx.req.api_token);
         let refreshed = if fam == "sub2" {
@@ -2894,6 +2967,21 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
                 if !ctx.req.web_token.is_empty() {
                     hd.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
                     hd.insert("Authorization".to_string(), format!("Bearer {}", ctx.req.web_token));
+                }
+                if let Some(cfg) = &ck_cfg {
+                    for (hk, hv) in &cfg.headers {
+                        let k_clean: String = hk.chars().filter(|c| *c != '\r' && *c != '\n' && *c != ':').collect();
+                        let k_clean = k_clean.trim().to_string();
+                        let kl = k_clean.to_ascii_lowercase();
+                        if k_clean.is_empty() || matches!(kl.as_str(), "host" | "content-length" | "transfer-encoding" | "connection") {
+                            continue;
+                        }
+                        hd.retain(|ek, _| !ek.eq_ignore_ascii_case(&k_clean));
+                        hd.insert(k_clean, render_ck_tpl(hv, ctx, true));
+                    }
+                    if method != "GET" && !cfg.body.is_empty() {
+                        body = Some(render_ck_tpl(&cfg.body, ctx, true));
+                    }
                 }
             } else {
                 let saved_post_hd = hd.clone();
@@ -3016,7 +3104,7 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
                     ctx.skip_reason = "explicit_404_not_accepted".to_string();
                 } else if captcha_precheck {
                     ctx.skip_reason = "post_captcha_precheck".to_string();
-                } else if code == 400 || code == 422 {
+                } else if code == 400 || code == 409 || code == 422 {
                     ctx.ck_ambiguous_manual = true;
                     ctx.ck_submitted_now = true;
                     ctx.skip_reason = format!("post_http_{}_ambiguous", code);
@@ -3026,10 +3114,31 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
         }
         if (200..300).contains(&code) {
             if custom_ok == Some(false) {
-                ctx.diag("bg-ck", &url, code, "自定义成功判定未命中，未确认签到");
+                ctx.ck_ambiguous_manual = true;
+                ctx.ck_submitted_now = true;
+                ctx.diag("bg-ck", &url, code, "自定义成功判定未命中，保留守卫待核验");
                 return "manual".to_string();
             }
             if custom_ok == Some(true) {
+                let explicit_unchecked_200 = j0_opt.as_ref().map(|j0| {
+                    let chk_f = |o: &Value| -> bool {
+                        ["checked_in", "claimed_today", "checked_in_today", "signed_today",
+                         "today_signed", "has_checked_in", "claimed"]
+                            .iter().any(|k| o.get(*k).and_then(|b| b.as_bool()) == Some(false))
+                    };
+                    chk_f(j0) || j0.get("data").map(chk_f).unwrap_or(false)
+                }).unwrap_or(false);
+                let neg_txt = {
+                    let low = txt.to_ascii_lowercase();
+                    low.contains("not checked") || low.contains("failed") || low.contains("error")
+                        || txt.contains("未签到") || txt.contains("签到失败") || txt.contains("失败")
+                };
+                if !explicit_path_ok && (explicit_unchecked_200 || neg_txt) {
+                    ctx.ck_ambiguous_manual = true;
+                    ctx.ck_submitted_now = true;
+                    ctx.diag("bg-ck", &url, code, "自定义成功判定命中但含未签/失败文案，按待核验保留守卫");
+                    return "manual".to_string();
+                }
                 return "done".to_string();
             }
         }
@@ -3051,10 +3160,17 @@ async fn try_checkin(ctx: &mut BgCtx) -> String {
                     return "site_disabled".to_string();
                 }
                 "already" => return "already".to_string(),
-                "done" => return "done".to_string(),
+                "done" => {
+                    if let Some(rw) = parsed.get("reward").and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v > 0.0001) {
+                        ctx.ck_api_reward = Some(rw);
+                    }
+                    return "done".to_string();
+                }
                 _ => {
                     if (200..300).contains(&code) {
-                        let msg = parsed.get("message").and_then(|v| v.as_str()).unwrap_or("签到未确认，降级页面签到");
+                        ctx.ck_ambiguous_manual = true;
+                        ctx.ck_submitted_now = true;
+                        let msg = parsed.get("message").and_then(|v| v.as_str()).unwrap_or("签到未确认，保留守卫待核验");
                         ctx.diag("bg-ck", &url, code, msg);
                         return "manual".to_string();
                     }
@@ -3151,7 +3267,7 @@ pub async fn run_bg_account_sync_json_with_cb(req_json: &str, persist_cb: Option
         ck_ambiguous_manual: false, ck_submitted_now: false, ck_guard_cleared: false, identity_mismatched: false,
         persist_failed: false, manual_relogin_required: false, banned: false, ban_reason: String::new(),
         expired_suppressed: false, set_cookies: Vec::new(),
-        set_cookies_persisted_upto: 0, defer_sc_persist: false, bg_page_api_order: String::new(),
+        set_cookies_persisted_upto: 0, defer_sc_persist: false, bg_page_api_order: String::new(), ck_api_reward: None,
         persist_cb, skip_reason: String::new(), checkin_method: String::new(),
         reason_code: String::new(), page_pending: false, cred_removal_guards: Vec::new(),
         req,
@@ -3299,6 +3415,15 @@ pub async fn run_bg_account_sync_json_with_cb(req_json: &str, persist_cb: Option
     let mut delta_usd = 0.0f64;
     let mut delta_pts = 0.0f64;
     let mut delta_cny = 0.0f64;
+    let mut delta_native = 0.0f64;
+    let native_cur_iso = ctx.req.native_currency.trim().to_ascii_uppercase();
+    let is_other_fiat = !ctx.req.is_points && !ctx.req.is_tokens && !ctx.req.is_vo_cny
+        && !native_cur_iso.is_empty()
+        && native_cur_iso != "USD"
+        && native_cur_iso != "CNY"
+        && native_cur_iso != "PTS"
+        && native_cur_iso != "POINTS"
+        && native_cur_iso != "TOKENS";
 
     let in_expired_cooldown = ctx.req.expired_cooldown_until_ms > now_ms_i64();
     if ctx.req.do_checkin && ctx.banned {
@@ -3383,13 +3508,22 @@ pub async fn run_bg_account_sync_json_with_cb(req_json: &str, persist_cb: Option
                     if nb > prev + 0.0001 {
                         let raw = nb - prev;
                         if ctx.req.is_points { delta_pts = raw; }
-                        else if ctx.req.is_vo_cny { delta_cny = raw; }
+                        else if ctx.req.is_vo_cny || native_cur_iso == "CNY" { delta_cny = raw; }
+                        else if is_other_fiat { delta_native = raw; }
                         else if !ctx.req.is_tokens { delta_usd = raw; }
                     }
                 }
                 cur_bal = Some(nb);
                 ref_ok = true;
                 net_error = false;
+            }
+            if delta_usd <= 0.0001 && delta_pts <= 0.0001 && delta_cny <= 0.0001 && delta_native <= 0.0001 {
+                if let Some(rw) = ctx.ck_api_reward.filter(|v| v.is_finite() && *v > 0.0001) {
+                    if ctx.req.is_points { delta_pts = rw; }
+                    else if ctx.req.is_vo_cny || native_cur_iso == "CNY" { delta_cny = rw; }
+                    else if is_other_fiat { delta_native = rw; }
+                    else if !ctx.req.is_tokens { delta_usd = rw; }
+                }
             }
             if bal_before_ck.is_none() {
                 // R14: no baseline -> after-balance is display only, delta unconfirmed
@@ -3406,7 +3540,8 @@ pub async fn run_bg_account_sync_json_with_cb(req_json: &str, persist_cb: Option
                         if let Some(c) = confirm.balance.filter(|v| *v > prev + 0.0001) {
                             let raw = c - prev;
                             if ctx.req.is_points { delta_pts = raw; }
-                            else if ctx.req.is_vo_cny { delta_cny = raw; }
+                            else if ctx.req.is_vo_cny || native_cur_iso == "CNY" { delta_cny = raw; }
+                            else if is_other_fiat { delta_native = raw; }
                             else if !ctx.req.is_tokens { delta_usd = raw; }
                             cur_bal = Some(c);
                         } else { cur_bal = Some(nb0); }
@@ -3509,6 +3644,10 @@ pub async fn run_bg_account_sync_json_with_cb(req_json: &str, persist_cb: Option
     if delta_usd > 0.0001 { out.insert("deltaUsd".to_string(), json!(delta_usd)); }
     if delta_pts > 0.0001 { out.insert("deltaPoints".to_string(), json!(delta_pts)); }
     if delta_cny > 0.0001 { out.insert("deltaCny".to_string(), json!(delta_cny)); }
+    if delta_native > 0.0001 && !native_cur_iso.is_empty() {
+        out.insert("deltaNative".to_string(), json!(delta_native));
+        out.insert("deltaCurrency".to_string(), json!(native_cur_iso));
+    }
     // R43: upstream HTTP Date is untrusted (poisonable); never emit it as
     // the ledger day source. Day derives from local tz (skipReasonDay).
     if !ctx.last_date.is_empty() { out.insert("serverDateUntrusted".to_string(), json!(ctx.last_date)); }

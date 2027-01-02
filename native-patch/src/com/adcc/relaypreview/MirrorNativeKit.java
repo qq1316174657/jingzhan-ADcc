@@ -114,6 +114,16 @@ public final class MirrorNativeKit {
                 }
             },
             new ThreadPoolExecutor.DiscardOldestPolicy() /* 全局流畅:永不 CallerRuns 堵桥线程,旧写被新写取代 */);
+    private static final ThreadPoolExecutor HAPTIC_EXEC = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(32),
+            new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "mirror-haptic");
+                    t.setDaemon(true);
+                    return t;
+                }
+            },
+            new ThreadPoolExecutor.DiscardOldestPolicy());
     private static final java.util.concurrent.ScheduledExecutorService STORE_DRAIN_SCHED =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
                 @Override public Thread newThread(Runnable r) {
@@ -368,9 +378,9 @@ public final class MirrorNativeKit {
         return (v != null && v.trim().startsWith("{")) ? v : "{}";
     }
 
-    public static void deleteStationSensitiveHeaders(Context ctx, String stationId) {
-        if (ctx == null || stationId == null || stationId.trim().length() == 0) return;
-        vaultRemove(ctx, "hdr:" + stationId.trim());
+    public static boolean deleteStationSensitiveHeaders(Context ctx, String stationId) {
+        if (ctx == null || stationId == null || stationId.trim().length() == 0) return true;
+        return vaultRemove(ctx, "hdr:" + stationId.trim());
     }
 
     public static String safeJsonObjectPayload(String payload) {
@@ -484,8 +494,11 @@ public final class MirrorNativeKit {
     private static volatile java.util.Set<String> sCachedStationOrigins = null;
     private static volatile java.util.Set<String> sCachedStationOptIns = null;
     private static volatile java.util.Set<String> sCachedMetaOptIns = null;
+    private static final java.util.concurrent.atomic.AtomicLong sStationOriginCacheGen =
+            new java.util.concurrent.atomic.AtomicLong(0L);
 
     public static void invalidateStationOriginCache() {
+        sStationOriginCacheGen.incrementAndGet();
         synchronized (STATION_ORIGIN_CACHE_LOCK) {
             sCachedStationOrigins = null;
             sCachedStationOptIns = null;
@@ -495,48 +508,55 @@ public final class MirrorNativeKit {
 
     private static void ensureStationOriginCacheLoaded(Context ctx) {
         if (sCachedStationOrigins != null && sCachedStationOptIns != null) return;
-        synchronized (STATION_ORIGIN_CACHE_LOCK) {
-            if (sCachedStationOrigins != null && sCachedStationOptIns != null) return;
-            java.util.Set<String> origins = new java.util.HashSet<String>();
-            java.util.Set<String> optIns = new java.util.HashSet<String>();
-            boolean loadOk = false;
+        // P2-14: Read SQLite OUTSIDE STATION_ORIGIN_CACHE_LOCK to break ABBA deadlock with restoreEncryptedDb
+        long startGen = sStationOriginCacheGen.get();
+        java.util.Set<String> origins = new java.util.HashSet<String>();
+        java.util.Set<String> optIns = new java.util.HashSet<String>();
+        boolean loadOk = false;
+        try {
+            android.database.sqlite.SQLiteDatabase db =
+                    MirrorDbHelper.getInstance(ctx).openReadableDbGuarded();
+            android.database.Cursor c = db.rawQuery(
+                    "SELECT base_url, extra_json FROM stations WHERE deleted_at IS NULL", null);
             try {
-                android.database.sqlite.SQLiteDatabase db =
-                        MirrorDbHelper.getInstance(ctx).openReadableDbGuarded();
-                android.database.Cursor c = db.rawQuery(
-                        "SELECT base_url, extra_json FROM stations WHERE deleted_at IS NULL", null);
-                try {
-                    while (c != null && c.moveToNext()) {
-                        java.util.List<String> rowOrigs = new java.util.ArrayList<String>(4);
-                        String bu = originOfUrl(c.getString(0));
-                        if (bu.length() > 0) { origins.add(bu); rowOrigs.add(bu); }
-                        String ej = c.getString(1);
-                        if (ej != null && ej.length() > 2) {
-                            try {
-                                JSONObject ex = new JSONObject(ej);
-                                for (String fk : new String[]{"apiBase", "apiHost", "siteUrl"}) {
-                                    String fo = originOfUrl(ex.optString(fk, ""));
-                                    if (fo.length() > 0) { origins.add(fo); rowOrigs.add(fo); }
+                while (c != null && c.moveToNext()) {
+                    java.util.List<String> rowOrigs = new java.util.ArrayList<String>(4);
+                    String bu = originOfUrl(c.getString(0));
+                    if (bu.length() > 0) { origins.add(bu); rowOrigs.add(bu); }
+                    String ej = c.getString(1);
+                    if (ej != null && ej.length() > 2) {
+                        try {
+                            JSONObject ex = new JSONObject(ej);
+                            for (String fk : new String[]{"apiBase", "apiHost", "siteUrl"}) {
+                                String fo = originOfUrl(ex.optString(fk, ""));
+                                if (fo.length() > 0) { origins.add(fo); rowOrigs.add(fo); }
+                            }
+                            JSONArray optArr = ex.optJSONArray("privateHostOptInOrigins");
+                            if (optArr != null) {
+                                for (int oi = 0; oi < optArr.length(); oi++) {
+                                    String oo = originOfUrl(optArr.optString(oi, ""));
+                                    /* opt-in 只对声明它的站行自身 origin 生效，禁止跨站串扰 */
+                                    if (oo.length() > 0 && rowOrigs.contains(oo)) optIns.add(oo);
                                 }
-                                JSONArray optArr = ex.optJSONArray("privateHostOptInOrigins");
-                                if (optArr != null) {
-                                    for (int oi = 0; oi < optArr.length(); oi++) {
-                                        String oo = originOfUrl(optArr.optString(oi, ""));
-                                        /* opt-in 只对声明它的站行自身 origin 生效，禁止跨站串扰 */
-                                        if (oo.length() > 0 && rowOrigs.contains(oo)) optIns.add(oo);
-                                    }
-                                }
-                                if (ex.optBoolean("allowPrivateHost", false)) {
-                                    optIns.addAll(rowOrigs);
-                                }
-                            } catch (Exception ignoredEj) {}
-                        }
+                            }
+                            if (ex.optBoolean("allowPrivateHost", false)) {
+                                optIns.addAll(rowOrigs);
+                            }
+                        } catch (Exception ignoredEj) {}
                     }
-                } finally { if (c != null) c.close(); }
-                loadOk = true;
-            } catch (Exception ignoredDb) {}
-            /* DB 失败不缓存空集，下次请求重试，避免进程生命周期内私网站全被拒 */
-            if (loadOk) { sCachedStationOrigins = origins; sCachedStationOptIns = optIns; }
+                }
+            } finally { if (c != null) c.close(); }
+            loadOk = true;
+        } catch (Exception ignoredDb) {}
+        if (loadOk) {
+            java.util.Set<String> immOrig = java.util.Collections.unmodifiableSet(origins);
+            java.util.Set<String> immOpt = java.util.Collections.unmodifiableSet(optIns);
+            synchronized (STATION_ORIGIN_CACHE_LOCK) {
+                if (sStationOriginCacheGen.get() == startGen) {
+                    sCachedStationOrigins = immOrig;
+                    sCachedStationOptIns = immOpt;
+                }
+            }
         }
     }
 
@@ -805,8 +825,8 @@ public final class MirrorNativeKit {
         if (ctx == null || !isHapticsEnabled(ctx)) return;
         final Context appCtx = ctx.getApplicationContext();
         final String k = kind == null ? "tap" : kind;
-        /* 120Hz 零卡顿：缓存开关与 Vibrator 并异步派发 Binder IPC，绝不在点击热路径阻塞 JS 线程 */
-        enqueuePersist(new Runnable() {
+        /* 120Hz 零卡顿：使用独立 HAPTIC_EXEC 派发，绝不与 PERSIST_EXEC 上的 Keystore/fsync 写盘排队竞争 */
+        try { HAPTIC_EXEC.execute(new Runnable() {
             @Override public void run() {
                 try {
                     Vibrator v = sCachedVibrator;
@@ -836,7 +856,7 @@ public final class MirrorNativeKit {
                     }
                 } catch (Exception ignored) {}
             }
-        });
+        }); } catch (Throwable ignoredH) {}
     }
 
     private static volatile SecretKey cachedVaultKey = null;
@@ -2180,6 +2200,28 @@ public final class MirrorNativeKit {
     }
 
     /** J-34: commit + receipt; J-43 acctKey shape validated. */
+    static void syncBgAcctLsFromCred(Context ctx, String origin, String acctKey, JSONObject credObj) {
+        if (ctx == null || origin == null || !isValidAcctKey(acctKey) || credObj == null) return;
+        String normOrigin = originOfUrl(origin);
+        if (normOrigin.length() == 0) return;
+        String wt = credObj.optString("webToken", "");
+        String wr = credObj.optString("webRefresh", "");
+        String wa = credObj.optString("webAccessToken", "");
+        String wu = credObj.optString("webUserRaw", "");
+        if (wt.length() == 0 && wr.length() == 0 && wa.length() == 0 && wu.length() == 0) return;
+        try {
+            JSONObject snap = new JSONObject();
+            String prev = getAcctLs(ctx, normOrigin, acctKey);
+            if (prev != null && prev.length() > 2) { try { snap = new JSONObject(prev); } catch (Exception ignoredP) {} }
+            if (wt.length() > 0) { snap.put("auth_token", wt); snap.put("token", wt); }
+            if (wa.length() > 0) snap.put("access_token", wa);
+            else if (wt.length() > 0) snap.put("access_token", wt);
+            if (wr.length() > 0) snap.put("refresh_token", wr);
+            if (wu.length() > 0) { snap.put("auth_user", wu); snap.put("user", wu); }
+            saveAcctLs(ctx, normOrigin, acctKey, snap.toString());
+        } catch (Throwable ignoredLsSync) {}
+    }
+
     public static boolean saveAcctLs(Context ctx, String origin, String acctKey, String pairsJson) {
         if (ctx == null || origin == null || !isValidAcctKey(acctKey) || pairsJson == null) return false;
         String normOrigin = originOfUrl(origin);
@@ -2283,15 +2325,15 @@ public final class MirrorNativeKit {
                 }
             } catch (Throwable ignored) {}
         }
-        return "4.2.1";
+        return "4.2.2";
     }
 
     public static String getDeviceDiagInfoJson(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            o.put("versionName", "4.2.1");
-            o.put("versionCode", 4201);
-            o.put("apiLevel", 4201);
+            o.put("versionName", "4.2.2");
+            o.put("versionCode", 4202);
+            o.put("apiLevel", 4202);
             o.put("sdkInt", Build.VERSION.SDK_INT);
             o.put("release", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
             o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -2532,26 +2574,140 @@ public final class MirrorNativeKit {
         return nativePrefs(ctx).edit().putString(KEY_THEME_MODE, m).commit();
     }
 
-    public static void saveWebDavConfig(Context ctx, String url, String user, String pass,
-                                        String remoteFile, boolean autoDaily,
-                                        String encPass, boolean clearEncPass) {
+    private static String webDavTargetIdentity(String url, String user) {
+        String orig = "";
         try {
-            String cleanUrl = url == null ? "" : url.trim();
-            if (cleanUrl.length() > 0 && !cleanUrl.contains("://")) cleanUrl = "https://" + cleanUrl;
-            JSONObject o = new JSONObject();
-            o.put("url", cleanUrl);
-            o.put("user", user == null ? "" : user.trim());
-            o.put("remoteFile", (remoteFile == null || remoteFile.trim().length() == 0)
-                    ? "jingzhan-backup.json" : remoteFile.trim());
-            o.put("autoDaily", autoDaily);
-            nativePrefs(ctx).edit().putString(KEY_WEBDAV_CFG, encryptPrefValue(ctx, o.toString())).commit();
-            if (pass != null && pass.length() > 0) vaultWrite(ctx, "sys:webdav_pass", pass);
-            if (clearEncPass) {
-                vaultRemove(ctx, "sys:webdav_enc");
-            } else if (encPass != null && encPass.length() > 0) {
-                vaultWrite(ctx, "sys:webdav_enc", encPass);
+            orig = originOfUrl(normalizeHttpUrl(url == null ? "" : url.trim()));
+        } catch (Exception e) {
+            orig = "";
+        }
+        String u = user == null ? "" : user.trim();
+        return orig + "|" + u;
+    }
+
+    private static String readBoundWebDavPassword(Context ctx, JSONObject cfg, String url, String user) {
+        String p = vaultRead(ctx, "sys:webdav_pass");
+        if (p == null || p.length() == 0) return "";
+        String wantTarget = webDavTargetIdentity(url, user);
+        if (wantTarget.startsWith("|")) return "";
+        String bound = cfg != null ? cfg.optString("passBoundTarget", "") : "";
+        if (bound.length() == 0 && cfg != null) {
+            String savedUrl = cfg.optString("url", "");
+            if (savedUrl.length() > 0) {
+                bound = webDavTargetIdentity(savedUrl, cfg.optString("user", ""));
             }
-        } catch (Exception ignored) {}
+        }
+        return bound.length() > 0 && bound.equals(wantTarget) ? p : "";
+    }
+
+    static final Object WEBDAV_CFG_LOCK = new Object();
+
+    private static void restoreVaultSlotBestEffort(Context ctx, String key, String prevVal) {
+        try {
+            if (prevVal != null && prevVal.length() > 0) vaultWrite(ctx, key, prevVal);
+            else vaultRemove(ctx, key);
+        } catch (Throwable ignoredRb) {}
+    }
+
+    /**
+     * JZ-03: Transactional WebDAV config + Vault password update under WEBDAV_CFG_LOCK.
+     * Verifies every Vault & SharedPreferences commit receipt and readback; rolls back
+     * on any partial failure so target and password can never split-brain.
+     */
+    public static boolean saveWebDavConfig(Context ctx, String url, String user, String pass,
+                                           String remoteFile, boolean autoDaily,
+                                           String encPass, boolean clearEncPass) {
+        if (ctx == null) return false;
+        synchronized (WEBDAV_CFG_LOCK) {
+            String prevCfgRaw = "{}";
+            String prevPass = "";
+            String prevEnc = "";
+            boolean passTouched = false;
+            boolean encTouched = false;
+            try {
+                String cleanUrl = url == null ? "" : url.trim();
+                if (cleanUrl.length() > 0 && !cleanUrl.contains("://")) cleanUrl = "https://" + cleanUrl;
+                String cleanUser = user == null ? "" : user.trim();
+                String cleanFile = (remoteFile == null || remoteFile.trim().length() == 0)
+                        ? "jingzhan-backup.json" : remoteFile.trim();
+
+                prevCfgRaw = readWebDavCfgRaw(ctx);
+                prevPass = vaultRead(ctx, "sys:webdav_pass");
+                prevEnc = vaultRead(ctx, "sys:webdav_enc");
+                JSONObject prevCfg = new JSONObject(prevCfgRaw);
+                String prevUrl = prevCfg.optString("url", "");
+                String prevUser = prevCfg.optString("user", "");
+                String prevBound = prevCfg.optString("passBoundTarget",
+                        prevUrl.length() > 0 ? webDavTargetIdentity(prevUrl, prevUser) : "");
+                String newTarget = cleanUrl.length() > 0 ? webDavTargetIdentity(cleanUrl, cleanUser) : "";
+                boolean hasNewPass = pass != null && pass.length() > 0;
+                boolean targetChanged = prevBound.length() > 0 && !prevBound.equals(newTarget);
+
+                JSONObject o = new JSONObject();
+                o.put("url", cleanUrl);
+                o.put("user", cleanUser);
+                o.put("remoteFile", cleanFile);
+                o.put("autoDaily", autoDaily);
+                String wantBound = "";
+                if (hasNewPass && newTarget.length() > 0) {
+                    wantBound = newTarget;
+                    o.put("passBoundTarget", wantBound);
+                } else if (!targetChanged && prevBound.length() > 0) {
+                    wantBound = prevBound;
+                    o.put("passBoundTarget", wantBound);
+                }
+
+                if (hasNewPass) {
+                    if (!vaultWrite(ctx, "sys:webdav_pass", pass)) return false;
+                    passTouched = true;
+                } else if (targetChanged) {
+                    if (!vaultRemove(ctx, "sys:webdav_pass")) return false;
+                    passTouched = true;
+                }
+
+                if (clearEncPass) {
+                    if (!vaultRemove(ctx, "sys:webdav_enc")) {
+                        if (passTouched) restoreVaultSlotBestEffort(ctx, "sys:webdav_pass", prevPass);
+                        return false;
+                    }
+                    encTouched = true;
+                } else if (encPass != null && encPass.length() > 0) {
+                    if (!vaultWrite(ctx, "sys:webdav_enc", encPass)) {
+                        if (passTouched) restoreVaultSlotBestEffort(ctx, "sys:webdav_pass", prevPass);
+                        return false;
+                    }
+                    encTouched = true;
+                }
+
+                boolean cfgOk = nativePrefs(ctx).edit()
+                        .putString(KEY_WEBDAV_CFG, encryptPrefValue(ctx, o.toString())).commit();
+                boolean verified = false;
+                if (cfgOk) {
+                    JSONObject rb = new JSONObject(readWebDavCfgRaw(ctx));
+                    verified = cleanUrl.equals(rb.optString("url", ""))
+                            && cleanUser.equals(rb.optString("user", ""))
+                            && wantBound.equals(rb.optString("passBoundTarget", ""));
+                }
+                if (!cfgOk || !verified) {
+                    if (passTouched) restoreVaultSlotBestEffort(ctx, "sys:webdav_pass", prevPass);
+                    if (encTouched) restoreVaultSlotBestEffort(ctx, "sys:webdav_enc", prevEnc);
+                    try {
+                        nativePrefs(ctx).edit()
+                                .putString(KEY_WEBDAV_CFG, encryptPrefValue(ctx, prevCfgRaw)).commit();
+                    } catch (Throwable ignoredCfgRb) {}
+                    appendDiagLogEx(ctx, "ERR", "webdav", "save-cfg", 0,
+                            "WebDAV 配置原子提交或回读校验失败，已回滚旧配置与密码", false);
+                    return false;
+                }
+                return true;
+            } catch (Exception e) {
+                if (passTouched) restoreVaultSlotBestEffort(ctx, "sys:webdav_pass", prevPass);
+                if (encTouched) restoreVaultSlotBestEffort(ctx, "sys:webdav_enc", prevEnc);
+                appendDiagLogEx(ctx, "ERR", "webdav", "save-cfg", 0,
+                        "WebDAV 配置保存异常已回滚: " + formatThrowableBrief(e), false);
+                return false;
+            }
+        }
     }
 
     private static String readWebDavCfgRaw(Context ctx) {
@@ -2608,10 +2764,7 @@ public final class MirrorNativeKit {
             String actualPass = pass;
             if (actualPass == null || actualPass.length() == 0) {
                 JSONObject savedCfg = new JSONObject(readWebDavCfgRaw(ctx));
-                String savedBase = savedCfg.optString("url", "");
-                if (savedBase.length() > 0 && originOfUrl(safeUrl).equals(originOfUrl(savedBase))) {
-                    actualPass = vaultRead(ctx, "sys:webdav_pass");
-                }
+                actualPass = readBoundWebDavPassword(ctx, savedCfg, safeUrl, user);
             }
             // J-18: WebDAV private host goes through the same opt-in gate;
             // the explicitly saved WebDAV origin counts as the configured row.
@@ -2634,18 +2787,40 @@ public final class MirrorNativeKit {
     }
 
     public static JSONObject webdavUpload(Context ctx, String content) {
+        return webdavUpload(ctx, content, null, false);
+    }
+
+    /**
+     * JZ-04: Accepts an immutable encPassSnapshot read once under WEBDAV_CFG_LOCK
+     * alongside config/password so concurrent clearEncPass cannot downgrade an
+     * in-flight sensitive backup to plaintext.
+     */
+    public static JSONObject webdavUpload(Context ctx, String content,
+                                          String encPassSnapshot, boolean requireEncrypted) {
         JSONObject res = new JSONObject();
         try {
             if (!RustCoreBridge.isAvailable()) throw new Exception("Rust 核心库未加载");
-            JSONObject cfg = new JSONObject(readWebDavCfgRaw(ctx));
-            String base = cfg.optString("url", "");
-            String user = cfg.optString("user", "");
-            String rfile = cfg.optString("remoteFile", "jingzhan-backup.json");
-            String pass = vaultRead(ctx, "sys:webdav_pass");
-            String encPass = vaultRead(ctx, "sys:webdav_enc");
+            final String base;
+            final String user;
+            final String rfile;
+            final String pass;
+            final String encPass;
+            final String savedOrig;
+            synchronized (WEBDAV_CFG_LOCK) {
+                JSONObject cfg = new JSONObject(readWebDavCfgRaw(ctx));
+                base = cfg.optString("url", "");
+                user = cfg.optString("user", "");
+                rfile = cfg.optString("remoteFile", "jingzhan-backup.json");
+                pass = readBoundWebDavPassword(ctx, cfg, base, user);
+                encPass = (encPassSnapshot != null) ? encPassSnapshot : vaultRead(ctx, "sys:webdav_enc");
+                savedOrig = savedWebDavOrigin(ctx);
+            }
             if (base.length() == 0) throw new Exception("请先配置 WebDAV 地址");
+            if (requireEncrypted && (encPass == null || encPass.length() == 0)) {
+                throw new Exception("备份含敏感凭据但加密口令为空，已中止明文上传");
+            }
             JSONObject rUp = RustCoreBridge.webdavUpload(ctx, normalizeHttpUrl(base), rfile, user, pass, encPass, content,
-                    privateHostGate(ctx, normalizeHttpUrl(base), savedWebDavOrigin(ctx)));
+                    privateHostGate(ctx, normalizeHttpUrl(base), savedOrig));
             if (rUp.optBoolean("ok", false)) {
                 nativePrefs(ctx).edit().putString(KEY_WEBDAV_LAST_DAY, todayStr()).apply();
             } else {
@@ -2672,7 +2847,7 @@ public final class MirrorNativeKit {
             String base = cfg.optString("url", "");
             String user = cfg.optString("user", "");
             String rfile = cfg.optString("remoteFile", "jingzhan-backup.json");
-            String pass = vaultRead(ctx, "sys:webdav_pass");
+            String pass = readBoundWebDavPassword(ctx, cfg, base, user);
             String encPass = (overrideEncPass != null && overrideEncPass.length() > 0)
                     ? overrideEncPass : vaultRead(ctx, "sys:webdav_enc");
             if (base.length() == 0) throw new Exception("请先配置 WebDAV 地址");
@@ -3056,11 +3231,23 @@ public final class MirrorNativeKit {
         try {
             scheduleDailyAlarmOnly(ctx);
             JSONObject cfg = new JSONObject(getBgScheduleConfigJson(ctx));
+            boolean bgCheckin = cfg.optBoolean("bgCheckin", false);
             boolean bgRefresh = cfg.optBoolean("bgRefresh", false);
             int wantNotify = cfg.optBoolean("notify", true) ? 1 : 0;
 
             JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
             if (js != null) {
+                if (!bgCheckin) {
+                    js.cancel(JOB_ID_RETRY_CHECKIN);
+                    try {
+                        JobInfo pendOneshot = js.getPendingJob(JOB_ID_ONESHOT_CHECKIN);
+                        boolean isManualOne = pendOneshot != null && pendOneshot.getExtras() != null
+                                && pendOneshot.getExtras().getInt("userInitiated", 0) == 1;
+                        if (pendOneshot != null && !isManualOne) {
+                            js.cancel(JOB_ID_ONESHOT_CHECKIN);
+                        }
+                    } catch (Throwable ignoredCancelOne) {}
+                }
                 if (bgRefresh) {
                     JobInfo existing = js.getPendingJob(JOB_ID_PERIODIC);
                     boolean alreadySame = existing != null
@@ -3085,6 +3272,10 @@ public final class MirrorNativeKit {
             } else if (bgRefresh) {
                 return false;
             }
+            try {
+                Class<?> wmCls = Class.forName("com.adcc.relaypreview.MirrorWorkScheduler");
+                wmCls.getMethod("syncSchedule", Context.class).invoke(null, ctx);
+            } catch (Throwable ignoredWm) {}
             return true;
         } catch (Exception e) {
             appendDiagLog(ctx, "bg", "schedule", 0, String.valueOf(e));
@@ -3154,6 +3345,7 @@ public final class MirrorNativeKit {
             pb.putInt("doCheckin", doCheckin ? 1 : 0);
             pb.putInt("doRefresh", doRefresh ? 1 : 0);
             pb.putInt("notify", notify ? 1 : 0);
+            pb.putInt("userInitiated", userInitiated ? 1 : 0);
             int jobId = doCheckin ? JOB_ID_ONESHOT_CHECKIN : JOB_ID_ONESHOT_REFRESH;
             int res = JobScheduler.RESULT_FAILURE;
             if (userInitiated && Build.VERSION.SDK_INT >= 31) {
@@ -3205,6 +3397,8 @@ public final class MirrorNativeKit {
      *  cross-account bleed). J-43: malformed acctKey reads nothing. */
     private static String readCookieHeaderForAcct(Context ctx, String origin, String acctKey, boolean allowCmFallback) {
         if (!isValidAcctKey(acctKey)) return null;
+        final CookieManager profileCmInst = allowCmFallback
+                ? MainActivity.resolveAccountProfileCookieManager(acctKey, false) : null;
         synchronized (COOKIE_VAULT_LOCK) {
             try {
                 String normOrig = originOfUrl(origin);
@@ -3212,9 +3406,9 @@ public final class MirrorNativeKit {
                 SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREF_ACCT_COOKIES, Context.MODE_PRIVATE);
                 String curActive = sp.getString("act|" + normOrig, null);
                 boolean actIsMine = acctKey.equals(curActive);
-                if (allowCmFallback && actIsMine) {
+                if (allowCmFallback && (profileCmInst != null || actIsMine)) {
                     try {
-                        CookieManager cmInst = CookieManager.getInstance();
+                        CookieManager cmInst = profileCmInst != null ? profileCmInst : CookieManager.getInstance();
                         java.util.LinkedHashMap<String, String> cMap = new java.util.LinkedHashMap<String, String>();
                         String[] cPaths = new String[]{"", "/api/user/auth", "/api/user/auth/refresh", "/auth/status"};
                         for (String cp : cPaths) {
@@ -3397,7 +3591,7 @@ public final class MirrorNativeKit {
                     domains.add("." + pd);
                 }
             }
-            String[] paths = new String[]{"/", "/api", "/api/user", "/api/v1", "/auth", "/console"};
+            String[] paths = new String[]{"/", "/api", "/api/user", "/api/v1", "/auth", "/console", "/checkin", "/checkin/api"};
             for (String name : names) {
                 if (name == null || name.length() == 0) continue;
                 String lowN = name.toLowerCase(Locale.US);
@@ -3425,7 +3619,7 @@ public final class MirrorNativeKit {
                                              java.util.HashSet<String> removed) {
         try {
             java.util.HashMap<String, String> live = new java.util.HashMap<String, String>();
-            String[] urls = new String[]{origin, origin + "/api", origin + "/api/user/auth/refresh", origin + "/auth/status"};
+            String[] urls = new String[]{origin, origin + "/api", origin + "/api/user/auth/refresh", origin + "/auth/status", origin + "/checkin", origin + "/checkin/api"};
             for (String u : urls) {
                 String raw = cm.getCookie(u);
                 if (raw == null || raw.length() == 0) continue;
@@ -3460,6 +3654,7 @@ public final class MirrorNativeKit {
     private static boolean persistBgSetCookies(Context ctx, JSONObject st, String siteOrig, String acctKey,
                                                boolean allowSiteCm, boolean allowApiCm, JSONArray scArr) {
         if (ctx == null || st == null || scArr == null || scArr.length() == 0 || !isValidAcctKey(acctKey)) return true;
+        final CookieManager profileCm = MainActivity.resolveAccountProfileCookieManager(acctKey, false);
         try {
             synchronized (COOKIE_VAULT_LOCK) {
                 SharedPreferences ckSp = ctx.getApplicationContext().getSharedPreferences(PREF_ACCT_COOKIES, Context.MODE_PRIVATE);
@@ -3526,6 +3721,12 @@ public final class MirrorNativeKit {
                     String curActiveCm = ckSp.getString("act|" + normOrig, null);
                     boolean cmSafe = curActiveCm != null && curActiveCm.equals(acctKey);
                     boolean origAllowCm = normOrig.equals(allowOrig1) ? allowSiteCm : allowApiCm;
+                    if (origAllowCm && profileCm != null) {
+                        for (String scValP : ent.getValue()) {
+                            try { profileCm.setCookie(normOrig, scValP); } catch (Throwable ignoredPsc) {}
+                        }
+                        MainActivity.awaitCookieManagerBarrier(profileCm, normOrig);
+                    }
                     if (origAllowCm && cmSafe) {
                         CookieManager cm = CookieManager.getInstance();
                         if (cm != null) {
@@ -3791,7 +3992,7 @@ public final class MirrorNativeKit {
                 res.put("reasonCode", skippedReason);
                 res.put("skipReason", skippedReason);
                 res.put("pageModePending", true);
-                if ("page_exec_proxy".equals(skippedReason)) res.put("pageModeTerminal", true);
+                if ("relogin_bg_proxy".equals(skippedReason) || "page_exec_proxy".equals(skippedReason)) res.put("pageModeTerminal", true);
                 res.put("pending", true);
                 res.put("checkinMethod", "bg_relogin_exec");
                 appendDiagLog(ctx, "bg-relogin", dispName, 0,
@@ -3846,6 +4047,8 @@ public final class MirrorNativeKit {
                     JSONObject committedLs = patchStoreCredFieldsCas(ctx, credKey, lsPatch, null, expectedCredRef[0]);
                     if (committedLs != null) {
                         expectedCredRef[0] = new JSONObject(committedLs.toString());
+                        String lsOrigSync = originOfUrl(st.optString("siteUrl", st.optString("url", "")));
+                        syncBgAcctLsFromCred(ctx, lsOrigSync, acctKey, committedLs);
                         if (cred != null) {
                             Iterator<String> lIt = lsPatch.keys();
                             while (lIt.hasNext()) {
@@ -4254,7 +4457,15 @@ public final class MirrorNativeKit {
                     JSONObject res2 = RustCoreBridge.bgSyncAccount(req2, waCb);
                     if (res2 != null && res2.has("balance") && !res2.isNull("balance")) {
                         double after = res2.optDouble("balance");
-                        double reward = verdict.optDouble("reward", 0);
+                        double rawReward = verdict.optDouble("reward", 0);
+                        double rewardScale = 1.0;
+                        JSONObject metricsObj = pack.optJSONObject("metrics");
+                        JSONObject balMeta = metricsObj != null ? metricsObj.optJSONObject("balance") : null;
+                        if (balMeta != null) {
+                            double sc = balMeta.optDouble("scale", 1.0);
+                            if (sc > 0.0 && !Double.isNaN(sc) && !Double.isInfinite(sc)) rewardScale = sc;
+                        }
+                        double reward = rawReward > 0.0 ? (rawReward * rewardScale) : 0.0;
                         credited = BgPageExecLogic.deltaCredited(beforeBal,
                                 Double.valueOf(after),
                                 reward > 0 ? Double.valueOf(reward) : null);
@@ -4271,7 +4482,15 @@ public final class MirrorNativeKit {
                     res.put("checkinOutcome", "done");
                     res.put("pending", false);
                     res.put("pageModePending", false);
-                    double spAmt = spVerifiedDelta > 0.0001 ? spVerifiedDelta : verdict.optDouble("reward", 0);
+                    double rawSpAmt = verdict.optDouble("reward", 0);
+                    double spScale = 1.0;
+                    JSONObject spMetrics = pack.optJSONObject("metrics");
+                    JSONObject spBalMeta = spMetrics != null ? spMetrics.optJSONObject("balance") : null;
+                    if (spBalMeta != null) {
+                        double sc2 = spBalMeta.optDouble("scale", 1.0);
+                        if (sc2 > 0.0 && !Double.isNaN(sc2) && !Double.isInfinite(sc2)) spScale = sc2;
+                    }
+                    double spAmt = spVerifiedDelta > 0.0001 ? spVerifiedDelta : (rawSpAmt > 0.0 ? rawSpAmt * spScale : 0.0);
                     if (spAmt > 0.0001) {
                         if (isPointsStation(st)) res.put("deltaPoints", spAmt);
                         else if (st.optBoolean("voCny", false)) res.put("deltaCny", spAmt);
@@ -4415,7 +4634,7 @@ public final class MirrorNativeKit {
                 res.put("reasonCode", skippedReason);
                 res.put("skipReason", skippedReason);
                 res.put("pageModePending", true);
-                if ("page_exec_proxy".equals(skippedReason)) res.put("pageModeTerminal", true);
+                if ("relogin_bg_proxy".equals(skippedReason) || "page_exec_proxy".equals(skippedReason)) res.put("pageModeTerminal", true);
                 res.put("pending", true);
                 res.put("checkinMethod", "bg_page_exec");
                 appendDiagLog(ctx, "bg-page", dispName, 0,
@@ -4617,6 +4836,8 @@ public final class MirrorNativeKit {
                     JSONObject committedLs = patchStoreCredFieldsCas(ctx, credKey, lsPatch, null, expectedCredRef[0]);
                     if (committedLs != null) {
                         expectedCredRef[0] = new JSONObject(committedLs.toString());
+                        String lsOrigSync = originOfUrl(st.optString("siteUrl", st.optString("url", "")));
+                        syncBgAcctLsFromCred(ctx, lsOrigSync, acctKey, committedLs);
                         if (cred != null) {
                             Iterator<String> lIt = lsPatch.keys();
                             while (lIt.hasNext()) {
@@ -4917,6 +5138,8 @@ public final class MirrorNativeKit {
             req.put("isPoints", isPointsStation(st));
             req.put("isTokens", isTokensStation(st));
             req.put("isVoCny", st.optBoolean("voCny", false));
+            String stNativeCur = st.optString("nativeCurrency", st.optString("voCurrency", "")).trim().toUpperCase(Locale.US);
+            if (stNativeCur.length() > 0) req.put("nativeCurrency", stNativeCur);
             // custom + sensitive headers (probe/checkin parity)
             JSONObject customHdrs = new JSONObject();
             JSONObject rawCustom = st.optJSONObject("customHeaders");
@@ -5173,6 +5396,7 @@ public final class MirrorNativeKit {
                                         }
                                         if (committed.has("credGen")) fCred.put("credGen", committed.optLong("credGen", 0L));
                                     }
+                                    syncBgAcctLsFromCred(fCtx, fSiteOrig, fAcctKey, committed);
                                 }
                             }
                             // P0-4: NewAPI 轮换响应携带的 Set-Cookie 同步 write-ahead 落盘
@@ -5185,7 +5409,35 @@ public final class MirrorNativeKit {
                         }
                     }
                 };
+                boolean origDoCheckinSp = req.optBoolean("doCheckin", false);
+                boolean spApiPreempt = false;
+                if (origDoCheckinSp && st != null && st.optJSONObject("plugin") != null) {
+                    StationPackNative.applyNativeBgState(ctx, st);
+                    JSONObject plPre = st.optJSONObject("plugin");
+                    JSONObject ckApiPre = st.optJSONObject("ckApi");
+                    boolean hasCustomCkApiPre = ckApiPre != null && ckApiPre.optBoolean("custom", false);
+                    if (plPre != null && !hasCustomCkApiPre && "api".equals(plPre.optString("mode", ""))
+                            && plPre.optBoolean("bgAllowed", false) && !plPre.optBoolean("downgraded", true)) {
+                        JSONObject spEntPre = StationPackNative.findSyncedPack(ctx, plPre.optString("id", ""));
+                        if (spEntPre != null && spEntPre.optBoolean("bgAllowed", false)
+                                && !spEntPre.optBoolean("downgraded", true)) {
+                            spApiPreempt = true;
+                            req.put("doCheckin", false);
+                        }
+                    }
+                }
                 res = RustCoreBridge.bgSyncAccount(req, waCb);
+                if (spApiPreempt) {
+                    req.put("doCheckin", true);
+                    mergeBgStationPackApi(ctx, st, cred, credKey, acctKey, deadlineMs,
+                            req, res, guardPrefKey, guardDayStr, guardTs, expectedCredRef, waCb);
+                    String spOutAfter = res.optString("checkinOutcome", "");
+                    if (res.optBoolean("spInvalidated", false)
+                            || (spOutAfter.length() == 0 && !res.optBoolean("expired", false)
+                                && !res.optBoolean("ckAmbiguousManual", false))) {
+                        res = RustCoreBridge.bgSyncAccount(req, waCb);
+                    }
+                }
                 if (res.optBoolean("ckGuardCleared", false) && guardPrefKey.length() > 0) {
                     nativePrefs(ctx).edit().remove(guardPrefKey).commit();
                     if (credKey != null && credKey.length() > 0) {
@@ -5211,6 +5463,7 @@ public final class MirrorNativeKit {
                     JSONObject committedEnd = patchStoreCredFieldsCas(ctx, credKey, patch, rems, expectedCredRef[0]);
                     if (committedEnd != null) {
                         expectedCredRef[0] = new JSONObject(committedEnd.toString());
+                        syncBgAcctLsFromCred(ctx, siteOrig, acctKey, committedEnd);
                     }
                     if (committedEnd != null && cred != null) {
                         if (patch != null) {
@@ -5298,11 +5551,24 @@ public final class MirrorNativeKit {
                         req, res, guardPrefKey, guardDayStr, guardTs, expectedCredRef, waCb);
                 if (wasSessionRecovery && res.optBoolean("sessionRecovered", false)
                         && res.optBoolean("pageExecTask", false)) {
+                    if (cred != null) {
+                        if (cred.optString("webToken", "").length() > 0) req.put("webToken", cred.optString("webToken", ""));
+                        if (cred.optString("webAccessToken", "").length() > 0) req.put("webAccessToken", cred.optString("webAccessToken", ""));
+                        if (cred.optString("webUserId", "").length() > 0) req.put("webUserId", cred.optString("webUserId", ""));
+                    }
+                    String freshCkAfterRec = readCookieHeaderForAcct(ctx, siteOrig, acctKey, allowCmFallback);
+                    if (freshCkAfterRec != null && freshCkAfterRec.length() > 0) req.put("cookie", freshCkAfterRec);
+                    if (apiOrigCk.length() > 0 && !apiOrigCk.equals(siteOrig)) {
+                        String freshApiCkAfterRec = readCookieHeaderForAcct(ctx, apiOrigCk, acctKey, allowApiCmFallback);
+                        if (freshApiCkAfterRec != null && freshApiCkAfterRec.length() > 0) req.put("apiCookie", freshApiCkAfterRec);
+                    }
                     mergeBgPageExec(ctx, st, cred, credKey, acctKey, allowCmFallback, allowApiCmFallback, deadlineMs,
                             req, res, guardPrefKey, guardDayStr, guardTs, expectedCredRef, waCb);
                 }
-                mergeBgStationPackApi(ctx, st, cred, credKey, acctKey, deadlineMs,
-                        req, res, guardPrefKey, guardDayStr, guardTs, expectedCredRef, waCb);
+                if (!spApiPreempt) {
+                    mergeBgStationPackApi(ctx, st, cred, credKey, acctKey, deadlineMs,
+                            req, res, guardPrefKey, guardDayStr, guardTs, expectedCredRef, waCb);
+                }
             } finally {
                 if (renewFuture != null) { try { renewFuture.cancel(false); } catch (Throwable ignoredRf) {} }
                 if (ckLockTok.length() > 0) releaseCheckinLockToken(ckLockKey, ckLockTok);
@@ -5981,7 +6247,8 @@ public final class MirrorNativeKit {
                             boolean ckDone = ckEligible && "done".equals(aCkState) && stToday.equals(a.optString("checkinDay", ""));
                             if (ckEligible) { totalElig++; stAnyCkElig = true; }
                             String apiProbe = "skip";
-                            String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0, deltaCny = 0.0;
+                            String ckOutcome = null; long ckOccurredAt = 0L; double deltaUsd = 0.0, deltaPts = 0.0, deltaCny = 0.0, deltaNative = 0.0;
+                                String deltaCurIso = "";
                             boolean ckPendingManual = stToday.equals(a.optString("checkinPendingDay", ""));
                             boolean ckSiteOffToday = stToday.equals(a.optString("siteCkOffDay", ""));
                             boolean hasCustomCkApi = st.optJSONObject("ckApi") != null
@@ -6105,7 +6372,7 @@ public final class MirrorNativeKit {
                                     ckSkipText = bgReasonCode.startsWith("relogin_bg_")
                                             ? reloginReasonText(bgReasonCode)
                                             : pageExecReasonText(bgReasonCode);
-                                    if (bgReasonCode.startsWith("relogin_bg_")) reloginCkN++;
+                                    if (bgReasonCode.startsWith("relogin_bg_") && !"relogin_bg_done".equals(bgReasonCode)) reloginCkN++;
                                 }
                                 if (rs.optString("skipReason", "").length() > 0 && ckSkipReason.length() == 0) {
                                     ckSkipReason = rs.optString("skipReason", "");
@@ -6205,6 +6472,8 @@ public final class MirrorNativeKit {
                                     deltaUsd = rs.optDouble("deltaUsd", 0.0);
                                     deltaPts = rs.optDouble("deltaPoints", 0.0);
                                     deltaCny = rs.optDouble("deltaCny", 0.0);
+                                    deltaNative = rs.optDouble("deltaNative", 0.0);
+                                    deltaCurIso = rs.optString("deltaCurrency", "").trim().toUpperCase(Locale.US);
                                     if (deltaUsd > 0.0001) totalDeltaUsd += deltaUsd;
                                 } else if ("site_disabled".equals(ckOutcome)) {
                                     stToday = stationDayAt(ckOccurredAt, acctClockOffMs, stTzMin);
@@ -6390,6 +6659,7 @@ public final class MirrorNativeKit {
                                 if (deltaUsd > 0.0001) { up.put("deltaUsd", deltaUsd); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("usd", deltaUsd).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 else if (deltaPts > 0.0001) { up.put("deltaPoints", deltaPts); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("points", deltaPts).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 else if (deltaCny > 0.0001) { up.put("deltaCny", deltaCny); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("cny", deltaCny).put("at", effCkAt)); up.put("deltaLedger", dl); }
+                                else if (deltaNative > 0.0001 && deltaCurIso.length() > 0) { up.put("deltaNative", deltaNative); up.put("deltaCurrency", deltaCurIso); up.put("deltaDay", effBizDay); JSONArray dl = new JSONArray(); dl.put(new JSONObject().put("day", effBizDay).put("nativeAmt", deltaNative).put("currency", deltaCurIso).put("at", effCkAt)); up.put("deltaLedger", dl); }
                                 if (isExpired) {
                                     up.put("expired", true);
                                     up.put("expiredAt", nowTs);
@@ -6537,6 +6807,7 @@ public final class MirrorNativeKit {
                             }
                             /* v4.0.27 B3：多日未读签到进账按业务日期累积保留在 deltaLedger，绝不丢前一日收益 */
                             LinkedHashMap<String, double[]> ledgerByDay = new LinkedHashMap<String, double[]>();
+                            LinkedHashMap<String, String> nativeCurByDay = new LinkedHashMap<String, String>();
                             JSONArray prevLedger = prev.optJSONArray("deltaLedger");
                             if (prevLedger != null && prevLedger.length() > 0) {
                                 for (int li = 0; li < prevLedger.length(); li++) {
@@ -6545,18 +6816,24 @@ public final class MirrorNativeKit {
                                     String ld = lo.optString("day", "");
                                     if (ld.length() == 0) continue;
                                     double[] acc = ledgerByDay.get(ld);
-                                    if (acc == null) { acc = new double[]{0.0, 0.0, 0.0}; ledgerByDay.put(ld, acc); }
+                                    if (acc == null) { acc = new double[]{0.0, 0.0, 0.0, 0.0}; ledgerByDay.put(ld, acc); }
                                     acc[0] += lo.optDouble("usd", 0.0);
                                     acc[1] += lo.optDouble("points", 0.0);
                                     acc[2] += lo.optDouble("cny", 0.0);
+                                    acc[3] += lo.optDouble("nativeAmt", 0.0);
+                                    String lc = lo.optString("currency", "").trim().toUpperCase(Locale.US);
+                                    if (lc.length() > 0) nativeCurByDay.put(ld, lc);
                                 }
                             } else {
                                 double pUsd = prev.optDouble("deltaUsd", 0.0);
                                 double pPts = prev.optDouble("deltaPoints", 0.0);
                                 double pCny = prev.optDouble("deltaCny", 0.0);
+                                double pNat = prev.optDouble("deltaNative", 0.0);
+                                String pCur = prev.optString("deltaCurrency", "").trim().toUpperCase(Locale.US);
                                 String pDay = prev.optString("deltaDay", prevCkDay);
-                                if ((pUsd > 0.0001 || pPts > 0.0001 || pCny > 0.0001) && pDay.length() > 0) {
-                                    ledgerByDay.put(pDay, new double[]{pUsd, pPts, pCny});
+                                if ((pUsd > 0.0001 || pPts > 0.0001 || pCny > 0.0001 || pNat > 0.0001) && pDay.length() > 0) {
+                                    ledgerByDay.put(pDay, new double[]{pUsd, pPts, pCny, pNat});
+                                    if (pCur.length() > 0) nativeCurByDay.put(pDay, pCur);
                                 }
                             }
                             JSONArray nuLedger = nu.optJSONArray("deltaLedger");
@@ -6566,10 +6843,7 @@ public final class MirrorNativeKit {
                                     if (lo == null) continue;
                                     String ld = lo.optString("day", today);
                                     double[] acc = ledgerByDay.get(ld);
-                                    if (acc == null) { acc = new double[]{0.0, 0.0, 0.0}; ledgerByDay.put(ld, acc); }
-                                    // Same day already recorded as checkinDone on
-                                    // both sides = same grant re-reported after
-                                    // interruption; take max, never double-count.
+                                    if (acc == null) { acc = new double[]{0.0, 0.0, 0.0, 0.0}; ledgerByDay.put(ld, acc); }
                                     boolean sameGrant = prev.optBoolean("checkinDone", false)
                                             && nu.optBoolean("checkinDone", false)
                                             && ld.equals(prevCkDay);
@@ -6577,23 +6851,31 @@ public final class MirrorNativeKit {
                                         acc[0] = Math.max(acc[0], lo.optDouble("usd", 0.0));
                                         acc[1] = Math.max(acc[1], lo.optDouble("points", 0.0));
                                         acc[2] = Math.max(acc[2], lo.optDouble("cny", 0.0));
+                                        acc[3] = Math.max(acc[3], lo.optDouble("nativeAmt", 0.0));
                                     } else {
                                         acc[0] += lo.optDouble("usd", 0.0);
                                         acc[1] += lo.optDouble("points", 0.0);
                                         acc[2] += lo.optDouble("cny", 0.0);
+                                        acc[3] += lo.optDouble("nativeAmt", 0.0);
                                     }
+                                    String lc = lo.optString("currency", "").trim().toUpperCase(Locale.US);
+                                    if (lc.length() > 0) nativeCurByDay.put(ld, lc);
                                 }
                             } else {
                                 double nUsd = nu.optDouble("deltaUsd", 0.0);
                                 double nPts = nu.optDouble("deltaPoints", 0.0);
                                 double nCny = nu.optDouble("deltaCny", 0.0);
+                                double nNat = nu.optDouble("deltaNative", 0.0);
+                                String nCur = nu.optString("deltaCurrency", "").trim().toUpperCase(Locale.US);
                                 String nDay = nu.optString("deltaDay", today);
-                                if ((nUsd > 0.0001 || nPts > 0.0001 || nCny > 0.0001) && nDay.length() > 0) {
+                                if ((nUsd > 0.0001 || nPts > 0.0001 || nCny > 0.0001 || nNat > 0.0001) && nDay.length() > 0) {
                                     double[] acc = ledgerByDay.get(nDay);
-                                    if (acc == null) { acc = new double[]{0.0, 0.0, 0.0}; ledgerByDay.put(nDay, acc); }
+                                    if (acc == null) { acc = new double[]{0.0, 0.0, 0.0, 0.0}; ledgerByDay.put(nDay, acc); }
                                     acc[0] += nUsd;
                                     acc[1] += nPts;
                                     acc[2] += nCny;
+                                    acc[3] += nNat;
+                                    if (nCur.length() > 0) nativeCurByDay.put(nDay, nCur);
                                 }
                             }
                             if (!ledgerByDay.isEmpty()) {
@@ -6602,12 +6884,20 @@ public final class MirrorNativeKit {
                                 double totalLedgerUsd = 0.0;
                                 double totalLedgerPts = 0.0;
                                 double totalLedgerCny = 0.0;
+                                double totalLedgerNat = 0.0;
+                                String latestNatCur = "";
                                 for (Map.Entry<String, double[]> le : ledgerByDay.entrySet()) {
                                     JSONObject item = new JSONObject();
                                     item.put("day", le.getKey());
                                     if (le.getValue()[0] > 0.0001) { item.put("usd", le.getValue()[0]); totalLedgerUsd += le.getValue()[0]; }
                                     if (le.getValue()[1] > 0.0001) { item.put("points", le.getValue()[1]); totalLedgerPts += le.getValue()[1]; }
                                     if (le.getValue()[2] > 0.0001) { item.put("cny", le.getValue()[2]); totalLedgerCny += le.getValue()[2]; }
+                                    if (le.getValue()[3] > 0.0001) {
+                                        item.put("nativeAmt", le.getValue()[3]);
+                                        String nc = nativeCurByDay.get(le.getKey());
+                                        if (nc != null && nc.length() > 0) { item.put("currency", nc); latestNatCur = nc; }
+                                        totalLedgerNat += le.getValue()[3];
+                                    }
                                     mergedLedger.put(item);
                                     if (latestDay.length() == 0 || le.getKey().compareTo(latestDay) >= 0) {
                                         latestDay = le.getKey();
@@ -6617,6 +6907,10 @@ public final class MirrorNativeKit {
                                 if (totalLedgerUsd > 0.0001) prev.put("deltaUsd", totalLedgerUsd);
                                 if (totalLedgerPts > 0.0001) prev.put("deltaPoints", totalLedgerPts);
                                 if (totalLedgerCny > 0.0001) prev.put("deltaCny", totalLedgerCny);
+                                if (totalLedgerNat > 0.0001 && latestNatCur.length() > 0) {
+                                    prev.put("deltaNative", totalLedgerNat);
+                                    prev.put("deltaCurrency", latestNatCur);
+                                }
                                 prev.put("deltaDay", latestDay);
                             }
                             if (nu.has("expired")) {
@@ -6937,6 +7231,9 @@ public final class MirrorNativeKit {
                 summary.put("deltaUsd", totalDeltaUsd);
                 summary.put("totalElig", totalElig);
                 summary.put("metaEmpty", metaEmpty);
+                // v10-B01: preserve start-of-run business day so cross-midnight completion
+                // never marks the next calendar day as done.
+                summary.put("businessDay", today);
             } catch (Exception e) {
                 appendDiagLog(ctx, "bg", "run", 0, String.valueOf(e));
                 try {

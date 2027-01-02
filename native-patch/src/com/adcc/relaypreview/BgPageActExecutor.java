@@ -143,9 +143,9 @@ final class BgPageActExecutor {
                 pairs.put("token", "");
                 pairs.put("auth_user", "");
                 pairs.put("user", "");
+                pairs.put("__clearSess", "1");
+                pairs.put("__clearLsOnly", "1");
             }
-            pairs.put("__clearSess", "1");
-            pairs.put("__clearLsOnly", "1");
             if (nativeSnap != null) {
                 java.util.Iterator<String> it = nativeSnap.keys();
                 while (it.hasNext()) {
@@ -153,7 +153,10 @@ final class BgPageActExecutor {
                     pairs.put(k, nativeSnap.opt(k));
                 }
             }
-            if (webToken.length() > 0) pairs.put("auth_token", webToken);
+            if (webToken.length() > 0) {
+                pairs.put("auth_token", webToken);
+                pairs.put("token", webToken);
+            }
             if (webAccess.length() > 0) pairs.put("access_token", webAccess);
             else if (webToken.length() > 0) pairs.put("access_token", webToken);
             if (webRefresh.length() > 0) pairs.put("refresh_token", webRefresh);
@@ -450,6 +453,13 @@ final class BgPageActExecutor {
                 if (sink.isDead()) return;
                 try {
                     WebView wv = new WebView(appCtx);
+                    CookieManager cm = CookieManager.getInstance();
+                    try {
+                        Class<?> pCls = Class.forName("com.adcc.relaypreview.WebViewProfileBridge");
+                        java.lang.reflect.Method pM = pCls.getMethod("attachProfileAndGetCookieManager", WebView.class, String.class);
+                        Object pCm = pM.invoke(null, wv, acctKey);
+                        if (pCm instanceof CookieManager) cm = (CookieManager) pCm;
+                    } catch (Throwable ignoredProfileFallback) {}
                     sink.wvRef[0] = wv;
                     WebSettings s = wv.getSettings();
                     MainActivity.hardenRemoteWebSettings(s);
@@ -462,7 +472,6 @@ final class BgPageActExecutor {
                     }
                     String ua = MirrorNativeKit.getWebUaForOrigin(appCtx, fSiteOrigin);
                     if (ua != null && ua.length() > 0) s.setUserAgentString(ua);
-                    CookieManager cm = CookieManager.getInstance();
                     cm.setAcceptCookie(true);
                     cm.setAcceptThirdPartyCookies(wv, true);
                     wv.addJavascriptInterface(sink, "MuseWebActSink");
@@ -709,8 +718,12 @@ final class BgPageActExecutor {
         // 回收轮换 Cookie 到该账号快照（先过同步屏障再拍快照，gen 已变则快照层拒绝，防串号）。
         try {
             CookieManager cmSave = CookieManager.getInstance();
+            CookieManager profileCmSave = MainActivity.resolveAccountProfileCookieManager(acctKey, false);
             for (String org : origins) {
                 MainActivity.awaitCookieManagerBarrier(cmSave, org);
+                if (profileCmSave != null) {
+                    MainActivity.awaitCookieManagerBarrier(profileCmSave, org);
+                }
                 Long og = originGens.get(org);
                 MainActivity.saveOriginCookieSnapshotChecked(ctx, org, acctKey,
                         og != null ? og.longValue() : gen);

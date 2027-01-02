@@ -73,9 +73,14 @@ public class BgTaskJobService extends JobService {
         final int jobId = params.getJobId();
         PersistableBundle pb = params.getExtras();
         final boolean explicitCheckin = pb != null && pb.getInt("doCheckin", 0) == 1;
+        final boolean userInitiated = pb != null && pb.getInt("userInitiated", 0) == 1;
         final boolean doRefresh = pb == null || pb.getInt("doRefresh", 1) == 1;
         final boolean notify = pb == null || pb.getInt("notify", 1) == 1;
-        boolean wantCheckin = explicitCheckin;
+        boolean bgCheckinEnabledNow = true;
+        try {
+            bgCheckinEnabledNow = new JSONObject(MirrorNativeKit.getBgScheduleConfigJson(this)).optBoolean("bgCheckin", false);
+        } catch (Exception ignoredCfg0) {}
+        boolean wantCheckin = explicitCheckin && (userInitiated || bgCheckinEnabledNow);
         // R-02: periodic refresh doubles as check-in catch-up when due.
         final boolean upgradedPeriodic = !wantCheckin && isCheckinDueToday(this);
         if (upgradedPeriodic) {
@@ -120,9 +125,15 @@ public class BgTaskJobService extends JobService {
                 boolean effectiveDoCheckin = initialDoCheckin;
                 try {
                     if (myStopped.get()) return;
-                    // 周期升级型任务真正开始执行时再复核一次是否仍需签到，避免排队期间前序签到已完成导致重复触发。
-                    if (upgradedPeriodic && !isCheckinDueToday(BgTaskJobService.this)) {
-                        effectiveDoCheckin = false;
+                    // 周期升级型或非手动触发任务开始前复核配置：若用户已关闭自动签到开关则立即放弃签到
+                    if (effectiveDoCheckin && !userInitiated) {
+                        boolean stillEnabled = false;
+                        try {
+                            stillEnabled = new JSONObject(MirrorNativeKit.getBgScheduleConfigJson(BgTaskJobService.this)).optBoolean("bgCheckin", false);
+                        } catch (Exception ignoredCfg1) {}
+                        if (!stillEnabled || (upgradedPeriodic && !isCheckinDueToday(BgTaskJobService.this))) {
+                            effectiveDoCheckin = false;
+                        }
                     }
                     // 任务真正开始才启动预算：deadline 与 watchdog
                     // 同源于这一刻，排队等待不计入 RUN_BUDGET_MS。
@@ -211,7 +222,9 @@ public class BgTaskJobService extends JobService {
     private boolean handleCheckinOutcome(JSONObject summary, boolean threw, boolean stoppedBySystem) {
         try {
             SharedPreferences sp = MirrorNativeKit.nativePrefs(this);
-            String today = MirrorNativeKit.todayStr();
+            // v10-B01: use start-of-run businessDay so cross-midnight completion never marks next day done.
+            String runDay = summary != null ? summary.optString("businessDay", "").trim() : "";
+            String today = runDay.length() > 0 ? runDay : MirrorNativeKit.todayStr();
             boolean ok = !threw && summary != null && summary.optBoolean("ok", false);
             int manualCk = summary != null ? summary.optInt("manualCk", 0) : 0;
             int retryableCk = summary != null ? summary.optInt("retryableCk", 0) : 0;
@@ -234,14 +247,20 @@ public class BgTaskJobService extends JobService {
             // 判定走纯逻辑：expired/skippedManual/reloginCk 后台终局
             // （重试修不好、不空转）但不标 done，前台处理后 catch-up
             // 仍可跑；reloginCk 已不计 manualCk。
+            boolean interruptedRun = summary != null && summary.optBoolean("interrupted", false);
+            boolean hasSummaryErr = summary != null && summary.optString("error", "").trim().length() > 0;
+            boolean summaryFailed = threw || summary == null || interruptedRun || hasSummaryErr;
             int pageModeTerminal = summary != null ? summary.optInt("pageModeTerminal", 0) : 0;
             int windowDeferredCk = summary != null ? summary.optInt("windowDeferredCk", 0) : 0;
             int decision = ResidualFixLogic.checkinOutcomeDecision(
-                    threw || summary == null, false, manualCk, pageModeTerminal,
+                    summaryFailed, false, manualCk, pageModeTerminal,
                     retryableCk, expiredTotal, reloginCk, skippedManual,
                     pageModePending, metaEmpty);
+            if (!summaryFailed && !ok && decision == 0) {
+                decision = 1;
+            }
             if (decision != 1) {
-                if (decision == 0 && windowDeferredCk == 0) {
+                if (decision == 0 && ok && windowDeferredCk == 0) {
                     sp.edit()
                             .putString(BgAlarmReceiver.KEY_DAILY_DONE_DAY, today)
                             .putInt(KEY_RETRY_COUNT, 0)
@@ -290,10 +309,20 @@ public class BgTaskJobService extends JobService {
             long deadline = Math.max(Math.min(untilEod, latency + 30L * 60L * 1000L), 5L * 60L * 1000L);
             latency = Math.min(latency, Math.max(60L * 1000L, deadline - 60L * 1000L));
 
+            boolean cfgStillOn = false;
+            try {
+                cfgStillOn = new JSONObject(MirrorNativeKit.getBgScheduleConfigJson(this)).optBoolean("bgCheckin", false);
+            } catch (Exception ignoredRetryCfg) {}
+            if (!cfgStillOn) {
+                MirrorNativeKit.appendDiagLogEx(this, "INFO", "bg-job", "retry-skip-disabled", 0,
+                        "自动签到开关已关闭，取消后续持久化重试", false);
+                return 0;
+            }
             PersistableBundle pb = new PersistableBundle();
             pb.putInt("doCheckin", 1);
             pb.putInt("doRefresh", 1);
             pb.putInt("notify", notify ? 1 : 0);
+            pb.putInt("userInitiated", 0);
             JobInfo.Builder b = new JobInfo.Builder(
                     MirrorNativeKit.JOB_ID_RETRY_CHECKIN,
                     new ComponentName(this, BgTaskJobService.class))

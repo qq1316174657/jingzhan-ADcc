@@ -155,7 +155,8 @@ final class BgPageExecLogic {
         }
     }
 
-    private static JSONObject cleanRegion(JSONObject raw) {
+    /** Single Java source of truth for ckBtnRegion schema validation (shared by LoginActivity & BgPageExecLogic, ADR-007). */
+    public static JSONObject cleanRegion(JSONObject raw) {
         if (raw == null) return null;
         try {
             double x = raw.optDouble("x", Double.NaN);
@@ -171,6 +172,27 @@ final class BgPageExecLogic {
             out.put("h", Math.round(Math.max(0.0, Math.min(1.0, h)) * 1000) / 1000.0);
             double sy = raw.optDouble("sy", Double.NaN);
             if (!Double.isNaN(sy) && sy >= 0.0 && sy < 100000.0) out.put("sy", Math.round(sy));
+            double fsy = raw.optDouble("fsy", Double.NaN);
+            if (!Double.isNaN(fsy) && fsy >= 0.0 && fsy < 100000.0) out.put("fsy", Math.round(fsy));
+            double csy = raw.optDouble("csy", Double.NaN);
+            if (!Double.isNaN(csy) && csy >= 0.0 && csy < 100000.0) out.put("csy", Math.round(csy));
+            String csel = raw.optString("csel", "").trim();
+            if (csel.length() > 0 && csel.length() <= 180) out.put("csel", csel);
+            double fx = raw.optDouble("fx", Double.NaN);
+            double fy = raw.optDouble("fy", Double.NaN);
+            double fw = raw.optDouble("fw", Double.NaN);
+            double fh = raw.optDouble("fh", Double.NaN);
+            if (!Double.isNaN(fx) && !Double.isNaN(fy) && !Double.isNaN(fw) && !Double.isNaN(fh)
+                    && fw >= 0.02 && fh >= 0.015 && fx >= -0.05 && fy >= -0.05 && fx <= 1.05 && fy <= 1.05) {
+                out.put("fx", Math.round(Math.max(0.0, Math.min(1.0, fx)) * 1000) / 1000.0);
+                out.put("fy", Math.round(Math.max(0.0, Math.min(1.0, fy)) * 1000) / 1000.0);
+                out.put("fw", Math.round(Math.max(0.0, Math.min(1.0, fw)) * 1000) / 1000.0);
+                out.put("fh", Math.round(Math.max(0.0, Math.min(1.0, fh)) * 1000) / 1000.0);
+            }
+            String bsel = raw.optString("bsel", "").trim();
+            if (bsel.length() > 0 && bsel.length() <= 200) out.put("bsel", bsel);
+            String bkw = raw.optString("bkw", "").trim();
+            if (bkw.length() > 0 && bkw.length() <= 40) out.put("bkw", bkw);
             return out;
         } catch (Exception e) {
             return null;
@@ -436,7 +458,9 @@ final class BgPageExecLogic {
             return verdict("manual", "page_exec_mismatch", true, false, true, 0);
         }
         if (act.optBoolean("needLogin", false)) {
-            // 点击后掉线/WAF 误判：提交可能已发出，ambiguous 保留守卫+pending。
+            if (clicked && act.optBoolean("httpAuthRejected", false)) {
+                return verdict("expired", "page_exec_relogin", true, false, true, 0);
+            }
             return clicked
                     ? verdict("expired", "page_exec_relogin", true, true, false, 0)
                     : verdict("expired", "page_exec_relogin", false, false, true, 0);

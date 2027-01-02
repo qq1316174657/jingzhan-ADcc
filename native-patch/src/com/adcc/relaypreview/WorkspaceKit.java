@@ -74,12 +74,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.SynchronousQueue;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
@@ -132,36 +128,6 @@ public final class WorkspaceKit {
     private static final ThreadPoolExecutor CANCEL_EXEC = new ThreadPoolExecutor(
             1, 4, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<Runnable>(64),
             new ThreadPoolExecutor.DiscardOldestPolicy());
-    private static final ThreadPoolExecutor PHONE_TASK_POOL = new ThreadPoolExecutor(
-            0, 8, 30L, TimeUnit.SECONDS, new SynchronousQueue<Runnable>(),
-            new ThreadFactory() {
-                private final AtomicLong seq = new AtomicLong(1L);
-                @Override public Thread newThread(Runnable r) {
-                    Thread t = new Thread(r, "jz-phone-task-" + seq.getAndIncrement());
-                    t.setDaemon(true);
-                    return t;
-                }
-            },
-            new ThreadPoolExecutor.AbortPolicy());
-    private static final ThreadPoolExecutor PHONE_STREAM_POOL = new ThreadPoolExecutor(
-            0, 16, 30L, TimeUnit.SECONDS, new SynchronousQueue<Runnable>(),
-            new ThreadFactory() {
-                private final AtomicLong seq = new AtomicLong(1L);
-                @Override public Thread newThread(Runnable r) {
-                    Thread t = new Thread(r, "jz-phone-io-" + seq.getAndIncrement());
-                    t.setDaemon(true);
-                    return t;
-                }
-            },
-            new ThreadPoolExecutor.AbortPolicy());
-    private static final ScheduledExecutorService PHONE_WATCHDOG = Executors.newSingleThreadScheduledExecutor(
-            new ThreadFactory() {
-                @Override public Thread newThread(Runnable r) {
-                    Thread t = new Thread(r, "jz-phone-wd");
-                    t.setDaemon(true);
-                    return t;
-                }
-            });
     static {
         CANCEL_EXEC.allowCoreThreadTimeOut(true);
     }
@@ -223,14 +189,6 @@ public final class WorkspaceKit {
         handle.sink.emit(streamId, payload);
     }
 
-    private static void emitShellIfCurrent(String streamId, ShellHandle handle,
-                                           JSONObject payload, boolean terminal) {
-        if (handle == null || handle.sink == null) return;
-        if (ACTIVE_SHELLS.get(streamId) != handle) return;
-        if (terminal && !handle.terminalEmitted.compareAndSet(false, true)) return;
-        try { payload.put("generation", handle.generation); } catch (Exception ignored) {}
-        handle.sink.emit(streamId, payload);
-    }
 
     private static JSONObject simpleEvent(String type, int status, String msg) {
         JSONObject o = new JSONObject();
@@ -331,181 +289,13 @@ public final class WorkspaceKit {
         for (String id : new ArrayList<String>(ACTIVE_STREAMS.keySet())) cancelHttpStream(id);
         for (String id : new ArrayList<String>(ACTIVE_SHELLS.keySet())) cancelShell(id);
         for (String id : new ArrayList<String>(ACTIVE_FULL_HTTP.keySet())) cancelHttpRequestFull(id);
-        cancelAllPhoneControl();
     }
 
-    private static int utf8SafeBoundary(byte[] b) {
-        int len = b.length;
-        if (len == 0) return 0;
-        int back = 0;
-        while (back < 3 && back < len) {
-            int idx = len - 1 - back;
-            int v = b[idx] & 0xFF;
-            if ((v & 0x80) == 0) return len;
-            if ((v & 0xC0) == 0xC0) {
-                int expected = (v >= 0xF0) ? 4 : (v >= 0xE0 ? 3 : 2);
-                int avail = len - idx;
-                return avail >= expected ? len : idx;
-            }
-            back++;
-        }
-        return len;
-    }
 
     // =========================================================================
     // 2. Local Shell / Root Shell Streaming Runner (Auto-injects Termux PATH if present)
     // =========================================================================
 
-    public static void runShell(final Context ctx, final String command, final String wsId,
-                                final boolean useRoot, final int timeoutMs,
-                                final String streamId, final StreamEventSink sink) {
-        if (streamId == null || streamId.length() == 0 || sink == null) return;
-        final ShellHandle handle = new ShellHandle();
-        handle.sink = sink;
-        final ShellHandle replaced;
-        synchronized (ACTIVE_SHELLS) {
-            replaced = ACTIVE_SHELLS.put(streamId, handle);
-        }
-        if (replaced != null) cancelShellHandle(replaced, false);
-        if (command == null || command.trim().length() == 0) {
-            emitShellIfCurrent(streamId, handle, simpleEvent("error", -1, "命令不能为空"), true);
-            ACTIVE_SHELLS.remove(streamId, handle);
-            return;
-        }
-        if (!MirrorNativeKit.isShellEnabled(ctx)) {
-            emitShellIfCurrent(streamId, handle,
-                    simpleEvent("error", -1, "安全拦截：原生 Shell 终端未在工作台设置中授权开启"), true);
-            ACTIVE_SHELLS.remove(streamId, handle);
-            return;
-        }
-        if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) {
-            emitShellIfCurrent(streamId, handle,
-                    simpleEvent("error", -1, "安全拦截：应用已锁定，拒绝执行 Shell 命令"), true);
-            ACTIVE_SHELLS.remove(streamId, handle);
-            return;
-        }
-        if (useRoot && !MirrorNativeKit.isShellRootEnabled(ctx)) {
-            emitShellIfCurrent(streamId, handle,
-                    simpleEvent("error", -1, "安全拦截：Shell Root (su) 权限未在工作台设置中授权开启"), true);
-            ACTIVE_SHELLS.remove(streamId, handle);
-            return;
-        }
-        try {
-        SHELL_POOL.execute(new Runnable() {
-            @Override
-            public void run() {
-                Process proc = null;
-                try {
-                    File cwd = null;
-                    if (wsId != null && wsId.length() > 0) {
-                        JSONObject meta = findWorkspaceMeta(ctx, wsId);
-                        if (meta != null && "local".equals(meta.optString("kind", ""))) {
-                            File d = getPrivateWsDir(ctx, wsId);
-                            if (d.exists() && d.isDirectory()) cwd = d;
-                        }
-                    }
-                    if (cwd == null) cwd = ctx.getApplicationContext().getFilesDir();
-                    String wrappedCmd;
-                    if (useRoot) {
-                        wrappedCmd = "export PATH=\"/system/bin:/system/xbin:/vendor/bin\"; unset LD_LIBRARY_PATH; " + command;
-                    } else {
-                        wrappedCmd = "if [ -d /data/data/com.termux/files/usr/bin ]; then "
-                                + "export PREFIX=/data/data/com.termux/files/usr; "
-                                + "export PATH=\"$PREFIX/bin:$PATH\"; "
-                                + "export LD_LIBRARY_PATH=\"$PREFIX/lib:${LD_LIBRARY_PATH:-}\"; "
-                                + "export TMPDIR=\"$PREFIX/tmp\"; fi; " + command;
-                    }
-                    ProcessBuilder pb = new ProcessBuilder(useRoot ? "su" : "sh", "-c", wrappedCmd);
-                    pb.directory(cwd);
-                    pb.redirectErrorStream(true);
-                    proc = pb.start();
-                    handle.proc = proc;
-                    try { proc.getOutputStream().close(); } catch (Exception ignoredStdin) {}
-
-                    final Process fProc = proc;
-                    final int effTo = (timeoutMs >= 2000 && timeoutMs <= 300000) ? timeoutMs : 30000;
-                    final AtomicBoolean timedOut = new AtomicBoolean(false);
-                    Thread watchdog = new Thread(new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                Thread.sleep(effTo);
-                                if (!handle.cancelled.get()) {
-                                    timedOut.set(true);
-                                    destroyProcess(fProc);
-                                }
-                            } catch (InterruptedException ignored) {}
-                        }
-                    });
-                    watchdog.start();
-
-                    InputStream is = proc.getInputStream();
-                    byte[] buf = new byte[1024];
-                    ByteArrayOutputStream carry = new ByteArrayOutputStream();
-                    int totalOut = 0;
-                    boolean truncated = false;
-                    int n;
-                    int exitCode = -1;
-                    try {
-                        try {
-                            while (!handle.cancelled.get() && (n = is.read(buf)) != -1) {
-                                if (totalOut >= MAX_SHELL_OUTPUT_BYTES) {
-                                    truncated = true;
-                                    continue;
-                                }
-                                int allow = Math.min(n, MAX_SHELL_OUTPUT_BYTES - totalOut);
-                                if (allow < n) truncated = true;
-                                carry.write(buf, 0, allow);
-                                totalOut += allow;
-                                byte[] raw = carry.toByteArray();
-                                int validLen = utf8SafeBoundary(raw);
-                                if (validLen > 0) {
-                                    String chunkStr = new String(raw, 0, validLen, "UTF-8");
-                                    carry.reset();
-                                    if (validLen < raw.length) carry.write(raw, validLen, raw.length - validLen);
-                                    JSONObject ch = new JSONObject();
-                                    ch.put("type", "chunk");
-                                    ch.put("data", chunkStr);
-                                    emitShellIfCurrent(streamId, handle, ch, false);
-                                }
-                            }
-                            if (!handle.cancelled.get() && carry.size() > 0) {
-                                JSONObject ch = new JSONObject();
-                                ch.put("type", "chunk");
-                                ch.put("data", new String(carry.toByteArray(), "UTF-8"));
-                                emitShellIfCurrent(streamId, handle, ch, false);
-                            }
-                        } finally { try { is.close(); } catch (Exception ignored) {} }
-                        try { exitCode = proc.waitFor(); } catch (InterruptedException ignored) {}
-                    } finally {
-                        watchdog.interrupt();
-                    }
-
-                    JSONObject done = new JSONObject();
-                    if (handle.cancelled.get()) done.put("type", "cancelled");
-                    else if (timedOut.get()) { done.put("type", "done"); done.put("exitCode", -1); done.put("timedOut", true); done.put("truncated", truncated); }
-                    else { done.put("type", "done"); done.put("exitCode", exitCode); done.put("truncated", truncated); }
-                    emitShellIfCurrent(streamId, handle, done, true);
-                } catch (Exception e) {
-                    if (handle.cancelled.get()) {
-                        emitShellIfCurrent(streamId, handle, simpleEvent("cancelled", -1, "cancelled"), true);
-                    } else {
-                        emitShellIfCurrent(streamId, handle, simpleEvent("error", -1,
-                                (useRoot ? "Root Shell 执行失败（请确认已授权 su）: " : "Shell 执行失败: ")
-                                        + (e.getMessage() != null ? e.getMessage() : String.valueOf(e))), true);
-                    }
-                } finally {
-                    ACTIVE_SHELLS.remove(streamId, handle);
-                    destroyProcess(proc);
-                }
-            }
-        });
-        } catch (RejectedExecutionException rejected) {
-            emitShellIfCurrent(streamId, handle,
-                    simpleEvent("error", -1, "Shell 任务队列已满，请稍后重试"), true);
-            ACTIVE_SHELLS.remove(streamId, handle);
-        }
-    }
 
     private static void cancelShellHandle(ShellHandle h, boolean emitTerminal) {
         if (h == null) return;
@@ -540,269 +330,33 @@ public final class WorkspaceKit {
     private static final String DESKTOP_UA = MirrorNativeKit.DESKTOP_WEB_UA;
 
     private static boolean isDisallowedIpv4Bytes(int a, int b, int c, int d) {
-        if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return true;
-        if (a == 0 || a == 10 || a == 127) return true;
-        if (a == 100 && b >= 64 && b <= 127) return true;
-        if (a == 169 && b == 254) return true;
-        if (a == 172 && b >= 16 && b <= 31) return true;
-        if (a == 192 && b == 0 && c == 0) return true;
-        if (a == 192 && b == 0 && c == 2) return true;
-        if (a == 192 && b == 88 && c == 99) return true;
-        if (a == 192 && b == 168) return true;
-        if (a == 198 && (b == 18 || b == 19)) return true;
-        if (a == 198 && b == 51 && c == 100) return true;
-        if (a == 203 && b == 0 && c == 113) return true;
-        if (a >= 224) return true;
-        return false;
+        return NetSafetyKit.isDisallowedHostLiteral(a + "." + b + "." + c + "." + d);
     }
 
     private static boolean isDisallowedIpAddress(InetAddress addr) {
-        if (addr == null) return true;
-        if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
-                || addr.isSiteLocalAddress() || addr.isMulticastAddress()) return true;
-        byte[] raw = addr.getAddress();
-        if (raw == null) return true;
-        if (raw.length == 4) return isDisallowedIpv4Bytes(raw[0] & 0xFF, raw[1] & 0xFF, raw[2] & 0xFF, raw[3] & 0xFF);
-        if (raw.length == 16) {
-            int b0 = raw[0] & 0xFF, b1 = raw[1] & 0xFF, b2 = raw[2] & 0xFF, b3 = raw[3] & 0xFF;
-            if ((b0 & 0xFE) == 0xFC) return true;
-            if (b0 == 0xFE && (b1 & 0xC0) == 0x80) return true;
-            if (b0 == 0xFE && (b1 & 0xC0) == 0xC0) return true;
-            if (b0 == 0xFF) return true;
-            if (b0 == 0x01 && b1 == 0x00 && b2 == 0x00 && b3 == 0x00) return true;
-            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) return true;
-            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) return true;
-            if (b0 == 0x20 && b1 == 0x02) return isDisallowedIpv4Bytes(raw[2] & 0xFF, raw[3] & 0xFF, raw[4] & 0xFF, raw[5] & 0xFF);
-            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
-                if ((raw[4] & 0xFF) == 0 && (raw[5] & 0xFF) == 1) return true;
-                return isDisallowedIpv4Bytes(raw[12] & 0xFF, raw[13] & 0xFF, raw[14] & 0xFF, raw[15] & 0xFF);
-            }
-            boolean first10Zero = true;
-            for (int i = 0; i < 10; i++) { if (raw[i] != 0) { first10Zero = false; break; } }
-            if (first10Zero) {
-                int b10 = raw[10] & 0xFF, b11 = raw[11] & 0xFF;
-                if ((b10 == 0xFF && b11 == 0xFF) || (b10 == 0x00 && b11 == 0x00)) {
-                    if (b10 == 0x00 && b11 == 0x00) return true;
-                    return isDisallowedIpv4Bytes(raw[12] & 0xFF, raw[13] & 0xFF, raw[14] & 0xFF, raw[15] & 0xFF);
-                }
-            }
-            boolean first8Zero = true;
-            for (int i = 0; i < 8; i++) { if (raw[i] != 0) { first8Zero = false; break; } }
-            if (first8Zero && (raw[8] & 0xFF) == 0 && (raw[9] & 0xFF) == 0 && (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF) {
-                return isDisallowedIpv4Bytes(raw[12] & 0xFF, raw[13] & 0xFF, raw[14] & 0xFF, raw[15] & 0xFF);
-            }
-            return false;
-        }
-        return true;
+        return addr == null || NetSafetyKit.isDisallowedHostLiteral(addr.getHostAddress());
     }
 
     public static boolean isDisallowedHostLiteral(String rawHost) {
-        if (rawHost == null) return true;
-        String h = rawHost.trim().toLowerCase(Locale.US);
-        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
-        while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
-        if (h.length() == 0) return true;
-        for (int i = 0; i < h.length(); i++) {
-            char ch = h.charAt(i);
-            if (ch <= 0x20 || ch == '/' || ch == '\\' || ch == '@' || ch == '%' || ch == '?' || ch == '#') return true;
-        }
-        if ("localhost".equals(h) || "localhost.localdomain".equals(h)
-                || "ip6-localhost".equals(h) || "ip6-loopback".equals(h)
-                || "metadata".equals(h) || "metadata.google.internal".equals(h) || "instance-data".equals(h)
-                || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".localdomain")
-                || h.endsWith(".internal") || h.endsWith(".lan") || h.endsWith(".home.arpa") || h.endsWith(".arpa")) return true;
-        if (h.contains(":")) {
-            // IPv6 literal: parse without DNS and apply the same private/
-            // loopback/link-local rules (previously ::1 slipped through).
-            try {
-                InetAddress addr = InetAddress.getByName(h);
-                if (addr.getAddress() != null && addr.getAddress().length == 16) {
-                    return isDisallowedIpAddress(addr);
-                }
-                return true;
-            } catch (Exception e) {
-                return true;
-            }
-        }
-        if (!h.contains(":")) {
-            String[] parts = h.split("\\.", -1);
-            boolean allNumeric = parts.length >= 1 && parts.length <= 4;
-            for (int i = 0; allNumeric && i < parts.length; i++) {
-                String p = parts[i];
-                if (p.length() == 0) { allNumeric = false; break; }
-                if (!p.matches("^(?:0x[0-9a-f]+|0[0-7]+|[0-9]+)$")) allNumeric = false;
-            }
-            if (allNumeric) {
-                if (parts.length != 4) return true;
-                int[] oct = new int[4];
-                for (int i = 0; i < 4; i++) {
-                    String p = parts[i];
-                    if (p.startsWith("0x") || (p.length() > 1 && p.startsWith("0"))) return true;
-                    try { oct[i] = Integer.parseInt(p, 10); } catch (Exception e) { return true; }
-                    if (oct[i] < 0 || oct[i] > 255) return true;
-                }
-                return isDisallowedIpv4Bytes(oct[0], oct[1], oct[2], oct[3]);
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasEffectiveProxy(Context ctx, URL u) {
-        try {
-            Proxy explicit = MirrorNativeKit.resolveProxyForUrl(ctx, u.toString());
-            if (explicit != null && explicit.type() != Proxy.Type.DIRECT) return true;
-            boolean explicitDirect = (explicit != null && explicit.type() == Proxy.Type.DIRECT);
-            if (!explicitDirect) {
-                ProxySelector ps = ProxySelector.getDefault();
-                if (ps != null) {
-                    List<Proxy> proxies = ps.select(u.toURI());
-                    if (proxies != null) {
-                        for (Proxy p : proxies) { if (p != null && p.type() != Proxy.Type.DIRECT) return true; }
-                    }
-                }
-                String hp = System.getProperty("https.proxyHost");
-                String htp = System.getProperty("http.proxyHost");
-                String sp = System.getProperty("socksProxyHost");
-                if ((hp != null && hp.trim().length() > 0)
-                        || (htp != null && htp.trim().length() > 0)
-                        || (sp != null && sp.trim().length() > 0)) {
-                    return true;
-                }
-            }
-            if (ctx != null) {
-                android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
-                        ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-                if (cm != null) {
-                    if (!explicitDirect && Build.VERSION.SDK_INT >= 23) {
-                        android.net.ProxyInfo defProxy = cm.getDefaultProxy();
-                        if (defProxy != null && defProxy.getHost() != null && defProxy.getHost().trim().length() > 0 && defProxy.getPort() > 0) {
-                            return true;
-                        }
-                    }
-                    // [PERMANENT CONTRACT — DO NOT REMOVE AS AN SSRF "FIX"]
-                    // Android proxy apps (Clash/Mihomo/V2Ray/Sing-box/Shadowrocket) route via
-                    // VpnService (TRANSPORT_VPN) without setting a system HTTP proxy. Their
-                    // Fake-IP / TUN DNS (e.g. 198.18/15, 172.18/19.x.x, 10.x.x.x, fc00::/7)
-                    // and domain-based sniffing rules break connectivity tests if we run local
-                    // private-IP DNS blocks or force raw IP pinning. Literal-IP SSRF checks
-                    // (isDisallowedHostLiteral) still block direct private/loopback URLs for
-                    // non-station requests. Enforced by scripts/impeccable-ui-audit.py.
-                    if (!explicitDirect && Build.VERSION.SDK_INT >= 23) {
-                        android.net.Network activeNet = cm.getActiveNetwork();
-                        if (activeNet != null) {
-                            android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(activeNet);
-                            if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
-        return false;
-    }
-
-    private static boolean isFakeIpAddress(InetAddress addr) {
-        if (addr == null) return false;
-        byte[] raw = addr.getAddress();
-        if (raw == null) return false;
-        if (raw.length == 4) {
-            return (raw[0] & 0xFF) == 198 && ((raw[1] & 0xFF) == 18 || (raw[1] & 0xFF) == 19);
-        }
-        if (raw.length == 16) {
-            int b0 = raw[0] & 0xFF, b1 = raw[1] & 0xFF, b2 = raw[2] & 0xFF;
-            if (b0 == 0xFC && b1 == 0x00 && (b2 & 0xC0) == 0x00) return true;
-            boolean z10 = true;
-            for (int i = 0; i < 10; i++) { if (raw[i] != 0) { z10 = false; break; } }
-            if (z10 && (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF) {
-                return (raw[12] & 0xFF) == 198 && ((raw[13] & 0xFF) == 18 || (raw[13] & 0xFF) == 19);
-            }
-        }
-        return false;
+        return NetSafetyKit.isDisallowedHostLiteral(rawHost);
     }
 
     public static InetAddress validatePublicUrl(Context ctx, String rawUrl) throws Exception {
-        if (!MirrorNativeKit.isHttpOrHttpsUrl(rawUrl)) throw new SecurityException("仅允许访问 http:// 或 https:// 公网地址");
-        URL u = new URL(rawUrl.trim());
-        String scheme = u.getProtocol() == null ? "" : u.getProtocol().toLowerCase(Locale.US);
-        if (!"http".equals(scheme) && !"https".equals(scheme)) throw new SecurityException("不支持的协议：" + scheme);
-        if (u.getUserInfo() != null && u.getUserInfo().length() > 0) throw new SecurityException("安全拦截：URL 禁止包含凭据片段");
-        int port = u.getPort();
-        if (port != -1 && (port < 1 || port > 65535)) throw new SecurityException("无效端口：" + port);
-        String rawHost = u.getHost();
-        if (isDisallowedHostLiteral(rawHost)) throw new SecurityException("安全拦截：禁止访问本机、私网或保留地址 (" + rawHost + ")");
-        String cleanHost = rawHost.trim();
-        if (cleanHost.startsWith("[") && cleanHost.endsWith("]")) cleanHost = cleanHost.substring(1, cleanHost.length() - 1);
-        boolean usesProxy = hasEffectiveProxy(ctx, u);
-        // v4.0.66: with a proxy the target resolves remotely; local DNS may
-        // return fake-ip (198.18/15) or hijacked answers that say nothing
-        // about the real target. Skip the local resolution check entirely
-        // (literal-host check above still applies).
-        if (usesProxy) return null;
-        try {
-            InetAddress[] resolved = InetAddress.getAllByName(cleanHost);
-            if (resolved == null || resolved.length == 0) throw new UnknownHostException("域名解析为空: " + cleanHost);
-            boolean sawFakeIp = false;
-            for (InetAddress ip : resolved) {
-                if (isFakeIpAddress(ip)) { sawFakeIp = true; continue; }
-                if (isDisallowedIpAddress(ip)) throw new SecurityException("安全拦截：目标域名解析到本机/私网/保留地址 (" + cleanHost + ")");
-            }
-            return sawFakeIp ? null : resolved[0];
-        } catch (SecurityException se) {
-            throw se;
-        } catch (UnknownHostException uhe) {
-            throw uhe;
-        }
+        return NetSafetyKit.validatePublicUrl(ctx, rawUrl);
     }
 
-    /** J-18: private/LAN allow decision is the native opt-in gate only
-     *  (DB row + meta privateHostOptInOrigins + first-allow unlocked).
-     *  The former bgMeta snapshot fallback is deleted: JS-written meta alone
-     *  can no longer allow a LAN origin. Public origins return false here
-     *  (allowPrivate=false) and are validated as public by Rust/Java. */
+    /** J-18: private/LAN allow decision is the native opt-in gate only. */
     public static boolean isUserConfiguredStationUrl(Context ctx, String rawUrl) {
         return MirrorNativeKit.privateHostGate(ctx, rawUrl, null);
     }
 
-    /** J-18 narrowed VPN/proxy allow: only a user-configured station
-     *  origin (stations DB row) may pass allowPrivate while a VPN/TUN or
-     *  proxy is active, so TUN DNS answers in CGNAT/ULA ranges do not
-     *  break configured stations. Arbitrary public hostnames get NO
-     *  blanket allow: they go to Rust with allowPrivate=false, where
-     *  SafeDnsResolver filters per resolved address — Fake-IP answers
-     *  (198.18/15, sing-box fc00::/18, mihomo fdfe:dcba:9876::/64) pass,
-     *  true private/LAN answers (192.168/10/172.16/ULA/CGNAT) are
-     *  filtered or blocked, closing DNS rebinding to the LAN. Literal
-     *  private hosts stay strictly gated by privateHostGate. */
+    /** J-18 narrowed VPN/proxy allow: delegates full transport/proxy check to NetSafetyKit. */
     public static boolean isVpnConfiguredStationAllowed(Context ctx, String rawUrl) {
         if (ctx == null || rawUrl == null) return false;
         String host = MirrorNativeKit.hostOfUrl(rawUrl);
         if (host.length() == 0 || isDisallowedHostLiteral(host)) return false;
         if (!MirrorNativeKit.isConfiguredStationOrigin(ctx, rawUrl)) return false;
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= 23) {
-                android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
-                        ctx.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
-                if (cm != null) {
-                    android.net.Network nw = cm.getActiveNetwork();
-                    if (nw != null) {
-                        android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
-                        if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) {
-                            return true;
-                        }
-                    }
-                    android.net.ProxyInfo dp = cm.getDefaultProxy();
-                    if (dp != null && dp.getHost() != null && dp.getHost().trim().length() > 0 && dp.getPort() > 0) {
-                        return true;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        try {
-            String spec = RustCoreBridge.resolveProxySpec(ctx, rawUrl);
-            if (spec != null && spec.length() > 0 && !"direct".equalsIgnoreCase(spec)) return true;
-        } catch (Throwable ignored) {}
-        return false;
+        return NetSafetyKit.isVpnConfiguredStationAllowed(ctx, rawUrl);
     }
 
     private static String httpGetText(Context ctx, String startUrl, String ua, String acceptLang, int readTimeoutMs) throws Exception {
@@ -2202,10 +1756,6 @@ public final class WorkspaceKit {
         return MirrorNativeKit.vaultWrite(ctx, "sys:tavily_key", apiKey.trim());
     }
 
-    public static boolean hasSearchApiKey(Context ctx) {
-        String k = MirrorNativeKit.vaultRead(ctx, "sys:tavily_key");
-        return k != null && k.length() > 0;
-    }
 
     /** P0: 全引擎失败不得谎称“未检索到”。没有任何引擎成功返回（请求失败/
      *  反爬投毒拦截）时是检索失败，不能据此判断网上没有相关信息；部分引擎
@@ -2499,7 +2049,8 @@ public final class WorkspaceKit {
                             "https://cn.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(10, cap + 4) + "&ensearch=1" + bingFreshnessParam(freshness)
                         }
                         : new String[]{
-                            "https://cn.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(10, cap + 4) + "&setlang=zh-Hans" + bingFreshnessParam(freshness)
+                            "https://cn.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(10, cap + 4) + "&setlang=zh-Hans" + bingFreshnessParam(freshness),
+                            "https://www.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8") + "&count=" + Math.max(10, cap + 4) + "&setlang=zh-Hans" + bingFreshnessParam(freshness)
                         };
                 String acceptLang = intl ? "en-US,en;q=0.9,zh-CN;q=0.6" : "zh-CN,zh;q=0.9,en;q=0.8";
                 boolean bingResponded = false;
@@ -2672,6 +2223,88 @@ public final class WorkspaceKit {
             try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
             return out;
         }
+    }
+
+    /** 过滤并去重离屏 WebView 抓取的图片候选，口径与 Rust search_images 对齐。 */
+    public static JSONObject filterWebViewImages(String query, JSONArray rawItems, int maxCount, String engineName) {
+        JSONObject out = new JSONObject();
+        int cap = (maxCount <= 0 || maxCount > 12) ? 6 : maxCount;
+        try {
+            String q = query == null ? "" : query.trim();
+            String cleaned = q.toLowerCase(Locale.US)
+                    .replace("微信表情包", " ").replace("表情包", " ").replace("表情", " ")
+                    .replace("梗图", " ").replace("动图", " ").replace("高清", " ")
+                    .replace("合集", " ").replace("大全", " ").replace("素材", " ")
+                    .replace("图片", " ").replace("照片", " ").replace("壁纸", " ")
+                    .replace("头像", " ").replace("搜图", " ").replace("找图", " ")
+                    .replace("微信", " ").replace("搞笑", " ").replace("可爱", " ");
+            List<String> toks = new ArrayList<String>();
+            Matcher em = Pattern.compile("[a-z0-9][a-z0-9._-]{1,31}").matcher(cleaned);
+            while (em.find() && toks.size() < 10) {
+                String w = em.group().replaceAll("^[._-]+|[._-]+$", "");
+                if (w.length() >= 2 && !w.matches("the|and|for|with|image|images|photo|picture|pic|meme|memes|sticker|stickers|gif|emoji|wallpaper|avatar") && !toks.contains(w)) {
+                    toks.add(w);
+                }
+            }
+            Matcher cm = Pattern.compile("[\\u4e00-\\u9fff]{2,}").matcher(cleaned);
+            while (cm.find() && toks.size() < 10) {
+                String seg = cm.group();
+                if (seg.length() <= 3) {
+                    if (!toks.contains(seg)) toks.add(seg);
+                } else {
+                    for (int ci = 0; ci + 1 < seg.length() && toks.size() < 10; ci += 2) {
+                        String bi = seg.substring(ci, ci + 2);
+                        if (!toks.contains(bi)) toks.add(bi);
+                    }
+                }
+            }
+            JSONArray kept = new JSONArray();
+            Set<String> seen = new HashSet<String>();
+            int filteredOut = 0;
+            if (rawItems != null && !toks.isEmpty()) {
+                int reqHits = toks.size() <= 2 ? 1 : (toks.size() + 1) / 2;
+                for (int i = 0; i < rawItems.length() && kept.length() < cap; i++) {
+                    JSONObject it = rawItems.optJSONObject(i);
+                    if (it == null) continue;
+                    String imgU = decodeHtmlEntities(it.optString("imageUrl", "")).trim();
+                    String thmU = decodeHtmlEntities(it.optString("thumbUrl", "")).trim();
+                    String srcU = decodeHtmlEntities(it.optString("sourceUrl", "")).trim();
+                    String title = decodeHtmlEntities(it.optString("title", "")).trim();
+                    String primary = MirrorNativeKit.isHttpOrHttpsUrl(imgU) ? imgU : (MirrorNativeKit.isHttpOrHttpsUrl(thmU) ? thmU : "");
+                    if (primary.length() == 0) continue;
+                    String lowU = primary.toLowerCase(Locale.US);
+                    if (lowU.contains("bing.com/aclick") || lowU.contains("doubleclick.") || lowU.contains("googleadservices.")
+                            || lowU.matches(".*\\.(pdf|svg|tif|tiff|eps|ai|psd|zip|mp4|webm)([?#].*)?$")) {
+                        filteredOut++; continue;
+                    }
+                    String safeSrc = MirrorNativeKit.isHttpOrHttpsUrl(srcU) ? srcU : primary;
+                    String hay = (title + " " + safeSrc + " " + primary).toLowerCase(Locale.US);
+                    int hits = 0;
+                    for (String tk : toks) {
+                        if (hay.contains(tk)) hits++;
+                    }
+                    if (hits < reqHits) { filteredOut++; continue; }
+                    if (!seen.add(primary)) continue;
+                    JSONObject item = new JSONObject();
+                    item.put("title", title.length() > 0 ? title : "相关图片");
+                    item.put("imageUrl", primary);
+                    item.put("thumbUrl", MirrorNativeKit.isHttpOrHttpsUrl(thmU) ? thmU : primary);
+                    item.put("sourceUrl", safeSrc);
+                    kept.put(item);
+                }
+            }
+            out.put("ok", kept.length() > 0);
+            out.put("engine", engineName != null && engineName.length() > 0 ? engineName : "webview-img");
+            out.put("query", q);
+            out.put("count", kept.length());
+            out.put("filteredOut", filteredOut);
+            out.put("today", searchTodayStr());
+            out.put("images", kept);
+            if (kept.length() == 0) out.put("error", "WebView 搜图兜底未命中匹配图片");
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
+        }
+        return out;
     }
 
     // =========================================================================
@@ -3356,9 +2989,6 @@ public final class WorkspaceKit {
         return s.length() == 0 ? DEFAULT_WS_ID : s;
     }
 
-    public static String listWorkspacesJson(Context ctx) {
-        synchronized (WS_LOCK) { return readIndexArr(ctx).toString(); }
-    }
 
     private static JSONArray readIndexArr(Context ctx) {
         try {
@@ -3420,28 +3050,6 @@ public final class WorkspaceKit {
         return out;
     }
 
-    public static JSONObject createPrivateWorkspace(Context ctx, String name) {
-        JSONObject out = new JSONObject();
-        synchronized (WS_LOCK) {
-            try {
-                String id = "ws_" + Long.toString(System.currentTimeMillis(), 36);
-                File dir = getPrivateWsDir(ctx, id);
-                if (!dir.exists()) dir.mkdirs();
-                JSONObject meta = new JSONObject();
-                meta.put("id", id); meta.put("kind", "local");
-                meta.put("name", (name == null || name.trim().length() == 0) ? "新建工作区" : name.trim());
-                meta.put("path", dir.getAbsolutePath()); meta.put("createdAt", System.currentTimeMillis());
-                JSONArray arr = readIndexArr(ctx); arr.put(meta); saveIndexArr(ctx, arr);
-                String safeNew = sanitizeId(id);
-                DELETED_WS_IDS.remove(safeNew);
-                WS_ARCHIVE_GEN.put(safeNew, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
-                out.put("ok", true); out.put("workspace", meta);
-            } catch (Exception e) {
-                try { out.put("ok", false); out.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
-            }
-        }
-        return out;
-    }
 
     public static JSONObject registerSafWorkspace(Context ctx, Uri treeUri, String displayName) {
         JSONObject out = new JSONObject();
@@ -3504,35 +3112,6 @@ public final class WorkspaceKit {
         }
     }
 
-    public static JSONObject deleteWorkspace(Context ctx, String wsId) {
-        JSONObject out = new JSONObject();
-        synchronized (WS_LOCK) {
-            try {
-                String safe = sanitizeId(wsId);
-                if (DEFAULT_WS_ID.equals(safe)) throw new Exception("默认工作区不可删除");
-                DELETED_WS_IDS.add(safe);
-                WS_ARCHIVE_GEN.put(safe, WS_ARCHIVE_GEN_SEQ.incrementAndGet());
-                JSONArray arr = readIndexArr(ctx);
-                JSONArray next = new JSONArray();
-                JSONObject removed = null;
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject o = arr.optJSONObject(i);
-                    if (o == null) continue;
-                    if (wsId.equals(o.optString("id", ""))) removed = o; else next.put(o);
-                }
-                saveIndexArr(ctx, next);
-                if (removed != null) {
-                    if ("local".equals(removed.optString("kind", ""))) deleteRecursive(getPrivateWsDir(ctx, wsId));
-                    else if ("saf".equals(removed.optString("kind", ""))) deleteRecursive(getSafSnapshotsRoot(ctx, wsId));
-                }
-                deleteWorkspaceArchiveData(ctx, wsId);
-                out.put("ok", true);
-            } catch (Exception e) {
-                try { out.put("ok", false); out.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
-            }
-        }
-        return out;
-    }
 
     public static JSONObject importZipToWorkspace(Context ctx, Uri zipUri, String displayName) {
         JSONObject out = new JSONObject();
@@ -3830,202 +3409,12 @@ public final class WorkspaceKit {
         return out;
     }
 
-    public static JSONObject globFiles(Context ctx, String wsId, String globPattern, int maxEntries) {
-        JSONObject out = new JSONObject();
-        int cap = (maxEntries <= 0 || maxEntries > 500) ? 150 : maxEntries;
-        try {
-            if (RustCoreBridge.isAvailable()) {
-                JSONObject metaG = findWorkspaceMeta(ctx, wsId);
-                if (metaG != null && "local".equals(metaG.optString("kind", ""))) {
-                    return RustCoreBridge.wsGlobFiles(getPrivateWsDir(ctx, wsId).getAbsolutePath(), globPattern, cap);
-                }
-            }
-            JSONObject listing = listFiles(ctx, wsId, "", 2000);
-            if (!listing.optBoolean("ok", false)) return listing;
-            String patStr = (globPattern == null || globPattern.trim().length() == 0) ? "*" : globPattern.trim();
-            if (patStr.length() > 256) throw new Exception("Glob 模式过长（上限 256 字符）");
-            int ddIdx = 0, ddCnt = 0;
-            while ((ddIdx = patStr.indexOf("**", ddIdx)) >= 0) { ddCnt++; ddIdx += 2; }
-            if (ddCnt > 2 || patStr.contains("***")) throw new Exception("安全拦截：Glob 含过多递归通配符");
-            Pattern regex = globToRegex(patStr);
-            JSONArray files = listing.optJSONArray("files");
-            JSONArray matched = new JSONArray();
-            if (files != null) {
-                for (int i = 0; i < files.length() && matched.length() < cap; i++) {
-                    JSONObject f = files.optJSONObject(i); if (f == null) continue;
-                    String p = f.optString("path", "");
-                    if (regex.matcher(p).matches() || p.toLowerCase(Locale.US).contains(patStr.replace("*", "").toLowerCase(Locale.US))) matched.put(f);
-                }
-            }
-            out.put("ok", true); out.put("files", matched); out.put("count", matched.length());
-        } catch (Throwable e) {
-            try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-        }
-        return out;
-    }
 
-    private static Pattern globToRegex(String glob) {
-        StringBuilder sb = new StringBuilder("^"); int n = glob.length();
-        for (int i = 0; i < n; i++) {
-            char c = glob.charAt(i);
-            if (c == '*') { if (i + 1 < n && glob.charAt(i + 1) == '*') { sb.append(".*"); i++; if (i + 1 < n && glob.charAt(i + 1) == '/') i++; } else sb.append("[^/]*"); }
-            else if (c == '?') sb.append("[^/]");
-            else if (".()+-|^$[]{}".indexOf(c) >= 0) sb.append('\\').append(c);
-            else sb.append(c);
-        }
-        sb.append('$');
-        return Pattern.compile(sb.toString(), Pattern.CASE_INSENSITIVE);
-    }
 
-    public static JSONObject searchText(Context ctx, String wsId, String query, boolean isRegex, int maxHits) {
-        JSONObject out = new JSONObject();
-        int cap = (maxHits <= 0 || maxHits > 200) ? 80 : maxHits;
-        try {
-            if (RustCoreBridge.isAvailable()) {
-                JSONObject metaS = findWorkspaceMeta(ctx, wsId);
-                if (metaS != null && "local".equals(metaS.optString("kind", ""))) {
-                    return RustCoreBridge.wsSearchText(getPrivateWsDir(ctx, wsId).getAbsolutePath(), query, isRegex, cap);
-                }
-            }
-            if (query == null || query.length() == 0) throw new Exception("搜索关键词不能为空");
-            if (isRegex) {
-                if (query.length() > 512) throw new Exception("正则表达式过长（上限 512 字符）");
-                if (Pattern.compile("\\([^()]*[+*][^()]*\\)[+*?{]").matcher(query).find()
-                        || Pattern.compile("\\([^()]*\\|[^()]*\\)[+*]{1,}").matcher(query).find()
-                        || Pattern.compile("\\(\\([^()]*[+*][^()]*\\)[^()]*\\)[+*?{]").matcher(query).find()
-                        || Pattern.compile("[+*]\\)[+*?{]").matcher(query).find()
-                        || query.contains(".*.*") || query.contains(".+.+")) {
-                    throw new Exception("安全拦截：正则表达式存在高回溯风险（ReDoS），请简化模式或关闭正则");
-                }
-            }
-            Pattern pat = isRegex ? Pattern.compile(query, Pattern.CASE_INSENSITIVE) : null;
-            String qLow = query.toLowerCase(Locale.US);
-            long deadlineMs = System.currentTimeMillis() + 4500L;
-            boolean timedOut = false;
-            JSONObject listing = listFiles(ctx, wsId, "", 1500);
-            if (!listing.optBoolean("ok", false)) return listing;
-            JSONArray files = listing.optJSONArray("files");
-            JSONArray hits = new JSONArray();
-            if (files != null) {
-                for (int i = 0; i < files.length() && hits.length() < cap; i++) {
-                    if (System.currentTimeMillis() > deadlineMs) { timedOut = true; break; }
-                    JSONObject fObj = files.optJSONObject(i);
-                    if (fObj == null || fObj.optBoolean("binary", false)) continue;
-                    if (fObj.optLong("size", 0L) > 2L * 1024L * 1024L) continue;
-                    String rel = fObj.optString("path", "");
-                    String content = readWholeTextInternal(ctx, wsId, rel);
-                    if (content == null) continue;
-                    String[] lines = content.split("\\r?\\n", -1);
-                    for (int ln = 0; ln < lines.length && hits.length() < cap; ln++) {
-                        if ((ln & 63) == 0 && System.currentTimeMillis() > deadlineMs) { timedOut = true; break; }
-                        String line = lines[ln];
-                        String scanLine = (pat != null && line.length() > 4096) ? line.substring(0, 4096) : line;
-                        boolean matched = pat != null ? pat.matcher(scanLine).find() : line.toLowerCase(Locale.US).contains(qLow);
-                        if (matched) {
-                            JSONObject h = new JSONObject();
-                            h.put("path", rel); h.put("line", ln + 1);
-                            String preview = line.trim();
-                            if (preview.length() > 180) preview = preview.substring(0, 180) + "...";
-                            h.put("text", preview); hits.put(h);
-                        }
-                    }
-                }
-            }
-            out.put("ok", true); out.put("hits", hits); out.put("count", hits.length()); out.put("truncated", hits.length() >= cap || timedOut);
-        } catch (Throwable e) {
-            try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-        }
-        return out;
-    }
 
-    public static JSONObject readFileLines(Context ctx, String wsId, String relPath, int startLine, int endLine) {
-        JSONObject out = new JSONObject();
-        try {
-            if (RustCoreBridge.isAvailable()) {
-                JSONObject metaR = findWorkspaceMeta(ctx, wsId);
-                if (metaR != null && "local".equals(metaR.optString("kind", ""))) {
-                    return RustCoreBridge.wsReadFileLines(getPrivateWsDir(ctx, wsId).getAbsolutePath(), relPath, startLine, endLine);
-                }
-            }
-            String norm = normalizeRelPath(relPath);
-            if (norm.length() == 0) throw new Exception("文件路径不能为空");
-            String text = readWholeTextInternal(ctx, wsId, norm);
-            if (text == null) throw new Exception("文件不存在: " + norm);
-            String[] lines = text.split("\\r?\\n", -1);
-            int total = lines.length;
-            int s = Math.max(1, startLine <= 0 ? 1 : startLine);
-            int e = endLine <= 0 ? Math.min(total, s + 299) : Math.min(total, endLine);
-            if (e - s > 600) e = s + 600;
-            StringBuilder sb = new StringBuilder();
-            for (int i = s; i <= e; i++) {
-                if (i > s) sb.append('\n');
-                sb.append(i).append(": ").append(lines[i - 1]);
-            }
-            out.put("ok", true); out.put("path", norm); out.put("totalLines", total);
-            out.put("startLine", s); out.put("endLine", e); out.put("truncated", e < total);
-            out.put("content", sb.toString());
-        } catch (Exception e) {
-            try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-        }
-        return out;
-    }
 
-    public static JSONObject readRawFile(Context ctx, String wsId, String relPath) {
-        JSONObject out = new JSONObject();
-        try {
-            if (RustCoreBridge.isAvailable()) {
-                JSONObject metaRr = findWorkspaceMeta(ctx, wsId);
-                if (metaRr != null && "local".equals(metaRr.optString("kind", ""))) {
-                    return RustCoreBridge.wsReadRawFile(getPrivateWsDir(ctx, wsId).getAbsolutePath(), relPath);
-                }
-            }
-            String norm = normalizeRelPath(relPath);
-            if (norm.length() == 0) throw new Exception("文件路径不能为空");
-            String text = readWholeTextInternal(ctx, wsId, norm);
-            if (text == null) throw new Exception("文件不存在: " + norm);
-            out.put("ok", true); out.put("path", norm); out.put("content", text);
-        } catch (Exception e) {
-            try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-        }
-        return out;
-    }
 
     /** v4.0.32: Snapshot all small text files in workspace to mount into built-in Python/JS sandbox. */
-    public static JSONObject readWorkspaceBundle(Context ctx, String wsId, int maxFiles, int maxTotalChars) {
-        JSONObject out = new JSONObject();
-        int fCap = (maxFiles <= 0 || maxFiles > 80) ? 40 : maxFiles;
-        int cCap = (maxTotalChars <= 0 || maxTotalChars > 1200000) ? 600000 : maxTotalChars;
-        try {
-            if (RustCoreBridge.isAvailable()) {
-                JSONObject metaB = findWorkspaceMeta(ctx, wsId);
-                if (metaB != null && "local".equals(metaB.optString("kind", ""))) {
-                    return RustCoreBridge.wsReadBundle(getPrivateWsDir(ctx, wsId).getAbsolutePath(), fCap, cCap);
-                }
-            }
-            JSONObject listing = listFiles(ctx, wsId, "", fCap * 2);
-            if (!listing.optBoolean("ok", false)) return listing;
-            JSONArray files = listing.optJSONArray("files");
-            JSONObject map = new JSONObject();
-            int totalChars = 0;
-            if (files != null) {
-                for (int i = 0; i < files.length() && map.length() < fCap; i++) {
-                    JSONObject f = files.optJSONObject(i);
-                    if (f == null || f.optBoolean("binary", false)) continue;
-                    if (f.optLong("size", 0L) > 256 * 1024L) continue;
-                    String p = f.optString("path", "");
-                    String txt = readWholeTextInternal(ctx, wsId, p);
-                    if (txt == null) continue;
-                    if (totalChars + txt.length() > cCap) continue;
-                    map.put(p, txt);
-                    totalChars += txt.length();
-                }
-            }
-            out.put("ok", true); out.put("files", map); out.put("count", map.length());
-        } catch (Exception e) {
-            try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-        }
-        return out;
-    }
 
     public static JSONObject writeFileWithBackup(Context ctx, String wsId, String relPath, String content, String snapshotId) {
         JSONObject out = new JSONObject();
@@ -4321,30 +3710,6 @@ public final class WorkspaceKit {
         }
     }
 
-    private static String readWholeTextInternal(Context ctx, String wsId, String normRel) throws Exception {
-        JSONObject meta = findWorkspaceMeta(ctx, wsId);
-        if (meta == null) throw new Exception("工作区不存在");
-        if ("local".equals(meta.optString("kind", ""))) {
-            File f = resolveLocalFile(ctx, wsId, normRel);
-            if (!f.exists() || !f.isFile()) return null;
-            if (f.length() > MAX_READ_FILE_BYTES) throw new Exception("文件超过 4MB 读取上限");
-            return readFileBytesUtf8(f);
-        } else if ("saf".equals(meta.optString("kind", ""))) {
-            Uri treeUri = Uri.parse(meta.getString("treeUri"));
-            ContentResolver cr = ctx.getContentResolver();
-            String docId = findSafDocId(cr, treeUri, normRel, false);
-            if (docId == null) return null;
-            InputStream is = cr.openInputStream(DocumentsContract.buildDocumentUriUsingTree(treeUri, docId));
-            if (is == null) return null;
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            try {
-                byte[] buf = new byte[8192]; int n; long total = 0L;
-                while ((n = is.read(buf)) != -1) { total += n; if (total > MAX_READ_FILE_BYTES) throw new Exception("文件超过 4MB 读取上限"); bos.write(buf, 0, n); }
-            } finally { try { is.close(); } catch (Exception ignored) {} }
-            return new String(bos.toByteArray(), "UTF-8");
-        }
-        return null;
-    }
 
     private static void writeWholeTextInternal(Context ctx, String wsId, String normRel, String text) throws Exception {
         JSONObject meta = findWorkspaceMeta(ctx, wsId);
@@ -4778,56 +4143,8 @@ public final class WorkspaceKit {
         return dir;
     }
 
-    public static boolean saveChatDraft(Context ctx, String sessId, String jsonStr) {
-        if (ctx == null || sessId == null || sessId.trim().length() == 0 || jsonStr == null) return false;
-        synchronized (DRAFT_LOCK) {
-            try {
-                File dir = getChatDraftsDir(ctx);
-                String safe = sanitizeId(sessId);
-                File dst = new File(dir, safe + ".json");
-                File tmp = new File(dir, safe + ".json.tmp");
-                String encDraft = MirrorNativeKit.encryptPrefValue(ctx, jsonStr);
-                writeFileBytesUtf8(tmp, encDraft);
-                if (!tmp.renameTo(dst)) {
-                    writeFileBytesUtf8(dst, encDraft);
-                    tmp.delete();
-                }
-                return true;
-            } catch (Exception e) {
-                return false;
-            }
-        }
-    }
 
-    public static String loadChatDraft(Context ctx, String sessId) {
-        if (ctx == null || sessId == null || sessId.trim().length() == 0) return "";
-        synchronized (DRAFT_LOCK) {
-            try {
-                File f = new File(getChatDraftsDir(ctx), sanitizeId(sessId) + ".json");
-                if (!f.exists() || !f.isFile()) return "";
-                String raw = readFileBytesUtf8(f);
-                String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
-                if (dec != null && raw != null && !MirrorNativeKit.isEncryptedPrefValue(raw)
-                        && dec.trim().startsWith("{")) {
-                    try { writeFileBytesUtf8(f, MirrorNativeKit.encryptPrefValue(ctx, dec)); }
-                    catch (Exception ignoredMigDraft) {}
-                }
-                return dec == null ? "" : dec;
-            } catch (Exception e) {
-                return "";
-            }
-        }
-    }
 
-    public static void clearChatDraft(Context ctx, String sessId) {
-        if (ctx == null || sessId == null || sessId.trim().length() == 0) return;
-        synchronized (DRAFT_LOCK) {
-            try {
-                File f = new File(getChatDraftsDir(ctx), sanitizeId(sessId) + ".json");
-                if (f.exists()) f.delete();
-            } catch (Exception ignored) {}
-        }
-    }
 
     public static String listChatDraftsJson(Context ctx) {
         JSONArray arr = new JSONArray();
@@ -5189,30 +4506,7 @@ public final class WorkspaceKit {
         return out;
     }
 
-    public static String readAttachImageBase64(Context ctx, String attachId) {
-        if (ctx == null || attachId == null || attachId.trim().length() == 0) return "";
-        try {
-            File f = new File(getChatAttachmentsDir(ctx), sanitizeId(attachId) + ".jpg");
-            if (!f.exists() || !f.isFile() || f.length() > MAX_IMAGE_SOURCE_BYTES) return "";
-            FileInputStream fis = new FileInputStream(f);
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            try {
-                byte[] buf = new byte[8192]; int n;
-                while ((n = fis.read(buf)) != -1) bos.write(buf, 0, n);
-            } finally { try { fis.close(); } catch (Exception ignored) {} }
-            return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
-        } catch (Exception e) {
-            return "";
-        }
-    }
 
-    public static void deleteAttachImage(Context ctx, String attachId) {
-        if (ctx == null || attachId == null || attachId.trim().length() == 0) return;
-        try {
-            File f = new File(getChatAttachmentsDir(ctx), sanitizeId(attachId) + ".jpg");
-            if (f.exists()) f.delete();
-        } catch (Exception ignored) {}
-    }
 
     private static String sanitizeDownloadName(String rawName, String fallbackExt) {
         String name = (rawName == null || rawName.trim().length() == 0)
@@ -5576,19 +4870,6 @@ public final class WorkspaceKit {
         }
     }
 
-    public static JSONObject exportMarkdownToDownloads(Context ctx, String filename, String markdownContent) {
-        try {
-            String rawName = (filename == null || filename.trim().length() == 0)
-                    ? ("jingzhan-chat-" + System.currentTimeMillis() + ".md") : filename.trim();
-            if (!rawName.toLowerCase(Locale.US).endsWith(".md")) rawName = rawName + ".md";
-            byte[] bytes = (markdownContent == null ? "" : markdownContent).getBytes("UTF-8");
-            return saveBytesToDownloads(ctx, rawName, "text/markdown", bytes);
-        } catch (Exception e) {
-            JSONObject out = new JSONObject();
-            try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-            return out;
-        }
-    }
 
     // =========================================================================
     // 8. v4.0.45 Mobile Archive Workspaces (Isolated Per-Workspace Storage & Export/Import)
@@ -5602,33 +4883,6 @@ public final class WorkspaceKit {
         return dir;
     }
 
-    public static JSONObject renameWorkspace(Context ctx, String wsId, String newName) {
-        JSONObject out = new JSONObject();
-        synchronized (WS_LOCK) {
-            try {
-                String clean = newName == null ? "" : newName.trim();
-                if (clean.length() == 0) throw new Exception("工作区名称不能为空");
-                if (clean.length() > 36) clean = clean.substring(0, 36);
-                JSONArray arr = readIndexArr(ctx);
-                JSONObject updated = null;
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject o = arr.optJSONObject(i);
-                    if (o != null && wsId != null && wsId.equals(o.optString("id", ""))) {
-                        o.put("name", clean);
-                        updated = o;
-                        break;
-                    }
-                }
-                if (updated == null) throw new Exception("工作区不存在");
-                saveIndexArr(ctx, arr);
-                out.put("ok", true);
-                out.put("workspace", updated);
-            } catch (Exception e) {
-                try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-            }
-        }
-        return out;
-    }
 
     // ---- 工作区归档合并写队列 -------------------------------------------
     // 旧链：每次保存一份全量 payload 进单线程 FIFO，桥等 5s 超时后 JS
@@ -5995,72 +5249,8 @@ public final class WorkspaceKit {
         } catch (Throwable ignored) {}
     }
 
-    public static boolean saveWorkspaceArchiveData(Context ctx, String wsId, String jsonStr) { return saveWorkspaceArchiveData(ctx, wsId, jsonStr, -1L); }
 
-    public static boolean saveWorkspaceArchiveData(Context ctx, String wsId, String jsonStr, long expectedToken) {
-        if (ctx == null || wsId == null || wsId.trim().length() == 0 || jsonStr == null) return false;
-        long token = expectedToken > 0L ? expectedToken : captureWorkspaceArchiveToken(ctx, wsId);
-        if (token < 0L) return false;
-        long exportedAt = 0L;
-        try { exportedAt = new JSONObject(jsonStr).optLong("exportedAt", 0L); }
-        catch (Exception ignored) {}
-        sweepStaleArchiveTmp(ctx);
-        return writeWorkspaceArchiveNow(ctx, wsId, jsonStr, token, exportedAt) == null;
-    }
 
-    public static String loadWorkspaceArchiveData(Context ctx, String wsId) {
-        if (ctx == null || wsId == null || wsId.trim().length() == 0) return "";
-        String safe = sanitizeId(wsId);
-        String raw;
-        synchronized (WS_LOCK) {
-            if (DELETED_WS_IDS.contains(safe)) return "";
-            if (!isWorkspaceActiveLocked(ctx, wsId, safe)) return "";
-            synchronized (ARCHIVE_LOCK) {
-                try {
-                    File f = new File(getWsArchivesDir(ctx), safe + ".json");
-                    if (!f.exists() || !f.isFile()) return "";
-                    raw = readFileBytesUtf8(f);
-                } catch (Exception e) { return ""; }
-            }
-        }
-        if (raw == null || raw.length() == 0) return "";
-        // 解密在锁外：大归档解密不再堵住保存落位与状态查询。
-        String dec = MirrorNativeKit.decryptPrefValue(ctx, raw);
-        if (dec == null) return "";
-        if (!MirrorNativeKit.isEncryptedPrefValue(raw) && dec.trim().startsWith("{")) {
-            MirrorNativeKit.beginArchiveSwWrite();
-            try {
-                String reEnc = MirrorNativeKit.encryptLargePrefValue(ctx, dec);
-                synchronized (ARCHIVE_LOCK) {
-                    File dir = getWsArchivesDir(ctx);
-                    File f = new File(dir, safe + ".json");
-                    if (raw.equals(readFileBytesUtf8(f))) {
-                        File tmp = new File(dir, safe + ".json.tmp." + System.nanoTime());
-                        ARCHIVE_ACTIVE_TMP.add(tmp.getAbsolutePath());
-                        try {
-                            FileOutputStream fos = new FileOutputStream(tmp);
-                            try {
-                                fos.write(reEnc.getBytes("UTF-8"));
-                                fos.flush();
-                                fos.getFD().sync();
-                            } finally { fos.close(); }
-                            if (!tmp.renameTo(f)) {
-                                try { tmp.delete(); } catch (Exception ignored) {}
-                            } else {
-                                syncDirQuietly(dir);
-                            }
-                        } finally {
-                            ARCHIVE_ACTIVE_TMP.remove(tmp.getAbsolutePath());
-                        }
-                    }
-                }
-            } catch (Exception ignoredMigArc) {
-            } finally {
-                MirrorNativeKit.endArchiveSwWrite();
-            }
-        }
-        return dec;
-    }
 
     /** Enumerate and decrypt all active native workspace archive files for SQLite migration. */
     public static JSONArray listAllWorkspaceArchivesForMigration(Context ctx) {
@@ -6124,19 +5314,6 @@ public final class WorkspaceKit {
         }
     }
 
-    public static JSONObject exportWorkspaceArchiveToDownloads(Context ctx, String filename, String archiveJson) {
-        try {
-            String rawName = (filename == null || filename.trim().length() == 0)
-                    ? ("jingzhan-workspace-" + System.currentTimeMillis() + ".jzws.json") : filename.trim();
-            if (!rawName.toLowerCase(Locale.US).endsWith(".json")) rawName = rawName + ".jzws.json";
-            byte[] bytes = (archiveJson == null ? "{}" : archiveJson).getBytes("UTF-8");
-            return saveBytesToDownloads(ctx, rawName, "application/json", bytes);
-        } catch (Exception e) {
-            JSONObject out = new JSONObject();
-            try { out.put("ok", false); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-            return out;
-        }
-    }
 
     public static JSONObject readArchiveUri(Context ctx, Uri uri) {
         JSONObject out = new JSONObject();
@@ -6175,715 +5352,4 @@ public final class WorkspaceKit {
         }
         return out;
     }
-
-    // =========================================================================
-    // 9. v4.0.48 High-Speed Vision-Guided Root Phone Control Engine (su)
-    //    - Hard native kill switch (PHONE_CTRL_ENABLED + ACTIVE_PHONE_PROCS)
-    //    - Parallel screencap + uiautomator dump (2.5s cap) + crisp 480px preview (zero blur)
-    //    - Fast single-su input_text & batch multi-action execution
-    // =========================================================================
-
-    private static final AtomicBoolean PHONE_CTRL_ENABLED = new AtomicBoolean(false);
-    private static final AtomicBoolean PHONE_PAUSED = new AtomicBoolean(false);
-    /* 独立取消代际:每次急停/关开关 cancelAll 自增。每个控屏操作入
-       口捕获代际,wait/sleep/exec 每步复查;暂停中点停止先升代际再
-       清暂停,剩余子步见代际变化抛中止,绝不因清暂停标志继续执行。
-       新操作捕获新代际可正常进行,不被旧急停误杀。 */
-    private static final AtomicLong PHONE_CANCEL_GEN = new AtomicLong(0);
-    /* 与 JS PHONE_BATCH_MAX 同值:判定范围=执行范围(前 8 步) */
-    private static final int PHONE_BATCH_MAX_STEPS = 8;
-
-    public static void setPhonePaused(boolean paused) {
-        PHONE_PAUSED.set(paused);
-    }
-
-    /** Pause gate checked before every batch sub-step: while paused the
-     *  batch holds in place (no further taps/inputs) until resumed or
-     *  phone control is disabled (which aborts via ensurePhoneEnabled). */
-    private static void waitIfPhonePaused(long gen) throws Exception {
-        while (PHONE_PAUSED.get()) {
-            ensurePhoneEnabledOrThrow(gen);
-            try { Thread.sleep(120); } catch (InterruptedException e) { throw new Exception("操作已中止"); }
-        }
-        ensurePhoneEnabledOrThrow(gen);
-    }
-    private static final Set<Process> ACTIVE_PHONE_PROCS = Collections.newSetFromMap(new ConcurrentHashMap<Process, Boolean>());
-
-    public static void setPhoneControlEnabled(boolean enabled) {
-        PHONE_CTRL_ENABLED.set(enabled);
-        if (!enabled) { PHONE_PAUSED.set(false); cancelAllPhoneControl(); }
-    }
-
-    /** J-35: receipt = persisted policy commit; in-memory flag only flips
-     *  on confirmed commit so memory/disk never diverge. */
-    public static boolean setPhoneControlEnabled(Context ctx, boolean enabled) {
-        boolean ok = MirrorNativeKit.setPhoneControlPolicy(ctx, enabled);
-        if (ok) {
-            PHONE_CTRL_ENABLED.set(enabled);
-            if (!enabled) { PHONE_PAUSED.set(false); cancelAllPhoneControl(); }
-        }
-        return ok;
-    }
-
-    public static void syncPhoneControlFromPrefs(Context ctx) {
-        if (ctx != null) {
-            boolean en = MirrorNativeKit.isPhoneControlPolicyEnabled(ctx);
-            boolean was = PHONE_CTRL_ENABLED.getAndSet(en);
-            if (was && !en) cancelAllPhoneControl();
-        }
-    }
-
-    public static boolean isPhoneControlEnabled() {
-        return PHONE_CTRL_ENABLED.get();
-    }
-
-    public static void cancelAllPhoneControl() {
-        PHONE_CANCEL_GEN.incrementAndGet();
-        PHONE_PAUSED.set(false);
-        for (Process p : new ArrayList<Process>(ACTIVE_PHONE_PROCS)) {
-            ACTIVE_PHONE_PROCS.remove(p);
-            destroyProcess(p);
-        }
-    }
-
-    private static void ensurePhoneEnabledOrThrow(long gen) throws Exception {
-        if (!PHONE_CTRL_ENABLED.get()) {
-            throw new Exception("Root 控屏已关闭，已立即中止操作");
-        }
-        if (gen != PHONE_CANCEL_GEN.get()) {
-            throw new Exception("控屏操作已急停中止，剩余子步未执行");
-        }
-    }
-
-    private static final class RootCmdRes {
-        int exitCode;
-        byte[] stdout;
-        String stderr;
-    }
-
-    private static RootCmdRes execRootBytes(String cmd, int timeoutMs, boolean requirePhoneEnabled, long gen) throws Exception {
-        if (requirePhoneEnabled) ensurePhoneEnabledOrThrow(gen);
-        Process proc = null;
-        try {
-            ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd);
-            proc = pb.start();
-            ACTIVE_PHONE_PROCS.add(proc);
-            if (requirePhoneEnabled && (!PHONE_CTRL_ENABLED.get() || gen != PHONE_CANCEL_GEN.get())) {
-                destroyProcess(proc);
-                throw new Exception("Root 控屏已关闭或已急停，已立即中止操作");
-            }
-            try { proc.getOutputStream().close(); } catch (Exception ignored) {}
-            final Process fProc = proc;
-            final AtomicBoolean timedOut = new AtomicBoolean(false);
-            final ByteArrayOutputStream outBos = new ByteArrayOutputStream();
-            final ByteArrayOutputStream errBos = new ByteArrayOutputStream();
-            final InputStream isOut = proc.getInputStream();
-            final InputStream isErr = proc.getErrorStream();
-            Future<?> fOut = PHONE_STREAM_POOL.submit(new Runnable() {
-                @Override public void run() {
-                    try {
-                        byte[] buf = new byte[16384];
-                        int n;
-                        int tot = 0;
-                        while ((n = isOut.read(buf)) != -1) {
-                            tot += n;
-                            if (tot <= 16 * 1024 * 1024) outBos.write(buf, 0, n);
-                        }
-                    } catch (Exception ignored) {} finally { try { isOut.close(); } catch (Exception ignored) {} }
-                }
-            });
-            Future<?> fErr = PHONE_STREAM_POOL.submit(new Runnable() {
-                @Override public void run() {
-                    try {
-                        byte[] buf = new byte[2048];
-                        int n;
-                        int tot = 0;
-                        while ((n = isErr.read(buf)) != -1) {
-                            tot += n;
-                            if (tot <= 64 * 1024) errBos.write(buf, 0, n);
-                        }
-                    } catch (Exception ignored) {} finally { try { isErr.close(); } catch (Exception ignored) {} }
-                }
-            });
-            ScheduledFuture<?> wdFuture = PHONE_WATCHDOG.schedule(new Runnable() {
-                @Override public void run() {
-                    timedOut.set(true);
-                    destroyProcess(fProc);
-                }
-            }, Math.max(1200, timeoutMs), TimeUnit.MILLISECONDS);
-            int code = -1;
-            try { code = proc.waitFor(); } catch (InterruptedException ignored) {}
-            wdFuture.cancel(false);
-            try { fOut.get(1200, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
-            try { fErr.get(1200, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
-            if (requirePhoneEnabled) ensurePhoneEnabledOrThrow(gen);
-            if (timedOut.get()) throw new Exception("Root 命令执行超时 (" + timeoutMs + "ms)");
-            RootCmdRes res = new RootCmdRes();
-            res.exitCode = code;
-            res.stdout = outBos.toByteArray();
-            res.stderr = new String(errBos.toByteArray(), "UTF-8").trim();
-            return res;
-        } finally {
-            if (proc != null) ACTIVE_PHONE_PROCS.remove(proc);
-            destroyProcess(proc);
-        }
-    }
-
-    private static String execRootText(String cmd, int timeoutMs, boolean requirePhoneEnabled, long gen) throws Exception {
-        RootCmdRes r = execRootBytes(cmd, timeoutMs, requirePhoneEnabled, gen);
-        String out = new String(r.stdout, "UTF-8");
-        if (r.exitCode != 0 && out.trim().length() == 0 && r.stderr.length() > 0) {
-            throw new Exception(r.stderr);
-        }
-        return out;
-    }
-
-    private static void sleepAbortable(int totalMs, long gen) throws Exception {
-        int left = Math.max(0, Math.min(8000, totalMs));
-        while (left > 0) {
-            ensurePhoneEnabledOrThrow(gen);
-            int step = Math.min(100, left);
-            try { Thread.sleep(step); } catch (InterruptedException e) { throw new Exception("操作已中止"); }
-            left -= step;
-        }
-        ensurePhoneEnabledOrThrow(gen);
-    }
-
-    private static String shellSingleQuote(String s) {
-        if (s == null) return "''";
-        return "'" + s.replace("'", "'\"'\"'") + "'";
-    }
-
-    private static boolean setClipboardOnMainThread(final Context ctx, final String text) {
-        if (ctx == null || text == null) return false;
-        final AtomicBoolean ok = new AtomicBoolean(false);
-        final CountDownLatch latch = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).post(new Runnable() {
-            @Override public void run() {
-                try {
-                    ClipboardManager cm = (ClipboardManager) ctx.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newPlainText("jz_root", text));
-                        ok.set(true);
-                    }
-                } catch (Exception ignored) {}
-                latch.countDown();
-            }
-        });
-        try { latch.await(1000, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
-        return ok.get();
-    }
-
-    private static String encodeCrispThumbDataUri(Bitmap bmp, int maxEdge, int quality) {
-        if (bmp == null) return "";
-        try {
-            int w = bmp.getWidth(), h = bmp.getHeight();
-            if (w <= 0 || h <= 0) return "";
-            float scale = Math.min(1.0f, (float) maxEdge / (float) Math.max(w, h));
-            int tw = Math.max(1, Math.round(w * scale));
-            int th = Math.max(1, Math.round(h * scale));
-            Bitmap thumb = (scale < 0.99f) ? Bitmap.createScaledBitmap(bmp, tw, th, true) : bmp;
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            thumb.compress(Bitmap.CompressFormat.JPEG, quality, bos);
-            if (thumb != bmp) thumb.recycle();
-            return "data:image/jpeg;base64," + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    private static JSONObject saveScreenBitmapAttachment(Context ctx, Bitmap bmp, String dispName) throws Exception {
-        String imgId = nextUniqueAttachId("img");
-        File dst = allocateUniqueFile(getChatAttachmentsDir(ctx), sanitizeId(imgId) + ".jpg");
-        imgId = dst.getName().replaceAll("(?i)\\.jpg$", "");
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        bmp.compress(Bitmap.CompressFormat.JPEG, 82, bos);
-        byte[] jpegBytes = bos.toByteArray();
-        FileOutputStream fos = new FileOutputStream(dst);
-        try { fos.write(jpegBytes); fos.flush(); } finally { try { fos.close(); } catch (Exception ignored) {} }
-        JSONObject meta = new JSONObject();
-        meta.put("id", imgId);
-        meta.put("name", dispName);
-        meta.put("mime", "image/jpeg");
-        meta.put("width", bmp.getWidth());
-        meta.put("height", bmp.getHeight());
-        meta.put("size", jpegBytes.length);
-        // Crisp 560px preview thumbnail (NOT 140px!) so chat cards never look blurred!
-        meta.put("thumb", encodeCrispThumbDataUri(bmp, 560, 82));
-        return meta;
-    }
-
-    public static JSONObject phoneCheckRoot(Context ctx) {
-        JSONObject out = new JSONObject();
-        final long gen = PHONE_CANCEL_GEN.get();
-        try {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
-            ensurePhoneEnabledOrThrow(gen);
-            String combined = execRootText("id && wm size", 4000, true, gen);
-            boolean isRoot = combined.contains("uid=0");
-            out.put("ok", isRoot);
-            if (!isRoot) {
-                out.put("error", "未获得 Root(su) 权限，请在 Magisk / KernelSU / APatch 中授予镜站超级用户权限");
-                return out;
-            }
-            Matcher m = Pattern.compile("(\\d+)x(\\d+)").matcher(combined);
-            int sw = 0, sh = 0;
-            while (m.find()) {
-                sw = Integer.parseInt(m.group(1));
-                sh = Integer.parseInt(m.group(2));
-            }
-            if (sw > 0 && sh > 0) {
-                out.put("screenWidth", sw);
-                out.put("screenHeight", sh);
-            }
-        } catch (Exception e) {
-            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-        }
-        return out;
-    }
-
-    public static JSONObject phoneListApps(Context ctx, String query) {
-        JSONObject out = new JSONObject();
-        final long gen = PHONE_CANCEL_GEN.get();
-        try {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
-            ensurePhoneEnabledOrThrow(gen);
-            String qLow = query == null ? "" : query.trim().toLowerCase(Locale.US);
-            PackageManager pm = ctx.getPackageManager();
-            LinkedHashMap<String, String> pkgLabels = new LinkedHashMap<String, String>();
-            try {
-                List<ApplicationInfo> installed = pm.getInstalledApplications(0);
-                if (installed != null) {
-                    for (ApplicationInfo ai : installed) {
-                        if (ai == null || ai.packageName == null) continue;
-                        String lbl = "";
-                        try { CharSequence cs = pm.getApplicationLabel(ai); if (cs != null) lbl = cs.toString(); } catch (Exception ignored) {}
-                        pkgLabels.put(ai.packageName, lbl);
-                    }
-                }
-            } catch (Exception ignored) {}
-
-            try {
-                String pmOut = execRootText("pm list packages -3", 6000, true, gen);
-                for (String ln : pmOut.split("\\r?\\n")) {
-                    String tr = ln.trim();
-                    if (tr.startsWith("package:")) {
-                        String pkg = tr.substring(8).trim();
-                        if (pkg.length() > 0 && !pkgLabels.containsKey(pkg)) {
-                            String lbl = "";
-                            try {
-                                ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
-                                CharSequence cs = pm.getApplicationLabel(ai);
-                                if (cs != null) lbl = cs.toString();
-                            } catch (Exception ignored2) {}
-                            pkgLabels.put(pkg, lbl);
-                        }
-                    }
-                }
-            } catch (Exception ignoredRootPm) {}
-
-            JSONArray apps = new JSONArray();
-            for (Map.Entry<String, String> ent : pkgLabels.entrySet()) {
-                String pkg = ent.getKey();
-                String lbl = ent.getValue() == null ? "" : ent.getValue();
-                if (qLow.length() > 0) {
-                    if (!pkg.toLowerCase(Locale.US).contains(qLow) && !lbl.toLowerCase(Locale.US).contains(qLow)) continue;
-                }
-                JSONObject item = new JSONObject();
-                item.put("packageName", pkg);
-                if (lbl.length() > 0) item.put("label", lbl);
-                apps.put(item);
-                if (apps.length() >= 80) break;
-            }
-            out.put("ok", true);
-            out.put("count", apps.length());
-            out.put("apps", apps);
-        } catch (Exception e) {
-            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-        }
-        return out;
-    }
-
-    private static String resolvePackageName(Context ctx, String pkgOrQuery) {
-        String raw = pkgOrQuery == null ? "" : pkgOrQuery.trim();
-        if (raw.length() == 0) return "";
-        if (raw.contains(".") && !raw.contains(" ")) return raw;
-        JSONObject listed = phoneListApps(ctx, raw);
-        JSONArray apps = listed.optJSONArray("apps");
-        if (apps != null && apps.length() > 0) {
-            String low = raw.toLowerCase(Locale.US);
-            for (int i = 0; i < apps.length(); i++) {
-                JSONObject a = apps.optJSONObject(i);
-                if (a == null) continue;
-                String lbl = a.optString("label", "").toLowerCase(Locale.US);
-                String pkg = a.optString("packageName", "").toLowerCase(Locale.US);
-                if (lbl.equals(low) || pkg.equals(low) || pkg.endsWith("." + low)) return a.optString("packageName", "");
-            }
-            JSONObject first = apps.optJSONObject(0);
-            if (first != null) return first.optString("packageName", "");
-        }
-        return raw;
-    }
-
-    private static JSONArray parseUiAutomatorXmlNodes(String xmlStr) {
-        JSONArray nodes = new JSONArray();
-        if (xmlStr == null || xmlStr.indexOf("<node") < 0) return nodes;
-        Pattern bPat = Pattern.compile("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]");
-        try {
-            XmlPullParser xp = Xml.newPullParser();
-            xp.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false);
-            xp.setInput(new StringReader(xmlStr));
-            int ev = xp.getEventType();
-            int idx = 0;
-            while (ev != XmlPullParser.END_DOCUMENT && nodes.length() < 80) {
-                if (ev == XmlPullParser.START_TAG && "node".equals(xp.getName())) {
-                    String text = xp.getAttributeValue(null, "text");
-                    String desc = xp.getAttributeValue(null, "content-desc");
-                    String rid = xp.getAttributeValue(null, "resource-id");
-                    String cls = xp.getAttributeValue(null, "class");
-                    String bounds = xp.getAttributeValue(null, "bounds");
-                    boolean clickable = "true".equals(xp.getAttributeValue(null, "clickable"));
-                    boolean focused = "true".equals(xp.getAttributeValue(null, "focused"));
-                    boolean scrollable = "true".equals(xp.getAttributeValue(null, "scrollable"));
-                    boolean editable = cls != null && (cls.contains("EditText") || cls.contains("AutoComplete"));
-                    String tClean = text == null ? "" : text.replace('\n', ' ').trim();
-                    String dClean = desc == null ? "" : desc.replace('\n', ' ').trim();
-                    boolean keep = editable || clickable || focused || tClean.length() > 0 || dClean.length() > 0;
-                    if (keep && bounds != null) {
-                        Matcher bm = bPat.matcher(bounds);
-                        if (bm.find()) {
-                            int l = Integer.parseInt(bm.group(1));
-                            int t = Integer.parseInt(bm.group(2));
-                            int r = Integer.parseInt(bm.group(3));
-                            int b = Integer.parseInt(bm.group(4));
-                            if (r > l + 4 && b > t + 4) {
-                                int cx = (l + r) / 2;
-                                int cy = (t + b) / 2;
-                                JSONObject n = new JSONObject();
-                                n.put("i", ++idx);
-                                if (tClean.length() > 0) n.put("t", tClean.length() > 50 ? tClean.substring(0, 50) : tClean);
-                                if (dClean.length() > 0 && !dClean.equals(tClean)) n.put("d", dClean.length() > 40 ? dClean.substring(0, 40) : dClean);
-                                if (rid != null && rid.length() > 0) {
-                                    int sl = rid.indexOf('/');
-                                    n.put("id", sl >= 0 ? rid.substring(sl + 1) : rid);
-                                }
-                                if (editable) n.put("edit", true);
-                                if (clickable) n.put("click", true);
-                                if (focused) n.put("focus", true);
-                                if (scrollable) n.put("scroll", true);
-                                n.put("x", cx);
-                                n.put("y", cy);
-                                JSONArray bArr = new JSONArray();
-                                bArr.put(l); bArr.put(t); bArr.put(r); bArr.put(b);
-                                n.put("bounds", bArr);
-                                nodes.put(n);
-                            }
-                        }
-                    }
-                }
-                ev = xp.next();
-            }
-        } catch (Exception ignored) {}
-        return nodes;
-    }
-
-    public static JSONObject phoneCaptureScreen(Context ctx, final boolean withUiTree) {
-        return phoneCaptureScreen(ctx, withUiTree, PHONE_CANCEL_GEN.get());
-    }
-    private static JSONObject phoneCaptureScreen(Context ctx, final boolean withUiTree, final long gen) {
-        JSONObject out = new JSONObject();
-        Bitmap bmp = null;
-        try {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) {
-                throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
-            }
-            ensurePhoneEnabledOrThrow(gen);
-            final File privUiDump = new File(ctx.getApplicationContext().getCacheDir(), "jz_ui_" + System.nanoTime() + ".xml");
-            final String quotedUiPath = shellSingleQuote(privUiDump.getAbsolutePath());
-            // Run screencap -p, dumpsys focus, and uiautomator dump IN PARALLEL for 2x-3x speed!
-            final RootCmdRes[] capRef = new RootCmdRes[1];
-            final Exception[] capErr = new Exception[1];
-            final String[] focusRef = new String[]{""};
-            final JSONArray[] uiRef = new JSONArray[]{new JSONArray()};
-
-            Future<?> fCap = PHONE_TASK_POOL.submit(new Runnable() {
-                @Override public void run() {
-                    try { capRef[0] = execRootBytes("screencap -p", 7000, true, gen); }
-                    catch (Exception e) { capErr[0] = e; }
-                }
-            });
-            Future<?> fMeta = PHONE_TASK_POOL.submit(new Runnable() {
-                @Override public void run() {
-                    try {
-                        focusRef[0] = execRootText("dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 1", 2000, true, gen).trim();
-                    } catch (Exception ignored) {}
-                    if (withUiTree && PHONE_CTRL_ENABLED.get()) {
-                        try {
-                            // Tight 2.6s timeout so animated screens never block for 9 seconds
-                            String xml = execRootText("umask 077; uiautomator dump " + quotedUiPath + " >/dev/null 2>&1 && cat " + quotedUiPath + "; rm -f " + quotedUiPath, 2600, true, gen);
-                            uiRef[0] = parseUiAutomatorXmlNodes(xml);
-                        } catch (Exception ignoredUi) {}
-                    }
-                }
-            });
-            try { fCap.get(7500, TimeUnit.MILLISECONDS); } catch (Exception ignored) { fCap.cancel(true); }
-            try { fMeta.get(2800, TimeUnit.MILLISECONDS); } catch (Exception ignored) { fMeta.cancel(true); }
-
-            ensurePhoneEnabledOrThrow(gen);
-            if (capErr[0] != null) throw capErr[0];
-            RootCmdRes cap = capRef[0];
-            if (cap == null || cap.exitCode != 0 || cap.stdout == null || cap.stdout.length < 100) {
-                throw new Exception("Root 截屏失败（请确认已授予镜站 su 权限）" + (cap != null && cap.stderr.length() > 0 ? (": " + cap.stderr) : ""));
-            }
-
-            BitmapFactory.Options bo = new BitmapFactory.Options();
-            bo.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(cap.stdout, 0, cap.stdout.length, bo);
-            int screenW = bo.outWidth;
-            int screenH = bo.outHeight;
-            if (screenW <= 0 || screenH <= 0) throw new Exception("截屏 PNG 解码失败");
-
-            // Scale cleanly to ~680px width (crisp text for vision LLM + small fast upload ~60KB)
-            int targetW = Math.min(screenW, 680);
-            int targetH = Math.max(1, Math.round((float) screenH * ((float) targetW / (float) screenW)));
-            int sample = 1;
-            while ((screenW / (sample * 2)) >= targetW) sample *= 2;
-            BitmapFactory.Options decOpts = new BitmapFactory.Options();
-            decOpts.inSampleSize = sample;
-            decOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            bmp = BitmapFactory.decodeByteArray(cap.stdout, 0, cap.stdout.length, decOpts);
-            if (bmp == null) throw new Exception("截屏图像渲染失败");
-
-            Bitmap target = bmp;
-            if (bmp.getWidth() > targetW + 16) {
-                target = Bitmap.createScaledBitmap(bmp, targetW, targetH, true);
-            }
-            JSONObject imgMeta;
-            try {
-                imgMeta = saveScreenBitmapAttachment(ctx, target, "screen-" + (System.currentTimeMillis() % 100000) + ".jpg");
-            } finally {
-                if (target != bmp && !target.isRecycled()) { try { target.recycle(); } catch (Exception ignored) {} }
-            }
-
-            out.put("ok", true);
-            out.put("screenWidth", screenW);
-            out.put("screenHeight", screenH);
-            out.put("focus", focusRef[0]);
-            out.put("image", imgMeta);
-            out.put("uiNodes", uiRef[0]);
-            out.put("uiNodeCount", uiRef[0].length());
-        } catch (Exception e) {
-            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-        } finally {
-            if (bmp != null && !bmp.isRecycled()) { try { bmp.recycle(); } catch (Exception ignored) {} }
-        }
-        return out;
-    }
-
-    public static JSONObject phoneLaunchApp(Context ctx, String pkgOrQuery, int waitMs, boolean captureAfter) {
-        JSONObject out = new JSONObject();
-        final long gen = PHONE_CANCEL_GEN.get();
-        try {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
-            ensurePhoneEnabledOrThrow(gen);
-            String pkg = resolvePackageName(ctx, pkgOrQuery);
-            if (pkg.length() == 0) throw new Exception("未找到匹配的应用：" + pkgOrQuery);
-            if (!pkg.matches("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")) {
-                throw new Exception("安全拦截：非法应用包名格式：" + pkg);
-            }
-            String res = execRootText("monkey -p " + shellSingleQuote(pkg) + " -c android.intent.category.LAUNCHER 1 2>&1", 5000, true, gen);
-            if (res.contains("No activities found") || res.contains("monkey aborted")) {
-                String comp = execRootText("cmd package resolve-activity --brief -c android.intent.category.LAUNCHER " + shellSingleQuote(pkg) + " 2>/dev/null | tail -n 1", 4000, true, gen).trim();
-                if (comp.matches("^[A-Za-z][A-Za-z0-9_.]*/[A-Za-z0-9_.$]+$")) {
-                    execRootText("am start -n " + shellSingleQuote(comp), 5000, true, gen);
-                } else {
-                    throw new Exception("无法启动应用 " + pkg + "：" + res.trim());
-                }
-            }
-            int effWait = (waitMs >= 200 && waitMs <= 6000) ? waitMs : 900;
-            sleepAbortable(effWait, gen);
-            out.put("ok", true);
-            out.put("packageName", pkg);
-            if (captureAfter) {
-                JSONObject cap = phoneCaptureScreen(ctx, true, gen);
-                if (cap.optBoolean("ok", false)) {
-                    out.put("screenWidth", cap.optInt("screenWidth"));
-                    out.put("screenHeight", cap.optInt("screenHeight"));
-                    out.put("focus", cap.optString("focus", ""));
-                    out.put("image", cap.optJSONObject("image"));
-                    out.put("uiNodes", cap.optJSONArray("uiNodes"));
-                    out.put("uiNodeCount", cap.optInt("uiNodeCount"));
-                }
-            }
-        } catch (Exception e) {
-            try { out.put("ok", false); out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get()); out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e)); } catch (Exception ignored) {}
-        }
-        return out;
-    }
-
-    private static boolean isPurePrintableAscii(String s) {
-        if (s == null || s.length() == 0) return false;
-        for (int i = 0; i < s.length(); i++) {
-            char ch = s.charAt(i);
-            boolean safeAlphaNum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
-            boolean safePunct = (ch == '.' || ch == ':' || ch == '/' || ch == '_' || ch == '-' || ch == '@' || ch == '=' || ch == '?');
-            if (!safeAlphaNum && !safePunct) return false;
-        }
-        return true;
-    }
-
-    private static int resolveKeyCode(String key) {
-        if (key == null) return -1;
-        String k = key.trim().toUpperCase(Locale.US);
-        if ("BACK".equals(k)) return 4;
-        if ("HOME".equals(k)) return 3;
-        if ("ENTER".equals(k) || "RETURN".equals(k)) return 66;
-        if ("DEL".equals(k) || "BACKSPACE".equals(k)) return 67;
-        if ("TAB".equals(k)) return 61;
-        if ("PASTE".equals(k)) return 279;
-        if ("APP_SWITCH".equals(k) || "RECENTS".equals(k)) return 187;
-        if ("ESCAPE".equals(k) || "ESC".equals(k)) return 111;
-        if ("MOVE_END".equals(k)) return 123;
-        try { return Integer.parseInt(k); } catch (Exception ignored) { return -1; }
-    }
-
-    private static String executeSinglePhoneStep(Context ctx, JSONObject act, long gen) throws Exception {
-        ensurePhoneEnabledOrThrow(gen);
-        String type = act.optString("type", "").trim().toLowerCase(Locale.US);
-        if ("tap".equals(type)) {
-            int x = act.optInt("x", -1), y = act.optInt("y", -1);
-            if (x < 0 || y < 0) throw new Exception("tap 需要有效的 x, y 坐标");
-            execRootText("input tap " + x + " " + y, 4000, true, gen);
-            return "tap(" + x + "," + y + ")";
-        } else if ("long_press".equals(type)) {
-            int x = act.optInt("x", -1), y = act.optInt("y", -1);
-            int dur = Math.max(400, Math.min(2500, act.optInt("duration_ms", 700)));
-            if (x < 0 || y < 0) throw new Exception("long_press 需要有效的 x, y 坐标");
-            execRootText("input swipe " + x + " " + y + " " + x + " " + y + " " + dur, 5000, true, gen);
-            return "long_press(" + x + "," + y + ")";
-        } else if ("swipe".equals(type)) {
-            int x1 = act.optInt("x1", -1), y1 = act.optInt("y1", -1);
-            int x2 = act.optInt("x2", -1), y2 = act.optInt("y2", -1);
-            int dur = Math.max(80, Math.min(1800, act.optInt("duration_ms", 280)));
-            if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0) throw new Exception("swipe 需要有效的起点与终点坐标");
-            execRootText("input swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + dur, 5000, true, gen);
-            return "swipe(" + x1 + "," + y1 + "->" + x2 + "," + y2 + ")";
-        } else if ("key".equals(type)) {
-            String kName = act.optString("key", "");
-            int code = resolveKeyCode(kName);
-            if (code <= 0) throw new Exception("不支持的按键：" + kName);
-            execRootText("input keyevent " + code, 4000, true, gen);
-            return "key(" + kName + ")";
-        } else if ("wait".equals(type)) {
-            int ms = Math.max(150, Math.min(6000, act.optInt("wait_ms", 600)));
-            sleepAbortable(ms, gen);
-            return "wait(" + ms + "ms)";
-        } else if ("input_text".equals(type)) {
-            String txt = act.optString("text", "");
-            boolean clearFirst = act.optBoolean("clear_first", false);
-            boolean useClip = act.optBoolean("use_clipboard", false);
-            int tapX = act.optInt("tap_x", -1), tapY = act.optInt("tap_y", -1);
-            setClipboardOnMainThread(ctx, txt);
-            // Combine tap + fast Ctrl+A clear + input into ONE single su invocation (~0.3s total!)
-            StringBuilder cmd = new StringBuilder();
-            if (tapX >= 0 && tapY >= 0) {
-                cmd.append("input tap ").append(tapX).append(" ").append(tapY).append("; sleep 0.16; ");
-            }
-            if (clearFirst) {
-                cmd.append("(input keycombination 113 29 2>/dev/null && input keyevent 67) || (input keyevent 123 && for _i in 1 2 3 4 5; do input keyevent 67 67 67 67 67 67 67 67 67 67 67 67 67 67 67 67; done); sleep 0.08; ");
-            }
-            if (!useClip && isPurePrintableAscii(txt) && txt.length() <= 300) {
-                cmd.append("input text ").append(shellSingleQuote(txt));
-            } else {
-                cmd.append("input keyevent 279");
-            }
-            execRootText(cmd.toString(), 6000, true, gen);
-            return "input(" + txt.length() + "字)";
-        } else {
-            throw new Exception("未知手机操控动作：" + type);
-        }
-    }
-
-    public static JSONObject phoneAction(Context ctx, String actionJson) {
-        JSONObject out = new JSONObject();
-        final long gen = PHONE_CANCEL_GEN.get();
-        int batchRequested = -1;
-        int batchExecuted = 0;
-        try {
-            if (MirrorNativeKit.isSensitiveActionBlockedByLock(ctx)) throw new Exception("安全拦截：应用已锁定，拒绝执行 Root 控屏操作");
-            ensurePhoneEnabledOrThrow(gen);
-            JSONObject act = new JSONObject(actionJson == null ? "{}" : actionJson);
-            String type = act.optString("type", "").trim().toLowerCase(Locale.US);
-            int defWait = "input_text".equals(type) ? 250 : ("wait".equals(type) ? 0 : 350);
-            int waitMs = act.has("wait_ms") ? act.optInt("wait_ms", defWait) : defWait;
-            boolean capAfter = act.optBoolean("capture_after", true);
-
-            if ("batch".equals(type)) {
-                JSONArray seq = act.optJSONArray("actions");
-                if (seq == null || seq.length() == 0) throw new Exception("batch 需要非空 actions 数组");
-                batchRequested = seq.length();
-                int cap = Math.min(PHONE_BATCH_MAX_STEPS, seq.length());
-                StringBuilder log = new StringBuilder();
-                for (int i = 0; i < cap; i++) {
-                    waitIfPhonePaused(gen);
-                    JSONObject sub = seq.optJSONObject(i);
-                    if (sub == null) continue;
-                    String r = executeSinglePhoneStep(ctx, sub, gen);
-                    batchExecuted++;
-                    if (log.length() > 0) log.append(" → ");
-                    log.append(r);
-                    int subWait = sub.has("wait_ms") ? sub.optInt("wait_ms", 200) : 200;
-                    if (i < cap - 1 && subWait > 0) sleepAbortable(subWait, gen);
-                }
-                out.put("action", log.toString());
-                out.put("requestedSteps", seq.length());
-                out.put("executedSteps", batchExecuted);
-                out.put("truncated", seq.length() > cap);
-                if (seq.length() > cap) {
-                    out.put("truncNote", "batch 共 " + seq.length() + " 步，原生只执行前 " + cap
-                        + " 步，其余 " + (seq.length() - cap) + " 步已截断未执行，请分批继续");
-                }
-            } else {
-                out.put("action", executeSinglePhoneStep(ctx, act, gen));
-            }
-
-            if (waitMs > 0) sleepAbortable(waitMs, gen);
-            out.put("ok", true);
-            if (capAfter) {
-                JSONObject cap = phoneCaptureScreen(ctx, true, gen);
-                if (cap.optBoolean("ok", false)) {
-                    out.put("screenWidth", cap.optInt("screenWidth"));
-                    out.put("screenHeight", cap.optInt("screenHeight"));
-                    out.put("focus", cap.optString("focus", ""));
-                    out.put("image", cap.optJSONObject("image"));
-                    out.put("uiNodes", cap.optJSONArray("uiNodes"));
-                    out.put("uiNodeCount", cap.optInt("uiNodeCount"));
-                } else if (cap.optBoolean("abortedByDisabled", false)) {
-                    out.put("ok", false);
-                    out.put("abortedByDisabled", true);
-                    out.put("error", cap.optString("error", "Root 控屏已关闭"));
-                }
-            }
-        } catch (Exception e) {
-            try {
-                out.put("ok", false);
-                out.put("abortedByDisabled", !PHONE_CTRL_ENABLED.get());
-                out.put("abortedByCancel", gen != PHONE_CANCEL_GEN.get());
-                out.put("error", e.getMessage() != null ? e.getMessage() : String.valueOf(e));
-                if (batchRequested >= 0) {
-                    /* 中途失败/急停也回实执行步数,不虚报 */
-                    out.put("requestedSteps", batchRequested);
-                    out.put("executedSteps", batchExecuted);
-                    out.put("truncated", batchRequested > PHONE_BATCH_MAX_STEPS);
-                    if (batchRequested > PHONE_BATCH_MAX_STEPS) {
-                        out.put("truncNote", "batch 共 " + batchRequested + " 步，原生只执行前 "
-                            + PHONE_BATCH_MAX_STEPS + " 步，其余已截断未执行，请分批继续");
-                    }
-                }
-            } catch (Exception ignored) {}
-        }
-        return out;
-    }
 }
-
-

@@ -790,6 +790,8 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
             if (cchCnt != null) try { cchCnt.close(); } catch (Exception ignored) {}
         }
         JSONArray sessArr = new JSONArray();
+        java.util.ArrayList<String> sessIds = new java.util.ArrayList<String>();
+        java.util.HashMap<String, JSONObject> sessById = new java.util.HashMap<String, JSONObject>();
         Cursor cch = null;
         try {
             cch = db.rawQuery(
@@ -802,39 +804,72 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                 JSONObject sObj = (sExtra != null && sExtra.startsWith("{")) ? new JSONObject(sExtra) : new JSONObject();
                 sObj.put("id", sid);
                 if (sDraft != null && sDraft.length() > 0) sObj.put("draft", sDraft);
-                int totalMsgCnt = 0;
-                Cursor cc = null;
-                try {
-                    cc = db.rawQuery("SELECT COUNT(*) FROM chat_messages WHERE session_id = ?", new String[]{sid});
-                    if (cc != null && cc.moveToFirst()) totalMsgCnt = cc.getInt(0);
-                } finally {
-                    if (cc != null) try { cc.close(); } catch (Exception ignored) {}
+                sessArr.put(sObj);
+                sessIds.add(sid);
+                sessById.put(sid, sObj);
+            }
+        } finally {
+            if (cch != null) try { cch.close(); } catch (Exception ignored) {}
+        }
+        // S-P0-1: 用 2 次批量查询替代最多 240 次 N+1 逐会话查询，大幅缩短冷启主线程阻塞
+        if (!sessIds.isEmpty()) {
+            StringBuilder inPh = new StringBuilder();
+            String[] inArgs = new String[sessIds.size()];
+            for (int si = 0; si < sessIds.size(); si++) {
+                if (si > 0) inPh.append(',');
+                inPh.append('?');
+                inArgs[si] = sessIds.get(si);
+            }
+            java.util.HashMap<String, Integer> msgCounts = new java.util.HashMap<String, Integer>();
+            Cursor ccAll = null;
+            try {
+                ccAll = db.rawQuery(
+                        "SELECT session_id, COUNT(*) FROM chat_messages WHERE session_id IN (" + inPh + ") GROUP BY session_id",
+                        inArgs);
+                while (ccAll != null && ccAll.moveToNext()) {
+                    msgCounts.put(ccAll.getString(0), ccAll.getInt(1));
                 }
+            } finally {
+                if (ccAll != null) try { ccAll.close(); } catch (Exception ignored) {}
+            }
+            java.util.HashMap<String, java.util.ArrayList<JSONObject>> msgsBySess = new java.util.HashMap<String, java.util.ArrayList<JSONObject>>();
+            java.util.HashMap<String, Integer> oldestSeqBySess = new java.util.HashMap<String, Integer>();
+            Cursor cmAll = null;
+            try {
+                cmAll = db.rawQuery(
+                        "SELECT session_id, seq, role, content, model_id, station_id, meta_json, created_at "
+                                + "FROM chat_messages WHERE session_id IN (" + inPh + ") ORDER BY session_id ASC, seq DESC",
+                        inArgs);
+                while (cmAll != null && cmAll.moveToNext()) {
+                    String sid = cmAll.getString(0);
+                    java.util.ArrayList<JSONObject> list = msgsBySess.get(sid);
+                    if (list == null) { list = new java.util.ArrayList<JSONObject>(); msgsBySess.put(sid, list); }
+                    if (list.size() >= 50) continue;
+                    int seq = cmAll.getInt(1);
+                    Integer curOld = oldestSeqBySess.get(sid);
+                    if (curOld == null || seq < curOld) oldestSeqBySess.put(sid, seq);
+                    String mMeta = cmAll.getString(6);
+                    JSONObject mObj = (mMeta != null && mMeta.startsWith("{")) ? new JSONObject(mMeta) : new JSONObject();
+                    mObj.put("_seq", seq);
+                    if (!cmAll.isNull(2)) mObj.put("role", cmAll.getString(2));
+                    if (!cmAll.isNull(3)) mObj.put("content", cmAll.getString(3));
+                    if (!cmAll.isNull(4) && !mObj.has("model")) mObj.put("model", cmAll.getString(4));
+                    if (!cmAll.isNull(5) && !mObj.has("stId")) mObj.put("stId", cmAll.getString(5));
+                    list.add(mObj);
+                }
+            } finally {
+                if (cmAll != null) try { cmAll.close(); } catch (Exception ignored) {}
+            }
+            for (String sid : sessIds) {
+                JSONObject sObj = sessById.get(sid);
+                if (sObj == null) continue;
+                java.util.ArrayList<JSONObject> revList = msgsBySess.get(sid);
                 JSONArray msgs = new JSONArray();
-                int oldestSeq = Integer.MAX_VALUE;
-                Cursor cm = null;
-                try {
-                    cm = db.rawQuery(
-                            "SELECT seq, role, content, model_id, station_id, meta_json, created_at FROM ("
-                                    + "SELECT seq, role, content, model_id, station_id, meta_json, created_at "
-                                    + "FROM chat_messages WHERE session_id = ? ORDER BY seq DESC LIMIT 50"
-                                    + ") ORDER BY seq ASC",
-                            new String[]{sid});
-                    while (cm != null && cm.moveToNext()) {
-                        int seq = cm.getInt(0);
-                        if (seq < oldestSeq) oldestSeq = seq;
-                        String mMeta = cm.getString(5);
-                        JSONObject mObj = (mMeta != null && mMeta.startsWith("{")) ? new JSONObject(mMeta) : new JSONObject();
-                        mObj.put("_seq", seq);
-                        if (!cm.isNull(1)) mObj.put("role", cm.getString(1));
-                        if (!cm.isNull(2)) mObj.put("content", cm.getString(2));
-                        if (!cm.isNull(3) && !mObj.has("model")) mObj.put("model", cm.getString(3));
-                        if (!cm.isNull(4) && !mObj.has("stId")) mObj.put("stId", cm.getString(4));
-                        msgs.put(mObj);
-                    }
-                } finally {
-                    if (cm != null) try { cm.close(); } catch (Exception ignored) {}
+                if (revList != null) {
+                    for (int ri = revList.size() - 1; ri >= 0; ri--) msgs.put(revList.get(ri));
                 }
+                int totalMsgCnt = msgCounts.containsKey(sid) ? msgCounts.get(sid) : msgs.length();
+                int oldestSeq = oldestSeqBySess.containsKey(sid) ? oldestSeqBySess.get(sid) : Integer.MAX_VALUE;
                 sObj.put("messages", msgs);
                 if (totalMsgCnt > msgs.length() && oldestSeq > 0 && oldestSeq < Integer.MAX_VALUE) {
                     sObj.put("_hasMoreMessages", true);
@@ -845,10 +880,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                     sObj.put("_oldestSeq", 0);
                     sObj.put("_totalMessages", msgs.length());
                 }
-                sessArr.put(sObj);
             }
-        } finally {
-            if (cch != null) try { cch.close(); } catch (Exception ignored) {}
         }
         out.put("chatSessions", sessArr);
         out.put("chatSessionsTotal", totalChatSessCnt);
@@ -920,7 +952,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
         JSONObject mhObj = null;
         Cursor cmhKv = null;
         try {
-            cmhKv = db.rawQuery("SELECT val FROM kv_settings WHERE key = ?", new String[]{"relayChatModelHealth_v1"});
+            cmhKv = db.rawQuery("SELECT value FROM kv_settings WHERE key = ?", new String[]{"relayChatModelHealth_v1"});
             if (cmhKv != null && cmhKv.moveToFirst()) {
                 String raw = cmhKv.getString(0);
                 if (raw != null && raw.startsWith("{")) mhObj = new JSONObject(raw);
@@ -1163,7 +1195,7 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
 
             putMetaValue(db, "migrated_from_ls_at", nowStr);
             putMetaValue(db, "storage_mode", "sqlite_only");
-            putMetaValue(db, "source_version", p.optString("appVersion", "v4.2.1"));
+            putMetaValue(db, "source_version", p.optString("appVersion", "v4.2.2"));
             putMetaValue(db, "verify_counts", verifyObj.toString());
             putMetaValue(db, "verify_checksums", sumObj.toString());
 
@@ -2063,6 +2095,15 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                                         exObj.put("state", "ok");
                                     }
                                 }
+                                if (up.optBoolean("banned", false)) {
+                                    exObj.put("banned", true);
+                                    exObj.put("state", "banned");
+                                    if (up.optString("banReason", "").length() > 0) exObj.put("banReason", up.optString("banReason", ""));
+                                }
+                                long upGen = up.optLong("gen", up.optLong("generation", up.optLong("bgGen", 0L)));
+                                if (upGen > 0L && upGen >= exObj.optLong("bgGenApplied", 0L)) {
+                                    exObj.put("bgGenApplied", upGen);
+                                }
                                 if (up.optBoolean("checkinDone", false)) {
                                     exObj.put("checkin", "done");
                                     String cday = up.optString("checkinDay", "");
@@ -2076,16 +2117,41 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         if (ca != null) try { ca.close(); } catch (Exception ignored) {}
                     }
 
-                    // Persist background check-in earnings into checkin_ledger
-                    double dUsd = up.optDouble("deltaUsd", 0.0);
-                    double dPts = up.optDouble("deltaPoints", 0.0);
-                    double dCny = up.optDouble("deltaCny", 0.0);
-                    double origAmt = dUsd > 0.0001 ? dUsd : (dPts > 0.0001 ? dPts : (dCny > 0.0001 ? dCny : 0.0));
-                    if (origAmt > 0.0001) {
-                        String curIso = dUsd > 0.0001 ? "USD" : (dPts > 0.0001 ? "PTS" : "CNY");
-                        String day = up.optString("deltaDay", up.optString("checkinDay", ""));
-                        long ckAt = up.optLong("checkinAt", now);
+                    // Persist background check-in earnings into checkin_ledger (support deltaLedger & same-day sum)
+                    JSONArray dlArr = up.optJSONArray("deltaLedger");
+                    int dlCount = (dlArr != null && dlArr.length() > 0) ? dlArr.length() : 1;
+                    for (int dli = 0; dli < dlCount; dli++) {
+                        JSONObject dlItem = (dlArr != null && dlArr.length() > 0) ? dlArr.optJSONObject(dli) : null;
+                        double dUsd = dlItem != null ? dlItem.optDouble("usd", 0.0) : up.optDouble("deltaUsd", 0.0);
+                        double dPts = dlItem != null ? dlItem.optDouble("points", 0.0) : up.optDouble("deltaPoints", 0.0);
+                        double dCny = dlItem != null ? dlItem.optDouble("cny", 0.0) : up.optDouble("deltaCny", 0.0);
+                        double dNat = dlItem != null ? dlItem.optDouble("nativeAmt", 0.0) : up.optDouble("deltaNative", 0.0);
+                        String dNatCur = (dlItem != null ? dlItem.optString("currency", "") : up.optString("deltaCurrency", "")).trim().toUpperCase(java.util.Locale.US);
+                        double origAmt = dNat > 0.0001 && dNatCur.length() > 0 ? dNat
+                                : (dUsd > 0.0001 ? dUsd : (dPts > 0.0001 ? dPts : (dCny > 0.0001 ? dCny : 0.0)));
+                        if (origAmt <= 0.0001) continue;
+                        String curIso = (dNat > 0.0001 && dNatCur.length() > 0) ? dNatCur
+                                : (dUsd > 0.0001 ? "USD" : (dPts > 0.0001 ? "PTS" : "CNY"));
+                        String day = dlItem != null
+                                ? dlItem.optString("day", up.optString("deltaDay", up.optString("checkinDay", "")))
+                                : up.optString("deltaDay", up.optString("checkinDay", ""));
+                        long ckAt = dlItem != null ? dlItem.optLong("at", up.optLong("checkinAt", now)) : up.optLong("checkinAt", now);
                         String lid = "lg_" + rowId + "_" + day + "_" + curIso;
+                        double prevOrig = 0.0;
+                        long prevAt = 0L;
+                        Cursor cl = null;
+                        try {
+                            cl = db.rawQuery("SELECT orig_amt, created_at FROM checkin_ledger WHERE id = ?", new String[]{lid});
+                            if (cl != null && cl.moveToFirst()) {
+                                prevOrig = cl.getDouble(0);
+                                prevAt = cl.getLong(1);
+                            }
+                        } finally {
+                            if (cl != null) try { cl.close(); } catch (Exception ignored) {}
+                        }
+                        double finalOrig = (prevOrig > 0.0001 && Math.abs(prevAt - ckAt) > 1000L && Math.abs(prevOrig - origAmt) > 0.0001)
+                                ? (prevOrig + origAmt)
+                                : Math.max(prevOrig, origAmt);
                         db.delete("checkin_ledger", "acct_key = ? AND day = ? AND currency = ? AND id <> ?",
                                 new String[]{rowId, day, curIso, lid});
                         JSONObject lObj = new JSONObject();
@@ -2094,8 +2160,8 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         lObj.put("acctKey", rowId);
                         lObj.put("day", day);
                         lObj.put("month", day.length() >= 7 ? day.substring(0, 7) : "");
-                        lObj.put("usd", "USD".equals(curIso) ? origAmt : 0.0);
-                        lObj.put("origAmt", origAmt);
+                        lObj.put("usd", "USD".equals(curIso) ? finalOrig : 0.0);
+                        lObj.put("origAmt", finalOrig);
                         lObj.put("currency", curIso);
                         lObj.put("points", "PTS".equals(curIso));
                         lObj.put("tokens", "PTS".equals(curIso));
@@ -2108,8 +2174,8 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         lcv.put("account_id", rowId);
                         lcv.put("acct_key", rowId);
                         lcv.put("day", day);
-                        lcv.put("orig_amt", origAmt);
-                        lcv.put("usd_equiv", "USD".equals(curIso) ? origAmt : 0.0);
+                        lcv.put("orig_amt", finalOrig);
+                        lcv.put("usd_equiv", "USD".equals(curIso) ? finalOrig : 0.0);
                         lcv.put("currency", curIso);
                         lcv.put("source", "bg");
                         lcv.put("extra_json", lObj.toString());
@@ -2506,19 +2572,18 @@ public final class MirrorDbHelper extends SQLiteOpenHelper {
                         cachedGuardMtime = -1L;
                         cachedGuardDiskVer = -1;
                         refreshDowngradeGuardState();
-                        MirrorNativeKit.invalidateStationOriginCache();
                         throw new IllegalStateException("恢复后复检失败，已自动回滚原数据库: " + verifyErr.getMessage(), verifyErr);
                     }
                     cachedGuardMtime = -1L;
                     cachedGuardDiskVer = -1;
                     preexistingScrubbed = false;
-                    MirrorNativeKit.invalidateStationOriginCache();
                     if (bakFile.exists()) bakFile.delete();
                     if (bakWal.exists()) bakWal.delete();
                     if (bakShm.exists()) bakShm.delete();
                 }
             } finally {
                 DB_FILE_RW_LOCK.writeLock().unlock();
+                MirrorNativeKit.invalidateStationOriginCache();
             }
             return new JSONObject().put("ok", true).put("stations", stCnt).put("dbBytes", dbBytes.length);
         } finally {

@@ -192,18 +192,18 @@ final class BgReloginExecutor {
                     try {
                         String curUrl = wvRef[0].getUrl();
                         if (pwMode) {
-                            String curHost = MirrorNativeKit.hostOfUrl(curUrl);
+                            String curOrigin = MirrorNativeKit.originOfUrl(curUrl);
                             if (!MirrorNativeKit.isHttpOrHttpsUrl(curUrl)
-                                    || !MainActivity.isSameSiteHostForPw(fOriginHost, curHost)) {
+                                    || !MainActivity.isExactOriginForPw(fSiteOrigin, curUrl)) {
                                 MirrorNativeKit.appendDiagLogEx(appCtx, "WARN", "bg-relogin", fOriginHost, 0,
-                                        "已拦截密码后台重登跨站跳转至 " + curHost, false);
+                                        "已拦截密码后台重登非精确源跳转至 " + curOrigin, false);
                                 finish(human("redirect"));
                                 return;
                             }
                             wvRef[0].evaluateJavascript(MainActivity.loginPwJs() + "("
                                     + JSONObject.quote(nonce) + ","
                                     + JSONObject.quote(cbId) + ","
-                                    + JSONObject.quote(fOriginHost) + ","
+                                    + JSONObject.quote(fSiteOrigin) + ","
                                     + JSONObject.quote(pwUser) + ","
                                     + JSONObject.quote(pwPass) + ")", null);
                         } else {
@@ -331,13 +331,13 @@ final class BgReloginExecutor {
             if (pwUser == null || pwUser.length() == 0 || pwPass == null || pwPass.length() == 0) {
                 return human("vault_missing");
             }
-            if (boundOrigin.length() > 0 && !boundOrigin.equalsIgnoreCase(siteOrigin)
-                    && !MainActivity.isSameSiteHostForPw(MirrorNativeKit.hostOfUrl(boundOrigin), originHost)) {
+            if (boundOrigin.length() > 0 && !MainActivity.isExactOriginForPw(boundOrigin, siteOrigin)) {
                 MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "bg-relogin", originHost, 0,
                         "安全拦截：密码凭据绑定源与目标源不一致", false);
                 return human("origin_mismatch");
             }
-            if (boundHost.length() > 0 && !MainActivity.isSameSiteHostForPw(boundHost, originHost)) {
+            if (boundOrigin.length() == 0 && boundHost.length() > 0
+                    && (!boundHost.equalsIgnoreCase(originHost) || !MainActivity.isExactOriginForPw(siteOrigin, siteOrigin))) {
                 MirrorNativeKit.appendDiagLogEx(ctx, "WARN", "bg-relogin", originHost, 0,
                         "安全拦截：密码凭据绑定主机与目标不一致", false);
                 return human("origin_mismatch");
@@ -412,6 +412,14 @@ final class BgReloginExecutor {
                 if (sink.finished.get()) return;
                 try {
                     WebView wv = new WebView(appCtx);
+                    CookieManager cm = CookieManager.getInstance();
+                    try {
+                        Class<?> pCls = Class.forName("com.adcc.relaypreview.WebViewProfileBridge");
+                        java.lang.reflect.Method pM = pCls.getMethod("attachProfileAndGetCookieManager", WebView.class, String.class);
+                        Object pCm = pM.invoke(null, wv, sink.acctKey);
+                        if (pCm instanceof CookieManager) cm = (CookieManager) pCm;
+                    } catch (Throwable ignoredProfileFallback) {}
+                    final CookieManager activeCm = cm;
                     sink.wvRef[0] = wv;
                     WebSettings s = wv.getSettings();
                     MainActivity.hardenRemoteWebSettings(s);
@@ -426,7 +434,6 @@ final class BgReloginExecutor {
                     }
                     String ua = MirrorNativeKit.getWebUaForOrigin(appCtx, sink.fSiteOrigin);
                     if (ua != null && ua.length() > 0) s.setUserAgentString(ua);
-                    CookieManager cm = CookieManager.getInstance();
                     cm.setAcceptCookie(true);
                     cm.setAcceptThirdPartyCookies(wv, true);
                     wv.addJavascriptInterface(sink, "MuseWebLoginSink");
@@ -453,6 +460,11 @@ final class BgReloginExecutor {
                                                       boolean isUserGesture, android.os.Message resultMsg) {
                             if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) return false;
                             final WebView tmp = new WebView(appCtx);
+                            try {
+                                Class<?> pCls2 = Class.forName("com.adcc.relaypreview.WebViewProfileBridge");
+                                java.lang.reflect.Method pM2 = pCls2.getMethod("attachProfileIfSupported", WebView.class, String.class);
+                                pM2.invoke(null, tmp, sink.acctKey);
+                            } catch (Throwable ignoredProfileTmp) {}
                             tmp.setWebViewClient(new WebViewClient() {
                                 private boolean redirected = false;
                                 private boolean redirectToMain(String targetUrl) {
@@ -462,8 +474,8 @@ final class BgReloginExecutor {
                                     if (targetUrl != null && MirrorNativeKit.isHttpOrHttpsUrl(targetUrl)
                                             && !WorkspaceKit.isDisallowedHostLiteral(MirrorNativeKit.hostOfUrl(targetUrl))
                                             && sink.wvRef[0] != null && !sink.finished.get()) {
-                                        if (!sink.pwMode || MainActivity.isSameSiteHostForPw(
-                                                sink.fOriginHost, MirrorNativeKit.hostOfUrl(targetUrl))) {
+                                        if (!sink.pwMode || MainActivity.isExactOriginForPw(
+                                                sink.fSiteOrigin, targetUrl)) {
                                             sink.wvRef[0].loadUrl(targetUrl);
                                         }
                                     }
@@ -496,8 +508,8 @@ final class BgReloginExecutor {
                             Uri u = req != null ? req.getUrl() : null;
                             if (u == null || !MirrorNativeKit.isHttpOrHttpsUrl(u.toString())
                                     || WorkspaceKit.isDisallowedHostLiteral(u.getHost())) return true;
-                            if (sink.pwMode && !MainActivity.isSameSiteHostForPw(
-                                    sink.fOriginHost, MirrorNativeKit.hostOfUrl(u.toString()))) {
+                            if (sink.pwMode && !MainActivity.isExactOriginForPw(
+                                    sink.fSiteOrigin, u.toString())) {
                                 return true;
                             }
                             return false;
@@ -511,7 +523,10 @@ final class BgReloginExecutor {
                             if ("github.com".equalsIgnoreCase(hostU) || hostU.endsWith(".github.com")
                                     || "connect.linux.do".equalsIgnoreCase(hostU)
                                     || "linux.do".equalsIgnoreCase(hostU)) {
-                                try { CookieManager.getInstance().flush(); } catch (Exception ignoredFl) {}
+                                try {
+                                    activeCm.flush();
+                                    if (activeCm != CookieManager.getInstance()) CookieManager.getInstance().flush();
+                                } catch (Exception ignoredFl) {}
                             }
                             sink.scheduleEval(120L);
                         }
@@ -618,13 +633,18 @@ final class BgReloginExecutor {
         if (identityVerified) {
             try {
                 CookieManager cmSave = CookieManager.getInstance();
+                CookieManager profileCmSave = MainActivity.resolveAccountProfileCookieManager(acctKey, false);
                 for (String org : origins) {
                     MainActivity.awaitCookieManagerBarrier(cmSave, org);
+                    if (profileCmSave != null) {
+                        MainActivity.awaitCookieManagerBarrier(profileCmSave, org);
+                    }
                     Long og = originGens.get(org);
                     MainActivity.saveOriginCookieSnapshotChecked(ctx, org, acctKey,
                             og != null ? og.longValue() : gen);
                 }
                 // 密码模式未使用 OAuth，不回写 live OAuth Cookie 覆盖或串号他账号槽位。
+                if (!pwMode && profileCmSave != null) profileCmSave.flush();
                 if (!pwMode) MainActivity.saveOAuthCookieSnapshot(ctx, acctKey);
             } catch (Throwable ignored) {}
         } else {

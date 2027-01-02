@@ -108,8 +108,12 @@ public class BgAlarmReceiver extends BroadcastReceiver {
                     "reason=" + reason + " attempt=" + (count + 1) + " enqueueStatus=" + st, false);
             if (st == 0) {
                 // Enqueue itself failed: give the attempt back (spacing still
-                // applies via KEY_CATCHUP_LAST_MS) so a later trigger can retry.
+                // applies via KEY_CATCHUP_LAST_MS) and hand off to WorkManager for network recovery.
                 sp.edit().putInt(KEY_CATCHUP_COUNT, count).commit();
+                try {
+                    Class<?> wmCls = Class.forName("com.adcc.relaypreview.MirrorWorkScheduler");
+                    wmCls.getMethod("enqueueCheckinCatchup", Context.class, String.class).invoke(null, app, reason);
+                } catch (Throwable ignoredWmCatchup) {}
             }
         } catch (Exception e) {
             MirrorNativeKit.appendDiagLogEx(app, "WARN", "bg", "catchup", 0,

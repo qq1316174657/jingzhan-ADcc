@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.adcc.relaypreview"
-    android:versionCode="4201"
-    android:versionName="4.2.1">
+    android:versionCode="4202"
+    android:versionName="4.2.2">
 
     <!-- targetSdk 34 为有意为之：升 35 前须先处理 dataSync 前台服务每日 6 小时上限/
          开机自启限制与强制 edge-to-edge，勿直接改数字（见审查 B-08/R-06）。 -->
@@ -63,6 +63,7 @@
 
     <application
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:extractNativeLibs="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:hardwareAccelerated="true"
@@ -74,7 +75,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|fontScale|density"
             android:exported="true"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize|stateHidden">
@@ -100,7 +101,7 @@
 
         <activity
             android:name=".LoginActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|fontScale|density"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden" />
 

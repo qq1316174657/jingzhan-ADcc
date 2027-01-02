@@ -292,12 +292,24 @@ public class ContinuousTaskService extends Service {
         }
         if (ACTION_NOTIF_PAUSE.equals(act)) {
             if (MirrorNativeKit.verifyInternalBroadcast(this, intent, ACTION_NOTIF_PAUSE)) {
-                curPaused = !curPaused;
-                if (curPaused) releaseWakeLock();
-                else acquireOrRenewWakeLock();
-                scheduleWakeLockRenewal();
-                dispatchAction("toggle_pause");
-                updateNotif();
+                boolean hasChat;
+                boolean hasGw;
+                synchronized (STATE_LOCK) {
+                    hasChat = chatTaskActive;
+                    hasGw = gatewayKeepAlive;
+                }
+                if (hasChat) {
+                    curPaused = !curPaused;
+                    if (curPaused) releaseWakeLockKeepWifiForGw();
+                    else acquireOrRenewWakeLock();
+                    scheduleWakeLockRenewal();
+                    dispatchAction("toggle_pause");
+                    updateNotif();
+                } else if (hasGw) {
+                    // 仅局域网网关运行时不响应无效暂停且不释放 WifiLock
+                    acquireWifiLockSafe();
+                    updateNotif();
+                }
             }
             return START_NOT_STICKY;
         }
@@ -364,15 +376,19 @@ public class ContinuousTaskService extends Service {
                 if (wakeLockFirstAcquireAt == 0L) wakeLockFirstAcquireAt = now;
                 long heldMs = now - wakeLockFirstAcquireAt;
                 if (heldMs >= WAKELOCK_MAX_TOTAL_MS) {
-                    // Bounded renewal: release, tell the user, stop renewing.
-                    releaseWakeLockLocked();
+                    // Bounded renewal: release CPU WakeLock, but keep WifiLock while LAN gateway is active.
+                    releaseWakeLockOnlyLocked(!gatewayKeepAlive);
                     mainHandler.removeCallbacks(wakeLockRenewRunnable);
                     MirrorNativeKit.appendDiagLogEx(this, "WARN", "cont-svc", "wakelock-cap", 0,
-                            "WakeLock 已达单次 6 小时上限，已释放", false);
+                            gatewayKeepAlive
+                                    ? "WakeLock 已达单次 6 小时上限并释放，已保留 WifiLock 维持局域网网关连接"
+                                    : "WakeLock 已达单次 6 小时上限，已释放", false);
                     try {
                         MirrorNativeKit.postNotification(this, MirrorNativeKit.CHANNEL_ALERT, 5203,
                                 "镜站 · 保活已达时限",
-                                "持续任务 WakeLock 已达 6 小时上限并释放，回到镜站可重新启动保活");
+                                gatewayKeepAlive
+                                        ? "CPU WakeLock 已达 6 小时上限并释放（Wi-Fi 锁仍保留维持局域网网关）"
+                                        : "持续任务 WakeLock 已达 6 小时上限并释放，回到镜站可重新启动保活");
                     } catch (Throwable ignoredN) {}
                     return;
                 }
@@ -420,13 +436,29 @@ public class ContinuousTaskService extends Service {
         wifiLock = null;
     }
 
-    private void releaseWakeLockLocked() {
+    private void releaseWakeLockOnlyLocked(boolean alsoReleaseWifi) {
         try {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         } catch (Throwable ignored) {}
         wakeLock = null;
         wakeLockFirstAcquireAt = 0L;
-        releaseWifiLockLocked();
+        if (alsoReleaseWifi) releaseWifiLockLocked();
+    }
+
+    private void releaseWakeLockLocked() {
+        releaseWakeLockOnlyLocked(true);
+    }
+
+    private void releaseWakeLockKeepWifiForGw() {
+        synchronized (STATE_LOCK) {
+            releaseWakeLockOnlyLocked(!gatewayKeepAlive);
+        }
+    }
+
+    private void acquireWifiLockSafe() {
+        synchronized (STATE_LOCK) {
+            if (gatewayKeepAlive) acquireWifiLockLocked();
+        }
     }
 
     private void releaseWakeLock() {
@@ -473,9 +505,11 @@ public class ContinuousTaskService extends Service {
                 .setContentText(bodyText)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setContentIntent(piOpen)
-                .addAction(0, curPaused ? "继续" : "暂停", piPause)
-                .addAction(0, "停止", piStop);
+                .setContentIntent(piOpen);
+        boolean showPause;
+        synchronized (STATE_LOCK) { showPause = chatTaskActive; }
+        if (showPause) nb.addAction(0, curPaused ? "继续" : "暂停", piPause);
+        nb.addAction(0, "停止", piStop);
         return nb.build();
     }
 
