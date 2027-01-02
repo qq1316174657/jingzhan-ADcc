@@ -13,7 +13,7 @@ description: 维护 镜站 本地与局域网聚合网关 (17-local-gateway.js�
 3. 保证多轮对话（AI 客户端连续上下文请求）回复完整不丢失，避免流式/非流式解析提前截断或状态串扰。
 
 ## 2. 有界 HTTP 头部解析
-1. `read_line_bounded()` / `read_line_bounded_deadline()` 定义在 `rust-core/src/gateway.rs`（网关请求行/请求头/分块行均经它有界读取），不在 `http.rs`；改有界解析去 gateway.rs。
+1. `read_line_bounded()` / `read_line_bounded_deadline()` 定义在 `rust-core/src/gateway/http_framing.rs`（`rust-core/src/gateway/` 网关目录模块，请求行/请求头/分块行均经它有界读取），不在 `http.rs`；改有界解析去 `gateway/http_framing.rs`。
 2. 禁止使用无界 `read_line()` 处理不可信或局域网输入，防止异常长行导致内存耗尽或阻塞。
 
 ## 3. 生图模型完整支持

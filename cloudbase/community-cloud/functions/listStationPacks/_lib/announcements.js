@@ -20,17 +20,31 @@ const config = require('./config');
 // Markdown document). stripHtml alone left "# **AiCode** ..." raw in the
 // feed and the title was the first 40 chars of that raw text. Clean to
 // plain readable text, preserving line breaks and link targets.
-function cleanAnnouncementText(raw) {
+// v10-B09: Match real HTML tags/comments only (starting with ASCII tag name or <!--),
+// never arbitrary `< ... >` math comparisons such as `积分 < 100 且签到天数 > 7`.
+const REAL_HTML_TAG_RE = /<\/[a-zA-Z][a-zA-Z0-9:-]*\s*>|<[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>|<!--[\s\S]*?-->/g;
+const DANGEROUS_TAG_RE = /<(?:script|style|iframe|object|embed|svg)\b[\s\S]*?<\/(?:script|style|iframe|object|embed|svg)>|<\/?(?:script|style|iframe|object|embed|svg)\b[^>]*>/gi;
+
+function cleanAnnouncementText(raw, opts) {
   let s = String(raw == null ? '' : raw);
+  if (opts && opts.plainText) {
+    // Plain-text activity descriptions preserve math comparisons and user punctuation verbatim
+    // while still neutralizing dangerous HTML script/style blocks.
+    s = s.replace(DANGEROUS_TAG_RE, ' ').replace(/\r\n?/g, '\n');
+    const plainLines = s.split('\n').map((line) => line.replace(/[ \t]{2,}/g, ' ').trim());
+    return plainLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
   s = s.replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<\s*br\s*\/?>/gi, '\n')
     .replace(/<\/\s*(p|div|li|h[1-6]|tr|blockquote)\s*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(REAL_HTML_TAG_RE, ' ')
     .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
-    .replace(/<[^>]+>/g, ' ');
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(REAL_HTML_TAG_RE, ' ');
   s = s.replace(/```[^\n]*\n?/g, '\n').replace(/~~~/g, '');
   const lines = s.split(/\r?\n/).map((line) => {
     let l = line.trim();
@@ -58,9 +72,9 @@ function truncateTitle(s, max) {
   const m = max || 60;
   return v.length > m ? v.slice(0, m - 1).trim() + '…' : v;
 }
-function announcementTitle(title, content) {
-  const t = cleanAnnouncementText(title).split('\n')[0] || '';
-  const first = cleanAnnouncementText(content).split('\n').find((l) => l.trim()) || '';
+function announcementTitle(title, content, opts) {
+  const t = cleanAnnouncementText(title, opts).split('\n')[0] || '';
+  const first = cleanAnnouncementText(content, opts).split('\n').find((l) => l.trim()) || '';
   // Legacy rows: title was the first 40 chars of raw Markdown content, so it
   // starts with the cleaned first line plus the next sentence. Prefer the
   // first line (e.g. the "# AiCode" heading) over that run-on title.
@@ -74,10 +88,13 @@ function announcementTitle(title, content) {
 // leading line that merely repeats the title (e.g. "# AiCode" heading),
 // flattens line breaks, and truncates with an ellipsis.
 const ANNOUNCE_SUMMARY_MAX = 90;
-function announcementSummary(title, content, max) {
-  const m = max || ANNOUNCE_SUMMARY_MAX;
-  const t = announcementTitle(title, content);
-  let lines = cleanAnnouncementText(content).split('\n').map((l) => l.trim()).filter(Boolean);
+function announcementSummary(title, content, maxOrOpts, opts) {
+  const o = (maxOrOpts && typeof maxOrOpts === 'object') ? maxOrOpts : (opts || undefined);
+  const m = (typeof maxOrOpts === 'number' && maxOrOpts > 0)
+    ? maxOrOpts
+    : ((o && typeof o.max === 'number' && o.max > 0) ? o.max : ANNOUNCE_SUMMARY_MAX);
+  const t = announcementTitle(title, content, o);
+  let lines = cleanAnnouncementText(content, o).split('\n').map((l) => l.trim()).filter(Boolean);
   if (lines.length > 1 && t && lines[0] === t) lines = lines.slice(1);
   const s = lines.join(' ').replace(/\s+/g, ' ').trim();
   return s.length > m ? s.slice(0, m - 1).trim() + '…' : s;

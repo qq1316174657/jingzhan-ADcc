@@ -8,16 +8,16 @@
 
 | 语义 Token | 别名 | 日间模式（Apple 纯净浅色 × 系统蓝） | 夜间模式（Apple OLED 纯黑 × 冰川蓝） | Android 资源键 |
 | :--- | :--- | :--- | :--- | :--- |
-| 页面底色 | `--bg` | `#f5f5f7` | `#000000` | `widget_bg.xml` |
-| 次级底色 | `--bg-sub` | `#ebebf0` | `#1c1c1e` | — |
+| 页面底色 | `--bg` | `#f4f6fb` | `#000000` | `widget_bg.xml` |
+| 次级底色 | `--bg-sub` | `#eaedf5` | `#1c1c1e` | — |
 | 卡片底色 | `--card` | `#ffffff` | `#1c1c1e` | `widget_card_bg.xml` |
-| 主文字 | `--ink` | `#1d1d1f` | `#f5f5f7` | `w_ink` |
-| 次文字 | `--sub` | `#6e6e73` | `#a1a1a6` | `w_sub` |
-| 弱文字（≥4.6:1） | `--dim` | `#515154` | `#98989d` | `w_dim` |
+| 主文字 | `--ink` | `#141923` | `#f5f5f7` | `w_ink` |
+| 次文字 | `--sub` | `#647082` | `#a1a1a6` | `w_sub` |
+| 弱文字（≥4.6:1） | `--dim` | `#4c5667` | `#98989d` | `w_dim` |
 | 主强调色 | `--accent` / `--blue` | `#0071e3` | `#0a84ff` | `w_accent` |
 | 主强调前景 | `--on-accent` | `#ffffff` | `#ffffff` | `w_on_accent` |
 | 次强调色 | `--accent2` | `#0066cc` | `#5ac8fa` | — |
-| 成功 / 正常 | `--green` | `#15803d` | `#30d158` | `w_green` |
+| 成功 / 正常 | `--green` | `#0f766e` | `#30d158` | `w_green` |
 | 警示 / 待签 | `--amber` | `#b45309` | `#ffb340` | `w_amber` |
 | 危险 / 异常 | `--red` | `#d70015` | `#ff453a` | `w_red` |
 

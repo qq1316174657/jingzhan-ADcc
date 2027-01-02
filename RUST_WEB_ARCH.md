@@ -1,4 +1,4 @@
-# 镜站（v4.2.1）移动端 Rust + Web + SQLite 全栈架构说明（Phase 8 终极全量收官版）
+# 镜站（v4.2.2）移动端 Rust + Web + SQLite 全栈架构说明（Phase 8 终极全量收官版）
 
 ## 一、三层架构 100% 落地总览
 
@@ -35,3 +35,12 @@ RUST_ABIS="arm64-v8a armeabi-v7a" ./build-rust-web-apk.sh
   - 三层 CSS 覆盖拍平（04+05+06）与双动效引擎（YouthMotion `16+05` / DemoMotion `18+06`）择一退役：涉及大量视觉与测试基线，待真机手感定版后专项处理。
   - `web/src/core/` TS 影子实现继续保留作为 CI `npm run typecheck` / `build:core` 门禁。
   - 网关三 handler 骨架不抽（防双扣语义不同）；工作区 FS 本地 Java 兜底保留（SAF 分支必需）；Main/Login 内嵌 JS 同源段未抽（登录态敏感）。
+
+## Wave 4–6 架构深化收官补充（ADR-007 ~ ADR-011）
+- `CheckinPageEngine`、`NetSafetyKit`、`OffscreenWebExecutor`、单一语义 Token 真源、三大深模块接管、`ClientProfiles` 单一真源与 Rust 网关 10 文件高内聚结构已全部落地。
+
+## Wave 7 流畅度深度优化与测通真用根治（ADR-012）
+- 逐模型探针快照与 Gemini 双向互译 + `SurfaceRenderPolicy` / `CredSnapshotCache` / `IncrementalListPatcher`。
+
+## Wave 8 UI 架构收敛（ADR-013）
+- 7 档语义 Z-Index 标尺（修复飘字/粒子越过应用锁）、三端色板同源、静态光学银镜全站贯通与三色板联动。

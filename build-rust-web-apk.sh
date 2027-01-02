@@ -79,7 +79,7 @@ if [ "$SKIP_RUST_BUILD" != "1" ]; then
     cd rust-core
     # --locked: build exactly the committed Cargo.lock; a stale lock
     # fails loudly instead of silently resolving different deps.
-    cargo ndk "${NDK_ARGS[@]}" --platform "$ANDROID_MIN_API" -o "../$JNI_STAGE" build --release --locked
+    RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk "${NDK_ARGS[@]}" --platform "$ANDROID_MIN_API" -o "../$JNI_STAGE" build --release --locked
   )
   for abi in $RUST_ABIS; do
     if [ ! -s "$JNI_STAGE/$abi/libmirror_core.so" ]; then

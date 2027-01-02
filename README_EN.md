@@ -5,7 +5,7 @@
   <p><a href="./README.md">简体中文</a> | <strong>English</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v4.2.1-0071e3?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Version-v4.2.2-0071e3?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/Core-Rust%20%2B%20JNI-orange?style=flat-square&logo=rust" alt="Rust Core" />
     <img src="https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024--34)-3DDC84?style=flat-square&logo=android" alt="Android" />
     <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20Keystore-003B57?style=flat-square&logo=sqlite" alt="SQLite" />

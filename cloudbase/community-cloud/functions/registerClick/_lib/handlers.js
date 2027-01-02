@@ -1,8 +1,11 @@
 'use strict';
+const crypto = require('crypto');
+const net = require('net');
 const config = require('./config');
 const { getDb } = require('./db');
 const { parseEvent, ok, fail, preflight } = require('./httpEvent');
 const { validateSubmission, validateActivitySubmission, hasSecretText, hasSecretUrl } = require('./validate');
+const { checkUrlShape, isPrivateIp } = require('./safeFetch');
 const { verifyStation, verifyActivity, cleanSystemName } = require('./verify');
 const { findProfanity } = require('./profanity');
 const keywords = require('./keywords');
@@ -61,16 +64,46 @@ function stringArrayField(body, name) {
 }
 // C27/C31: cursor-style full scan in batches — no silent 500/1000 caps.
 // Order must be total (primary + _id tiebreak in db.query, C33).
-async function queryAll(db, coll, opts) {
+async function queryAllEx(db, coll, opts) {
   const o = opts || {};
   const batch = Math.min(o.batch || 500, 1000);
+  const maxSkip = 20000;
   const rows = [];
-  for (let skip = 0; skip <= 20000; skip += batch) {
+  let truncated = false;
+  for (let skip = 0; skip <= maxSkip; skip += batch) {
     const q = await db.query(coll, { where: o.where, orderBy: o.orderBy || ['createdAt', 'asc'], skip, limit: batch, skipCount: true });
     rows.push(...q.rows);
     if (q.rows.length < batch) break;
+    if (skip + batch > maxSkip) { truncated = true; break; }
   }
-  return rows;
+  return { rows, truncated };
+}
+async function queryAll(db, coll, opts) {
+  return (await queryAllEx(db, coll, opts)).rows;
+}
+// B11: batched prefix fetch respecting db.query's 1000-row per-call ceiling
+// while preserving total count from the first batch.
+async function queryPrefix(db, coll, opts) {
+  const o = opts || {};
+  const target = Math.max(0, Number(o.need) || 0);
+  const orderBy = o.orderBy || ['createdAt', 'asc'];
+  const batch = 1000;
+  const firstLimit = Math.min(Math.max(target, 1), batch);
+  const first = await db.query(coll, { where: o.where, orderBy, skip: 0, limit: firstLimit });
+  const total = first.total;
+  if (target === 0) return { rows: [], total };
+  const rows = first.rows.slice();
+  let lastLen = first.rows.length;
+  let lastLim = firstLimit;
+  while (rows.length < target && lastLen === lastLim && rows.length < total) {
+    const take = Math.min(batch, target - rows.length);
+    const next = await db.query(coll, { where: o.where, orderBy, skip: rows.length, limit: take, skipCount: true });
+    if (!next.rows.length) break;
+    rows.push(...next.rows);
+    lastLen = next.rows.length;
+    lastLim = take;
+  }
+  return { rows: rows.slice(0, target), total };
 }
 // C24: audit intent first. The review row is written (reviewStatus:
 // 'intent') BEFORE the state change and finalised after it. If the
@@ -275,22 +308,46 @@ async function listAnnouncements(event, deps) {
     // (status/kind/station/since/expiry/listed-station), never filter-after-
     // paginate — the old code paginated first, then dropped expired/
     // delisted-station rows, so pages came back short and total was wrong.
+    const nowT = nowIso();
     const ands = [
       { status: 'listed' },
-      { $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: nowIso() } }] },
+      { $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: nowT } }] },
     ];
     if (detailId) ands.push({ _id: detailId });
     if (q.stationId) ands.push({ stationId: q.stationId });
     if (normKind) ands.push({ kind: normKind });
-    if (since) ands.push({ fetchedAt: { $gt: since } });
+    // Additional-1: delta cursor includes visibility/review timestamps so late-approved
+    // announcements (fetchedAt < since < reviewedAt/updatedAt) are never dropped.
+    if (since) {
+      ands.push({
+        $or: [
+          { fetchedAt: { $gt: since } },
+          { reviewedAt: { $gt: since } },
+          { updatedAt: { $gt: since } },
+          { publishedAt: { $gt: since } },
+        ],
+      });
+    }
     if (!detailId) {
-      // Delisted/deleted station OR activity announcements must not
-      // surface even if a hide sweep missed rows.
-      const [listedSt, listedAct] = await Promise.all([
-        normKind === 'activity' ? Promise.resolve([]) : queryAll(db, 'stations', { where: { status: 'listed' }, orderBy: ['updatedAt', 'asc'] }),
-        normKind === 'station' ? Promise.resolve([]) : queryAll(db, 'activities', { where: { status: 'listed' }, orderBy: ['updatedAt', 'asc'] }),
+      // v10-B10: filter unexpired activities at DB layer and scan newest first;
+      // propagate scanTruncated if either relation scan hits the cap.
+      const liveActWhere = {
+        $and: [
+          { status: 'listed' },
+          { $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: nowT } }] },
+        ],
+      };
+      const [stRes, actRes] = await Promise.all([
+        normKind === 'activity'
+          ? Promise.resolve({ rows: [], truncated: false })
+          : queryAllEx(db, 'stations', { where: { status: 'listed' }, orderBy: ['updatedAt', 'desc'] }),
+        normKind === 'station'
+          ? Promise.resolve({ rows: [], truncated: false })
+          : queryAllEx(db, 'activities', { where: liveActWhere, orderBy: ['updatedAt', 'desc'] }),
       ]);
-      const liveActIds = listedAct
+      if (stRes.truncated || actRes.truncated) scanTruncated = true;
+      const listedSt = stRes.rows;
+      const liveActIds = actRes.rows
         .filter((r) => !r.expiresAt || new Date(r.expiresAt).getTime() > Date.now())
         .map((r) => r._id);
       if (normKind === 'activity') ands.push({ activityId: { $in: liveActIds } });
@@ -364,9 +421,10 @@ async function listAnnouncements(event, deps) {
   const shortMax = config.announceShortMaxChars || 600;
   return ok(req, {
     items: pageRows.map((a) => {
-      const title = announcementTitle(a.title, a.content);
-      const full = cleanAnnouncementText(a.content);
-      const summary = announcementSummary(title, full);
+      const cleanOpts = a.kind === 'activity' ? { plainText: true } : undefined;
+      const title = announcementTitle(a.title, a.content, cleanOpts);
+      const full = cleanAnnouncementText(a.content, cleanOpts);
+      const summary = announcementSummary(title, full, cleanOpts);
       // Long product intros (incl. legacy rows stored whole) never serve
       // full text, not even in detail: summary only. Short notices:
       // list carries summary, detail (?id=) carries the full text.
@@ -933,7 +991,10 @@ async function editSubmission(req, deps, body) {
     return fail(req, 400, 'edit_kind_mismatch', '不能把站点投稿改成活动投稿（或反过来）');
   }
   if (sub.editStatus === 'approving') {
-    return fail(req, 409, 'edit_approving', '编辑正在替换上架，请稍后再编辑');
+    sub = await recoverStuckApprovingEdit(db, sub);
+    if (sub.editStatus === 'approving') {
+      return fail(req, 409, 'edit_approving', '编辑正在替换上架，请稍后再编辑');
+    }
   }
   if (body.baseEditSeq != null &&
       (!Number.isInteger(body.baseEditSeq) || body.baseEditSeq !== editSeqOf(sub))) {
@@ -951,10 +1012,13 @@ async function editSubmission(req, deps, body) {
       where: { kind: 'station', deviceHash, stationKey: sub.stationKey, status: 'approved' },
       limit: 5, skipCount: true,
     });
-    const listedTwin = twins.rows.find((r) => r._id !== sub._id);
+    let listedTwin = twins.rows.find((r) => r._id !== sub._id);
     if (listedTwin) {
       if (listedTwin.editStatus === 'approving') {
-        return fail(req, 409, 'edit_approving', '编辑正在替换上架，请稍后再编辑');
+        listedTwin = await recoverStuckApprovingEdit(db, listedTwin);
+        if (listedTwin.editStatus === 'approving') {
+          return fail(req, 409, 'edit_approving', '编辑正在替换上架，请稍后再编辑');
+        }
       }
       if (listedTwin.editStatus === 'needs_human' || listedTwin.editStatus === 'received') {
         return fail(req, 409, 'edit_conflict', '该站点已有待审编辑，请刷新「我的投稿」后以最新版本为底再编辑');
@@ -1261,16 +1325,27 @@ async function approveEditSubmission(db, submissionId, review) {
     stationKey: pe.stationKey || sub.stationKey || '',
     activityKey: pe.activityKey || sub.activityKey || '',
   });
+  // B10: remember pre-claim reviewable status so pre-mutation recheck failures
+  // and expired crash leases CAS-rollback editStatus out of 'approving' without touching any live replacement.
+  const prevEditStatus = EDIT_REVIEWABLE.includes(sub.editStatus)
+    ? sub.editStatus
+    : (EDIT_REVIEWABLE.includes(sub.editPrevStatus) ? sub.editPrevStatus : 'needs_human');
+  const rollbackApproving = async () => {
+    await casWhere(db, 'submissions',
+      { _id: submissionId, editSeq: seq, editStatus: 'approving' },
+      { editStatus: prevEditStatus, editPrevStatus: '', editApprovingAt: null, updatedAt: nowIso() }).catch(() => false);
+  };
   // Claim the replace: a concurrent delete/edit resolves against editSeq.
   const claimed = await casWhere(db, 'submissions',
     { _id: submissionId, editSeq: seq, editStatus: { $in: [...EDIT_REVIEWABLE, 'approving'] } },
-    { editStatus: 'approving', editApprovingAt: nowIso(), updatedAt: nowIso() });
+    { editStatus: 'approving', editPrevStatus: prevEditStatus, editApprovingAt: nowIso(), updatedAt: nowIso() });
   if (!claimed) throw stateError('invalid_state:concurrent');
   const vr = pe.verifyReport || {};
   let entityId = sub.listedId || null;
   if (kind === 'activity') {
     const ent = await ownEntity(db, sub);
     if (!ent || ent.status !== 'listed' || ent.sourceSubmissionId !== submissionId) {
+      await rollbackApproving();
       throw stateError('invalid_state:entity_not_listed');
     }
     // editApprovalRecheck: MUST run BEFORE mutating the live public `activities`
@@ -1284,7 +1359,10 @@ async function approveEditSubmission(db, submissionId, review) {
           return registrableDomain(a.hostname) === registrableDomain(b.hostname)
             && a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '');
         } catch (e) { return false; } })())));
-    if (revivedNow) throw stateError('duplicate_activity_delisted');
+    if (revivedNow) {
+      await rollbackApproving();
+      throw stateError('duplicate_activity_delisted');
+    }
     const ownNow = await db.query('submissions', {
       where: { kind: 'activity', deviceHash: sub.deviceHash, status: { $in: ACTIVITY_ACTIVE } },
       limit: 1000, skipCount: true,
@@ -1292,7 +1370,10 @@ async function approveEditSubmission(db, submissionId, review) {
     const othersNow = ownNow.rows.filter((r) => r._id !== sub._id
       && ((r.activityKey && pe.activityKey && r.activityKey === pe.activityKey)
         || (pe.titleKey && (r.titleKey === pe.titleKey || (!r.titleKey && titleKey(r.title) === pe.titleKey)))));
-    if (othersNow.length >= 3) throw stateError('activity_share_limit');
+    if (othersNow.length >= 3) {
+      await rollbackApproving();
+      throw stateError('activity_share_limit');
+    }
     entityId = ent._id;
     const movedAct = await casWhere(db, 'activities',
       { _id: ent._id, status: 'listed', sourceSubmissionId: submissionId },
@@ -1305,7 +1386,10 @@ async function approveEditSubmission(db, submissionId, review) {
         registerCountBase: ent.registerCountBase || 0,
         listedAt: ent.listedAt || nowIso(), updatedAt: nowIso(),
       });
-    if (!movedAct) throw stateError('invalid_state:entity_not_listed');
+    if (!movedAct) {
+      await rollbackApproving();
+      throw stateError('invalid_state:entity_not_listed');
+    }
     // Announcement mirrors the activity: update in place, never duplicate.
     const annId = detId('ann_', 'activity:' + ent._id + ':' + generationOf(sub));
     const annPatch = {
@@ -1333,6 +1417,7 @@ async function approveEditSubmission(db, submissionId, review) {
     const oldEnt = await ownEntity(db, sub);
     if (!oldEnt || oldEnt.status !== 'listed' ||
         oldEnt.sourceSubmissionId !== submissionId) {
+      await rollbackApproving();
       throw stateError('invalid_state:entity_not_listed');
     }
     const stationDoc = {
@@ -1364,7 +1449,7 @@ async function approveEditSubmission(db, submissionId, review) {
           listedAt: oldEnt.listedAt || nowIso(),
           lastClickAt: oldEnt.lastClickAt || null,
         }));
-      if (!movedSt) throw stateError('invalid_state:entity_not_listed');
+      if (!movedSt) { await rollbackApproving(); throw stateError('invalid_state:entity_not_listed'); }
     } else {
       // URL changed: new entity id. Register count bridges via
       // registerCountBase read fresh from the old entity at replace time,
@@ -1392,7 +1477,7 @@ async function approveEditSubmission(db, submissionId, review) {
       } else {
         const movedClaim = await casWhere(db, 'stations',
           { _id: newId, status: 'claim', sourceSubmissionId: submissionId }, doc);
-        if (!movedClaim) throw stateError('invalid_state:station_claim_lost');
+        if (!movedClaim) { await rollbackApproving(); throw stateError('invalid_state:station_claim_lost'); }
       }
       // New version listed first, then the old row goes: readers never see
       // a gap, at most a momentary duplicate under two different keys.
@@ -1410,7 +1495,7 @@ async function approveEditSubmission(db, submissionId, review) {
     detectedType: vr.detectedType || sub.detectedType || 'unknown',
     inviteDomainMatch: kind === 'activity' ? null
       : (pe.inviteUrl ? !inviteMismatchFor(pe.inviteUrl, pe.url) : null),
-    listedId: entityId, pendingEdit: null, editStatus: '',
+    listedId: entityId, pendingEdit: null, editStatus: '', editPrevStatus: '', editApprovingAt: null,
     editReviewReason: '', reviewReason: '', updatedAt: nowIso(),
   });
   delete swapPatch.submittedAt;
@@ -1530,10 +1615,25 @@ async function submitActivity(req, deps, body) {
   };
   const id = await insertActivitySubmission(db, doc, deviceHash, ipHash, aKey, tKey, existingShares);
   if (id && cid) {
-    // 并行同 cid 双发可能各占一槽: 后到者撤自己的, 回先到者。
-    const twins = await db.query('submissions', { where: { deviceHash, clientSubmissionId: cid }, limit: 5, skipCount: true });
-    const other = twins.rows.find((r) => r._id !== id);
-    if (other) { await db.remove('submissions', id); const conflict = clientSubmissionIdConflict(req, other, 'activity', aKey, tKey); if (conflict) return conflict; return idempotentReplay(req, other); }
+    // B02: 并行同 cid 双发可能各占一槽，按确定性全序 (createdAt, _id) 选唯一赢家；
+    // 赢家绝不撤行，仅输家在确认赢家仍存在后撤自己并返回同一赢家 ID。
+    const twins = await db.query('submissions', { where: { deviceHash, clientSubmissionId: cid }, orderBy: ['createdAt', 'asc'], limit: 10, skipCount: true });
+    const sortedTwins = (twins.rows || []).slice().sort((a, b) => {
+      const ca = String(a.createdAt || ''), cb = String(b.createdAt || '');
+      if (ca !== cb) return ca < cb ? -1 : 1;
+      const ia = String(a._id || ''), ib = String(b._id || '');
+      return ia < ib ? -1 : (ia > ib ? 1 : 0);
+    });
+    const winner = sortedTwins[0];
+    if (winner && winner._id !== id) {
+      const winnerAlive = await db.getById('submissions', winner._id).catch(() => null);
+      if (winnerAlive) {
+        await db.remove('submissions', id);
+        const conflict = clientSubmissionIdConflict(req, winnerAlive, 'activity', aKey, tKey);
+        if (conflict) return conflict;
+        return idempotentReplay(req, winnerAlive);
+      }
+    }
   }
   if (!id) {
     return fail(req, 409, 'activity_share_limit', '同一活动你最多分享 3 条，已达上限');
@@ -1780,6 +1880,68 @@ async function recoverStuckApproved(db, sub) {
     { status: 'needs_human', listedId: null, stuckRecoveredAt: nowIso(), updatedAt: nowIso() });
   if (!moved) return db.getById('submissions', sub._id);
   return Object.assign({}, sub, { status: 'needs_human', listedId: null });
+}
+
+// B10 crash lease recovery: if a process died after claiming editStatus:'approving'
+// and BEFORE mutating the live entity, release the expired lease back to a reviewable
+// state via CAS. If the live entity replacement already took effect, NEVER roll back
+// so a retry of approveEditSubmission can complete the idempotent swap.
+async function recoverStuckApprovingEdit(db, sub) {
+  if (!sub || sub.status !== 'approved' || sub.editStatus !== 'approving' || !sub.pendingEdit) return sub;
+  const leaseAt = sub.editApprovingAt || sub.updatedAt || sub.createdAt || 0;
+  const leaseMs = new Date(leaseAt).getTime();
+  const stuckMs = (config.approvedStuckMinutes || 15) * 60e3;
+  if (!Number.isFinite(leaseMs) || Date.now() - leaseMs <= stuckMs) return sub;
+  const pe = sub.pendingEdit;
+  const kind = sub.kind === 'activity' ? 'activity' : 'station';
+  let alreadyReplaced = false;
+  if (kind === 'activity') {
+    const ent = await ownEntity(db, sub);
+    if (ent && ent.status === 'listed' && ent.sourceSubmissionId === sub._id) {
+      const entUpMs = new Date(ent.updatedAt || 0).getTime();
+      const fieldsMatch =
+        (ent.title || '') === (pe.title || '') &&
+        (ent.description || '') === (pe.description || '') &&
+        (ent.url || '') === (pe.url || '') &&
+        (ent.inviteCode || '') === (pe.inviteCode || '') &&
+        (ent.remark || '') === (pe.remark || '') &&
+        (ent.category || '') === (pe.category || '') &&
+        (ent.activityKey || '') === (pe.activityKey || '') &&
+        (ent.expiresAt || null) === (pe.expiresAt || null);
+      if (fieldsMatch && Number.isFinite(entUpMs) && entUpMs >= leaseMs) {
+        alreadyReplaced = true;
+      }
+    }
+  } else {
+    const oldEnt = await ownEntity(db, sub);
+    if (pe.stationKey && (!oldEnt || oldEnt.stationKey !== pe.stationKey)) {
+      const newEnt = await db.getById('stations', stationClaimId(pe.stationKey)).catch(() => null);
+      if (newEnt && newEnt.status === 'listed' && newEnt.sourceSubmissionId === sub._id) {
+        alreadyReplaced = true;
+      }
+    } else if (oldEnt && oldEnt.status === 'listed' && oldEnt.sourceSubmissionId === sub._id) {
+      const entUpMs = new Date(oldEnt.updatedAt || 0).getTime();
+      const fieldsMatch =
+        (oldEnt.url || '') === (pe.url || '') &&
+        (oldEnt.stationKey || '') === (pe.stationKey || '') &&
+        (oldEnt.submittedName || '') === (pe.name || '') &&
+        (oldEnt.inviteUrl || '') === (pe.inviteUrl || '') &&
+        (oldEnt.remark || '') === (pe.remark || '') &&
+        (oldEnt.note || '') === (pe.note || '');
+      if (fieldsMatch && Number.isFinite(entUpMs) && entUpMs >= leaseMs) {
+        alreadyReplaced = true;
+      }
+    }
+  }
+  if (alreadyReplaced) return sub;
+  const seq = editSeqOf(sub);
+  const restoreStatus = EDIT_REVIEWABLE.includes(sub.editPrevStatus) ? sub.editPrevStatus : 'needs_human';
+  const recoveredAt = nowIso();
+  const moved = await casWhere(db, 'submissions',
+    { _id: sub._id, status: 'approved', editSeq: seq, editStatus: 'approving' },
+    { editStatus: restoreStatus, editPrevStatus: '', editApprovingAt: null, editStuckRecoveredAt: recoveredAt, updatedAt: recoveredAt });
+  if (!moved) return (await db.getById('submissions', sub._id).catch(() => null)) || sub;
+  return Object.assign({}, sub, { editStatus: restoreStatus, editPrevStatus: '', editApprovingAt: null, editStuckRecoveredAt: recoveredAt, updatedAt: recoveredAt });
 }
 
 async function approveSubmission(db, submissionId, review) {
@@ -2594,12 +2756,13 @@ async function reviewQueueInner(event, deps) {
     const last = rows[rows.length - 1];
     return ok(req, {
       items: rows.map((a) => {
-        const title = announcementTitle(a.title, a.content);
-        const full = cleanAnnouncementText(a.content);
+        const cleanOpts = a.kind === 'activity' ? { plainText: true } : undefined;
+        const title = announcementTitle(a.title, a.content, cleanOpts);
+        const full = cleanAnnouncementText(a.content, cleanOpts);
         return {
           id: a._id, kind: a.kind || 'station', stationId: a.stationId || null,
           stationName: a.stationName || '', title,
-          summary: announcementSummary(title, full),
+          summary: announcementSummary(title, full, cleanOpts),
           content: full, contentLength: full.length,
           long: full.length > shortMax, status: a.status,
           sourceUrl: a.sourceUrl || '', fetchedAt: a.fetchedAt || '',
@@ -2758,23 +2921,29 @@ async function reviewQueueInner(event, deps) {
       where: { status: 'approved', updatedAt: { $lt: stuckBefore } }, limit: 100, skipCount: true,
     }).catch(() => ({ rows: [] }));
     for (const row of stuck.rows) await recoverStuckApproved(db, row);
+    // B10 + M06: sweep expired approving edits (including legacy rows missing editApprovingAt).
+    const stuckEdits = await db.query('submissions', {
+      where: { status: 'approved', editStatus: 'approving', updatedAt: { $lt: stuckBefore } }, limit: 100, skipCount: true,
+    }).catch(() => ({ rows: [] }));
+    for (const row of stuckEdits.rows) await recoverStuckApprovingEdit(db, row);
     const { page, pageSize, skip, tooDeep } = pageParams(body);
     if (tooDeep) return fail(req, 400, 'page_too_deep', '分页过深');
     const status = body.status || null;
     const where = status ? { status } : { status: { $in: REVIEWABLE } };
     const orderBy = status === 'deleted' ? ['deletedAt', 'desc'] : ['createdAt', 'asc'];
     const mergingEdits = !status || EDIT_REVIEWABLE.includes(status);
-    let { rows, total } = await db.query('submissions',
-      { where, orderBy, skip: mergingEdits ? 0 : skip, limit: mergingEdits ? skip + pageSize : pageSize });
+    let { rows, total } = mergingEdits
+      ? await queryPrefix(db, 'submissions', { where, orderBy, need: skip + pageSize })
+      : await db.query('submissions', { where, orderBy, skip, limit: pageSize });
     // Pending edits of listed submissions live on approved rows
     // (editStatus), not in the reviewable status set: merge them into the
     // queue so patrol sees the new version awaiting review while the old
     // version keeps showing publicly.
-    if (!status || EDIT_REVIEWABLE.includes(status)) {
-      const editWhere = status ? { status: 'approved', editStatus: status }
-        : { status: 'approved', editStatus: { $in: EDIT_REVIEWABLE } };
-      const editQ = await db.query('submissions',
-        { where: editWhere, orderBy: ['createdAt', 'asc'], skip: 0, limit: skip + pageSize });
+    if (mergingEdits) {
+      const editWhere = status ? { status: 'approved', editStatus: status, pendingEdit: { $exists: true, $ne: null } }
+        : { status: 'approved', editStatus: { $in: EDIT_REVIEWABLE }, pendingEdit: { $exists: true, $ne: null } };
+      const editQ = await queryPrefix(db, 'submissions',
+        { where: editWhere, orderBy: ['createdAt', 'asc'], need: skip + pageSize });
       const seenIds = new Set(rows.map((r) => r._id));
       const editRows = editQ.rows.filter((r) => r.pendingEdit && !seenIds.has(r._id));
       const overlap = editQ.rows.length - editRows.length;
@@ -2865,7 +3034,7 @@ async function reviewQueueInner(event, deps) {
       page, pageSize, total,
     });
   }
-  if (!body.submissionId && action !== 'delist' && action !== 'amend_reason' && action !== 'set_official_name' && action !== 'set_station_note_remark') return fail(req, 400, 'missing_submission_id', '缺少 submissionId');
+  if (!body.submissionId && action !== 'delist' && action !== 'amend_reason' && action !== 'set_official_name' && action !== 'set_station_note_remark' && action !== 'set_station_url') return fail(req, 400, 'missing_submission_id', '缺少 submissionId');
   if (body.rationale && String(body.rationale).trim().length > 500) {
     return fail(req, 400, 'rationale_too_long', '审核理由超过 500 字，请精简（不静默截断留痕）');
   }
@@ -2933,6 +3102,237 @@ async function reviewQueueInner(event, deps) {
     return ok(req, { updated: true, stationId: station._id,
       note: hasNote ? note : (station.note || ''),
       remark: hasRemark ? remark : (station.remark || '') });
+  }
+  if (action === 'set_station_url') {
+    // Admin URL/invite correction for a listed station: validates with
+    // validateSubmission + safeFetch checkUrlShape, enforces human-token gate
+    // on cross-domain inviteUrl, updates in place when stationKey is unchanged,
+    // or migrates atomically (claim new key -> list preserving metadata &
+    // registerCountBase -> remove old row & hide old announcements -> sync
+    // source submission) with intent/finalize audit trail.
+    if (!body.stationId) return fail(req, 400, 'station_id_required', '须按 stationId 定位');
+    if (badStringField(body, 'stationId') || badStringField(body, 'url') || badStringField(body, 'inviteUrl')) {
+      return fail(req, 400, 'invalid_param_type', '参数类型无效');
+    }
+    const hasUrl = Object.prototype.hasOwnProperty.call(body, 'url') && body.url !== undefined;
+    const hasInviteUrl = Object.prototype.hasOwnProperty.call(body, 'inviteUrl') && body.inviteUrl !== undefined;
+    if (!hasUrl && !hasInviteUrl) {
+      return fail(req, 400, 'missing_fields', 'url/inviteUrl 至少给一个');
+    }
+    if (hasUrl && !String(body.url || '').trim()) {
+      return fail(req, 400, 'invalid_url', '站点地址不能为空');
+    }
+    const station = await db.getById('stations', body.stationId);
+    if (!station) return fail(req, 404, 'station_not_found', '站点不存在');
+    if (station.status !== 'listed') return fail(req, 409, 'invalid_state', '站点未处于已上架状态');
+
+    const rawCandidateUrl = hasUrl ? String(body.url).trim() : String(station.url || '').trim();
+    const rawCandidateInvite = hasInviteUrl ? String(body.inviteUrl || '').trim() : String(station.inviteUrl || '').trim();
+    const safeCheckName = (() => {
+      const n0 = clampStr(station.officialName || station.name || '站点', 60).replace(/[<>"'`]/g, '').trim();
+      return n0.length >= 2 ? n0 : '站点';
+    })();
+    const v = validateSubmission({
+      name: safeCheckName,
+      url: rawCandidateUrl,
+      inviteUrl: rawCandidateInvite,
+      type: station.type || 'unknown',
+      stationKind: station.stationKind || 'unknown',
+    });
+    if (!v.ok) return fail(req, 400, v.code, v.message);
+    if (findProfanity(rawCandidateUrl) || (rawCandidateInvite && findProfanity(rawCandidateInvite)) ||
+        keywords.scan(rawCandidateUrl + ' ' + rawCandidateInvite).blockHits.length) {
+      return fail(req, 400, 'profanity_blocked', '链接含违禁词或风险词，已拒绝');
+    }
+    if (hasSecretUrl(v.value.url) || (v.value.inviteUrl && hasSecretUrl(v.value.inviteUrl))) {
+      return fail(req, 400, 'secret_field_not_accepted', '链接疑似含密钥或敏感参数，已拒绝');
+    }
+    const checkSafeShape = (uStr, label) => {
+      let uObj;
+      try { uObj = new URL(uStr); }
+      catch (e) { return { ok: false, code: 'invalid_url', message: label + '不是合法 URL' }; }
+      try {
+        const shape = checkUrlShape(uObj);
+        if (net.isIP(shape.host) && isPrivateIp(shape.host)) {
+          return { ok: false, code: 'private_host_not_allowed', message: label + '不能指向私网或本机地址' };
+        }
+      } catch (e) {
+        const code = (e && e.message) || 'invalid_url';
+        const msgMap = {
+          only_https_allowed: label + '只允许 https 协议',
+          url_credentials_not_allowed: label + '不能携带账号密码',
+          private_host_not_allowed: label + '不能指向私网或本机地址',
+          port_not_allowed: label + '不允许使用非标准端口',
+        };
+        return { ok: false, code, message: msgMap[code] || (label + '校验未通过') };
+      }
+      return { ok: true };
+    };
+    const urlShapeRes = checkSafeShape(v.value.url, '站点地址');
+    if (!urlShapeRes.ok) return fail(req, 400, urlShapeRes.code, urlShapeRes.message);
+    if (v.value.inviteUrl) {
+      const invShapeRes = checkSafeShape(v.value.inviteUrl, '邀请链接');
+      if (!invShapeRes.ok) return fail(req, 400, invShapeRes.code, invShapeRes.message);
+    }
+
+    const nextUrl = hasUrl ? normalizeStationUrl(v.value.url) : station.url;
+    const nextKey = hasUrl ? stationKey(nextUrl) : (station.stationKey || stationKey(station.url));
+    const oldKey = station.stationKey || stationKey(station.url);
+    const nextInviteUrl = hasInviteUrl ? (v.value.inviteUrl || '') : (station.inviteUrl || '');
+    if (!nextKey) return fail(req, 400, 'invalid_url', '无法解析站点标识');
+    if (nextInviteUrl && inviteMismatchFor(nextInviteUrl, nextUrl) && reviewer !== 'human') {
+      return fail(req, 403, 'invite_domain_mismatch_human_only',
+        '邀请链接域名与站点不一致，只能由人工（reviewer=human + 人工令牌）确认放行');
+    }
+    const inviteDomainMatch = nextInviteUrl ? !inviteMismatchFor(nextInviteUrl, nextUrl) : null;
+    const keyChanged = nextKey !== oldKey;
+
+    if (keyChanged) {
+      const dup = await findDuplicate(db, nextKey, station.sourceSubmissionId || null, nextUrl, nextInviteUrl, {
+        ownEntityId: station._id,
+      });
+      if (dup && dup.indexOf('delisted:') === 0) {
+        return fail(req, 409, 'duplicate_station_delisted', '目标站点此前已被下架，不能覆盖迁移');
+      }
+      if (dup && dup.indexOf('rejected:') === 0) {
+        return fail(req, 409, 'duplicate_station_rejected', '目标站点此前已被拒绝，不能覆盖迁移');
+      }
+      if (dup) {
+        return fail(req, 409, 'duplicate_station', '目标站点已存在或已在审核队列中，不能覆盖');
+      }
+    } else if (hasInviteUrl && nextInviteUrl && nextInviteUrl !== (station.inviteUrl || '')) {
+      const delistedRows = await queryAll(db, 'stations', { where: { status: 'delisted' }, orderBy: ['updatedAt', 'asc'] });
+      const invDelisted = delistedRows.some((r) => r._id !== station._id && r.inviteUrl &&
+        activityKey(r.inviteUrl) === activityKey(nextInviteUrl) && activityKey(nextInviteUrl) &&
+        r.inviteUrl === nextInviteUrl);
+      if (invDelisted) {
+        return fail(req, 409, 'duplicate_station_delisted', '该邀请链接命中已下架站点记录，不能使用');
+      }
+    }
+
+    const now = nowIso();
+    const auditSeed = 'set_station_url:' + station._id + ':' + String(station.updatedAt || '') +
+      ':' + nextUrl + ':' + nextInviteUrl;
+    const intent = await auditIntent(db, {
+      _id: detId('rev_', auditSeed),
+      submissionId: station.sourceSubmissionId || null,
+      stationId: station._id,
+      action: 'set_station_url',
+      reviewer,
+      rationale: rationale || '站点链接修正',
+      createdAt: now,
+      stationKey: nextKey,
+      oldStationKey: oldKey,
+      oldUrl: station.url || '',
+      newUrl: nextUrl,
+      oldInviteUrl: station.inviteUrl || '',
+      newInviteUrl: nextInviteUrl,
+    });
+
+    if (!keyChanged) {
+      const patch = {
+        url: nextUrl,
+        stationKey: nextKey,
+        inviteUrl: nextInviteUrl,
+        inviteDomainMatch,
+        updatedAt: now,
+      };
+      const moved = await casWhere(db, 'stations', { _id: station._id, status: 'listed' }, patch);
+      if (!moved) return fail(req, 409, 'invalid_state', '站点状态已变化，请重试');
+      if (station.sourceSubmissionId) {
+        await db.update('submissions', station.sourceSubmissionId, {
+          url: nextUrl,
+          inviteUrl: nextInviteUrl,
+          stationKey: nextKey,
+          inviteDomainMatch,
+          updatedAt: now,
+        }).catch(() => 0);
+      }
+      await auditFinalize(db, intent.id);
+      return ok(req, {
+        updated: true,
+        migrated: false,
+        stationId: station._id,
+        oldStationId: station._id,
+        url: nextUrl,
+        inviteUrl: nextInviteUrl,
+        stationKey: nextKey,
+      });
+    }
+
+    // stationKey changed: claim new key first -> promote claim row to listed
+    // preserving note/remark/counts/listedAt (bridging registerCountBase) ->
+    // remove old row & hide old announcements -> sync source submission.
+    const claimOwnerId = station.sourceSubmissionId || ('set_station_url:' + station._id);
+    const claimRes = await claimStation(db, nextKey, claimOwnerId, {
+      name: station.officialName || station.name || '',
+      url: nextUrl,
+      type: station.type || 'unknown',
+      stationKind: station.stationKind || 'unknown',
+    });
+    if (!claimRes.ok) {
+      const cCode = claimRes.code || 'duplicate_station';
+      return fail(req, 409, cCode,
+        cCode === 'duplicate_station_delisted' ? '目标站点此前已被下架，不能覆盖迁移'
+          : '目标站点已存在或正在占位中，不能覆盖');
+    }
+    const newId = claimRes.id;
+    const freshOld = await db.getById('stations', station._id).catch(() => null);
+    if (!freshOld || freshOld.status !== 'listed') {
+      await releaseStationClaim(db, nextKey, claimOwnerId).catch(() => {});
+      return fail(req, 409, 'invalid_state', '原站点状态已变化，已取消迁移');
+    }
+    const baseClicks = registerCountOf(freshOld);
+    const newDoc = Object.assign({}, freshOld, {
+      url: nextUrl,
+      stationKey: nextKey,
+      inviteUrl: nextInviteUrl,
+      inviteDomainMatch,
+      status: 'listed',
+      sourceSubmissionId: freshOld.sourceSubmissionId || null,
+      registerCount: baseClicks,
+      registerCountBase: baseClicks,
+      listedAt: freshOld.listedAt || now,
+      lastClickAt: freshOld.lastClickAt || null,
+      delistedAt: null,
+      delistActorType: '',
+      delistReason: '',
+      delistReasonText: '',
+      updatedAt: now,
+    });
+    delete newDoc._id;
+    delete newDoc[CLAIM_FIELD];
+    delete newDoc.claimCreatedAt;
+
+    const promoted = await casWhere(db, 'stations',
+      { _id: newId, status: 'claim', sourceSubmissionId: claimOwnerId },
+      newDoc);
+    if (!promoted) {
+      await releaseStationClaim(db, nextKey, claimOwnerId).catch(() => {});
+      return fail(req, 409, 'invalid_state', '新站点占位已失效（并发冲突），请重试');
+    }
+    await db.removeWhere('stations', { _id: freshOld._id, status: 'listed' });
+    await hideAnnouncements(db, { stationId: freshOld._id });
+    if (freshOld.sourceSubmissionId) {
+      await db.update('submissions', freshOld.sourceSubmissionId, {
+        url: nextUrl,
+        inviteUrl: nextInviteUrl,
+        stationKey: nextKey,
+        inviteDomainMatch,
+        listedId: newId,
+        updatedAt: now,
+      }).catch(() => 0);
+    }
+    await auditFinalize(db, intent.id);
+    return ok(req, {
+      updated: true,
+      migrated: true,
+      stationId: newId,
+      oldStationId: freshOld._id,
+      url: nextUrl,
+      inviteUrl: nextInviteUrl,
+      stationKey: nextKey,
+    });
   }
   if (action === 'set_official_name') {
     // Backfill official name for a listed station whose verify timed out
@@ -3155,8 +3555,11 @@ async function reviewQueueInner(event, deps) {
     return ok(req, { approved: true, stationId: listedId, listedId });
   }
   if (action === 'reject' || action === 'escalate') {
-    const sub = await db.getById('submissions', body.submissionId);
+    let sub = await db.getById('submissions', body.submissionId);
     if (!sub) return fail(req, 404, 'submission_not_found', '投稿不存在');
+    if (sub.pendingEdit && sub.editStatus === 'approving') {
+      sub = await recoverStuckApprovingEdit(db, sub);
+    }
     // Pending edit: reject/escalate act on the edit version only; the old
     // listed version stays up either way. Rejection keeps pendingEdit so
     // the owner sees the factual reason and can fix + re-edit from it.
@@ -3349,7 +3752,7 @@ async function cleanupStationAnnouncements(db) {
 // once. Lock doc carries owner + expiry; cooldown reads lastStartedAt.
 const FETCH_LOCK_ID = 'ops_fetch_announcements_lock';
 async function acquireFetchLock(db, force) {
-  const owner = sha256('fetch:' + Date.now() + ':' + Math.random()).slice(0, 24);
+  const owner = sha256('fetch:' + Date.now() + ':' + crypto.randomBytes(12).toString('hex')).slice(0, 24);
   const nowMs = Date.now();
   const expiresAt = new Date(nowMs + 10 * 60e3).toISOString();
   try {
@@ -3899,9 +4302,16 @@ async function submitStationPack(event, deps) {
         }
       }
     } else if (activeExisting.length === 0 && ownerClaim.ownerHash !== deviceHash) {
-      // Previous owner only had rejected rows; allow CAS transfer.
-      await casWhere(db, 'ops_state', { _id: ownerClaimId, ownerHash: ownerClaim.ownerHash },
+      // CLOUD-02: Previous owner only had rejected rows; CAS transfer must succeed or abort with 409.
+      const transferred = await casWhere(db, 'ops_state', { _id: ownerClaimId, ownerHash: ownerClaim.ownerHash },
         { ownerHash: deviceHash, updatedAt: nowIso() });
+      if (!transferred) {
+        return fail(req, 409, 'pack_owner_conflict', '该站型包归属正在并发变更，请刷新后重试');
+      }
+    }
+    const verifiedClaim = await db.getById('ops_state', ownerClaimId).catch(() => null);
+    if (verifiedClaim && verifiedClaim.ownerHash && verifiedClaim.ownerHash !== deviceHash) {
+      return fail(req, 403, 'pack_id_owned', '该站型包 id 已被其他投稿人占用');
     }
     const maxRow = activeExisting.reduce(
       (m, r) => (!m || spVersionCompare(r.version, m.version) > 0 ? r : m), null);
@@ -4052,8 +4462,16 @@ async function packReviewAction(req, db, body, action, reviewer) {
         createdAt: nowIso(),
       });
       const myListedAt = nowIso();
+      // CLOUD-01: CAS 绑定已校验的 hash / status / ownerHash / requiresHuman，彻底堵死同 _id 内容替换 ABA 绕过
+      const approveCond = {
+        _id: rowId,
+        status: row.status,
+        hash: row.hash,
+        requiresHuman: !!row.requiresHuman,
+      };
+      if (row.ownerHash) approveCond.ownerHash = row.ownerHash;
       const moved = await db.updateWhere('stationpacks',
-        { _id: rowId, status: { $in: ['pending', 'needs_human'] } },
+        approveCond,
         { status: 'listed', listedAt: myListedAt, updatedAt: myListedAt, reviewReason: rationale });
       if (moved !== 1) return fail(req, 409, 'invalid_state', '站型包状态已变化');
       // 跨实例并发保护：严格更高版本胜出；等值版本按 (listedAt, _id) 确定性决胜，败者立即回滚
