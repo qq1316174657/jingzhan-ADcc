@@ -305,7 +305,7 @@ const tick = () => new Promise(r => setTimeout(r, 10));
   ok(/tool-hero-checkin:active \{ transform: scale\(\.975\)/.test(css) && /tool-tile:active \{ transform: scale\(\.96\)/.test(css), 'UI3 按压比例照 HTML');
   ok(/ar-sw input::after \{ transition: transform 680ms var\(--spring-snappy\)/.test(css), 'UI4 开关 .68s snappy');
   ok(/jz-group-item\.open \.jz-chev \{ transform: rotate\(180deg\)/.test(css) && /jzRise 640ms/.test(css), 'UI5 分组展开/chev 照 HTML');
-  const sections = ['id="toolsMetaStrip"', 'class="tool-hero-checkin"', 'class="tool-grid-2x2"', 'buildLocalGatewayCard()', 'class="jz-group-card"'];
+  const sections = ['id="toolsMetaStrip"', 'class="tool-hero-checkin"', 'class="tool-grid-2x2"', 'class="jz-group-card"'];
   let at = -1;
   ok(sections.every(sel => (at = render.indexOf(sel, at + 1)) >= 0) && !demo.includes('toolsMetaStrip'), 'UI6 五区块顺序及无延时入场');
   ok(/id="ckCfgPackInfo"/.test(body), 'UI7 设置页生效站型包横幅');

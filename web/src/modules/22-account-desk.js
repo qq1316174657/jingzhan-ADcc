@@ -179,9 +179,52 @@ var mirrorDesk = (function () {
   }
   function inspectRoute() {
     var dest = el('routeResult'), rawInput = el('routeName').value.trim();
-    var hadAuto = /^auto\//i.test(rawInput);
-    var model = rawInput.replace(/^auto\//i, '').trim();
     if (isAppLockedNow()) { dest.textContent = '请先解锁'; return; }
+    if (!rawInput) { dest.textContent = '请填写模型名'; return; }
+    // G-P1-5: 优先走 Rust 真实 dry-run 路由器（100% 对齐实时熔断/冷却/auto/slug/8策略）
+    if (typeof callNativeGateway === 'function' && typeof hasNativeGateway === 'function' && hasNativeGateway()) {
+      try {
+        var dry = callNativeGateway('gateway_dry_run_route', { model: rawInput });
+        if (dry && dry.ok && Array.isArray(dry.candidates)) {
+          var dryPol = (typeof GW_POLICY_LABELS !== 'undefined' && GW_POLICY_LABELS[dry.strategy]) || dry.strategy || 'smart';
+          dest.textContent = '';
+          var dFrag = document.createDocumentFragment();
+          dFrag.appendChild(rtEl('div', 'rt-note', 'Rust 实时路由干跑（含运行时熔断、冷却与精确别名解析，不发起上游调用）'));
+          var dryRule = dry.policyUsed || dry.policy || '';
+          dFrag.appendChild(rtEl('div', 'rt-policy', '生效策略：' + dryPol + (dryRule ? ('（规则 ' + dryRule + '）') : '（全局策略）')));
+          dFrag.appendChild(rtEl('div', 'rt-sec-lbl', '命中候选 ' + dry.candidates.length + ' 个'));
+          if (dry.candidates.length) {
+            dry.candidates.forEach(function (c, idx) {
+              var row = rtEl('div', 'rt-row' + (idx === 0 ? ' top' : ''));
+              row.appendChild(rtEl('span', 'rt-rank', idx === 0 ? '首选' : ('#' + (idx + 1))));
+              var infoBox = rtEl('div', 'rt-info');
+              infoBox.appendChild(rtEl('div', 'rt-st', (c.stName || c.stId || '') + (c.actualModel && c.actualModel !== rawInput ? (' → ' + c.actualModel) : '')));
+              var tags = [];
+              tags.push(c.verified ? '已验证' : '待验证');
+              if (c.cooledDown || c.breakerOpen) tags.push('冷却/熔断中');
+              var scVal = Number(c.scoreMs) > 0 ? Number(c.scoreMs) : (Number(c.latencyMs) > 0 ? Number(c.latencyMs) : 0);
+              if (scVal > 0) tags.push('评分 ' + scVal + 'ms');
+              infoBox.appendChild(rtEl('div', 'rt-meta', tags.join(' · ')));
+              row.appendChild(infoBox);
+              dFrag.appendChild(row);
+            });
+          } else {
+            dFrag.appendChild(rtEl('div', 'rt-empty', '当前没有命中该模型的可用路由候选'));
+          }
+          dest.appendChild(dFrag);
+          return;
+        }
+      } catch (eDry) { if (typeof diagSwallow === 'function') diagSwallow('22:inspectRoute:dryRun', eDry); }
+    }
+    var hadAuto = /^auto\//i.test(rawInput);
+    var slugPrefix = '';
+    var strippedRaw = rawInput.replace(/^auto\//i, '').trim();
+    var slashPos = strippedRaw.indexOf('/');
+    var model = strippedRaw;
+    if (!hadAuto && slashPos > 0) {
+      slugPrefix = strippedRaw.slice(0, slashPos).trim().toLowerCase();
+      model = strippedRaw.slice(slashPos + 1).trim();
+    }
     if (!model) { dest.textContent = '请填写模型名'; return; }
     var items = accounts(), routes = buildGatewayRoutesPayload(), get = indexRoutes(routes);
     var pol = (typeof gwMatchModelPolicy === 'function') ? gwMatchModelPolicy(model) : null;
@@ -193,6 +236,9 @@ var mirrorDesk = (function () {
     var now = Date.now();
     items.forEach(function (r, origIdx) {
       var rt = get(r);
+      if (slugPrefix && rt && String(rt.providerSlug || '').toLowerCase() !== slugPrefix && String(rt.stId || '').toLowerCase() !== slugPrefix) {
+        return;
+      }
       var info = routeStateInfo(r, rt, model, isImage);
       var aliasNote = (info.viaAlias && info.matched) ? ('（别名命中 ' + info.matched + '）') : '';
       if (info.kind === 'cand' && rt && !(hadAuto && isImage)) {
@@ -248,7 +294,8 @@ var mirrorDesk = (function () {
       if (effStrat === 'expiry') return (a.expRank - b.expRank) || (a.expMs - b.expMs) || (a.ver - b.ver) || (a.lat - b.lat);
       if (effStrat === 'priority') return (b.priority - a.priority) || (a.ver - b.ver) || (a.lat - b.lat);
       if (effStrat === 'stability') return (a.errPermille - b.errPermille) || (a.ver - b.ver) || (a.lat - b.lat);
-      if (effStrat === 'order') return a.origIdx - b.origIdx;
+      if (effStrat === 'latency') return (a.lat - b.lat) || (a.ver - b.ver) || (a.origIdx - b.origIdx);
+      if (effStrat === 'order' || effStrat === 'rotate') return a.origIdx - b.origIdx;
       return (a.ver - b.ver) || (a.errPermille * 3 + a.lat - (b.errPermille * 3 + b.lat)) || (a.origIdx - b.origIdx);
     });
     var note = isImage
@@ -436,11 +483,22 @@ var mirrorDesk = (function () {
 
   function spendIndex() {
     var m=new Map();
+    var liveAkDay=Object.create(null);
     (spendLedger.entries||[]).forEach(function (e) {
       if (!e || e.source!=='server' || !e.acctKey || !e.currency) return;
+      liveAkDay[e.acctKey+'|'+e.day]=true;
       var k=JSON.stringify([e.stId,e.acctKey,e.currency,e.day]);
       m.set(k,(m.get(k)||0)+Number(e.amount));
     });
+    if (spendLedger && spendLedger.archiveByKey && typeof spendLedger.archiveByKey==='object') {
+      Object.keys(spendLedger.archiveByKey).forEach(function (akDay) {
+        if (liveAkDay[akDay]) return;
+        var ar=spendLedger.archiveByKey[akDay];
+        if (!ar || !ar.acctKey || !ar.currency || !ar.day || !(Number(ar.amount)>0)) return;
+        var k=JSON.stringify([ar.stId,ar.acctKey,ar.currency,ar.day]);
+        m.set(k,(m.get(k)||0)+Number(ar.amount));
+      });
+    }
     return m;
   }
   function forecast(r,index) {
@@ -449,7 +507,7 @@ var mirrorDesk = (function () {
     var expWarn='';
     var rawExp=(a && a.subExpireAt) || st.subExpireAt || '';
     if (alerts.expireWarn && rawExp) {
-      var expMs=typeof rawExp==='number'?rawExp:Date.parse(String(rawExp));
+      var expMs=(typeof parseSubscriptionExpireMs==='function')?parseSubscriptionExpireMs(rawExp):(typeof rawExp==='number'?rawExp:Date.parse(String(rawExp)));
       if (isFinite(expMs) && expMs>Date.now() && (expMs-Date.now())<=3*86400000) {
         var remDays=Math.max(0.1,(expMs-Date.now())/86400000).toFixed(1);
         expWarn=' · ⚠ 套餐约 '+remDays+' 天后到期（防额度过期损失）';
@@ -462,12 +520,18 @@ var mirrorDesk = (function () {
         !live.updatedAt || Math.abs(Date.now()-live.updatedAt)>86400000) return '缺少近 24 小时有效余额，暂不预测'+expWarn;
     var day=stationTodayStr(st,a), t=Date.parse(day+'T00:00:00Z');
     if (!Number.isFinite(t)) return '日期不可用';
+    var dispKey=c.displayKey||c.key||'USD';
+    var convRate=(!c.native && dispKey!==c.key && Number(c.rate)>0)?Number(c.rate):0;
     var total=0, n=0;
     for (var i=1;i<=7;i++) {
       var date=new Date(t-86400000*i).toISOString().slice(0,10);
       var v=index.get(JSON.stringify([st.id,r.key,c.key,date]));
+      if (!Number.isFinite(v) && convRate>0) {
+        var vDisp=index.get(JSON.stringify([st.id,r.key,dispKey,date]));
+        if (Number.isFinite(vDisp) && vDisp>=0) v=vDisp/convRate;
+      }
       var snap=Number(spendLedger.serverSnap[r.key+'|'+date]);
-      if (Number.isFinite(v) && Number.isFinite(snap) && v>=0 && Math.abs(snap-v)<0.0001) {total+=v;n++;}
+      if (Number.isFinite(v) && Number.isFinite(snap) && v>=0 && Math.abs(snap-v)<0.001) {total+=snap;n++;}
     }
     /* 4.2.1-02 同口径近 7 天签到收益 vs 支出净变化（按原币种，兼容 PTS/TOK 与 dispCur.key 映射） */
     var normCkCurKey = function (k) {

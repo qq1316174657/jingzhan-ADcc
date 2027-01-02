@@ -118,6 +118,22 @@ function communitySiteKey(u) {
     return host + port + path;
   } catch (e) { return ''; }
 }
+/* v8: 规范化主站匹配键：统一路径小写并剥离常见登录/控制台/充值子路径，
+   避免删站后重加时带入 /console、/login、/panel、/dashboard 等路径导致漏标「已分享」。 */
+function communityCanonicalSiteKey(u) {
+  var raw = String(u || '').trim();
+  if (!raw) return '';
+  var key = raw.indexOf('://') >= 0 ? communitySiteKey(raw) : raw.toLowerCase().replace(/^www\./, '').replace(/\/+$/, '');
+  if (!key) return '';
+  var slash = key.indexOf('/');
+  if (slash < 0) return key.toLowerCase();
+  var hostPort = key.slice(0, slash).toLowerCase();
+  var pathLow = key.slice(slash).toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+  if (/^\/(console|panel|login|signin|sign-in|register|signup|sign-up|auth|dashboard|topup|pricing|home|index|user|token|tokens|chat|app|v1)(\/.*)?$/i.test(pathLow)) {
+    return hostPort;
+  }
+  return hostPort + pathLow;
+}
 /* 站点地址规范化：保留 origin+子路径，去掉 query/hash（与云端一致） */
 function communityStationUrl(u) {
   try {
@@ -832,22 +848,14 @@ function communityLoad(opts) {
 
 function communitySyncNav(open) {
   var bar = document.getElementById('liquidTabbar');
-  var nCm = document.getElementById('navCommunity');
+  var tab = (typeof activeTab !== 'undefined' && activeTab) || 'stations';
+  if (tab === 'chat') tab = 'gateway';
+  var map = { stations: 'navStations', gateway: 'navGateway', tools: 'navTools' };
   if (open) {
-    ['navStations', 'navChat', 'navTools'].forEach(function (id) {
-      var el = document.getElementById(id);
-      if (el) { el.classList.remove('active'); el.setAttribute('aria-current', 'false'); }
-    });
-    if (nCm) { nCm.classList.add('active'); nCm.setAttribute('aria-current', 'page'); }
     if (bar) {
-      bar.classList.remove('dragging', 'bar-pressing', 'at-chat', 'at-tools');
-      var pill = bar.querySelector('.tab-liquid-pill'); if (pill) pill.style.transform = '';
-      bar.classList.add('at-community');
+      bar.classList.remove('dragging', 'bar-pressing');
     }
   } else {
-    if (nCm) { nCm.classList.remove('active'); nCm.setAttribute('aria-current', 'false'); }
-    var tab = (typeof activeTab !== 'undefined' && activeTab) || 'stations';
-    var map = { stations: 'navStations', chat: 'navChat', tools: 'navTools' };
     Object.keys(map).forEach(function (k) {
       var el = document.getElementById(map[k]);
       if (el) { el.classList.toggle('active', k === tab); el.setAttribute('aria-current', k === tab ? 'page' : 'false'); }
@@ -856,8 +864,8 @@ function communitySyncNav(open) {
   }
 }
 function communityTrackSlidePlan(curTab, targetTab, isOpening) {
-  var curSlot = (curTab === 'tools') ? 3 : (curTab === 'chat' ? 1 : 0);
-  var tgtSlot = (targetTab === 'tools') ? 3 : (targetTab === 'chat' ? 1 : 0);
+  var curSlot = (curTab === 'tools') ? 3 : ((curTab === 'gateway' || curTab === 'chat') ? 1 : 0);
+  var tgtSlot = (targetTab === 'tools') ? 3 : ((targetTab === 'gateway' || targetTab === 'chat') ? 1 : 0);
   if (isOpening) {
     var fromRight = curSlot > 2;
     return {
@@ -892,12 +900,13 @@ function openCommunity() {
   if (!host) return;
   var finishSwitch = switchTiming.begin('community');
   document.body.classList.remove('dock-compact');
-  document.body.classList.add('cm-open');
+  document.body.classList.add('cm-open'); var _cmBtnTop = document.getElementById('ovCommunityBtn'); if (_cmBtnTop) _cmBtnTop.classList.add('read');
   communityState._cmVisible = true;
   var wasOpen = host.classList.contains('open');
   if (!wasOpen && !communityState._enteredOnce) communityState._enter = 'open';
   /* 登记打开层栈：返回键关分享、横滑手势见层栈非空自动让行（07/08 模块） */
   if (typeof layerPush === 'function') layerPush('community');
+  if (typeof syncNativeBackIntercept === 'function') setTimeout(function () { syncNativeBackIntercept(true); }, 0);
   var vp = document.getElementById('tabViewport');
   var canAnim = !wasOpen && typeof communityCanMotion === 'function' && communityCanMotion();
   var plan = communityTrackSlidePlan(typeof activeTab !== 'undefined' ? activeTab : 'stations', 'community', true);
@@ -965,7 +974,7 @@ function openCommunity() {
         cmBar.classList.add('bar-jelly');
         clearTimeout(cmBar._jellyT);
         cmBar._jellyT = setTimeout(function () { cmBar.classList.remove('bar-jelly'); }, 420);
-        var nCm2 = document.getElementById('navCommunity');
+        var nCm2 = document.getElementById('ovCommunityBtn');
         if (nCm2 && nCm2.isConnected) {
           nCm2.classList.remove('tab-bounce');
           nCm2.classList.add('tab-bounce');
@@ -992,7 +1001,9 @@ function closeCommunity(restoreNav, targetTab) {
     layerPop('communityApiCfg');
     layerPop('communityMineMenu');
     layerPop('communityMineEdit');
+    layerPop('community');
   }
+  if (typeof syncNativeBackIntercept === 'function') setTimeout(function () { syncNativeBackIntercept(true); }, 0);
   if (!host.classList.contains('open')) { if (typeof jzSetHostInert === 'function') jzSetHostInert(host, true); if (typeof layerPop === 'function') layerPop('community'); return; }
   if (typeof layerPop === 'function') layerPop('community');
   /* 退场与 #tabViewport 等速同步横滑（640ms var(--spring-smooth)），去工具向右滑入工具、回站点/助手向左滑回，1:1 对齐 #tabTrack */
@@ -1037,7 +1048,7 @@ function closeCommunity(restoreNav, targetTab) {
       }
     }
   }
-  if (typeof jzSetHostInert === 'function') jzSetHostInert(host, true, document.getElementById(targetTab === 'tools' ? 'navTools' : (targetTab === 'chat' ? 'navChat' : (targetTab === 'stations' ? 'navStations' : 'navCommunity'))));
+  if (typeof jzSetHostInert === 'function') jzSetHostInert(host, true, document.getElementById(targetTab === 'tools' ? 'navTools' : (targetTab === 'gateway' ? 'navGateway' : (targetTab === 'stations' ? 'navStations' : 'ovCommunityBtn'))));
   else host.setAttribute('aria-hidden', 'true');
   if (restoreNav !== false) {
     communitySyncNav(false);
@@ -1233,7 +1244,6 @@ function renderCommunity() {
       '<button type="button" class="tb-pill icon-only" onclick="closeCommunity()" aria-label="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>' +
       '<h1 class="ov-title" onpointerdown="communityTitlePressStart(event)" onpointermove="communityTitlePressMove(event)" onpointerup="communityTitlePressCancel()" onpointerleave="communityTitlePressCancel()" onpointercancel="communityTitlePressCancel()" oncontextmenu="return false">分享</h1><span class="cm-demo-badge-slot">' + demoBadge + '</span></div>' +
       '<div class="cm-head-actions">' +
-      '<button type="button" class="tb-pill" onclick="communityAskAssistantTab()">问助手</button>' +
       '<button type="button" class="tb-pill cm-top-refresh' + (communityState.loading ? ' spinning' : '') + '" ' + (communityState.loading ? 'disabled aria-busy="true"' : 'aria-busy="false"') + ' onclick="communityLoad({manual:true})">' + ptrSvg + '<span class="cm-rf-txt">' + (communityState.loading ? '刷新中…' : '刷新') + '</span></button></div></div>' +
       '<div class="seg-wrap cm-seg" id="cmSegWrap"><div class="seg-thumb" id="cmSegThumb"></div>' + tabs.map(function (p) {
         return '<button type="button" class="seg-btn' + (tab === p[0] ? ' on' : '') + '" data-cm-tab="' + p[0] + '" onclick="communitySetTab(\'' + p[0] + '\')">' + p[1] + '</button>';
@@ -1762,8 +1772,32 @@ function communitySetPanel(key, layer, id, selector, peer, peerLayer) {
   var entry = document.querySelector('#communityHost ' + selector);
   if (window.MirrorSpringFold) MirrorSpringFold.play(entry, document.getElementById(id), open);
 }
+function communitySyncSharePanelData() {
+  if (!communityApiBase()) return;
+  try {
+    if (!communityState._hasRealSt) {
+      if (!communityState.loading) communityLoad();
+    } else if (communityState._page && communityState._page.stations && communityState._page.stations.hasMore && !communityState._page.stations.loading) {
+      var loadNext = function (depth) {
+        if (depth >= 5) return;
+        var pg = communityState._page && communityState._page.stations;
+        if (!pg || !pg.hasMore || pg.loading) return;
+        Promise.resolve(communityLoadMore('stations')).then(function (ok) {
+          if (ok && communityState.shareOpen) loadNext(depth + 1);
+        }).catch(function (eLm) { typeof diagSwallow === 'function' && diagSwallow('19:shareLoadMore', eLm); });
+      };
+      loadNext(0);
+    }
+    if (typeof communityRefreshMineStatus === 'function') {
+      Promise.resolve(communityRefreshMineStatus()).then(function () {
+        if (communityState.shareOpen) renderCommunity();
+      }).catch(function (eRm) { typeof diagSwallow === 'function' && diagSwallow('19:shareSyncMine', eRm); });
+    }
+  } catch (eSp) { typeof diagSwallow === 'function' && diagSwallow('19:sharePanelSync', eSp); }
+}
 function communityToggleSharePanel() {
   communitySetPanel('shareOpen', 'communityShare', 'cmShareDrawer', '.cm-share-entry:not(.cm-cus-entry)', 'customStOpen', 'communityCustomSt');
+  if (communityState.shareOpen) communitySyncSharePanelData();
 }
 /* 注册计数：点击打开邀请链接注册时上报云端（同设备同目标只计一次防刷，
    本地也记一笔避免乐观 +1 重复）。演示数据不真上报，计数标演示。 */
@@ -2082,6 +2116,11 @@ function communityDoAdd(i, viaInvite) {
     billingMode: 'prepaid', costTier: communityKindOf(s) === 'paid' ? 2 : (communityKindOf(s) === 'charity' ? 0 : 1), lowBalThreshold: null, subExpireAt: null,
     noKeyRequired: false, checkinDisabled: false
   };
+  try {
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+  } catch (eCmBlur) { typeof diagSwallow === 'function' && diagSwallow('19:addBlur', eCmBlur); }
   ensureAccounts(st);
   stations.push(st);
   saveStations('now');
@@ -2341,12 +2380,20 @@ function communitySubmitActivity() {
 }
 function communityCandidateShareStatus(key) {
   if (!key) return '';
-  if (!communityState.demo && Array.isArray(communityState.stations)) {
+  var keyLow = String(key).toLowerCase();
+  var keyCanon = communityCanonicalSiteKey(key);
+  var keyMatches = function (u) {
+    if (!u) return false;
+    var k1 = communitySiteKey(u);
+    if (k1 && k1.toLowerCase() === keyLow) return true;
+    var k2 = communityCanonicalSiteKey(u);
+    return !!(k2 && keyCanon && k2 === keyCanon);
+  };
+  if (!communityDemoByKind('station') && Array.isArray(communityState.stations)) {
     for (var i = 0; i < communityState.stations.length; i++) {
       var s = communityState.stations[i];
-      if (!s || communityIsDemoItem(s)) continue;
-      var sk = communitySiteKey(s.url || s.inviteUrl || '');
-      if (sk && sk === key) return 'shared';
+      if (!s || communityIsDemoItem(s, 'station')) continue;
+      if (keyMatches(s.url) || keyMatches(s.inviteUrl)) return 'shared';
     }
   }
   var mine = communityMine();
@@ -2354,8 +2401,7 @@ function communityCandidateShareStatus(key) {
   for (var j = 0; j < mine.length; j++) {
     var m = mine[j];
     if (!m || m.kind === 'activity') continue;
-    var mk = communitySiteKey(m.url || '');
-    if (!mk || mk !== key) continue;
+    if (!keyMatches(m.url) && !keyMatches(m.inviteUrl)) continue;
     var st = communityMineNormStatus(m.status);
     if (st === 'listed' || st === 'duplicate') return 'shared';
     if (st === 'pending' || st === 'needs_human' || st === 'sending' || st === 'unknown') foundPending = true;
@@ -3725,12 +3771,8 @@ function communityAskAssistantTab() {
       (mine.length ? mine.map(function (m) { return m.name + '（' + m.status + '）'; }).join('；') : '暂无') +
       '。帮我看看审核状态是什么意思、下一步怎么办。';
   }
-  closeCommunity(false);
-  if (typeof switchTab === 'function') switchTab('chat');
-  setTimeout(function () {
-    if (typeof sendChatPrompt === 'function') sendChatPrompt(text);
-    else if (typeof fillChatPrompt === 'function') fillChatPrompt(text);
-  }, 60);
+  if (typeof copyTextWithTip === 'function') copyTextWithTip(text, '已复制社区摘要，可粘贴到外接客户端提问');
+  else if (typeof tipMsg === 'function') tipMsg('已生成社区摘要');
 }
 
 /* 批二·启动遮罩：全部模块执行完 + 双 rAF(首帧已绘)才通知原生撤

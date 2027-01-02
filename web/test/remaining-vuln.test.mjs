@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -29,18 +30,23 @@ function extract(src, name) {
   if (mNext > 0) return src.slice(i, i + 10 + mNext);
   throw new Error(`unbalanced ${name}`);
 }
-function loadFns(src, names, sandbox = {}) {
+function extractVarDecl(src, name) {
+  const re = new RegExp(`(?:var|const|let)\\s+${name}\\s*=[\\s\\S]*?;`);
+  const m = src.match(re);
+  assert.ok(m, `var ${name} not found`);
+  return m[0];
+}
+function loadFns(src, names, sandbox = {}, varNames = []) {
   const ctx = vm.createContext(Object.assign({ console, Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Promise, setTimeout, clearTimeout }, sandbox));
-  vm.runInContext(names.map((n) => extract(src, n)).join('\n'), ctx);
+  const preamble = varNames.map((v) => extractVarDecl(src, v)).join('\n');
+  vm.runInContext((preamble ? preamble + '\n' : '') + names.map((n) => extract(src, n)).join('\n'), ctx);
   return ctx;
 }
 
 const m01 = mod('01-core-bridge-state.js'), m03 = mod('03-adapters-refresh.js'),
   m04 = mod('04-checkin-engine.js'), m05 = mod('05-connectivity-probe.js'),
   m06 = mod('06-relogin-daily.js'), m07 = mod('07-station-modals-accounts.js'),
-  m09 = mod('09-native-ops-backup.js'), m10 = mod('10-chat-core-sandbox.js'),
-  m11 = mod('11-chat-connectors-files.js'), m12 = mod('12-chat-tools-executor.js'),
-  m13 = mod('13-chat-continuous-loop.js'), m14 = mod('14-chat-canvas-pk-voice.js'),
+  m09 = mod('09-native-ops-backup.js'), m10 = mod('10-shared-core-tools.js'),
   m17 = mod('17-local-gateway.js'), m19 = mod('19-community.js'),
   m00 = mod('00-rust-core-runtime.js'), body = read('web/src/body.html');
 const javaDb = read('native-patch/src/com/adcc/relaypreview/MirrorDbHelper.java');
@@ -48,7 +54,7 @@ const javaMain = read('native-patch/src/com/adcc/relaypreview/MainActivity.java'
 const javaKit = read('native-patch/src/com/adcc/relaypreview/MirrorNativeKit.java');
 const javaWs = read('native-patch/src/com/adcc/relaypreview/WorkspaceKit.java');
 const javaBg = read('native-patch/src/com/adcc/relaypreview/BgReloginExecutor.java');
-const rustGw = read('rust-core/src/gateway.rs');
+const rustGw = readRustGatewaySource();
 const rustSearch = read('rust-core/src/search.rs');
 
 /* 1-16 login/checkin */
@@ -85,7 +91,8 @@ ok(!/useSession\s*&&\s*ckIsAuthDead/.test(m04), '16 token-mode 401 classified ex
 
 /* 17-28 probe/drawing */
 {
-  const ctx = loadFns(m12, ['modelKindOf']);
+  const m10s = mod('10-shared-core-tools.js');
+  const ctx = loadFns(m10s, ['modelKindOf']);
   for (const m of ['nano-banana-pro', 'sdxl-turbo', 'cogview-4', 'wanx2.1', 'jimeng-3', 'grok-imagine', 'hidream-i1', 'foo-t2i'])
     assert.equal(ctx.modelKindOf(m).kind, 'image', `17 ${m} image`);
   pass++;
@@ -114,22 +121,18 @@ has(m05, 'incomplete_details', '23 incomplete status handled');
 has(m05, 'sseIncompleteUnconfirmed', '23 SSE incomplete unconfirmed');
 has(m03, 'wafResendUnsafe', '24 WAF 503 non-idempotent not resent');
 {
-  const ctx = loadFns(m03, ['isSensitiveHeaderKey', 'sanitizeCustomHeaders', 'applyStationCustomHeaders'], {
-    getMergedStationCustomHeaders: () => ({ Authorization: 'Bearer custom', 'X-Foo': 'bar' }),
-  });
+  const ctx = loadFns(
+    m03,
+    ['isSensitiveHeaderKey', 'sanitizeCustomHeaders', 'applyStationCustomHeaders'],
+    { getMergedStationCustomHeaders: () => ({ Authorization: 'Bearer custom', 'X-Foo': 'bar' }) },
+    ['PUBLIC_CUSTOM_HEADER_ALLOWLIST', 'SENSITIVE_HEADER_FAMILY_RE']
+  );
   const out = ctx.applyStationCustomHeaders({}, { Authorization: 'Bearer perkey' });
   assert.equal(out.Authorization, 'Bearer perkey', '24 custom auth does not override per-key');
   assert.equal(out['X-Foo'], 'bar', '24 other custom headers applied');
   pass += 2;
 }
-{
-  const ctx = loadFns(m14, ['drawProtocolUnsupportedInfo', 'drawAmbiguousFailure', 'drawTerminalKind']);
-  for (const s of [402, 409, 403]) assert.equal(ctx.drawAmbiguousFailure({ status: s }), true, `25 ${s} ambiguous`);
-  pass++;
-}
-has(m14, 'respOnlyHint', '26 respOnly only on explicit hint');
-has(m14, 'drawErrorEnvelope', '27 drawing error envelope rejected');
-has(m14, 'actualSizeNote', '28 actual size/ratio disclosed');
+/* 25-28: Legacy drawing module (14-chat-drawing.js) retired in Plan B */
 
 /* 29-36 search/chat stop */
 ok(!javaWs.includes('return (entityCount + 1) / 2'), '29 entity 2放1 removed');
@@ -146,9 +149,7 @@ ok(!rustSearch.includes('max_chars > 24000') || rustSearch.includes('.min(24000)
 has(m05, 'stRun.gen', '34 protocol detection generation guard');
 has(m05, 'connDrainingByAcct', '35 per-account draining, no global 30s ban');
 ok(!m05.includes('connDrainingUntil = Date.now() + 30000'), '35 global 30s ban removed');
-has(m13, 'restorePendingInterjections', '36 interjections preserved on stop');
 has(javaWs, 'cancelSearch', '36 native search cancellation registry');
-has(m13 + m12 + m10, 'wsCancel', '36 JS cancels native search');
 
 /* 37-54 community frontend (cloud in cloud test) */
 has(m19, 'pinnedAnnKept', '37 pinned activity announcement not deduped');
@@ -159,93 +160,17 @@ has(m19, 'githubSystemSeg', '49 GitHub system paths not download');
 ok(m19.includes('\\u3000-\\u303f') || m19.includes('u3000'), '49 CJK brackets stripped from copied URLs');
 has(m19, 'sabi', '52 frontend profanity list synced');
 
-/* 55-72 assistant/archive */
-has(javaWs, '"bounds"', '55 UI nodes carry bounds');
-has(m12, 'phoneNodeVerified', '55 tap verified inside bounds');
-has(m12, 'batchStaleNodes', '55 batch stale nodes force confirm');
-{
-  /* Q 复核 P0-55:已验证良性节点与模型 label 不一致仍放行。
-     label 只能升风险不能降:不一致(哪怕双良性)恒 forceConfirm
-     重新验证;一致/无 label 不误伤。真跑策略块,不是查字符串。 */
-  const ps = m12.indexOf('/* AUTOEXEC_POLICY_START */'), pe = m12.indexOf('/* AUTOEXEC_POLICY_END */');
-  ok(ps >= 0 && pe > ps, '55 policy block present');
-  const sb = { console, chatCfg: { toolAutoApprove: true, phoneControlAuto: true, shellAuto: true, autoApply: true } };
-  vm.createContext(sb);
-  vm.runInContext(m12.slice(ps, pe), sb);
-  const nodes55 = [
-    { t: '保存', x: 500, y: 900, bounds: [420, 860, 580, 940], click: true },
-    { t: '删除账号', x: 500, y: 1100, bounds: [420, 1060, 580, 1140], click: true },
-    { t: '网址', x: 500, y: 400, bounds: [200, 360, 800, 440], edit: true },
-    { t: '', d: '', x: 200, y: 200, bounds: [160, 160, 240, 240], click: true },
-    { t: 'Save', x: 500, y: 700, bounds: [420, 660, 580, 740], click: true },
-  ];
-  const risk55 = (a) => sb.classifyPhoneRisk('phone_action', a, nodes55);
-  const mismatch = risk55({ type: 'tap', x: 500, y: 900, label: '确定' });
-  ok(mismatch.forceConfirm && mismatch.level === 'high', '55 双良性不一致(自报确定/节点保存)恒确认');
-  ok(/不一致/.test(mismatch.reason) && /重新验证/.test(mismatch.reason), '55 不一致原因明示重新验证: ' + mismatch.reason);
-  ok(risk55({ type: 'long_press', x: 500, y: 900, target_text: '设置' }).forceConfirm,
-    '55 long_press 不一致恒确认');
-  ok(risk55({ type: 'input_text', text: 'hello', label: '搜索', tap_x: 500, tap_y: 400 }).forceConfirm,
-    '55 input 双良性不一致(自报搜索/节点网址)恒确认');
-  ok(risk55({ type: 'batch', actions: [{ type: 'tap', x: 500, y: 900, label: '确定' }] }).forceConfirm,
-    '55 batch 内不一致子步整批恒确认');
-  ok(risk55({ type: 'tap', x: 200, y: 200, label: '设置' }).forceConfirm,
-    '55 节点无文本时自报 label 不可验证恒确认');
-  /* label 只能升不能降 */
-  ok(risk55({ type: 'tap', x: 500, y: 1100, label: '保存' }).forceConfirm,
-    '55 良性 label 盖不住删除节点');
-  ok(risk55({ type: 'tap', x: 500, y: 900, label: '删除账号' }).forceConfirm,
-    '55 危险 label 盖良性节点升风险');
-  /* 一致/无 label 不误伤(归一化:空白/标点/大小写不算不一致) */
-  ok(!risk55({ type: 'tap', x: 500, y: 900, label: '保存' }).forceConfirm, '55 label 与节点一致放行');
-  ok(!risk55({ type: 'tap', x: 500, y: 900, label: ' 保 存。' }).forceConfirm, '55 归一化后一致放行');
-  ok(!risk55({ type: 'tap', x: 500, y: 700, label: 'save' }).forceConfirm, '55 大小写差异不算不一致');
-  ok(!risk55({ type: 'tap', x: 500, y: 900 }).forceConfirm, '55 无 label 已验证良性节点放行');
-  ok(!risk55({ type: 'input_text', text: 'hello', label: '网址', tap_x: 500, tap_y: 400 }).forceConfirm,
-    '55 input label 一致放行');
-  ok(!sb.shouldAutoApproveTool('phone_action', { sessId: 's55', sessionAutoApproveCats: { phone: true } },
-    { risk: mismatch }), '55 不一致独立于免确认/会话授权恒确认');
-  /* 文案披露:归一化局限 + 明文备份恢复后 LAN/网关 key 手动重配 */
-  has(body, '同音字', '55 文案明示同音字绕过');
-  ok(/归一化[^<]{0,40}(不能|无法|仍)/.test(body), '55 文案明示归一化不能消除绕过');
-  ok(/明文备份恢复后[^<]{0,60}(LAN|局域网)[^<]{0,40}网关密钥[^<]{0,40}手动重新配置/.test(body),
-    '55 文案明示明文备份恢复后 LAN 与网关密钥需手动重新配置');
-}
-{
-  const ctx = loadFns(m12, ['isCatastrophicShellCmd', 'isDestructiveCode']);
-  for (const c of ['rm file.txt', 'unlink file.txt', 'truncate -s 0 a.log', 'echo x > a.txt', 'tee a.txt'])
-    assert.equal(ctx.isCatastrophicShellCmd(c), true, `56 shell ${c}`);
-  assert.equal(ctx.isCatastrophicShellCmd('echo x >> a.txt'), false, '56 append not destructive');
-  for (const c of ['open(p,"w").write(x)', 'Path(p).write_text(x)', 'fs.writeFileSync(p,x)', 'os.truncate(p,0)'])
-    assert.equal(ctx.isDestructiveCode(c), true, `56 code ${c}`);
-  pass += 3;
-}
-has(m12, 'connectorHighRiskWrite', '57 connector high-risk writes force confirm');
-has(m12, 'phone_capture_screen: 1', '58 screenshot provenance');
-has(m12, 'shellOutputProvenance', '58 shell/code output provenance');
-has(m13, '_hadAttachments = true', '58 image attachment provenance');
-has(m13, 'historyProvenanceTaint', '58 cross-turn provenance');
-has(m13, 'phoneControlApproved = false', '59 phone approval reset per turn');
+/* 55-72 assistant/archive (heavy chat workstation retired under Plan B; retain core security/gateway/DB guards) */
+ok(!javaWs.includes('phoneAction('), '55 phone control retired from WorkspaceKit');
+ok(!body.includes('chatOptPhoneEnable') && !body.includes('id="chatView"'), '55 Root控屏与重型助手入口已彻底移除');
+ok(/明文备份恢复后[^<]{0,60}(LAN|局域网)[^<]{0,40}网关密钥[^<]{0,40}手动重新配置/.test(body),
+  '55 明文备份恢复披露局域网/网关密钥手动重配');
 ok(!extract(m17, 'saveGwCfg').includes('JSON.stringify(gwCfg)'), '60 gateway key not saved to localStorage');
 has(m17, 'cred_gateway_key', '60 gateway key in encrypted store');
 has(m00, 'scrubJournalSecrets', '60 journal secrets scrubbed');
 has(m00, 'syncChatSessionsNow', '61 delete session synchronous prune');
-has(m10, 'saveChatWsMemoriesNow', '61 memory clear synchronous');
-{
-  const seg = m12.slice(m12.indexOf('HIGH_PRIVILEGE_TOOL_NAMES'), m12.indexOf('HIGH_PRIVILEGE_TOOL_NAMES') + 600);
-  has(seg, 'generate_image', '62 drawing default confirm');
-  has(seg, 'save_memory', '62 write-memory default confirm');
-}
-has(m12, 'forceAddStation', '63 add_station key/sensitive headers force confirm');
-has(m12, 'clearSessionAutoApproveCategory', '64 closing special toggle clears session auth');
-has(m12, 'sessDrawRatio(s)', '65 tool drawing uses session ratio');
 has(javaDb, 'scrubSoftDeleted', '66 soft-deleted plaintext scrubbed');
-has(m10, 'mergeSessionsByUpdatedAt', '67 hydrate compares updatedAt');
 has(m09, 'liveWsMemoriesForBackup', '68 backup uses live memories not shadow');
-has(m11, '明文存档', '69 archive export plaintext disclosed');
-has(m12, 'configureHeadersPrevalidate', '70 configure_headers prevalidates all');
-has(m12, 'sessChatMode(targetSess)', '71 pause uses target session mode');
-has(m10, 'saveChatWsMetaFailed', '72 meta write failure surfaced');
 
 /* 73-87 gateway */
 has(rustGw, 'app_locked_gateway', '73 gateway rejects forwarding while locked');

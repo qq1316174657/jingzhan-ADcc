@@ -11,10 +11,7 @@ const m05 = read('../src/modules/05-connectivity-probe.js');
 const m06 = read('../src/modules/06-relogin-daily.js');
 const m08 = read('../src/modules/08-theme-gestures-motion.js');
 const m09 = read('../src/modules/09-native-ops-backup.js');
-const m10 = read('../src/modules/10-chat-core-sandbox.js');
-const m11 = read('../src/modules/11-chat-connectors-files.js');
-const m13 = read('../src/modules/13-chat-continuous-loop.js');
-const m14 = read('../src/modules/14-chat-canvas-pk-voice.js');
+
 const m16 = read('../src/modules/16-youth-motion-engine.js');
 const m17 = read('../src/modules/17-local-gateway.js');
 const m18 = read('../src/modules/18-demo-motion.js');
@@ -87,28 +84,6 @@ check(/Number\(gwCfg\.port\) !== Number\(gwRuntime\.port\)/.test(m17) &&
   'Gateway: cfgPending detects port mismatch and LAN toggle stops old listener first');
 check((m05.match(/startedAt: Date\.now\(\)/g) || []).length >= 2,
   'Connectivity: connBatch records startedAt in quick & allModels modes');
-check(/typeof sessIdArg === 'string' && sessIdArg/.test(m11) &&
-  /attachBrowserImageFileObj\(fl, sid\)/.test(m11),
-  'Chat files: multi-image drop/paste passes string session id instead of array index');
-check(/out\.replace\(cssMatches\[i\], function \(\) \{ return cssInlined; \}\)/.test(m11) &&
-  /out\.replace\(jsMatches\[j\], function \(\) \{ return jsInlined; \}\)/.test(m11),
-  'Chat preview: HTML inlining uses function replacers to protect $&/$');
-check(/_chatStreamScrollRaf/.test(m11),
-  'Chat 120fps: streaming auto-scroll coalesced via rAF');
-check(/_chatInpResizeRaf/.test(m10),
-  'Chat 120fps: textarea auto-resize coalesced via rAF');
-check(/var _builtinModalGen = 0;/.test(m10) && /function cancelBuiltInModalRuns\(\)/.test(m10),
-  'Chat sandbox: modal run generation counter & cancellation prevent cross-contamination');
-check(/isAcctBanned\(st, a\)/.test(m10.slice(m10.indexOf('updateChatModelProbeBtn(true'))) &&
-  /noteKeyResult\(vst, usedKeyIdx, 'ok'/.test(m10),
-  'Chat models: probeAllChatModels skips banned accounts and records usedKeyIdx');
-check(/if \(sess\) sess\._draft = sess\._draft/.test(m13),
-  'Chat interjections: restores to sess._draft instead of sess.draft');
-check(/sendChatPkPrompt\(userText, pinnedSnap, attachSnap, imgSnap,/.test(m13) &&
-  /refillChatInputIfEmpty\(restoreInputText \|\| userText\)/.test(m14),
-  'Chat draw/PK: preserves user input when model missing');
-check(/lastUserMsg\._attachSnap/.test(m14),
-  'Chat PK retry: re-attaches user message _attachSnap context');
 check(/ccAllow = \['sysPrompt','temp','maxSteps'/.test(m09) &&
   /outM\.at = m\.at/.test(m09) && /webSearch: !!s\.webSearch/.test(m09),
   'Backup: importBackupData restores real chatCfg schema and session/msg metadata');
@@ -125,7 +100,7 @@ check(/html:not\(\.fx-simple\) #tabTrack:not\(\.dragging\)/.test(css08) &&
   'Motion CSS: smooth GPU transitions restored for tabTrack, detailHost, communityHost');
 check(/body:is\(\.scrolling, \.tab-sliding, \.detail-sliding, \.ptr-pulling, \.msf-folding\) :is\(\.jz-blob, \.jz-mesh-blob, \.ym-mesh-blob\)/.test(css08),
   'Motion 120fps: background blobs pause during scrolling/sliding/folding');
-check(!/#pagesRoot, #chatView, #toolsView \{[^}]*transform: translateZ\(0\)/.test(css01),
+check(!/#pagesRoot, #gatewayView, #toolsView \{[^}]*transform: translateZ\(0\)/.test(css01),
   'Motion 120fps: removed permanent translateZ(0) layer promotion on offscreen tabs');
 check(/var MirrorMotion = \(function \(\)/.test(m01) && /bar-jelly/.test(m01) && /animateProgressBarsIn/.test(m01),
   'Motion JS 01: MirrorMotion RK4 spring, bar-jelly/tab-bounce, progress bar animation restored');

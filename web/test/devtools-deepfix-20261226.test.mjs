@@ -11,7 +11,7 @@ const m19=read('../src/modules/19-community.js');
 const css08=read('../src/styles/08-consistency.css');
 let n=0,f=0;const ok=(c,name)=>{n++;if(!c){f++;console.log('FAIL',name);}};
 // 1 hidden pages inert from first paint + focus evacuation on switch
-ok(/<section id="chatView"[^>]*\binert\b/.test(body)&&/<section id="toolsView"[^>]*\binert\b/.test(body),'chat/tools inert at boot');
+ok(/<section id="gatewayView"[^>]*\binert\b/.test(body)&&/<section id="toolsView"[^>]*\binert\b/.test(body),'gateway/tools inert at boot');
 ok(/<section id="detailHost"[^>]*\binert\b/.test(body)&&/<section id="communityHost"[^>]*\binert\b/.test(body)&&/<section id="manageHost"[^>]*\binert\b/.test(body),'detail/community/manage inert at boot');
 ok(/function jzSetHostInert\(/.test(m1)&&/jzSetHostInert\(pair\[0\], !pair\[1\]/.test(m1),'switchTab uses inert helper');
 ok(/el\.contains\(ae\)/.test(m1.slice(m1.indexOf('function jzSetHostInert'),m1.indexOf('function jzSetHostInert')+1600)),'inert evacuates focus first');
@@ -30,7 +30,7 @@ ok(/html:not\(\.dark\):not\(\[data-palette="viridian"\]\):not\(\[data-palette="c
 ok(/--sub: #66666C/.test(css08),'light sub darkened for AA');
 // 5 tablist role fix + aria-pressed sync
 ok(!/role="tablist"/.test(body)&&!/role="tablist"/.test(m2),'no tablist without tab children');
-ok(/ov-mode-seg" role="group"/.test(m2)&&/aria-pressed=/.test(m2.slice(m2.indexOf('ov-mode-seg'),m2.indexOf('ov-mode-seg')+500)),'ov mode group+pressed');
+ok(/ov-view-toggle/.test(m2)&&/aria-pressed=/.test(m2.slice(m2.indexOf('ov-view-toggle'),m2.indexOf('ov-view-toggle')+300)),'ov view toggle has aria-pressed');
 ok(/gwStrategySeg" role="group"/.test(body)&&/setAttribute\('aria-pressed'/.test(m17),'gw strategy group+pressed sync');
 // 6 update mirror limiting + negative cache cap, manual never suppressed
 ok(/lastFailAt/.test(m9)&&/failStreak/.test(m9),'update negative cache persisted');

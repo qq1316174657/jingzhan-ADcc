@@ -5,29 +5,32 @@
      · 深色：Apple OLED 纯黑 #000000 + #161618 辅助块 + #2997ff 蓝
      · 动效铁律：所有过渡只驱动 transform / opacity（GPU 合成层），推页全程关大面积 blur 保满帧 */
   :root {
-    /* ☀️ 日间模式：Apple 纯净蓝（iOS 18 / macOS Sequoia 视觉规范） */
-    --bg: #f5f5f7;
-    --bg-sub: #ebebf0;
+    /* ☀️ 单一语义色板真源（ADR-009）：全版本 Android WebView 兼容，杜绝后层重复覆写反杀 */
+    --bg: #f4f6fb;
+    --bg-sub: #eaedf5;
     --card: #ffffff;
-    --card2: #f2f2f7;
-    --ink: #1d1d1f;
-    --sub: #6e6e73;
-    --dim: #515154;
-    --hair: rgba(0, 0, 0, .09);
-    --hair2: rgba(0, 0, 0, .055);
+    --card2: #f1f4fa;
+    --ink: #141923;
+    --sub: #647082;
+    --dim: #4c5667;
+    --mut: #86868b;
+    --hair: rgba(15, 23, 42, .065);
+    --hair2: rgba(15, 23, 42, .05);
     --blue: #0071e3;
     --blue-soft: rgba(0, 113, 227, .11);
+    --blue-bg: rgba(0, 113, 227, .10);
     --accent: var(--blue);
     --accent-soft: var(--blue-soft);
     --on-accent: #ffffff;
     --accent2: #0066cc;
     --accent2-soft: rgba(0, 102, 204, .10);
     --prog-grad: linear-gradient(90deg, #0071e3, #3898ff);
-    --green: #15803d;
-    --green-dot: #28cd41;
-    --livebg: rgba(40, 205, 65, .13);
+    --green: #0f766e;
+    --green-dot: #10b981;
+    --livebg: rgba(15, 118, 110, .11);
     --amber: #b45309;
-    --amber-bg: rgba(180, 83, 9, .12);
+    --amber-dot: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, .13);
     --red: #d70015;
     --red-bg: rgba(215, 0, 21, .10);
     --track: rgba(0, 0, 0, .08);
@@ -53,6 +56,21 @@
     --page-ease: cubic-bezier(.19, 1, .22, 1);
     --page-tab: cubic-bezier(.22, 1.04, .36, 1);
     --spring: cubic-bezier(.34, 1.56, .64, 1);
+    /* ADR-013: 7 档语义 Z-Index 标尺（应用锁绝对顶层，动效与 Toast 严禁越过锁屏） */
+    --z-base: 1;
+    --z-dock: 45;
+    --z-page: 60;
+    --z-sheet: 120;
+    --z-confirm: 220;
+    --z-toast: 260;
+    --z-fx: 280;
+    --z-lock: 400;
+    /* ADR-013: 光学银镜单一表面真源（零实时 backdrop-filter，日夜同源） */
+    --mirror-surface: linear-gradient(155deg, rgba(255, 255, 255, .95) 0%, rgba(244, 248, 255, .88) 55%, rgba(255, 255, 255, .94) 100%);
+    --mirror-rim-top: rgba(255, 255, 255, .98);
+    --mirror-horizon: linear-gradient(90deg, rgba(148, 163, 184, 0) 0%, rgba(148, 163, 184, .32) 22%, rgba(148, 163, 184, .32) 78%, rgba(148, 163, 184, 0) 100%);
+    --mirror-trough-silver: rgba(226, 232, 244, .68);
+    --mirror-sep: rgba(15, 23, 42, .12);
   }
   html.dark {
     /* 🌙 夜间模式：Apple OLED 纯黑 × 冰川蓝（日夜同源） */
@@ -76,7 +94,10 @@
     --green: #30d158;
     --green-dot: #30d158;
     --livebg: rgba(48, 209, 88, .15);
+    --mut: #86868b;
+    --blue-bg: rgba(41, 151, 255, .16);
     --amber: #ffb340;
+    --amber-dot: #ffb340;
     --amber-bg: rgba(255, 179, 64, .16);
     --red: #ff453a;
     --red-bg: rgba(255, 69, 58, .16);
@@ -87,6 +108,11 @@
     --glass-bg: rgba(28, 28, 30, .78);
     --glass-pill-bg: rgba(255, 255, 255, .14);
     --glass-bar-bg: rgba(0, 0, 0, .82);
+    --mirror-surface: linear-gradient(155deg, rgba(32, 38, 52, .92) 0%, rgba(20, 24, 34, .88) 55%, rgba(28, 34, 46, .92) 100%);
+    --mirror-rim-top: rgba(255, 255, 255, .18);
+    --mirror-horizon: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .16) 22%, rgba(255, 255, 255, .16) 78%, rgba(255, 255, 255, 0) 100%);
+    --mirror-trough-silver: rgba(28, 32, 42, .82);
+    --mirror-sep: rgba(255, 255, 255, .12);
     --glass-modal-bg: #1c1c1e;
     --glass-border: rgba(255, 255, 255, .12);
     --glass-inset-top: rgba(255, 255, 255, .14);
@@ -132,29 +158,28 @@
   #tabViewport { position: fixed; inset: 0; z-index: 1; overflow: hidden; background: var(--bg); touch-action: pan-y; }
   #tabTrack { display: flex; width: 300%; height: 100%; transform: translate3d(0, 0, 0); backface-visibility: hidden; -webkit-backface-visibility: hidden; transition: transform .28s var(--page-tab); }
   #tabTrack.dragging, body.tab-sliding #tabTrack { will-change: transform; }
-  #tabTrack.at-chat { transform: translate3d(-33.333333%, 0, 0); }
+  #tabTrack.at-gateway { transform: translate3d(-33.333333%, 0, 0); }
   #tabTrack.at-tools { transform: translate3d(-66.666667%, 0, 0); }
   #tabTrack.dragging { transition: none !important; }
   #tabTrack.receded { transform: translate3d(0, 0, 0); }
-  #tabTrack.at-chat.receded { transform: translate3d(-33.333333%, 0, 0); }
+  #tabTrack.at-gateway.receded { transform: translate3d(-33.333333%, 0, 0); }
   #tabTrack.at-tools.receded { transform: translate3d(-66.666667%, 0, 0); }
   #pageScrim { position: fixed; inset: 0; z-index: 30; pointer-events: none; background: rgba(0, 0, 0, .20); opacity: 0; transition: opacity .26s var(--page-ease); }
   #pageScrim.active, #pageScrim.dragging { will-change: opacity; }
   html.dark #pageScrim { background: rgba(0, 0, 0, .48); }
   #pageScrim.active { opacity: 1; }
   #pageScrim.dragging { transition: none !important; }
-  #pagesRoot, #chatView, #toolsView { position: relative; width: 33.333333%; height: 100%; flex: none; overflow: hidden; background: var(--bg); display: flex; flex-direction: column; contain: layout style paint; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
-  body.tab-sliding #pagesRoot, body.tab-sliding #chatView, body.tab-sliding #toolsView,
-  #tabTrack.dragging #pagesRoot, #tabTrack.dragging #chatView, #tabTrack.dragging #toolsView { will-change: transform; }
+  #pagesRoot, #gatewayView, #toolsView { position: relative; width: 33.333333%; height: 100%; flex: none; overflow: hidden; background: var(--bg); display: flex; flex-direction: column; contain: layout style paint; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+  body.tab-sliding #pagesRoot, body.tab-sliding #gatewayView, body.tab-sliding #toolsView,
+  #tabTrack.dragging #pagesRoot, #tabTrack.dragging #gatewayView, #tabTrack.dragging #toolsView { will-change: transform; }
   .glass-dock-wrap { position: fixed; left: 0; right: 0; bottom: calc(0.875rem + var(--safe-b)); display: flex; justify-content: center; pointer-events: none; z-index: 45; transition: opacity .22s ease, transform .26s var(--page-ease), visibility 0s linear 0s; }
   body.detail-open .glass-dock-wrap, body.chat-typing .glass-dock-wrap { opacity: 0; transform: translate3d(0, 22px, 0) scale(.94); visibility: hidden; transition: opacity .20s ease, transform .26s var(--page-ease), visibility 0s linear .22s; }
-  .liquid-tabbar { position: relative; pointer-events: auto; width: min(calc(100vw - 1.5rem), 22.5rem); height: 3.375rem; padding: 0.25rem; border-radius: 999px; display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; background: var(--glass-bg); backdrop-filter: blur(var(--bf7)) saturate(165%); border: 1px solid var(--glass-border); box-shadow: inset 0 1px 0 var(--glass-inset-top), inset 0 -1px 0 var(--glass-inset-bot), var(--glass-shadow); }
+  .liquid-tabbar { position: relative; pointer-events: auto; width: min(calc(100vw - 1.5rem), 22.5rem); height: 3.375rem; padding: 0.25rem; border-radius: 999px; display: grid; grid-template-columns: 1fr 1fr 1fr; background: var(--glass-bg); backdrop-filter: blur(var(--bf7)) saturate(165%); border: 1px solid var(--glass-border); box-shadow: inset 0 1px 0 var(--glass-inset-top), inset 0 -1px 0 var(--glass-inset-bot), var(--glass-shadow); }
   .liquid-tabbar::before { content: ""; position: absolute; left: 10%; right: 10%; top: 1px; height: 42%; border-radius: 999px; background: linear-gradient(180deg, rgba(255,255,255,.36), rgba(255,255,255,0)); pointer-events: none; z-index: 0; }
   html.dark .liquid-tabbar::before { background: linear-gradient(180deg, rgba(255,255,255,.12), rgba(255,255,255,0)); }
-  .tab-liquid-pill { position: absolute; top: 0.25rem; bottom: 0.25rem; left: 0.25rem; width: calc((100% - 0.5rem) / 4); border-radius: 999px; transform: translate3d(0, 0, 0); z-index: 1; pointer-events: none; }
-  .liquid-tabbar.at-chat .tab-liquid-pill { transform: translate3d(100%, 0, 0); }
-  .liquid-tabbar.at-community .tab-liquid-pill { transform: translate3d(200%, 0, 0); }
-  .liquid-tabbar.at-tools .tab-liquid-pill { transform: translate3d(300%, 0, 0); }
+  .tab-liquid-pill { position: absolute; top: 0.25rem; bottom: 0.25rem; left: 0.25rem; width: calc((100% - 0.5rem) / 3); border-radius: 999px; transform: translate3d(0, 0, 0); z-index: 1; pointer-events: none; }
+  .liquid-tabbar.at-gateway .tab-liquid-pill { transform: translate3d(100%, 0, 0); }
+  .liquid-tabbar.at-tools .tab-liquid-pill { transform: translate3d(200%, 0, 0); }
   .liquid-tabbar.dragging .tab-liquid-pill { transition: none !important; }
   .tab-item {
     position: relative; z-index: 2; border: none; background: transparent;

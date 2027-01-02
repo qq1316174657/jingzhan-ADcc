@@ -121,7 +121,9 @@ test('Fix2: Non-USD ledger import keeps unified acct|day seen keys & boot agg re
 test('Fix3: Encrypted import checks res.content (not res.data), native decrypt enforces 12MB, WebDAV & file pick unified', () => {
   assert.ok(!m09.includes('backupUtf8ByteLen(String(res.data'), 'res.data typo eliminated');
   assert.match(m09, /backupUtf8ByteLen\(String\(res\.content \|\| ''\)\)/, 'encrypted & WebDAV import measure res.content UTF-8 bytes');
-  assert.match(mainJava, /plain\.getBytes\("UTF-8"\)\.length > 12 \* 1024 \* 1024/, 'native decryptBackupText enforces 12MB plaintext limit');
+  const syncDelegateJava = read('native-patch/src/com/adcc/relaypreview/SyncBackupDelegate.java');
+  assert.ok(mainJava.includes('SyncBackupDelegate.isDecryptedBackupOversize(plain)') && /12 \* 1024 \* 1024/.test(syncDelegateJava),
+    'native decryptBackupText enforces 12MB plaintext limit (via SyncBackupDelegate)');
   const idxSel = m09.indexOf('function onBackupFileSelected(');
   const selBlock = m09.slice(idxSel, idxSel + 500);
   assert.ok(selBlock.indexOf('BACKUP_MAX_ENC_UTF8_BYTES') < selBlock.indexOf('reader.readAsText'), 'file size rejected BEFORE FileReader.readAsText');
@@ -159,9 +161,10 @@ test('Fix9: CloudBase multi-tenant 4-label & regional cloud suffixes work accura
 
 test('Fix10: CloudBase listAnnouncements checks cache BEFORE full-table scans & fixes hasMore / post-write invalidation', () => {
   const idxList = cbHandlersSrc.indexOf('async function listAnnouncements(');
-  const block = cbHandlersSrc.slice(idxList, idxList + 5600);
+  const idxNextFn = cbHandlersSrc.indexOf('\nasync function findDuplicate(', idxList);
+  const block = cbHandlersSrc.slice(idxList, idxNextFn > idxList ? idxNextFn : idxList + 8000);
   const idxCache = block.indexOf('_annCacheGet(cacheKey)');
-  const idxQueryAll = block.indexOf("queryAll(db, 'stations'");
+  const idxQueryAll = block.indexOf("queryAllEx(db, 'stations'");
   assert.ok(idxCache > 0 && idxQueryAll > idxCache, '_annCacheGet runs BEFORE stations/activities full-table scan');
   assert.match(block, /scanTruncated && pageRows\.length > 0/, 'hasMore does not loop forever on empty out-of-range pages');
   assert.match(cbHandlersSrc, /finally\s*\{\s*invalidateAnnCache\(\);/, 'invalidateAnnCache runs in finally after DB writes');

@@ -55,10 +55,12 @@ test('P0-1: MainActivity ACT_JS parses cleanly and findCustomVariant is top-leve
     .replaceAll('__MODE__', '"auto"');
   new vm.Script(runnable);
   const idxExact = js.indexOf('function findCustomExact(');
+  const idxStrip = js.indexOf('function stripDynAmt(');
   const idxNorm = js.indexOf('function normCustomTxt(');
   const idxVar = js.indexOf('function findCustomVariant(');
+  const endExact = (idxStrip > idxExact && idxStrip < idxNorm) ? idxStrip : idxNorm;
   assert.ok(idxExact > 0 && idxNorm > idxExact && idxVar > idxNorm, 'functions exist in order');
-  assert.match(js.slice(idxExact, idxNorm), /return pick;\s*\}\s*$/);
+  assert.match(js.slice(idxExact, endExact), /return pick;\s*\}\s*$/);
 });
 
 test('P0-2: LoginActivity AUTOCK_JS parses cleanly and findCustomVariant is top-level', () => {
@@ -69,9 +71,11 @@ test('P0-2: LoginActivity AUTOCK_JS parses cleanly and findCustomVariant is top-
     .replaceAll('__START_URL__', '"https://example.com/checkin"');
   new vm.Script(runnable);
   const idxExact = js.indexOf('function findCustomExact(');
+  const idxStrip = js.indexOf('function stripDynAmt(');
   const idxNorm = js.indexOf('function normCustomTxt(');
+  const endExact = (idxStrip > idxExact && idxStrip < idxNorm) ? idxStrip : idxNorm;
   assert.ok(idxExact > 0 && idxNorm > idxExact);
-  assert.match(js.slice(idxExact, idxNorm), /return pick;\s*\}\s*$/);
+  assert.match(js.slice(idxExact, endExact), /return pick;\s*\}\s*$/);
   assert.match(js, /if\(st>=400\)\{net\.err=/, 'AUTOCK_JS records HTTP >= 400 into net.err');
   assert.match(js, /netAlready:!!net\.al/, 'AUTOCK_JS passes netAlready in rp()');
   assert.match(js, /deepElFromPoint/, 'AUTOCK_JS regionPointCand pierces iframe/Shadow DOM');

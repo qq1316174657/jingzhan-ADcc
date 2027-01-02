@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const exists = (rel) => fs.existsSync(path.join(ROOT, rel));
+let pass = 0; const ok = (c, m) => { assert.ok(c, m); pass++; };
+ok(exists('web/src/native/checkin-page-core.js') && exists('web/src/native/checkin-autock-entry.js') && exists('web/src/native/checkin-act-entry.js'), '1A core exists');
+ok(read('scripts/build-web.py').includes('def sync_or_verify_native_checkin_js('), '1A build-web sync');
+ok(read('native-patch/src/com/adcc/relaypreview/BgPageExecLogic.java').includes('public static JSONObject cleanRegion(JSONObject raw)'), '2A cleanRegion public');
+ok(read('native-patch/src/com/adcc/relaypreview/LoginActivity.java').includes('BgPageExecLogic.cleanRegion(new JSONObject(rawJson))'), '2A LoginActivity delegates');
+ok(exists('native-patch/src/com/adcc/relaypreview/NetSafetyKit.java') && !read('native-patch/src/com/adcc/relaypreview/WorkspaceKit.java').includes('public static JSONObject runShell('), '3A NetSafetyKit & pruned');
+ok(exists('native-patch/src/com/adcc/relaypreview/OffscreenWebExecutor.java') && !read('native-patch/src/com/adcc/relaypreview/MainActivity.java').includes('class SandboxRunnerSink'), '4A OffscreenWebExecutor & pruned');
+console.log(`wave4-arch-deepening ${pass}/${pass}`);

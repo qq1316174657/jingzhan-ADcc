@@ -74,11 +74,9 @@ t('7. MirrorDbHelper has zero INSERT OR REPLACE / CONFLICT_REPLACE', () => {
   assert.ok(dbJava.includes('insertedModels.add(mid)'), 'models_cache insert must deduplicate model_id');
 });
 
-t('8. WorkspaceKit phoneCheckRoot lock guard & phoneLaunchApp strict package whitelist', () => {
-  const chkBody = wsJava.slice(wsJava.indexOf('public static JSONObject phoneCheckRoot'), wsJava.indexOf('public static JSONObject phoneListApps'));
-  assert.ok(chkBody.includes('isSensitiveActionBlockedByLock(ctx)'), 'phoneCheckRoot must enforce lock guard');
-  const launchBody = wsJava.slice(wsJava.indexOf('public static JSONObject phoneLaunchApp'), wsJava.indexOf('private static boolean isPurePrintableAscii'));
-  assert.ok(launchBody.includes('^[A-Za-z][A-Za-z0-9_]*'), 'phoneLaunchApp must validate Android package name regex');
+t('8. Root phone control retired from WorkspaceKit & MainActivity bridge', () => {
+  assert.ok(!wsJava.includes('public static JSONObject phoneLaunchApp'), 'phoneLaunchApp must be retired from WorkspaceKit');
+  assert.ok(!wsJava.includes('public static JSONObject phoneAction'), 'phoneAction must be retired from WorkspaceKit');
 });
 
 console.log(`ALL ${passed} full-security-audit checks passed.`);

@@ -24,7 +24,7 @@ html.dark { --shadow-card: 0 6px 22px rgba(0, 0, 0, .28); }
 /* 切页/全屏入场时长与缓动全站统一（站点/助手/分享/工具/详情均走 400ms var(--page-ease)） */
 html:not(.fx-simple) #tabTrack,
 html:not(.fx-simple) #tabTrack.receded,
-html:not(.fx-simple) #tabTrack.at-chat.receded,
+html:not(.fx-simple) #tabTrack.at-gateway.receded,
 html:not(.fx-simple) #tabTrack.at-tools.receded {
   transition: transform var(--dur-page) var(--page-ease);
 }
@@ -65,11 +65,7 @@ html:not(.fx-simple) .jz-rise,
 html:not(.fx-simple) .jz-drise {
   animation-delay: calc(var(--i, 0) * var(--stagger-step));
 }
-/* 助手入场：消息/工作台卡片同 jz-rise 口径（仅首屏类，不逐条重播） */
-html:not(.fx-simple) .chat-welcome-card,
-html:not(.fx-simple) .chat-empty-state {
-  animation: jzRise .82s var(--jz-spring) backwards;
-}
+
 
 /* 按压规范统一 */
 html:not(.fx-simple) .btn.pressing,
@@ -289,7 +285,7 @@ html:not(.fx-simple) .overlay.open {
 /* 全站切页、底部液态滑块、分段胶囊、下拉回弹 */
 html:not(.fx-simple) #tabTrack,
 html:not(.fx-simple) #tabTrack.receded,
-html:not(.fx-simple) #tabTrack.at-chat.receded,
+html:not(.fx-simple) #tabTrack.at-gateway.receded,
 html:not(.fx-simple) #tabTrack.at-tools.receded {
   transition: transform 640ms var(--spring-smooth) !important;
 }
@@ -350,7 +346,7 @@ html:not(.fx-simple) .intro-rise,
 html:not(.fx-simple) .det-rise,
 html:not(.fx-simple) .morph-enter,
 html:not(.fx-simple) .chat-msg.msg-enter {
-  animation-duration: 960ms !important;
+  animation-duration: 220ms !important;
   animation-timing-function: var(--spring-smooth) !important;
 }
 html:not(.fx-simple) .tool-group.open .tool-group-body,
@@ -558,7 +554,7 @@ html.dark .mo-list .ck-row.st-err {
   border-color: rgba(10, 132, 255, 0.22) !important;
 }
 .mo-list .ck-row.st-just-done {
-  animation: jzRowPop05x 720ms var(--spring-smooth, cubic-bezier(.22, 1, .36, 1)) backwards;
+  animation: jzRowPop05x 240ms var(--spring-smooth, cubic-bezier(.22, 1, .36, 1)) backwards;
 }
 .mo-list .ck-row .ck-amt {
   font-weight: 800;
@@ -732,7 +728,7 @@ html:not(.fx-simple) #toolsBody .jz-group-item.open .jz-group-body { animation: 
 #liquidTabbar .tab-item:active { transform: scale(.93); }
 #liquidTabbar .tab-item.active { color: var(--blue); font-weight: 700; }
 html.dark #liquidTabbar { --jz-blue-soft: var(--blue-soft); }
-#liquidTabbar .tab-liquid-pill { top: 5px; bottom: 5px; left: 5px; width: calc((100% - 10px) / 4);
+#liquidTabbar .tab-liquid-pill { top: 5px; bottom: 5px; left: 5px; width: calc((100% - 10px) / 3);
   background: var(--jz-blue-soft, var(--blue-soft)); border: 0; box-shadow: none; }
 html.fx-simple #toolsBody .jz-mesh-blob { animation: none !important; display: none; }
 
@@ -765,7 +761,7 @@ html:not(.dark):not([data-palette="viridian"]):not([data-palette="crimson"]) {
 .ov-mode-chip::after { inset: -0.5625rem -0.1875rem; }
 .ov-search-clr::after { inset: -0.8125rem -0.5rem; }
 .chat-img-quick-btn::after { content: ""; position: absolute; inset: -0.53125rem -0.1875rem; }
-.chat-more-btn::after { inset: -0.53125rem -0.1875rem; }
+
 #liquidTabbar .tab-item::after { content: ""; position: absolute; inset: -0.0625rem 0; }
 /* 纵向滚动期关大面积 backdrop-filter（与 tab-sliding 同一组表面）；
    这些表面底色本就是 .86-.88 半透实色，关 blur 视觉差极小防闪烁，
@@ -820,7 +816,7 @@ html.compact-controls .ov-lh-cv { font-size: min(4.6vw, calc(.9063rem * var(--fo
 html.compact-controls .ov-cat-head { flex-wrap: wrap; gap: 6px !important; }
 html.compact-controls .ov-cat-left { min-width: 6rem !important; }
 html.compact-controls .ov-cat-right { margin-inline-start: auto; }
-html.compact-controls .chat-comp-bar { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+
 html.compact-controls #chatCompLeft { flex: 1 0 100%; flex-wrap: wrap; gap: 5px; }
 html.compact-controls #chatCompLeft .chat-mode-pill { padding-inline: 6px; }
 
@@ -1010,8 +1006,8 @@ html:root body #liquidTabbar:not(.dragging) .tab-liquid-pill {
 body.cm-open #tabViewport :is(.jz-blob,.jz-mesh-blob,.ym-mesh-blob,.ym-mascot-eye,.ov-lh-dot.live),
 body.cm-open #tabViewport .jz-btn-shine::after,
 body.cm-open #tabViewport .ov-lh-bar > i::after,
-#chatView[inert] :is(.ym-mascot-eye,.ym-mesh-blob),
-body.tab-chat #jzBgLayer .jz-blob {
+#gatewayView[inert] :is(.ym-mascot-eye,.ym-mesh-blob),
+body.tab-gateway #jzBgLayer .jz-blob {
   animation-play-state: paused !important;
 }
 
@@ -1078,9 +1074,9 @@ html.fx-simple body.dock-compact .glass-dock-wrap {
 html:not(.fx-simple) #liquidTabbar {
   touch-action: none;
   background: linear-gradient(180deg,
-    rgba(255, 255, 255, .72) 0%,
-    rgba(246, 249, 254, .58) 52%,
-    rgba(255, 255, 255, .66) 100%) !important;
+    rgba(252, 253, 255, .86) 0%,
+    rgba(246, 249, 254, .82) 52%,
+    rgba(250, 252, 255, .86) 100%) !important;
   border: 1px solid rgba(255, 255, 255, .94) !important;
   box-shadow:
     inset 0 1.5px 0 rgba(255, 255, 255, .98),
@@ -1089,14 +1085,14 @@ html:not(.fx-simple) #liquidTabbar {
     inset -1px 0 0 rgba(255, 255, 255, .52),
     0 12px 32px -6px rgba(15, 28, 64, .15),
     0 2px 8px rgba(15, 23, 42, .06) !important;
-  backdrop-filter: blur(14px) saturate(180%) brightness(1.03) !important;
+  backdrop-filter: blur(12px) saturate(150%) !important;
   transition: transform 380ms var(--spring-smooth, cubic-bezier(.22, 1, .36, 1)) !important;
 }
 html.dark:not(.fx-simple) #liquidTabbar {
   background: linear-gradient(180deg,
-    rgba(46, 48, 56, .66) 0%,
-    rgba(26, 28, 34, .58) 56%,
-    rgba(36, 40, 50, .64) 100%) !important;
+    rgba(36, 38, 46, .86) 0%,
+    rgba(28, 30, 36, .84) 56%,
+    rgba(32, 34, 42, .86) 100%) !important;
   border: 1px solid rgba(255, 255, 255, .20) !important;
   box-shadow:
     inset 0 1.5px 0 rgba(255, 255, 255, .30),
@@ -1105,15 +1101,15 @@ html.dark:not(.fx-simple) #liquidTabbar {
     inset -1px 0 0 rgba(255, 255, 255, .10),
     0 14px 36px -4px rgba(0, 0, 0, .62),
     0 2px 8px rgba(0, 0, 0, .36) !important;
-  backdrop-filter: blur(16px) saturate(175%) brightness(1.06) !important;
+  backdrop-filter: blur(12px) saturate(145%) !important;
 }
 
-/* Chromium WebView 支持 SVG 位移滤镜时启用真实边缘折射透镜（滚动/滑页/详情滑动/折叠期自动卸载保 120Hz） */
-html.lens-ok:not(.fx-simple) body:not(.scrolling):not(.tab-sliding):not(.detail-sliding):not(.detail-open):not(.msf-folding) #liquidTabbar {
-  backdrop-filter: url(#liquidGlassLens) blur(12px) saturate(185%) brightness(1.04) !important;
+/* SVG 位移滤镜在 Android WebView 滚动挂卸时易触发离屏重绘闪烁，默认收口至 .lens-svg-opt 显式开启 */
+html.lens-ok.lens-svg-opt:not(.fx-simple) body:not(.scrolling):not(.tab-sliding):not(.detail-sliding):not(.detail-open):not(.msf-folding) #liquidTabbar {
+  backdrop-filter: url(#liquidGlassLens) blur(12px) saturate(165%) !important;
 }
-html.dark.lens-ok:not(.fx-simple) body:not(.scrolling):not(.tab-sliding):not(.detail-sliding):not(.detail-open):not(.msf-folding) #liquidTabbar {
-  backdrop-filter: url(#liquidGlassLens) blur(12px) saturate(175%) brightness(1.07) !important;
+html.dark.lens-ok.lens-svg-opt:not(.fx-simple) body:not(.scrolling):not(.tab-sliding):not(.detail-sliding):not(.detail-open):not(.msf-folding) #liquidTabbar {
+  backdrop-filter: url(#liquidGlassLens) blur(12px) saturate(155%) !important;
 }
 /* 滚动/切页/详情滑动/折叠期间关闭大面积 backdrop-filter 并略微提高不透明度防闪烁（保 120Hz 满帧） */
 html:not(.fx-simple) body.scrolling #liquidTabbar,
@@ -1214,11 +1210,15 @@ html.dark:not(.fx-simple) #liquidTabbar.dock-scrubbing .tab-liquid-pill {
     0 14px 30px -4px rgba(0, 0, 0, .64) !important;
   backdrop-filter: blur(2px) saturate(200%) brightness(1.14) !important;
 }
+/* 120Hz 拖动零掉帧：scrubbing 默认使用纯 GPU 轻量 blur；仅高刷桌面显式开启 lens-svg-opt 时启用 SVG feDisplacementMap */
 html.lens-ok:not(.fx-simple) #liquidTabbar.dock-scrubbing .tab-liquid-pill {
-  backdrop-filter: url(#liquidPillLens) blur(1.5px) saturate(215%) brightness(1.09) !important;
+  backdrop-filter: blur(2px) saturate(215%) brightness(1.09) !important;
 }
 html.dark.lens-ok:not(.fx-simple) #liquidTabbar.dock-scrubbing .tab-liquid-pill {
-  backdrop-filter: url(#liquidPillLens) blur(1.5px) saturate(205%) brightness(1.15) !important;
+  backdrop-filter: blur(2px) saturate(205%) brightness(1.15) !important;
+}
+html.lens-ok.lens-svg-opt:not(.fx-simple) #liquidTabbar.dock-scrubbing .tab-liquid-pill {
+  backdrop-filter: url(#liquidPillLens) blur(1.5px) saturate(215%) brightness(1.09) !important;
 }
 html:not(.fx-simple) #liquidTabbar.dock-scrubbing .tab-liquid-pill .tab-pill-sheen {
   opacity: 1;
@@ -1727,10 +1727,13 @@ html.dark:not(.fx-simple) .seg-scrubbing > :is(.seg-thumb, .pill-seg-thumb) {
   backdrop-filter: blur(2px) saturate(200%) brightness(1.14) !important;
 }
 html.lens-ok:not(.fx-simple) .seg-scrubbing > :is(.seg-thumb, .pill-seg-thumb) {
-  backdrop-filter: url(#liquidPillLens) blur(1.5px) saturate(215%) brightness(1.09) !important;
+  backdrop-filter: blur(2px) saturate(215%) brightness(1.09) !important;
 }
 html.dark.lens-ok:not(.fx-simple) .seg-scrubbing > :is(.seg-thumb, .pill-seg-thumb) {
-  backdrop-filter: url(#liquidPillLens) blur(1.5px) saturate(205%) brightness(1.15) !important;
+  backdrop-filter: blur(2px) saturate(205%) brightness(1.15) !important;
+}
+html.lens-ok.lens-svg-opt:not(.fx-simple) .seg-scrubbing > :is(.seg-thumb, .pill-seg-thumb) {
+  backdrop-filter: url(#liquidPillLens) blur(1.5px) saturate(215%) brightness(1.09) !important;
 }
 html:not(.fx-simple) .seg-scrubbing > :is(.seg-thumb, .pill-seg-thumb) .gl-seg-sheen {
   opacity: 1;
@@ -2364,9 +2367,9 @@ html.dark .gw-glass-dock-wrap {
 }
 html:not(.fx-simple) #gwGlassNav {
   background: linear-gradient(180deg,
-    rgba(255, 255, 255, .74) 0%,
-    rgba(246, 249, 254, .60) 52%,
-    rgba(255, 255, 255, .68) 100%) !important;
+    rgba(252, 253, 255, .88) 0%,
+    rgba(246, 249, 254, .84) 52%,
+    rgba(250, 252, 255, .88) 100%) !important;
   border: 1px solid rgba(255, 255, 255, .94) !important;
   box-shadow:
     inset 0 1.5px 0 rgba(255, 255, 255, .98),
@@ -2375,14 +2378,14 @@ html:not(.fx-simple) #gwGlassNav {
     inset -1px 0 0 rgba(255, 255, 255, .52),
     0 12px 32px -6px rgba(15, 28, 64, .16),
     0 2px 8px rgba(15, 23, 42, .06) !important;
-  backdrop-filter: blur(12px) saturate(180%) brightness(1.03) !important;
+  backdrop-filter: blur(12px) saturate(150%) !important;
   transition: transform 360ms var(--spring-smooth, cubic-bezier(.22, 1, .36, 1)) !important;
 }
 html.dark:not(.fx-simple) #gwGlassNav {
   background: linear-gradient(180deg,
-    rgba(46, 48, 56, .68) 0%,
-    rgba(26, 28, 34, .60) 56%,
-    rgba(36, 40, 50, .66) 100%) !important;
+    rgba(36, 38, 46, .88) 0%,
+    rgba(28, 30, 36, .86) 56%,
+    rgba(32, 34, 42, .88) 100%) !important;
   border: 1px solid rgba(255, 255, 255, .20) !important;
   box-shadow:
     inset 0 1.5px 0 rgba(255, 255, 255, .30),
@@ -2391,13 +2394,13 @@ html.dark:not(.fx-simple) #gwGlassNav {
     inset -1px 0 0 rgba(255, 255, 255, .10),
     0 14px 36px -4px rgba(0, 0, 0, .62),
     0 2px 8px rgba(0, 0, 0, .36) !important;
-  backdrop-filter: blur(12px) saturate(175%) brightness(1.06) !important;
+  backdrop-filter: blur(12px) saturate(145%) !important;
 }
-html.lens-ok:not(.fx-simple) #gatewaySheet:not(.gw-scrolling):not(.gw-swiping) #gwGlassNav {
-  backdrop-filter: url(#liquidGlassLens) blur(12px) saturate(185%) brightness(1.04) !important;
+html.lens-ok.lens-svg-opt:not(.fx-simple) #gatewaySheet:not(.gw-scrolling):not(.gw-swiping) #gwGlassNav {
+  backdrop-filter: url(#liquidGlassLens) blur(12px) saturate(165%) !important;
 }
-html.dark.lens-ok:not(.fx-simple) #gatewaySheet:not(.gw-scrolling):not(.gw-swiping) #gwGlassNav {
-  backdrop-filter: url(#liquidGlassLens) blur(12px) saturate(175%) brightness(1.07) !important;
+html.dark.lens-ok.lens-svg-opt:not(.fx-simple) #gatewaySheet:not(.gw-scrolling):not(.gw-swiping) #gwGlassNav {
+  backdrop-filter: url(#liquidGlassLens) blur(12px) saturate(155%) !important;
 }
 /* 垂直滚动或横向翻页期卸载大面积 backdrop-filter 保 120Hz 满帧无闪烁 */
 html:not(.fx-simple) #gatewaySheet.gw-scrolling #gwGlassNav,
@@ -2506,10 +2509,13 @@ html.dark:not(.fx-simple) #gwGlassNav.dock-scrubbing .gw-glass-pill {
   backdrop-filter: blur(2px) saturate(200%) brightness(1.14) !important;
 }
 html.lens-ok:not(.fx-simple) #gwGlassNav.dock-scrubbing .gw-glass-pill {
-  backdrop-filter: url(#liquidPillLens) blur(1.5px) saturate(215%) brightness(1.09) !important;
+  backdrop-filter: blur(2px) saturate(215%) brightness(1.09) !important;
 }
 html.dark.lens-ok:not(.fx-simple) #gwGlassNav.dock-scrubbing .gw-glass-pill {
-  backdrop-filter: url(#liquidPillLens) blur(1.5px) saturate(205%) brightness(1.15) !important;
+  backdrop-filter: blur(2px) saturate(205%) brightness(1.15) !important;
+}
+html.lens-ok.lens-svg-opt:not(.fx-simple) #gwGlassNav.dock-scrubbing .gw-glass-pill {
+  backdrop-filter: url(#liquidPillLens) blur(1.5px) saturate(215%) brightness(1.09) !important;
 }
 html:not(.fx-simple) #gwGlassNav.dock-scrubbing .gw-glass-pill .tab-pill-sheen {
   opacity: 1;
@@ -2815,11 +2821,7 @@ html.dark .mirror-subpanel {
   max-height: none !important;
   overflow-y: visible !important;
 }
-#chatRunModal .chat-shell-out {
-  max-height: none !important;
-  overflow-y: visible !important;
-  overflow-x: auto;
-}
+
 .gw-log-usage {
   white-space: nowrap;
   color: var(--ink);
@@ -3677,4 +3679,324 @@ html.dark .menu-danger-row .action-item.menu-danger-btn.danger {
     scale: none !important;
     transform: scale3d(.96,.926,1) !important;
   }
+}
+
+#gatewayView .chat-op-btn {
+  border-radius: 999px !important;
+  background: var(--jz-glass-bg, rgba(255, 255, 255, .78)) !important;
+  border: 1px solid var(--jz-glass-border, rgba(255, 255, 255, .76)) !important;
+  box-shadow: 0 2px 6px rgba(15, 35, 70, .05), inset 0 1px 0 rgba(255, 255, 255, .82) !important;
+  color: var(--sub) !important;
+  padding: 0 10px !important;
+  min-height: 26px !important;
+  height: 26px !important;
+  font-size: calc(11.5px * var(--chrome-font-scale, 1)) !important;
+  font-weight: 600 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+html.dark #gatewayView .chat-op-btn {
+  background: rgba(255, 255, 255, .07) !important;
+  border-color: rgba(255, 255, 255, .10) !important;
+  box-shadow: none !important;
+  color: var(--sub) !important;
+}
+
+/* 5. 可点击蓝色建议词胶囊（md-chip-ask）与行内代码复制胶囊（md-chip-copy） */
+#gatewayView .md-body ul,
+#gatewayView .md-body ol {
+  margin: 0.45em 0;
+  padding-left: 1.25em;
+}
+#gatewayView .md-body li {
+  margin: 0.32em 0;
+}
+#gatewayView .md-body button.md-inline.md-chip-ask {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+  margin: 1px 2px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--jz-blue-soft, rgba(0, 102, 214, .10));
+  border: 1px solid rgba(0, 102, 214, .20);
+  box-shadow: 0 2px 6px rgba(0, 102, 214, .07), inset 0 1px 0 rgba(255, 255, 255, .72);
+  color: var(--blue);
+  font-family: inherit;
+  font-size: 0.88em;
+  font-weight: 650;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 220ms var(--spring-snappy, cubic-bezier(.22,1,.36,1)), background-color 150ms ease;
+}
+#gatewayView .md-body button.md-inline.md-chip-ask::after {
+  content: "↗";
+  font-size: 0.84em;
+  opacity: .72;
+}
+#gatewayView .md-body button.md-inline.md-chip-ask:active {
+  transform: scale(.94);
+  background: rgba(0, 102, 214, .18);
+}
+html.dark #gatewayView .md-body button.md-inline.md-chip-ask {
+  background: rgba(10, 132, 255, .16);
+  border-color: rgba(10, 132, 255, .30);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10);
+}
+#gatewayView .md-body code.md-inline.md-chip-copy {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 8px;
+  background: var(--jz-blue-soft, rgba(0, 102, 214, .09));
+  border: 1px solid rgba(0, 102, 214, .15);
+  color: var(--blue);
+  cursor: pointer;
+  transition: transform 180ms ease, background-color 150ms ease;
+}
+#gatewayView .md-body code.md-inline.md-chip-copy:active {
+  transform: scale(.95);
+}
+
+/* 6. 底部工具条胶囊 + 镜站风格主发送按钮（对齐「立即签到」钴蓝胶囊） */
+#gatewayView .chat-mode-pill {
+  height: 31px !important;
+  min-height: 31px !important;
+  padding: 0 10px !important;
+  border-radius: 999px !important;
+  background: rgba(15, 35, 70, .055) !important;
+  border: 1px solid rgba(15, 35, 70, .06) !important;
+  box-shadow: none !important;
+  font-weight: 600 !important;
+}
+#gatewayView .chat-mode-pill.on,
+#gatewayView .chat-mode-pill.think-on {
+  background: var(--jz-blue-soft, rgba(0, 102, 214, .11)) !important;
+  border-color: rgba(0, 102, 214, .22) !important;
+  color: var(--blue) !important;
+}
+#gatewayView .chat-mode-pill.net-on {
+  background: var(--jz-livebg, rgba(16, 185, 129, .13)) !important;
+  border-color: rgba(16, 185, 129, .26) !important;
+  color: var(--jz-green, #0f9f6e) !important;
+}
+html.dark #gatewayView .chat-mode-pill {
+  background: rgba(255, 255, 255, .07) !important;
+  border-color: rgba(255, 255, 255, .09) !important;
+}
+#gatewayView .chat-more-btn,
+#gatewayView .chat-img-quick-btn {
+  width: 31px !important;
+  height: 31px !important;
+  border-radius: 50% !important;
+  background: rgba(15, 35, 70, .055) !important;
+  border: 1px solid rgba(15, 35, 70, .06) !important;
+  box-shadow: none !important;
+}
+html.dark #gatewayView .chat-more-btn,
+html.dark #gatewayView .chat-img-quick-btn {
+  background: rgba(255, 255, 255, .08) !important;
+  border-color: rgba(255, 255, 255, .10) !important;
+}
+
+#gatewayView .hl-kw { color: #0550ae; font-weight: 600; }
+#gatewayView .hl-str { color: #0a7b4f; }
+#gatewayView .hl-num { color: #b45309; }
+#gatewayView .hl-cmt { color: #64748b; font-style: italic; }
+#gatewayView .hl-fn { color: #6d28d9; }
+#gatewayView .hl-type { color: #0e7490; }
+#gatewayView .hl-attr { color: #9a3412; }
+
+html.dark #gatewayView .hl-kw { color: #79c0ff; }
+html.dark #gatewayView .hl-str { color: #7ee787; }
+html.dark #gatewayView .hl-num { color: #ffa657; }
+html.dark #gatewayView .hl-cmt { color: #8b949e; }
+html.dark #gatewayView .hl-fn { color: #d2a8ff; }
+html.dark #gatewayView .hl-type { color: #76e3ea; }
+html.dark #gatewayView .hl-attr { color: #ffb86c; }
+
+#gatewayView .md-math-inline {
+  display: inline-block;
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+  padding: 0 3px;
+  color: var(--ink);
+}
+#gatewayView .md-math-block {
+  margin: 0.55rem 0;
+  padding: 0.65rem 0.85rem;
+  border-radius: 12px;
+  background: rgba(15, 35, 70, .045);
+  border: 1px solid rgba(15, 35, 70, .08);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.03em;
+  line-height: 1.65;
+  text-align: center;
+  overflow-x: auto;
+  color: var(--ink);
+}
+html.dark #gatewayView .md-math-block {
+  background: rgba(255, 255, 255, .05);
+  border-color: rgba(255, 255, 255, .10);
+}
+#gatewayView .md-math-rm { font-style: normal; font-family: inherit; }
+#gatewayView .md-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 2px;
+  font-size: 0.88em;
+  line-height: 1.15;
+}
+#gatewayView .md-frac-num {
+  padding: 0 3px 1px;
+  border-bottom: 1px solid currentColor;
+}
+#gatewayView .md-frac-den { padding: 1px 3px 0; }
+#gatewayView .md-sqrt { display: inline-flex; align-items: baseline; }
+#gatewayView .md-sqrt-in {
+  border-top: 1px solid currentColor;
+  padding: 0 2px;
+  margin-left: 1px;
+}
+
+#gatewayView .md-hr {
+  border: 0;
+  height: 1px;
+  margin: 0.75rem 0;
+  background: var(--hair);
+}
+#gatewayView .md-task-list {
+  list-style: none;
+  padding-left: 0.25rem;
+  margin: 0.35rem 0;
+}
+#gatewayView .md-task-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  margin: 0.25rem 0;
+}
+#gatewayView .md-task-item.done { color: var(--sub); }
+#gatewayView .md-task-box {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.18rem;
+  border-radius: 4px;
+  border: 1.5px solid var(--hair-strong, rgba(15, 35, 70, .24));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+#gatewayView .md-task-item.done .md-task-box {
+  background: var(--blue);
+  border-color: var(--blue);
+}
+.gw-det-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.45rem; margin-bottom: 0.6rem; }
+.gw-det-cell { padding: 0.45rem 0.55rem; border-radius: 10px; background: var(--bg-sub); min-width: 0; }
+.gw-det-k { font-size: 0.6875rem; color: var(--dim); margin-bottom: 0.15rem; }
+.gw-det-v { font-size: 0.8125rem; font-weight: 600; color: var(--ink); word-break: break-all; font-variant-numeric: tabular-nums; }
+.gw-det-box { padding: 0.55rem 0.65rem; border-radius: 10px; background: var(--bg-sub); font-size: 0.75rem; line-height: 1.5; color: var(--ink); word-break: break-word; margin-top: 0.45rem; }
+.gw-det-box.err { color: var(--red); }
+.mcp-srv-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.48rem 0.55rem; border-radius: 10px; background: var(--bg-sub); margin-top: 0.4rem; }
+.mcp-srv-meta { min-width: 0; flex: 1; }
+.mcp-srv-name { font-size: 0.8125rem; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-srv-sub { font-size: 0.6875rem; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-srv-ops { display: flex; gap: 0.35rem; flex: none; }
+
+/* v5-v8: Real-time Active Requests & Breaker/Cooldown Unblock Board */
+.gw-active-card, .gw-breaker-card {
+  margin-bottom: 0.5rem;
+  padding: 0.625rem 0.75rem;
+}
+.gw-board-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+.gw-board-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: calc(0.75rem * var(--font-scale, 1));
+  font-weight: 700;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gw-live-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--green);
+  flex: none;
+  animation: gwLiveDotFade 1.4s ease-in-out infinite;
+}
+@keyframes gwLiveDotFade {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.32; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gw-live-dot { animation: none; }
+}
+.gw-active-row, .gw-breaker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--line);
+}
+.gw-active-row:first-of-type, .gw-breaker-row:first-of-type {
+  border-top: 0;
+  padding-top: 0.125rem;
+}
+.gw-active-main, .gw-breaker-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.gw-active-mdl, .gw-breaker-st {
+  font-size: calc(0.8125rem * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gw-active-sub, .gw-breaker-sub {
+  margin-top: 0.125rem;
+  font-size: calc(0.6875rem * var(--font-scale, 1));
+  color: var(--sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.gw-unblock-btn {
+  flex: none;
+  padding: 0.25rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-sub);
+  color: var(--accent);
+  font-size: calc(0.6875rem * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(.22, 1, .36, 1), opacity 140ms ease;
+}
+.gw-unblock-btn:active {
+  transform: scale3d(.95, .95, 1);
+  opacity: .78;
 }

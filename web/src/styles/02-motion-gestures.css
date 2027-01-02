@@ -845,7 +845,7 @@
   .diag-ts { color: var(--dim); font-family: var(--mono); font-size: calc(0.6875rem * var(--font-scale, 1)); }
   .diag-msg { font-family: var(--mono); font-size: calc(0.7188rem * var(--font-scale, 1)); color: var(--sub); word-break: break-all; line-height: 1.4; }
   #appLockMask {
-    position: fixed; inset: 0; z-index: 98;
+    position: fixed; inset: 0; z-index: var(--z-lock, 400);
     background: var(--bg);
     display: none; flex-direction: column; align-items: center; justify-content: center;
     padding: 2rem 1.5rem; text-align: center; gap: 0.875rem;

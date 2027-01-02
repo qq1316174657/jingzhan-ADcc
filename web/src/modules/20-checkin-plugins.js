@@ -1083,7 +1083,7 @@
       var pre = await spRunStatusCheck(pack, host, variant.status);
       stepLog.push({ id: variant.id + ':status', state: pre.state });
       if (pre.state === 'claimed') {
-        return { outcome: 'already', variantId: variant.id, signals: signals, steps: stepLog, submitted: false };
+        return { outcome: 'already', viaStatus: true, variantId: variant.id, signals: signals, steps: stepLog, submitted: false };
       }
       if (pre.state === 'expired') return { outcome: 'expired', variantId: variant.id, signals: signals, steps: stepLog, submitted: false };
       if (pre.absent) {
@@ -1102,6 +1102,7 @@
       }
       var claimPack = spClone(pack);
       claimPack.checkin = { mode: 'api', pipeline: [Object.assign({ id: variant.id + ':claim' }, variant.claim)] };
+      if (host && typeof host.onBeforeClaim === 'function') host.onBeforeClaim();
       var ev = await spRunPipeline(claimPack, host);
       stepLog = stepLog.concat(ev.steps || []);
       signals = signals.concat(ev.signals || []);
@@ -2450,10 +2451,23 @@
       return { kind: 'skip', text: '已超时/取消，未执行签到', skipReason: 'deadline_or_aborted' };
     }
     spNotePackOutcome(st, pack.id, 'run');
-    /* 提交前落守卫（GET 领取型同样）：ambiguous/unconfirmed 后绝不重提；
-       明确未受理（absent/blocked/expired 未提交）与 done/already 才清 */
-    if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
-    var evidence = pack.checkin.variants ? await spRunVariants(pack, host) : await spRunPipeline(pack, host);
+    /* 提交前落守卫（GET 领取型同样）：variants 须在预检通过、真正触发 claim 前落守卫，
+       避免 variant 状态预检已签/未明时误种守卫。 */
+    var evidence;
+    if (pack.checkin.variants) {
+      var varHost = Object.assign({}, host, {
+        onBeforeClaim: function () { if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st); }
+      });
+      evidence = await spRunVariants(pack, varHost);
+    } else {
+      if (typeof ckMarkSubmitted === 'function') ckMarkSubmitted(st);
+      evidence = await spRunPipeline(pack, host);
+    }
+    if (!evidence.submitted && typeof ckClearSubmitGuard === 'function') {
+      if (evidence.outcome === 'already' || evidence.outcome === 'expired' || evidence.outcome === 'absent' || evidence.outcome === 'blocked') {
+        ckClearSubmitGuard(st);
+      }
+    }
     if (evidence.outcome === 'absent') {
       if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);
       spNotePackOutcome(st, pack.id, 'absent', { type: evidence.absentReason || 'absent' });
@@ -2501,8 +2515,9 @@
         logAmount = logEv.amount;
       }
     }
+    var adjStatusState = (evidence && evidence.viaStatus && evidence.outcome === 'already') ? 'claimed' : statusState;
     var adj = spAdjudicate(pack, evidence,
-      { delta: delta, statusState: statusState, logFound: logFound, logAmount: logAmount, guardTs: 0, force: !!opts.force,
+      { delta: delta, statusState: adjStatusState, logFound: logFound, logAmount: logAmount, guardTs: 0, force: !!opts.force,
         rewardScale: pack.metrics && pack.metrics.balance ? pack.metrics.balance.scale : null });
     if (adj.kind === 'done' || adj.kind === 'already') {
       if (typeof ckClearSubmitGuard === 'function') ckClearSubmitGuard(st);

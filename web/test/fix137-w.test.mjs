@@ -65,8 +65,7 @@ function ok(cond, label) {
 function eq(a, b, label) { ok(JSON.stringify(a) === JSON.stringify(b), label + ' got=' + JSON.stringify(a) + ' want=' + JSON.stringify(b)); }
 
 const M01 = '01-core-bridge-state.js', M03 = '03-adapters-refresh.js', M04 = '04-checkin-engine.js',
-  M09 = '09-native-ops-backup.js', M10 = '10-chat-core-sandbox.js', M11 = '11-chat-connectors-files.js',
-  M12 = '12-chat-tools-executor.js', M14 = '14-chat-canvas-pk-voice.js', M17 = '17-local-gateway.js',
+  M09 = '09-native-ops-backup.js', M10 = '10-shared-core-tools.js', M17 = '17-local-gateway.js',
   M19 = '19-community.js';
 
 // ---- W13 hasAnyAuth：token/cookie/refresh 任一有效即真，纯 cookie 认标志，api key 不算 web 会话
@@ -183,50 +182,6 @@ const M01 = '01-core-bridge-state.js', M03 = '03-adapters-refresh.js', M04 = '04
   ok(gatewayAllowPrivate({ allowPrivateHost: 'yes' }) === false, 'W05 非true不放行');
 }
 
-// ---- W06 connOriginNeedsConfirm
-{
-  const { connOriginNeedsConfirm } = load(M11, ['connOriginNeedsConfirm'], {});
-  ok(connOriginNeedsConfirm('custom', null, 'https://git.example.com') === true, 'W06 首次保存须确认');
-  ok(connOriginNeedsConfirm('custom', { boundOrigin: 'https://git.example.com' }, 'https://git.example.com') === false, 'W06 同origin已绑定免确认');
-  ok(connOriginNeedsConfirm('custom', { boundOrigin: 'https://a.example.com' }, 'https://b.example.com') === true, 'W06 换origin须确认');
-  ok(connOriginNeedsConfirm('github', null, 'https://github.com') === false, 'W06 固定origin免确认');
-  ok(connOriginNeedsConfirm('gitea', null, 'https://gitea.example.com') === true, 'W06 gitea任意origin须确认');
-}
-
-// ---- W25 snippetHasDetail：长空泛判无细节，短而具体判有细节
-{
-  const { snippetHasDetail } = load(M12, ['snippetHasDetail'], {});
-  const longVague = '这款产品非常值得关注，功能丰富体验出色，很多用户都给出了积极评价，整体表现令人满意，值得深入了解和尝试，相信会带来不错的使用感受。'.repeat(4);
-  ok(snippetHasDetail(longVague, 'RTX 5070 价格 功耗', '显卡评测') === false, 'W25 长空泛无细节');
-  ok(snippetHasDetail('RTX 5070 售价 4599 元，功耗 250W，显存 12GB。', 'RTX 5070 价格 功耗', '显卡') === true, 'W25 短具体有细节');
-  ok(snippetHasDetail('明天多云转晴，气温 18 到 26 度，南风 3 级。', '明天天气气温', '天气') === true, 'W25 天气强信号');
-  ok(snippetHasDetail('', 'q', 't') === false, 'W25 空摘要');
-}
-
-// ---- W26 占位符随机 token + 预清洗
-{
-  const { mdStashCreate } = load(M11, ['mdStashCreate'], {});
-  const a = mdStashCreate(), b = mdStashCreate();
-  ok(a.token !== b.token && a.token.length >= 8, 'W26 token随机');
-  const evil = '正文 \x00MD0\x00 与 \x00' + a.token + '0\x00 伪造';
-  const cleaned = a.clean(evil);
-  ok(cleaned.indexOf('\x00') < 0, 'W26 预清洗NUL');
-  const ph = a.stash('<code>x</code>');
-  ok(a.restore('前' + ph + '后') === '前<code>x</code>后', 'W26 stash还原');
-  ok(a.restore(cleaned).indexOf('<code>') < 0, 'W26 伪造占位符不还原');
-}
-
-// ---- W28 drawTerminalKind
-{
-  const { drawTerminalKind } = load(M14, ['drawTerminalKind'], {});
-  eq(drawTerminalKind(401, 'unauthorized'), 'auth', 'W28 401终局');
-  eq(drawTerminalKind(403, 'forbidden'), 'auth', 'W28 403终局');
-  eq(drawTerminalKind(404, 'model not found'), 'notfound', 'W28 普通404停候选');
-  eq(drawTerminalKind(404, 'endpoint not supported: /v1/images'), null, 'W28 protocolUnsupported的404换协议不终局');
-  eq(drawTerminalKind(500, 'server error'), null, 'W28 500不终局');
-  eq(drawTerminalKind(0, 'network timeout'), null, 'W28 网络错误不终局');
-}
-
 // ---- W35 ckModeOrder / W37 mergeCkStepsEdit / W38 inferCkApiCt / W41 shouldWaitCkDelay
 {
   const { ckModeOrder } = load(M04, ['ckModeOrder'], {});
@@ -277,22 +232,6 @@ const M01 = '01-core-bridge-state.js', M03 = '03-adapters-refresh.js', M04 = '04
   const acct3 = { bgReasonCode: 'waf', bgReasonAt: 1, bgReasonDay: '2026-12-24' };
   bgReasonApply(acct3, { checkinDone: true }, '2026-12-24');
   ok(!acct3.bgReasonCode && !acct3.bgReasonAt, 'W16 done清原因码含At');
-}
-
-// ---- W27 kbViewportStep：旋转/分屏基线重算
-{
-  const { kbViewportStep } = load(M10, ['kbViewportStep'], {});
-  let s = { baseH: 800, baseW: 400 };
-  let r = kbViewportStep(s, { innerH: 800, innerW: 400, vvH: 500, typing: true });
-  ok(r.keyboardClosed === false && r.state.baseH === 800, 'W27 键盘弹起不误判关闭');
-  r = kbViewportStep(r.state, { innerH: 800, innerW: 400, vvH: 790, typing: true });
-  ok(r.keyboardClosed === true, 'W27 键盘收起判定');
-  // 旋转到横屏：宽高互换，基线必须重算而非只增
-  r = kbViewportStep({ baseH: 800, baseW: 400 }, { innerH: 400, innerW: 800, vvH: 400, typing: true });
-  ok(r.state.baseH === 400 && r.keyboardClosed === true, 'W27 旋转基线重算');
-  // 分屏变窄
-  r = kbViewportStep({ baseH: 800, baseW: 400 }, { innerH: 500, innerW: 400, vvH: 500, typing: false });
-  ok(r.state.baseH === 500, 'W27 分屏基线重算');
 }
 
 // ---- W49/W50/W51/W23 社区纯函数

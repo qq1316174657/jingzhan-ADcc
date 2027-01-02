@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
 import assert from 'node:assert/strict';
 
 const read = p => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
@@ -9,7 +10,7 @@ const m17 = read('../src/modules/17-local-gateway.js');
 const m22 = read('../src/modules/22-account-desk.js');
 const body = read('../src/body.html');
 const css08 = read('../src/styles/08-consistency.css');
-const gwRs = read('../../rust-core/src/gateway.rs');
+const gwRs = readRustGatewaySource();
 
 let passed = 0, failed = 0;
 const check = (cond, name) => { if (cond) passed++; else { failed++; console.error('FAIL:', name); } };

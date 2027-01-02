@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,11 +19,7 @@ const m04 = read('web/src/modules/04-checkin-engine.js');
 const m06 = read('web/src/modules/06-relogin-daily.js');
 const m07 = read('web/src/modules/07-station-modals-accounts.js');
 const m05 = read('web/src/modules/05-connectivity-probe.js');
-const m10 = read('web/src/modules/10-chat-core-sandbox.js');
 const m09 = read('web/src/modules/09-native-ops-backup.js');
-const m11 = read('web/src/modules/11-chat-connectors-files.js');
-const m12 = read('web/src/modules/12-chat-tools-executor.js');
-const m13 = read('web/src/modules/13-chat-continuous-loop.js');
 const m17 = read('web/src/modules/17-local-gateway.js');
 const m19 = read('web/src/modules/19-community.js');
 const m20 = read('web/src/modules/20-checkin-plugins.js');
@@ -32,7 +29,7 @@ const maJava = javaMain;
 const laJava = read('native-patch/src/com/adcc/relaypreview/LoginActivity.java');
 const javaSp = read('native-patch/src/com/adcc/relaypreview/StationPackNative.java');
 const javaWs = read('native-patch/src/com/adcc/relaypreview/WorkspaceKit.java');
-const rustGw = read('rust-core/src/gateway.rs');
+const rustGw = readRustGatewaySource();
 const rustZip = read('rust-core/src/zip_ops.rs');
 const rustHttp = read('rust-core/src/http.rs');
 const rustJni = read('rust-core/src/jni_bridge.rs');
@@ -106,11 +103,9 @@ ok(!/r\.put\("allowPrivate",\s*r\.optBoolean\("allowPrivate"/.test(javaMain)
   && /if \(MirrorNativeKit\.isSensitiveActionBlockedByLock\(MainActivity\.this\)\)[\s\S]{0,900}if \(!\"gateway_stop\"\.equals\(c\)\)/.test(javaMain),
   'S9: gatewayInvoke removes caller allowPrivate bypass and gates locked commands');
 
-// S12: AI tool chain two-sided taint gate + phone_launch_app/phone_action + sticky session taint + preview fence escape
-ok(m12.includes('SENSITIVE_LOCAL_DATA_TOOLS') && m12.includes('needsOutboundExfilConfirm')
-  && /EXTERNAL_DATA_TOOLS[\s\S]{0,200}phone_launch_app[\s\S]{0,60}phone_action/.test(m12)
-  && m13.includes('sess._taintedExternal') && m11.includes("replace(/~~~/g, '~ ~ ~')"),
-  'S12: AI tool chain enforces two-sided exfil confirmation, phone tool taint, sticky session taint & preview fence escape');
+// S12: Legacy heavy AI tool chain retired (Plan B)
+ok(!existsSync(resolve(ROOT, 'web/src/modules/12-chat-tools-executor.js')) && !bodyHtml.includes('id="chatView"'),
+  'S12: Legacy AI tool chain & phone control retired');
 
 // S13 + Medium: Gateway key guard + 192-bit entropy + community st.siteUrl + preview/py sandbox + saveStreamToDownloads + build/CI
 const gwKeyFn = m17.slice(m17.indexOf('function genLocalGwKey()'), m17.indexOf('function genLocalGwAckKey()'));
@@ -121,15 +116,15 @@ ok(/async function toggleGwKeyReveal\(\)[\s\S]{0,160}guardSensitiveAction/.test(
 ok(m19.includes('st.siteUrl || st.url'), 'M2: communityAutoFetchInvite uses st.siteUrl for cross-domain phishing check');
 ok(/saveStreamToDownloads[\s\S]{0,500}sanitizeDownloadName/.test(javaWs), 'M3: WorkspaceKit.saveStreamToDownloads enforces extension & MIME hardening');
 ok(/buildIsolatedPreviewHtml[\s\S]{0,400}delete window\.JzPreviewSink/.test(javaMain)
-  && /rawPath\.contains\("\.\."\)/.test(javaMain),
-  'M4: Isolated preview deletes JzPreviewSink & Pyodide sandbox blocks traversal paths and cross-run reuse');
+  && !javaMain.includes('startIsolatedPySandbox') && !javaMain.includes('class SandboxRunnerSink'),
+  'M4: Isolated preview deletes JzPreviewSink & retired Pyodide/JS sandbox runner completely pruned (ADR-008)');
 ok(rustJni.includes('if callback.is_null()') && rustJni.includes('"gateway_dry_run_route"') && rustJni.includes('"stationpack_verify_index"'),
   'M5: JNI guards null stream callback and exposes gateway_dry_run_route + stationpack_verify_index');
 ok(!buildSh.includes(':-androiddebugkey') && !buildSh.includes(':-android') && buildSh.includes('--v1-signing-enabled false'),
   'M6: build-native-apk.sh fails closed on missing signing secrets & disables legacy v1 signing');
 ok(ciYml.includes('persist-credentials: false') && ciYml.includes('chmod 600 signing/release.keystore') && ciYml.includes('Cleanup Signing Keystore'),
   'M7: CI workflow pins cargo-ndk, secures keystore permissions, and cleans up always');
-ok(m09.includes("safeJsonParseNoProto(res.content || '')") && m11.includes('safeJsonParseNoProto(rawText)'),
+ok(m09.includes("safeJsonParseNoProto(res.content || '')"),
   'M8: Backup & workspace archive imports use safeJsonParseNoProto');
 
 // S14: Unified proxy-mode DNS SSRF guard across http downloads, SSE, WebDAV, and all gateway proxies
@@ -177,8 +172,7 @@ ok(m02.includes('id="ovAlertBellBtn"') && !m02.includes('id="ovAlertCenter"')
 
 // B9: Probe non-Gemini exclusion, 403 early bailout, non-JSON parse guard & workspace_gone no-fault
 ok(!/else order = \['chat', 'responses', 'messages', 'gemini'/.test(m05)
-  && m05.includes('forbid403Streak >= 2') && m05.includes("bTrim1.charAt(0) === '{'")
-  && /if \(reason === 'workspace_gone'\) return gone\(\);\s*typeof diagSwallow/.test(m10),
+  && m05.includes('forbid403Streak >= 2') && m05.includes("bTrim1.charAt(0) === '{'"),
   'B9: Non-Gemini models skip Gemini endpoint, 403 bails early, non-JSON skips JSON.parse & workspace_gone avoids false fault');
 
 // S18: Non-destructive access-token overlay + multi-relogin fallback (never wipe session on type change/token bind)
@@ -208,7 +202,7 @@ ok(!laJava.includes('bStr.match(/[+＋]?\s*(\d+') && !maJava.includes('bStr.matc
 
 // S21: Overview removes "异常" text (all anomalies in bell), LoginActivity scanPagePoints safe \n escape, bell/points in-place sync & early pagePoints persist
 ok(laJava.includes("raw+='\\\\n'+((ds[di].body")
-  && !m02.includes(">异常 ' + g.warnN") && !m02.includes(">异常 ' + warnN") && m02.includes(">待处理 ' + warnN")
+  && !m02.includes(">异常 ' + g.warnN") && !m02.includes(">异常 ' + warnN") && m02.includes('data-f="warn"')
   && !m01.includes('headBadge = \'<span class="mini-pill err">异常</span>\'')
   && m02.includes("pg.querySelector('#ovAlertBellBtn')") && m02.includes("var rootSt = (st && st._parentSt) || st;")
   && m02.includes("'当前可用积分'") && m01.includes("_aDualPts")

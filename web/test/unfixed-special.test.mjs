@@ -107,11 +107,8 @@ const m06 = src('06-relogin-daily.js');
 ok(m06.includes('RELOGIN_GITHUB_FIRST_COOLDOWN_MS'), 'U10 GitHub 首撞冷却分级');
 ok(m06.includes('reloginBlockCount'), 'U10 冷却按当日撞次分级');
 
-// U11 取舍 shell 黑名单扩面
-run(extract('12-chat-tools-executor.js', 'isCatastrophicShellCmd'));
-eq(run(`isCatastrophicShellCmd('pm uninstall com.example.app')`), true, 'U11 pm uninstall 强制确认');
-eq(run(`isCatastrophicShellCmd('echo aGVsbG8= | base64 -d | sh')`), true, 'U11 base64 管道 sh 强制确认');
-eq(run(`isCatastrophicShellCmd('ls -la /sdcard')`), false, 'U11 普通命令不误拦');
+// U11 重型聊天助手及 run_shell 工具已退役（方案 B）
+ok(!fs.existsSync(path.join(pkg, 'web/src/modules/12-chat-tools-executor.js')), 'U11 12-chat-tools-executor 已退役');
 
 // U12 C18 强信号：类型不一致/双强指纹/字段贫瘠不自动过（包内源码，未部署）
 const verify = pkgSrc('cloudbase/community-cloud/lib/verify.js');

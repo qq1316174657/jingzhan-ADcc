@@ -9,6 +9,8 @@ export interface MuseBridgeApi {
   acctSessionSwitch(origin: string, acctKey: string): boolean;
   acctSessionPrepareBlank(origin: string, acctKey: string): void;
   acctSessionClear(origin: string, acctKey: string): void;
+  deleteAccountProfile?(acctKey: string): boolean;
+  setBackInterceptActive?(active: boolean): void;
   oauthCookieSave(acctKey: string): void;
   oauthCookieRestore(acctKey: string): boolean;
   oauthCookieClear(acctKey: string): void;
@@ -104,61 +106,11 @@ export interface MuseBridgeApi {
   downloadAndInstallApk(url: string, expectedSha256: string, callbackId: string): void;
   openExternalBrowser(url: string): void;
   setScreenOrientation(mode: string): void;
-  saveSearchApiKey(key: string): string; /* JSON三态回执 */
   copyToClipboard(text: string): string; /* JSON三态回执 */
-  hasSearchApiKey(): boolean;
-  netWebSearch(query: string, maxResults: number, callbackId: string): void;
-  netWebSearchEx(query: string, maxResults: number, langHint: string, freshness: string, callbackId: string): void;
-  netFetchPage(url: string, maxChars: number, callbackId: string): void;
-  netImageSearch(query: string, count: number, callbackId: string): void;
-  httpStreamStart(url: string, method: string, headersJson: string, body: string, timeoutMs: number, streamId: string): void;
-  httpStreamCancel(streamId: string): void;
   setShellPolicy(enable: boolean, allowRoot: boolean): string; /* JSON三态回执 */
-  shellRun(command: string, wsId: string, useRoot: boolean, timeoutMs: number, streamId: string): void;
-  shellCancel(streamId: string): void;
-  openNativePreview(title: string, htmlStr: string): void;
-  closeNativePreview(): void;
-  sandboxRunJs(runId: string, code: string, entryPath: string, filesJson: string, argsJson: string): void;
-  sandboxRunPy(runId: string, code: string, entryPath: string, filesJson: string, argsJson: string): void;
-  sandboxCancelRun(runId: string): void;
-  wsList(): string;
-  wsEnsureDefault(): string;
-  wsCreate(name: string): string;
-  wsDelete(wsId: string): string;
-  wsRename(wsId: string, newName: string): string;
-  wsSaveArchive(wsId: string, jsonStr: string): string; /* JSON三态回执 */
-  wsLoadArchive(wsId: string): string;
-  wsExportArchive(filename: string, archiveJson: string, callbackId: string): void;
-  wsPickArchive(callbackId: string): void;
-  wsPickSafDir(callbackId: string): void;
-  wsImportZip(callbackId: string): void;
-  wsPickAttachFiles(callbackId: string): void;
-  wsPickAttachFilesEx(wsId: string, callbackId: string): void;
-  wsExportZip(wsId: string, filename: string, callbackId: string): void;
-  wsListFiles(wsId: string, subPath: string, maxEntries: number, callbackId: string): void;
-  wsGlobFiles(wsId: string, pattern: string, maxEntries: number, callbackId: string): void;
-  wsSearchText(wsId: string, query: string, isRegex: boolean, maxHits: number, callbackId: string): void;
-  wsReadFile(wsId: string, relPath: string, startLine: number, endLine: number, callbackId: string): void;
-  wsReadRawFile(wsId: string, relPath: string, callbackId: string): void;
-  wsReadBundle(wsId: string, maxFiles: number, maxChars: number, callbackId: string): void;
-  wsWriteFile(wsId: string, relPath: string, content: string, snapshotId: string, callbackId: string): void;
-  wsPatchFile(wsId: string, relPath: string, searchStr: string, replaceStr: string, replaceAll: boolean, snapshotId: string, callbackId: string): void;
-  wsDeleteFile(wsId: string, relPath: string, snapshotId: string, callbackId: string): void;
-  wsRollback(wsId: string, snapshotId: string, callbackId: string): void;
-  connSaveToken(provider: string, token: string): string; /* JSON回执 {ok,error?} */
   connSaveTokenEx(provider: string, token: string, baseUrl: string, bindOrigin?: string): string; /* JSON回执 {ok,boundOrigin?,error?} */
-  connHasToken(provider: string): boolean;
-  connApiFetch(provider: string, baseUrl: string, pathOrUrl: string, method: string, body: string, callbackId: string): void;
-  saveGhToken(token: string): void;
-  hasGhToken(): boolean;
-  ghApiFetch(url: string, method: string, body: string, callbackId: string): void;
   httpRequestFull(url: string, method: string, headersJson: string, body: string, timeoutMs: number, callbackId: string): void;
   httpRequestFullCancel(callbackId: string): void;
-  chatDraftSave(sessId: string, jsonStr: string): void;
-  chatDraftLoad(sessId: string): string;
-  chatDraftClear(sessId: string): void;
-  chatDraftList(): string;
-  chatPickImages(callbackId: string): void;
   setPhoneControlEnabled(enabled: boolean): string; /* JSON三态回执 */
   phoneCancelAll(): void;
   phoneCheckRoot(callbackId: string): void;
@@ -166,16 +118,8 @@ export interface MuseBridgeApi {
   phoneLaunchApp(pkgOrQuery: string, waitMs: number, captureAfter: boolean, callbackId: string): void;
   phoneCaptureScreen(withUiTree: boolean, callbackId: string): void;
   phoneAction(actionJson: string, callbackId: string): void;
-  chatReadAttachBase64(attachId: string): string;
-  chatDeleteAttach(attachId: string): void;
-  chatSaveDataUriAttach(dataUri: string, dispName: string): string;
-  startVoiceInput(lang: string, callbackId: string): void;
-  ttsSpeak(text: string): void;
-  ttsStop(): void;
-  chatExportMarkdown(filename: string, markdownContent: string, callbackId: string): void;
   saveTextToDownloads(filename: string, mimeType: string, textContent: string, callbackId: string): void;
   saveBase64ToDownloads(filename: string, mimeType: string, base64Data: string, callbackId: string): void;
-  wsSaveFileToDownloads(wsId: string, relPath: string, callbackId: string): void;
   downloadUrlToDownloads(url: string, filename: string, callbackId: string): void;
   downloadUrlToDownloadsEx(url: string, filename: string, referer: string, callbackId: string): void;
   continuousServiceStart(title: string, detail: string, step: number): void;
@@ -197,10 +141,6 @@ export interface MuseBridgeApi {
   webLoginEx2(url: string, oauthPref: string, acctKey: string, callbackId: string): void;
   gatewayInvoke(cmd: string, payloadJson: string): string;
   gatewayGetLanIps(): string;
-  wsSaveArchive(wsId: string, archiveJson: string): string; /* JSON三态回执 */
-  wsLoadArchive(wsId: string): string;
-  wsExportArchive(filename: string, archiveJson: string, callbackId: string): void;
-  wsPickArchive(callbackId: string): void;
 }
 
 declare global {

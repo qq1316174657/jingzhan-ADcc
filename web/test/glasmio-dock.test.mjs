@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
@@ -9,7 +10,7 @@ const m01 = read('../src/modules/01-core-bridge-state.js');
 const m02 = read('../src/modules/02-views-render.js');
 const m03 = read('../src/modules/03-adapters-refresh.js');
 const m06 = read('../src/modules/06-relogin-daily.js');
-const gwRs = read('../../rust-core/src/gateway.rs');
+const gwRs = readRustGatewaySource();
 const m08 = read('../src/modules/08-theme-gestures-motion.js');
 const m04 = read('../src/modules/04-checkin-engine.js');
 const m19 = read('../src/modules/19-community.js');
@@ -64,19 +65,19 @@ vm.runInNewContext([
   extractFn(m08, 'glasmioScrollCompactNext'),
 ].join('\n'), ctx);
 
-// 4a. Slot mapping & rubber-band edge resistance (innerW = 320 -> slotW = 80)
-const mLeft = ctx.glasmioDockMetrics(40, 320, 0);
+// 4a. 3-Tab slot mapping & rubber-band edge resistance (innerW = 300 -> slotW = 100)
+const mLeft = ctx.glasmioDockMetrics(50, 300, 0);
 check(mLeft.slot === 0 && mLeft.x === 0 && mLeft.sx === 1.07 && mLeft.sy === 1.15,
   'Glasmio-Behav-1: center of slot 0 maps to x=0, slot=0, resting lift scale');
-const mOverLeft = ctx.glasmioDockMetrics(-40, 320, 0);
+const mOverLeft = ctx.glasmioDockMetrics(-40, 300, 0);
 check(mOverLeft.slot === 0 && mOverLeft.x < 0 && mOverLeft.x > -25,
   'Glasmio-Behav-2: overscroll left applies 0.22x rubber-band resistance & stays slot 0');
-const mMid = ctx.glasmioDockMetrics(200, 320, 1.5);
-check(mMid.slot === 2 && mMid.sx > 1.15 && mMid.sy < 1.15 && mMid.sy >= 1.05,
+const mMid = ctx.glasmioDockMetrics(150, 300, 1.5);
+check(mMid.slot === 1 && mMid.sx > 1.15 && mMid.sy < 1.15 && mMid.sy >= 1.05,
   'Glasmio-Behav-3: fast drag stretches horizontally & compresses slightly vertically');
-const mRight = ctx.glasmioDockMetrics(350, 320, 0);
-check(mRight.slot === 3 && mRight.x > 240 && mRight.x < 260,
-  'Glasmio-Behav-4: overscroll right applies rubber-band & stays slot 3');
+const mRight = ctx.glasmioDockMetrics(330, 300, 0);
+check(mRight.slot === 2 && mRight.x > 200 && mRight.x < 230,
+  'Glasmio-Behav-4: overscroll right applies rubber-band & stays slot 2');
 
 // 4b. Scroll-linked compact dock hysteresis
 let s = ctx.glasmioScrollCompactNext(false, 60, 0, 0);

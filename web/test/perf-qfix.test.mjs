@@ -3,7 +3,6 @@ const read = p => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
 const m1 = read('../src/modules/01-core-bridge-state.js');
 const m2 = read('../src/modules/02-views-render.js');
 const m4 = read('../src/modules/04-checkin-engine.js');
-const m11 = read('../src/modules/11-chat-connectors-files.js');
 const m17 = read('../src/modules/17-local-gateway.js');
 const m18 = read('../src/modules/18-demo-motion.js');
 const m19 = read('../src/modules/19-community.js');
@@ -40,16 +39,11 @@ const flush = sliceFn(m1, 'function flushDeferredUiSyncs()', 'function markTabSl
 ok(/syncToolsBodyInPlace\(false, true\)/.test(flush) && /force: true/.test(flush), 'A14 deferred flush force-syncs active tab');
 
 /* ===== 全局: 非当前页不渲染 ===== */
-const renderChat = sliceFn(m11, 'function renderChatMessages(scrollBottom, opts)', 'var _chatLoadingEarlier');
-ok(/activeTab !== 'chat'/.test(renderChat) && /_chatRenderDirty = true/.test(renderChat), 'G1 chat render gated off-tab (streaming)');
-const schedChat = sliceFn(m11, 'function scheduleChatRender', 'function fillChatPrompt');
-ok(/activeTab !== 'chat'/.test(schedChat), 'G2 scheduleChatRender gated off-tab');
+ok(/isGatewayViewActive\(\)/.test(m17), 'G1 gateway tab render/poll gated by isGatewayViewActive');
 const renderCm = sliceFn(m19, 'function renderCommunity()', 'function communityChipsHtml');
 ok(/_cmDirty = true/.test(renderCm) && /_cmVisible/.test(renderCm), 'G3 community render gated when closed');
 ok(/communityState\._cmVisible = true/.test(m19) && /communityState\._cmVisible = false/.test(m19), 'G4 community visibility flag set on open/close');
-ok(/used = new Set\(\)/.test(m11.slice(m11.indexOf('function morphChatChildren'), m11.indexOf('function renderChatMessages'))), 'G5 chat morph Set not indexOf');
 ok(/sigBuckets/.test(m1), 'G6 morph sig fallback bucketed (no O(n^2) scan)');
-ok(/_chatScrollRaf/.test(m11), 'G7 chat scroll handler rAF-coalesced');
 const m5 = read('../src/modules/05-connectivity-probe.js');
 const m7 = read('../src/modules/07-station-modals-accounts.js');
 ok(/function renderModelItems\(force\)/.test(m7) && /function renderCkList\(force\)/.test(m4) && /function renderCkHub\(force\)/.test(m4) && /function renderConnList\(force\)/.test(m5), 'G8 modal list renders gated when closed');
@@ -58,9 +52,7 @@ ok(/function renderModelItems\(force\)/.test(m7) && /function renderCkList\(forc
 ok(/function flushOvSearchDebounce/.test(m1) && /function cancelOvSearchDebounce/.test(m1), 'P1 ov search flush/cancel');
 ok(/flushOvSearchDebounce\(\)/.test(sliceFn(m1, 'function onOvSearchFocus', 'function cancelOvSearch')), 'P2 ov search blur flush');
 ok(/cancelOvSearchDebounce\(\)/.test(switchTab), 'P3 switchTab cancels pending ov debounce -> dirty');
-ok(/function flushChatModelSearchDebounce/.test(read('../src/modules/10-chat-core-sandbox.js')), 'P4 chat model search flush exists');
-ok(body.includes('onConnRepoFilterInput()') && body.includes('onChatSessSearchInput()') && body.includes('onChatFilesSearchInput()'), 'P5 repo/sess/files search debounced wrappers');
-ok(/function onConnRepoFilterInput/.test(m11) && /function onChatSessSearchInput/.test(m11) && /function onChatFilesSearchInput/.test(m11), 'P6 debounce wrapper fns exist');
+ok(body.includes('id="gatewayView"') && !body.includes('id="chatView"'), 'P4-P6 legacy chat search overlays retired');
 
 /* ===== C: 气泡暂停源 Set + 相位快照 (static) ===== */
 ok(/pauseSources = new Set\(\)/.test(m18), 'C1 bubble pause sources Set');

@@ -8,9 +8,7 @@
   overflow: hidden;
   isolation: isolate;
 }
-.chat-empty-hero {
-  border-radius: 1.25rem;
-}
+
 .chat-empty-hero .ym-mesh-layer {
   inset: -6%;
   -webkit-mask-image: radial-gradient(ellipse 84% 76% at 50% 42%, #000 32%, transparent 96%);
@@ -165,7 +163,7 @@ html.dark .ym-gyro-sheen {
 }
 .ym-delta-float {
   position: fixed;
-  z-index: 9990;
+  z-index: var(--z-fx, 280);
   pointer-events: none;
   font-family: var(--mono);
   font-size: 12px;
@@ -209,36 +207,13 @@ html.dark .ym-gyro-sheen {
   will-change: transform;
 }
 
-/* 8. 镜站助手「灵动几何双眸」（Living Mascot） */
-.ym-mascot-svg {
-  width: 34px;
-  height: 34px;
-  display: block;
-  overflow: visible;
-}
-.ym-mascot-eyes {
-  transition: transform .2s cubic-bezier(.22, 1, .36, 1);
-  transform: translate3d(0, 0, 0);
-}
-.ym-mascot-eye {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: ymMascotBlink 4.8s ease-out infinite;
-}
 @keyframes ymMascotBlink {
   0%, 92%, 100% { transform: scaleY(1); }
   95% { transform: scaleY(0.12); }
   98% { transform: scaleY(1); }
 }
-.chat-empty-badge.ym-mascot-live {
-  background: linear-gradient(135deg, var(--accent), #2dd4bf);
-  color: #ffffff;
-}
 
-/* 9. 柔现吐字（Soft Ink-In） */
-.chat-msg.assistant.msg-enter .md-body {
-  animation: ymInkIn .22s cubic-bezier(.22, 1, .36, 1) backwards;
-}
+
 @keyframes ymInkIn {
   0% { opacity: 0.15; transform: translate3d(0, 5px, 0); }
   100% { opacity: 1; transform: translate3d(0, 0, 0); }
@@ -249,7 +224,7 @@ html.dark .ym-gyro-sheen {
   position: fixed;
   left: 50%;
   top: 22%;
-  z-index: 9991;
+  z-index: var(--z-fx, 280);
   pointer-events: none;
   padding: 6px 18px;
   border-radius: 999px;
@@ -2201,27 +2176,6 @@ html.dark .dock-btn.primary .mini-spin.dock-spin {
   border-top-color: currentColor !important;
 }
 
-/* AI 助手页：用户气泡改通透柔光浅蓝，去掉刺眼深蓝块，文字清晰易读 */
-.chat-msg.user .chat-bubble {
-  background: var(--soft-blue-bg) !important;
-  background-image: none !important;
-  border: 1px solid var(--soft-blue-border) !important;
-  color: var(--ink) !important;
-  box-shadow: 0 2px 10px rgba(0, 113, 227, .08) !important;
-}
-html.dark .chat-msg.user .chat-bubble {
-  background: var(--soft-blue-bg) !important;
-  background-image: none !important;
-  border: 1px solid var(--soft-blue-border) !important;
-  color: #eef6ff !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .32) !important;
-}
-/* AI 助手空态徽章、PK 徽章柔化 */
-.chat-empty-badge.ym-mascot-live {
-  background: linear-gradient(135deg, var(--soft-blue-bg), rgba(45, 212, 191, .18)) !important;
-  border: 1px solid var(--soft-blue-border) !important;
-  color: var(--soft-blue-ink) !important;
-}
 .ym-mvp-badge {
   background: var(--soft-blue-bg) !important;
   border: 1px solid var(--soft-blue-border) !important;
@@ -2551,40 +2505,10 @@ html.fx-simple .det-v23-cfg .key-copy-btn.primary {
   row-gap: 0.4375rem;
 }
 
-/* ---------- 6. 第 4 页：AI 助手工作台（#chatView） ---------- */
-#chatView > .chat-topbar,
-#chatView > .chat-resume-bar,
-#chatView > .chat-git-bar,
-#chatView > .chat-plan-box,
-#chatView > .chat-agent-strip,
-#chatView > .chat-draw-bar,
-#chatView > .chat-pk-bar,
-#chatView > .chat-composer-wrap {
-  flex: 0 0 auto;
-  flex-shrink: 0 !important;
-}
-.chat-messages {
-  padding-bottom: 1.75rem !important;
-}
-.chat-messages > *,
-.chat-plan-list > *,
-.chat-web-list > *,
-.chat-tools-fold-body > *,
-.chat-msg > * {
-  flex-shrink: 0 !important;
-}
-.chat-composer-wrap {
-  padding-bottom: calc(5.65rem * var(--chrome-font-scale, 1) + var(--safe-b));
-}
 body.chat-typing .chat-composer-wrap {
   padding-bottom: calc(0.5rem + var(--safe-b));
 }
-.chat-up-pop {
-  max-height: min(56dvh, 24rem);
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  -webkit-overflow-scrolling: touch;
-}
+
 
 /* ---------- 7. 第 5 页：运维工具页与本地网关（#toolsView / #toolsBody / .gw-*） ---------- */
 #toolsBody {

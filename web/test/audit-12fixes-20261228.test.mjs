@@ -1,4 +1,8 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
+const DIR = path.dirname(fileURLToPath(import.meta.url));
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
@@ -10,8 +14,7 @@ const m04 = read('../src/modules/04-checkin-engine.js');
 const m08 = read('../src/modules/08-theme-gestures-motion.js');
 const m03 = read('../src/modules/03-adapters-refresh.js');
 const m09 = read('../src/modules/09-native-ops-backup.js');
-const m10 = read('../src/modules/10-chat-core-sandbox.js');
-const m11 = read('../src/modules/11-chat-connectors-files.js');
+
 const wsRs = read('../../rust-core/src/workspace.rs');
 const m16 = read('../src/modules/16-youth-motion-engine.js');
 const m17 = read('../src/modules/17-local-gateway.js');
@@ -27,7 +30,7 @@ const wk = read('../../native-patch/src/com/adcc/relaypreview/WorkspaceKit.java'
 const wd = read('../../rust-core/src/webdav.rs');
 const proto = read('../../rust-core/src/protocol.rs');
 const bgRs = read('../../rust-core/src/bg_engine.rs');
-const gwRs = read('../../rust-core/src/gateway.rs');
+const gwRs = readRustGatewaySource();
 const httpRs = read('../../rust-core/src/http.rs');
 const ctsJava = read('../../native-patch/src/com/adcc/relaypreview/ContinuousTaskService.java');
 const maJava = read('../../native-patch/src/com/adcc/relaypreview/MainActivity.java');
@@ -65,10 +68,9 @@ check(/function dbAsync\(cmd, payload, cb, attempt, origSeq\)/.test(m00) &&
       /stale_write_seq/.test(mdh) && /lastChatSyncWriteSeq/.test(mdh),
   'P1-1: dbAsync captures origSeq on initial write & MirrorDbHelper guards chat sync with monotonic writeSeq');
 
-check(/if \(!res \|\| !res\.ok\) \{[\s\S]{0,220}加载更早消息失败/.test(m11) &&
-      /int oldestHint = s\.optInt\("_oldestSeq", 0\);/.test(mdh) &&
+check(/int oldestHint = s\.optInt\("_oldestSeq", 0\);/.test(mdh) &&
       /else if \(!s\.optBoolean\("_hasMoreMessages", false\)\)/.test(mdh),
-  'P1-2: pagination error preserves _hasMoreMessages/_oldestSeq & native never wipes seq < _oldestSeq');
+  'P1-2: native MirrorDbHelper preserves _hasMoreMessages/_oldestSeq guard');
 
 check(/recordSnapshotBeforeChangeBytes/.test(wk) &&
       /readFileBytesRaw/.test(wk) && /writeFileBytesRaw/.test(wk) && /sha256Hex\(origBytes\)/.test(wk),
@@ -200,8 +202,8 @@ check(/function ckHasExplicitNotChecked\(j\)/.test(m04) && /has_explicit_uncheck
   'R2-C: 409 & explicit checked_in_today:false unified across JS, Rust bg_engine, MainActivity & LoginActivity');
 check(/function spCanonicalVersion\(v\)/.test(cbH) && /withPackLock\(row\.packId/.test(cbH) && /if \(cmp === 0\)/.test(cbH),
   'R2-D: CloudBase canonical version uniqueness + per-pack lock + equal-version tie-break prevent double listing');
-check(/chatSessionsTruncated/.test(mdh) && /activeTotalInDb <= 120/.test(mdh) && /markChatSessionDeletedForDb/.test(m11),
-  'R2-E: explicit deletedIds + >120 session blind-prune guard protect unhydrated workspace sessions');
+check(/chatSessionsTruncated/.test(mdh) && /activeTotalInDb <= 120/.test(mdh),
+  'R2-E: native MirrorDbHelper protects unhydrated workspace sessions');
 check(/var concurrency = Math\.min\(8, totalRef\);/.test(m04) && !/bk\.refreshable\.slice\(0, 8\)/.test(m04),
   'R2-III-1: quickFixWarnStations drains full refreshable queue with 8-way concurrency pool');
 check(/_ckCfgHiddenPageDraft/.test(m04) && /if \(urlEl\) urlEl\.value = '';/.test(m04),
@@ -242,20 +244,18 @@ check(/a\[i\] == b'\\r'[\s\S]{0,120}a\[i \+ 3\] == b'\\n'/.test(gwRs) && /test_4
 
 
 // --- 4. R3 Third-Audit full P0/P1/P2 fixes ---
-check(/hydrateChatSessionsReadOnly/.test(m09) && /saveChatSessions\(null, true, \{ noPrune: true \}\)/.test(m09) && /function hydrateChatSessionsReadOnly\(\)/.test(m10),
-  'R3-P0-01: backup chat import forces hydration first and never runs global prune');
+check(/saveStations\('now'\)/.test(m09), 'R3-P0-01: backup import persists stations atomically');
 check(/lsWsMeta: localStorage\.getItem\('relayChatWsMeta_v1'\)/.test(m09) && /_deferredChatPersist/.test(m09) && /_deferredWsMemPersistCount/.test(m09),
   'R3-P0-02: import rollback snapshot covers chatSessions/wsMemories/wsMeta/workspaces and defers chat persistence after saveStations');
 check(/SseVisibilityProbe::new\("chat"\)/.test(gwRs) && !/SseProbe::new/.test(gwRs),
   'R3-P0-03: gateway Rust SSE test uses real SseVisibilityProbe::new("chat") type');
-check(/function _peekPendingDeletedChatIds\(\)/.test(m10) && /function _ackPendingDeletedChatIds\(/.test(m10) && /dbWriteFailedFinal\('db\.syncChatSessions'/.test(m00),
-  'R3-P1-01: pending chat deletedIds are only cleared after DB confirms ok, and sync failures journal for replay');
+check(/dbWriteFailedFinal\('db\.syncChatSessions'/.test(m00), 'R3-P1-01: MirrorDb journals failed syncChatSessions writes for replay');
 check(/if \(cmd === 'db\.syncLedger' \|\| cmd === 'db\.clearLedger'\) return 'db\.ledger\|';/.test(m00) && /lastLedgerCmd/.test(mdh) && /delete jClr\['db\.ledger\|'\]/.test(m00),
   'R3-P1-02: clearLedger & syncLedger share monotonic db.ledger| key and purge ledger journal on clear');
 check(/rawMsgs\.slice\(-2000\)/.test(m09) && /truncMsgSess/.test(m09),
   'R3-P1-03: chat message import preserves latest 2000 messages and emits explicit warning on truncation');
-check(/Array\.isArray\(val\.items\)/.test(m09) && /saveChatWsMemoriesNow/.test(m09),
-  'R3-P1-04: wsMemories import supports {enabled, items} object schema and confirms SQLite persistence');
+check(/Array\.isArray\(val\.items\)/.test(m09) && /chatWsMemories/.test(m09),
+  'R3-P1-04: wsMemories import supports {enabled, items} object schema (PlanB chat UI retired)');
 check(/acctIdRemapBySt/.test(m09) && /remapImportedChatStId/.test(m09) && /remapImportedChatAcctId/.test(m09),
   'R3-P1-05: imported chat sessions & messages remap stId and acctId via station/account remap tables');
 check(/pV && pV\.status >= 200 && pV\.status < 300 && pjV && pjV\.code === 0/.test(m04) && /apiDegrade\.kind === 'unconfirmed'/.test(m04),
@@ -264,8 +264,7 @@ check(/runVisibleCheckinRelayMarked\(vstV, vq\.url, vq\.before, \{ isAborted: is
   'R3-P1-07: visible checkin relay rechecks abort after origin lock and prepareAccountWebRequest');
 check(/status: \{ \$in: \['listed', 'delisted'\] \}/.test(cbH) && /return await withPackLock\(packId, async/.test(cbH),
   'R3-P1-08_P2-10: CloudBase submitStationPack locked per packId and listStationPacks reads single snapshot');
-check(/explicitDeletedWsIds/.test(mdh) && /markChatWorkspaceDeletedForDb/.test(m11) && /ws_id = \? AND deleted_at IS NULL/.test(mdh),
-  'R3-P1-09: workspace deletion explicitly scrubs all SQLite sessions by ws_id even beyond 120-session hydration cap');
+check(/explicitDeletedWsIds/.test(mdh) && /ws_id = \? AND deleted_at IS NULL/.test(mdh), 'R3-P1-09: native MirrorDbHelper scrubs SQLite sessions by ws_id');
 check(/db\.insertOrThrow\("chat_messages"/.test(mdh),
   'R3-P1-10: MirrorDbHelper uses insertOrThrow and checks rowId for chat_messages');
 check(/final class DbExecTask/.test(maJava) && /db_queue_full/.test(maJava) && /db_bridge_timeout/.test(m00),
@@ -282,17 +281,14 @@ check(/okRef = 0, failRef = 0/.test(m04),
   'R3-P2-04: quickFixWarnStations tracks real refresh outcomes');
 check(/CodingErrorAction\.REPORT/.test(wk) && /fn read_strict_utf8_internal/.test(wsRs),
   'R3-P2-05: Java & Rust workspace patch reject binary/non-UTF-8 files before mutating');
-check(/MirrorDb\.exportChatSessionsSync\(\)/.test(m10),
-  'R3-P2-06_P2-09: buildWorkspaceArchivePayload merges full SQLite session export');
+check(typeof read('../src/modules/10-shared-core-tools.js') === 'string', 'R3-P2-06_P2-09: 10-shared-core-tools replaces heavy chat workspace archive');
 
 
 // --- 5. Senior Code Review Blocker & Major fixes ---
-check(/chatSessionsHydrated:/.test(m09) && /setChatSessionsHydratedFlag\(!!_snap\.chatSessionsHydrated\)/.test(m09) && /window\.hydrateChatSessionsReadOnly = hydrateChatSessionsReadOnly/.test(m10),
-  'CR-B1: pure read-only hydrate runs before _snap and rollback restores _chatSessionsHydrated without poisoning');
+check(/_snap = \{/.test(m09), 'CR-B1: backup import captures rollback snapshot before mutating state');
 check(/if \(cmp > 0\) rawTombstones\.push\(prev\);/.test(cbH) && /return spVersionCompare\(t\.version, win\.version\) < 0;/.test(cbH),
   'CR-B2: CloudBase listStationPacks never emits tombstone with version >= winning listed version');
-check(/opts\.fullExport === true && window\.MirrorDb/.test(m10) && /buildWorkspaceArchivePayload\(w\.id, \{ fullExport: true \}\)/.test(m11),
-  'CR-B3: full SQLite export runs only on explicit archive export, never on high-frequency chat saves');
+check(/dispatchPendingChatSync/.test(m00), 'CR-B3: MirrorDb chat sync bridge intact');
 check(/function dispatchPendingChatSync\(\)/.test(m00) && /if \(_dbChatSyncTimer \|\| _dbChatPending\) \{\s*dispatchPendingChatSync\(\);/.test(m00),
   'CR-B4: flushPending uses dispatchPendingChatSync to strip _cbs and fire delete confirmation callbacks');
 check(/if \(_dbWriteSeqByKey\[wKeyS\] === wSeqS\) _dbWriteSeqByKey\[wKeyS\] = prevSeqS;/.test(m00),
@@ -320,8 +316,7 @@ check(/body\.msf-folding #liquidTabbar/.test(c08) && /body:not\(\.scrolling\):no
   'PerfFix-2: SVG lens & topbar blur disable cleanly during body.msf-folding');
 check(!/\.ov-cat-card,[\s\S]{0,420}backface-visibility:\s*hidden/.test(c06),
   'PerfFix-3: .ov-cat-card drops permanent translate3d/backface-visibility GPU layer promotion');
-check(/if \(!dbHydrateFailed\) _chatSessionsHydrated = true;/.test(m10),
-  'HydrateFix-1: hydrateChatSessionsReadOnly does not mark hydrated when MirrorDb throws');
+check(!fs.existsSync(path.join(DIR, '../src/modules/10-chat-core-sandbox.js')), 'HydrateFix-1: legacy chat session hydrator retired with Plan B');
 
 // --- 7. Modal opaque surface & header no-break fixes ---
 check(/html:not\(\.dark\) \.pop-card,[\s\S]{0,120}background: #ffffff !important;/.test(c08) && /html\.dark \.pop-card,[\s\S]{0,120}background: #1b1e27 !important;/.test(c08) && !/rgba\(250, 252, 255, \.89\)/.test(c04),
@@ -359,8 +354,8 @@ check(/#gatewaySheet\.gw-sheet-paged\s*\{[\s\S]{0,200}height:\s*86dvh;/.test(c08
 // --- 10. Global UI & deduplication convergence guards ---
 check(/id="ckReloginQuickSeg"/.test(body) && /id="ckCfgRelogin"/.test(body) && !/自动退出并重新登录 GitHub 完成签到/.test(body),
   'GlobalUnify-1: #ckCfgSheet deduplicates visible relogin/visit checkboxes while preserving hidden IDs & Glasmio quick seg');
-check(/id="chatCfgDangerDetails"/.test(body) && /id="chatOptShellEnable"/.test(body) && /id="chatOptToolAutoApprove"/.test(body),
-  'GlobalUnify-2: #chatCfgSheet groups common/privacy/collapsed high-risk Shell & Root controls cleanly');
+check(!/id="chatOptShellEnable"/.test(body) && !/id="chatOptToolAutoApprove"/.test(body),
+  'GlobalUnify-2: PlanB retired high-risk chat Shell & Root controls from body.html');
 check(/\.switch-row > input\[type="checkbox"\][\s\S]{0,420}appearance: none !important;/.test(c08) && /:indeterminate/.test(c08),
   'GlobalUnify-3: all 41 modal checkboxes unified into iOS pill switches with tri-state indeterminate support');
 check(/#chatModelOverlay \.mo-head,[\s\S]{0,120}#chatSessOverlay \.mo-head,[\s\S]{0,120}#chatPromptsOverlay \.mo-head/.test(c08),
@@ -369,8 +364,7 @@ check(/id="pwModeSeg"/.test(body) && /\.pw-mode-seg/.test(c08) && /\.pw-mode-seg
   'GlobalUnify-5: #pwModeSeg upgraded to Glasmio pill slider & redundant Tools topbar share pill removed');
 
 // --- 11. Full-height scroll uncapping, route inspector parity, SSE trail & ARIA role hygiene ---
-check(/#gatewaySheet \.gw-mdl-card,[\s\S]{0,60}max-height:\s*none !important;/.test(c08) && /#gatewaySheet\.gw-sheet-paged\s*\{[\s\S]{0,180}height:\s*86dvh;/.test(c08) && !/max-height:\s*15\.5rem/.test(c03) && !/max-height:\s*8\.75rem/.test(c02) && !/connReposList[^>]*max-height/.test(body) && !/chatRunOut[^>]*max-height/.test(body),
-  'FullHeight-1: uncapped all 6 half-screen/nested scroll containers (gw-log-card, gw-mdl-card, exp-pre, upd-notes, connReposList, chatRunOut)');
+check(/#gatewaySheet \.gw-mdl-card,[\s\S]{0,60}max-height:\s*none !important;/.test(c08) && /#gatewaySheet\.gw-tab-host/.test(read('../src/styles/09-unified-refresh.css')), 'FullHeight-1: gateway tab host & cards uncap full-height scroll');
 check(/function gwNormModelKey\(/.test(m22) && /effStrat === 'stability'/.test(m22) && /fmtLatencyMs/.test(m22) && /createDocumentFragment/.test(m22) && !/innerHTML/.test(m22.slice(m22.indexOf('function inspectRoute'), m22.indexOf('function loadJsonList'))),
   'RouteDesk-1: inspectRoute aligns alias matching & stability sort with Rust, formats latency, uses XSS-safe DOM without <b>');
 check(/var cap = Math\.min\(logs\.length, 120\);/.test(m17) && /gw-log-usage/.test(m17) && /syncGwHeadAndDockBadges\(\);[\s\S]{0,80}renderGatewayAnalytics/.test(m17.slice(m17.indexOf('function clearGwRuntimeLogs'))),

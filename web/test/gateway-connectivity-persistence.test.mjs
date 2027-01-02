@@ -1,5 +1,6 @@
 // 回归测试：网关与站内模型连通持久性（彻底根治“必须手工测连通否则断联”）
 import fs from 'node:fs';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -151,21 +152,13 @@ function makeStation() {
   const m00 = src('web/src/modules/00-rust-core-runtime.js');
   ok(m00.includes('hydrateModelHealth: function'), 'MirrorDb exposes hydrateModelHealth()');
 
-  const m10 = src('web/src/modules/10-chat-core-sandbox.js');
-  ok(m10.includes('window.MirrorDb.hydrateModelHealth()'), '10-chat hydrates chatModelHealth from SQLite first');
-  ok(m10.includes('var hs0 = getModelHealthState(st, a, m);') && m10.includes('hs0.provenOk'),
-    'renderChatModelPicker uses getModelHealthState for only-ok filter');
-
-  const m13 = src('web/src/modules/13-chat-continuous-loop.js');
-  ok(m13.includes('if (!isTransientModelErr || fCnt >= 3)'),
-    'markModelAndStationFailure does not overwrite _modelVerifyMap on single transient failure');
-  ok(m13.includes('scheduleGatewayRouteSync()'),
-    'recordModelLiveSuccess syncs promoted models to local gateway');
+  const m10 = src('web/src/modules/10-shared-core-tools.js');
+  ok(m10.includes('window.MirrorDb.hydrateModelHealth()'), '10-shared-core-tools hydrates chatModelHealth from SQLite first');
 
   const m17 = src('web/src/modules/17-local-gateway.js');
   ok(m17.includes('ensureGwBgKeepaliveTimer'), '17-local-gateway runs 60s background live-status keepalive sync');
 
-  const gwRs = src('rust-core/src/gateway.rs');
+  const gwRs = readRustGatewaySource();
   ok(gwRs.includes('LIVE_VERIFIED_MAP') && gwRs.includes('reset_http_client_pool()') && gwRs.includes('"liveVerified": snapshot_live_verified()'),
     'Rust gateway has LIVE_VERIFIED_MAP promotion, status export, and stale pool reset');
 }

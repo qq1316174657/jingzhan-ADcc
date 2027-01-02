@@ -68,7 +68,7 @@ function ok(cond, label) {
 function eq(a, b, label) {
   ok(JSON.stringify(a) === JSON.stringify(b), label + ' got=' + JSON.stringify(a) + ' want=' + JSON.stringify(b));
 }
-const M01 = '01-core-bridge-state.js', M09 = '09-native-ops-backup.js', M10 = '10-chat-core-sandbox.js';
+const M01 = '01-core-bridge-state.js', M09 = '09-native-ops-backup.js', M10 = '10-shared-core-tools.js';
 // Java 真实回执形状（MainActivity 各桥方法逐字）
 const R_OK = '{"ok":true,"state":"confirmed"}';
 const R_FAIL_LOCK = '{"ok":false,"state":"failed","error":"app_locked"}';
@@ -133,43 +133,8 @@ const R_UNCONF = '{"ok":false,"state":"unconfirmed","error":"biometric_pending"}
   ok(await env3.copyTextUnified('x') === false, 'CR1/W01 unconfirmed不假报成功');
 }
 
-// ---- CR-2 saveConnTokenNative 解析 JSON 回执，app_locked_binding 明示不假成功不写绑定
+// ---- CR-2 Java 侧连接器绑定校验（JS 连接器 UI 已随重型助手退役）
 {
-  const tips = [];
-  const cfg = {};
-  let gotArgs = null;
-  const env = load(M10, ['saveConnTokenNative'], {
-    window: { MuseBridge: {} },
-    MuseBridge: {
-      connSaveTokenEx: (...a) => { gotArgs = a; return '{"ok":false,"error":"app_locked_binding","message":"应用锁定期间不能记录新的连接器绑定，请先解锁"}'; },
-    },
-    tipMsg: (t) => tips.push(String(t)),
-    appConfirm: async () => true,
-    chatConnCfg: cfg,
-    connOriginNeedsConfirm: () => false,
-    saveChatConnCfg: () => {},
-    parseBridgeReceipt: load(M01, ['parseBridgeReceipt'], {}).parseBridgeReceipt,
-  });
-  const r = await env.saveConnTokenNative('custom', 'tok', 'https://api.example.com/v1');
-  ok(r === false, 'CR2 app_locked_binding 返回失败');
-  ok(!cfg.custom || !cfg.custom.boundOrigin, 'CR2 失败不写 boundOrigin 本地配置');
-  ok(tips.some((t) => /锁定|解锁/.test(t)), 'CR2 失败明示锁定原因 got=' + tips.join('|'));
-  eq(gotArgs && gotArgs.length, 4, 'CR2 JS 传4参');
-  eq(gotArgs && gotArgs[3], 'https://api.example.com', 'CR2 第4参 bindOrigin=base origin');
-
-  const cfg2 = {};
-  const env2 = load(M10, ['saveConnTokenNative'], {
-    window: { MuseBridge: {} },
-    MuseBridge: { connSaveTokenEx: () => '{"ok":true,"boundOrigin":"https://api.example.com"}' },
-    tipMsg: () => {},
-    appConfirm: async () => true,
-    chatConnCfg: cfg2,
-    connOriginNeedsConfirm: () => false,
-    saveChatConnCfg: () => {},
-    parseBridgeReceipt: load(M01, ['parseBridgeReceipt'], {}).parseBridgeReceipt,
-  });
-  ok(await env2.saveConnTokenNative('custom', 'tok', 'https://api.example.com/v1') === true
-    && cfg2.custom.boundOrigin === 'https://api.example.com', 'CR2 ok回执才写绑定');
   // Java 侧签名与绑定校验
   const main = pkgSrc('native-patch/src/com/adcc/relaypreview/MainActivity.java');
   ok(/connSaveTokenEx\(final String provider, final String token, final String baseUrl, final String bindOrigin\)/.test(main),

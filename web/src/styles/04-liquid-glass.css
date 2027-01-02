@@ -26,33 +26,7 @@
     --page-tab: var(--spring-snappy);
     --spring-tab-track: var(--spring-smooth);
 
-    /* 日间模式：瓷白微色度中性表面 + 钴蓝星曜（默认） */
-    --bg: oklch(0.976 0.004 250);
-    --bg-sub: oklch(0.948 0.006 250);
-    --card: oklch(0.996 0.002 250);
-    --card2: oklch(0.956 0.005 250);
-    --ink: oklch(0.180 0.012 255);
-    --sub: oklch(0.460 0.014 255);
-    --dim: oklch(0.420 0.013 255);
-    --hair: oklch(0.880 0.008 250);
-    --hair2: oklch(0.915 0.006 250);
-
-    --blue: oklch(0.53 0.17 255);
-    --blue-soft: oklch(0.945 0.025 252);
-    --accent: var(--blue);
-    --accent-soft: var(--blue-soft);
-    --on-accent: oklch(1.00 0.00 0);
-    --accent2: oklch(0.49 0.16 255);
-    --accent2-soft: oklch(0.940 0.028 252);
-    --prog-grad: linear-gradient(90deg, oklch(0.53 0.17 255), oklch(0.62 0.15 245));
-
-    --green: oklch(0.48 0.11 158);
-    --green-dot: oklch(0.56 0.14 158);
-    --livebg: oklch(0.950 0.025 158);
-    --amber: oklch(0.51 0.10 65);
-    --amber-bg: oklch(0.955 0.030 78);
-    --red: oklch(0.50 0.19 25);
-    --red-bg: oklch(0.955 0.026 24);
+    /* ADR-009: 默认日间基础色板已收口至 01-base-layout.css，此处仅保留弹簧与玻璃表面变量 */
 
     --glass-bg: oklch(0.996 0.002 250);
     --glass-pill-bg: oklch(0.945 0.025 252);
@@ -93,34 +67,8 @@
     --glass-pill-bg: oklch(0.950 0.024 24);
   }
 
-  /* 夜间模式：防拖影校准 OLED 深黑 (#090B10) + 暗色色度衰减防炫光 */
+  /* 夜间玻璃表面变量（基础语义色板已收口至 01-base-layout.css, ADR-009） */
   html.dark {
-    --bg: oklch(0.150 0.011 268);
-    --bg-sub: oklch(0.125 0.010 268);
-    --card: oklch(0.190 0.013 265);
-    --card2: oklch(0.235 0.016 264);
-    --ink: oklch(0.925 0.007 265);
-    --sub: oklch(0.715 0.016 264);
-    --dim: oklch(0.665 0.015 264);
-    --hair: oklch(0.295 0.016 264);
-    --hair2: oklch(0.245 0.014 264);
-
-    --blue: oklch(0.64 0.17 252);
-    --blue-soft: oklch(0.25 0.045 252);
-    --accent: var(--blue);
-    --accent-soft: var(--blue-soft);
-    --on-accent: #ffffff;
-    --accent2: oklch(0.74 0.13 252);
-    --accent2-soft: oklch(0.25 0.045 252);
-    --prog-grad: linear-gradient(90deg, oklch(0.64 0.17 252), oklch(0.74 0.13 245));
-
-    --green: oklch(0.76 0.14 158);
-    --green-dot: oklch(0.70 0.15 158);
-    --livebg: oklch(0.24 0.040 158);
-    --amber: oklch(0.80 0.15 80);
-    --amber-bg: oklch(0.25 0.042 78);
-    --red: oklch(0.73 0.15 24);
-    --red-bg: oklch(0.24 0.048 24);
 
     --glass-bg: oklch(0.190 0.013 265);
     --glass-pill-bg: oklch(0.25 0.045 252);
@@ -163,22 +111,12 @@
 
   /* ================= v4.2.3 澄澈液态玻璃（零灰蒙 · 高透光饱和折射 + 滑动瞬时降载保满帧） ================= */
   :root {
-    --bg: #F6F8FC;
-    --bg-sub: #EEF2F7;
-    --card: #FFFFFF;
-    --card2: #F4F7FB;
-    --hair: rgba(15, 23, 42, .075);
-    --hair2: rgba(15, 23, 42, .05);
     --sheen-card: linear-gradient(180deg, #FFFFFF 0%, #FDFEFF 100%);
     --glass-liquid-bg: rgba(255, 255, 255, .64);
     --glass-liquid-border: rgba(255, 255, 255, .86);
     --glass-pill-liquid: rgba(255, 255, 255, .88);
   }
   html.dark {
-    --bg: #080A0F;
-    --bg-sub: #11151D;
-    --card: #151A23;
-    --card2: #1D2330;
     --sheen-card: linear-gradient(180deg, rgba(255, 255, 255, .06) 0%, rgba(255, 255, 255, .01) 100%);
     --glass-liquid-bg: rgba(22, 27, 38, .66);
     --glass-liquid-border: rgba(255, 255, 255, .15);
@@ -390,29 +328,6 @@
     transform: scale(0.95);
   }
 
-  /* AI 助手阅读面扁平全宽化 + 思考流三点呼吸波 + 底部代码运行按钮强化 */
-  .chat-msg.assistant .chat-bubble {
-    background: transparent !important;
-    border: 0 !important;
-    box-shadow: none !important;
-    padding-left: 0.125rem !important;
-    padding-right: 0.125rem !important;
-  }
-  .chat-think {
-    border-radius: 0.875rem !important;
-    background: var(--bg-sub) !important;
-    border: 1px solid var(--hair) !important;
-  }
-  .chat-think.thinking-live > summary .think-hd-l::before {
-    content: "";
-    display: inline-block;
-    width: 0.45rem;
-    height: 0.45rem;
-    border-radius: 50%;
-    background: var(--accent);
-    animation: jzV3Breathe 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-    flex: none;
-  }
   @keyframes jzV3Breathe {
     0%, 100% { transform: scale(0.75); opacity: 0.38; }
     50% { transform: scale(1.15); opacity: 1; }
@@ -432,9 +347,7 @@
     border-radius: 999px !important;
     padding: 0 0.875rem !important;
   }
-  .chat-composer-card {
-    border-radius: 1.375rem !important;
-  }
+
 
   @media (prefers-reduced-motion: reduce) {
     :root {
@@ -449,13 +362,7 @@
 
   /* ================= v4.3.0 镜站 · 液态镜面玻璃架构 (Mirror Liquid Glass × 120Hz 零掉帧分级渲染) ================= */
   :root {
-    /* 镜面冰透底色 + 静态零开销光学折射光场（无 blur/无 JS 动画，滚动 0 额外 GPU 重绘） */
-    --bg: #EEF4FD;
-    --bg-sub: #E4EEFB;
-    --card: rgba(255, 255, 255, .82);
-    --card2: rgba(244, 249, 255, .74);
-    --hair: rgba(15, 35, 80, .08);
-    --hair2: rgba(15, 35, 80, .05);
+    /* 静态零开销光学折射光场与镜面玻璃层变量（语义底色统一在 01-base-layout.css, ADR-009） */
     --backdrop: rgba(12, 24, 48, .28);
     --ambient-bg:
       radial-gradient(84% 50% at 10% 3%, rgba(56, 152, 255, .22) 0%, rgba(56, 152, 255, 0) 68%),
@@ -507,12 +414,6 @@
       radial-gradient(86% 42% at 74% 94%, rgba(225, 29, 72, .14) 0%, rgba(225, 29, 72, 0) 70%);
   }
   html.dark {
-    --bg: #050811;
-    --bg-sub: #0D121F;
-    --card: rgba(22, 28, 42, .74);
-    --card2: rgba(28, 36, 54, .68);
-    --hair: rgba(255, 255, 255, .11);
-    --hair2: rgba(255, 255, 255, .07);
     --backdrop: rgba(2, 6, 16, .58);
     --ambient-bg:
       radial-gradient(84% 50% at 12% 4%, rgba(37, 99, 235, .28) 0%, rgba(37, 99, 235, 0) 68%),
@@ -562,7 +463,7 @@
   }
 
   /* 0. 全局镜面环境光场（所有主视图统一承载，单次绘制零滚动开销） */
-  #tabViewport, #pagesRoot, #chatView, #toolsView, #detailHost, #manageHost {
+  #tabViewport, #pagesRoot, #gatewayView, #toolsView, #detailHost, #manageHost {
     background-color: var(--bg) !important;
     background-image: var(--ambient-bg) !important;
     background-repeat: no-repeat !important;
@@ -733,7 +634,7 @@
   html.dark body.tab-sliding #toolsTopbar.scrolled,
   html.dark body.tab-sliding .chat-topbar,
   html.dark body.tab-sliding .chat-composer-card {
-    background: rgba(18, 25, 39, .92) !important;
+    background: rgba(28, 30, 36, .90) !important;
   }
   /* 长列表布局隔离，避免弹窗/聊天流重排波及全屏 */
   .mo-list {
@@ -742,25 +643,9 @@
 
   /* ================= v4.3.1 苹果文档钴蓝 × 对比度修复 × 极简无白线分割 × 120Hz 生命感微动效 ================= */
 
-  /* 1. 钴蓝全面对齐 Apple Developer / Apple HIG 文档配色 */
+  /* 1. 钴蓝环境光场与主按钮高光（基础语义色板统一在 01-base-layout.css，永久根除砖红反杀，ADR-009） */
   :root,
   :root[data-palette="cobalt"] {
-    --accent: #0071E3;
-    --accent2: #0066CC;
-    --blue: #0071E3;
-    --blue-bg: rgba(0, 113, 227, .10);
-    --accent-soft: rgba(0, 113, 227, .10);
-    --ink: #1D1D1F;
-    --sub: #6E6E73;
-    --mut: #86868B;
-    --green: #248A3D;
-    --green-dot: #34C759;
-    --amber: #C93400;
-    --red: #D70015;
-    --bg: #F5F5F7;
-    --bg-sub: #EAEFF6;
-    --hair: rgba(29, 29, 31, .06);
-    --hair2: rgba(29, 29, 31, .042);
     --ambient-bg:
       radial-gradient(86% 48% at 10% 2%, rgba(0, 113, 227, .14) 0%, rgba(0, 113, 227, 0) 68%),
       radial-gradient(76% 44% at 92% 12%, rgba(41, 151, 255, .13) 0%, rgba(41, 151, 255, 0) 66%),
@@ -774,22 +659,6 @@
   }
   html.dark,
   html.dark[data-palette="cobalt"] {
-    --accent: #2997FF;
-    --accent2: #0A84FF;
-    --blue: #2997FF;
-    --blue-bg: rgba(41, 151, 255, .16);
-    --accent-soft: rgba(41, 151, 255, .16);
-    --ink: #F5F5F7;
-    --sub: #A1A1A6;
-    --mut: #86868B;
-    --green: #30D158;
-    --green-dot: #30D158;
-    --amber: #FF9F0A;
-    --red: #FF453A;
-    --bg: #000000;
-    --bg-sub: #12151E;
-    --hair: rgba(255, 255, 255, .09);
-    --hair2: rgba(255, 255, 255, .055);
     --ambient-bg:
       radial-gradient(86% 48% at 12% 3%, rgba(41, 151, 255, .24) 0%, rgba(41, 151, 255, 0) 68%),
       radial-gradient(76% 44% at 90% 14%, rgba(10, 132, 255, .18) 0%, rgba(10, 132, 255, 0) 66%),
@@ -1192,7 +1061,7 @@
     transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   #tabTrack.receded,
-  #tabTrack.at-chat.receded,
+  #tabTrack.at-gateway.receded,
   #tabTrack.at-tools.receded {
     transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1);
   }

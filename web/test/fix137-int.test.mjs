@@ -168,7 +168,7 @@ const M01 = '01-core-bridge-state.js', M02 = '02-views-render.js', M06 = '06-rel
   const m = s01.match(/var _WEB_TOKEN_KEYS = \[([\s\S]*?)\];/);
   ok(!!m, 'INT9 JS单一token键表存在');
   const jsKeys = m ? [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : [];
-  const java = pkgSrc('native-patch/src/com/adcc/relaypreview/MainActivity.java');
+  const java = pkgSrc('native-patch/src/com/adcc/relaypreview/MainActivity.java') + '\n' + pkgSrc('native-patch/src/com/adcc/relaypreview/OffscreenWebExecutor.java');
   const keeps = [...java.matchAll(/_KEEP=\{([^}]*)\}/g)].map((x) =>
     [...x[1].matchAll(/'([^']+)':1/g)].map((y) => y[1]));
   ok(keeps.length >= 3, 'INT9 Java _KEEP三处 got=' + keeps.length);

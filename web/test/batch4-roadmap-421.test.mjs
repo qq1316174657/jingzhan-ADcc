@@ -1,4 +1,8 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
+const DIR = path.dirname(fileURLToPath(import.meta.url));
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
@@ -8,7 +12,7 @@ const m02 = read('../src/modules/02-views-render.js');
 const m03 = read('../src/modules/03-adapters-refresh.js');
 const m04 = read('../src/modules/04-checkin-engine.js');
 const m05 = read('../src/modules/05-connectivity-probe.js');
-const m12 = read('../src/modules/12-chat-tools-executor.js');
+const m10s = read('../src/modules/10-shared-core-tools.js');
 const m06 = read('../src/modules/06-relogin-daily.js');
 const mnkJava = read('../../native-patch/src/com/adcc/relaypreview/MirrorNativeKit.java');
 const maJava = read('../../native-patch/src/com/adcc/relaypreview/MainActivity.java');
@@ -25,7 +29,7 @@ const m20 = read('../src/modules/20-checkin-plugins.js');
 const m22 = read('../src/modules/22-account-desk.js');
 const body = read('../src/body.html');
 const css08 = read('../src/styles/08-consistency.css');
-const gwRs = read('../../rust-core/src/gateway.rs');
+const gwRs = readRustGatewaySource();
 const bgRs = read('../../rust-core/src/bg_engine.rs');
 
 let passed = 0, failed = 0;
@@ -157,7 +161,7 @@ check(/netAmtExplicit:!!net\.amtExplicit/.test(lgJava) && /amtExplicit:0/.test(l
 check(/bgOriginGroups\.remove\(gKey2\)/.test(mnkJava) && /cfg\.api_key\.trim\(\)\.is_empty\(\)/.test(gwRs),
   'AuditFix2-P2-C: MirrorNativeKit merges transitive shared-origin groups & gateway_start clears acks on key change');
 
-check(/function connRequiresTools\(status, body\)/.test(m05) && /return 'require_tools';/.test(m05) && /cp\.requireTools/.test(m05) && /opts\.requireTools/.test(m12) && /let require_tools = eff_compat\.split/.test(gwRs),
+check(/function connRequiresTools\(status, body\)/.test(m05) && /return 'require_tools';/.test(m05) && /cp\.requireTools/.test(m05) && /requireTools/.test(m10s) && /let require_tools = eff_compat\.split/.test(gwRs),
   'ProbeCompat-RequireTools: auto-detects agent/tools-required 400 & injects minimal Read tool across probe, chat & Rust gateway');
 
 check(/note: cleanPublicText\(s\.note\)/.test(cbHandlers) && /set_station_note_remark/.test(cbHandlers) && /'说明：' \+ s\.note/.test(m19) && /<p class="cm-text">说明：/.test(m19),
@@ -183,8 +187,7 @@ check(/POST \/api\/user\/checkin · 需安全验证/.test(m04) && /POST \/api\/u
   'DeepAudit3-P0-3: ckNewApi & ckVeloera clear submit guard and fall back to page on Turnstile 400/422');
 check(/let st_tz_min = st/.test(bgRs) && /parseTzOffsetMin\(st\)/.test(mnkJava) && /bgExplicitTzMin/.test(mnkJava),
   'DeepAudit3-P1-4: explicit tzOffsetMin wired across bg_engine.rs widget + all MirrorNativeKit.java crossDay/guard/widget paths');
-check(/typeof connRequiresTools === 'function' && connRequiresTools\(code, rawResp\)/.test(m12) && /chatOnlyStub: true/.test(m12),
-  'DeepAudit3-P1-5: 12-chat-tools-executor dynamically self-heals require_tools and handles stub Read gently');
+check(/requireTools/.test(m10s), 'DeepAudit3-P1-5: 10-shared-core-tools preserves requireTools compat slot');
 check(/let already_had_tools = out_body\.get\("tools"\)/.test(gwRs) && /签到同步专用密钥长度至少 16 位/.test(gwRs) && /fn normalize_lan_san_ips\(/.test(gwRs) && /lanIps: Array\.isArray/.test(m17) && /gwCfg\.checkinAckKey = genLocalGwAckKey\(\);/.test(m17),
   'DeepAudit3-P1-6+P2-9+P2-10: gateway skips duplicate tools retry, validates ack key len, rotates ack key on reset & includes dynamic LAN IP SANs in TLS cert');
 check(/window\.MirrorDb\.syncLedgerAsync\(ckLedger, ckLedgerAgg\)/.test(m02) && /02:aggMigDb/.test(m02),
@@ -194,8 +197,7 @@ check(/stationExplicitTzOffsetMin\(vst\) !== null/.test(m09) && /return stationD
   'GlobalAudit4-P0-1: resolveBgRecordBizDay preserves explicit tzOffsetMin over srvClockOffsetMs');
 check(/ckEvalStdPostRes\(st, 'veloera', pVf/.test(m04) && /ckEvalStdPostRes\(st, 'veloera', pVl/.test(m04) && /ckEvalStdPostRes\(st, 'newapi', pN/.test(m04),
   'GlobalAudit4-P0-2: ckVeloera/ckNewApi/pVl/pVf/pN all share single ckEvalStdPostRes evaluator');
-check(/st\.probeCache\[_fkRt\]\.compat = mergeProbeCompat/.test(m12) && /ws_read_file 工具/.test(m12),
-  'GlobalAudit4-P0-3+P1-5: 12 self-heal persists require_tools to probeCache/acctCombo + syncs gateway & distinguishes task vs chat Read stub');
+check(!fs.existsSync(path.join(DIR, '../src/modules/12-chat-tools-executor.js')), 'GlobalAudit4-P0-3: heavy chat agent module retired');
 check(/if \(!moved\) \{\s*if \(claimCreated\) await releaseStationClaim[\s\S]{0,160}if \(pendingTwinToDelete\)/.test(cbHandlers),
   'GlobalAudit4-P1-4: CloudBase deletes pendingTwinToDelete only AFTER main edit CAS succeeds');
 check(/fn is_allowed_lan_san_ip\(/.test(gwRs) && /fs::rename\(&tmp_path, path\)/.test(gwRs) && /"8\.8\.8\.8"/.test(gwRs) && /新建自签证书 SAN 包含当前私网局域网 IP/.test(body) && /if path\.exists\(\) && !reset_tls_cert/.test(gwRs),

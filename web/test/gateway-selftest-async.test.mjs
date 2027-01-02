@@ -6,6 +6,7 @@
 // 本测试以真形状模拟：同步桥 mock 忙等（等价原生同步等待），异步桥 mock
 // 延迟回调；断言自检期间事件循环活着、进度可见、可取消、有总超时。
 import { readFileSync } from 'node:fs';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -13,9 +14,9 @@ import vm from 'node:vm';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => readFileSync(join(root, p), 'utf8');
 const gwJs = read('web/src/modules/17-local-gateway.js');
-const gwRs = read('rust-core/src/gateway.rs');
+const gwRs = readRustGatewaySource();
 const jniRs = read('rust-core/src/jni_bridge.rs');
-const ma = read('native-patch/src/com/adcc/relaypreview/MainActivity.java');
+const ma = read('native-patch/src/com/adcc/relaypreview/MainActivity.java') + '\n' + read('native-patch/src/com/adcc/relaypreview/GatewayDelegate.java');
 
 let pass = 0, fail = 0;
 const ok = (cond, name) => { if (cond) { pass++; } else { fail++; console.log('FAIL', name); } };

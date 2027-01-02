@@ -1,5 +1,6 @@
 // 最终包 A/B/C 红测试：模型不显示全查 / 真实测逐个 / 网关聚合。
 import fs from 'node:fs';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -12,10 +13,10 @@ const m02 = src('web/src/modules/02-views-render.js');
 const m03 = src('web/src/modules/03-adapters-refresh.js');
 const m05 = src('web/src/modules/05-connectivity-probe.js');
 const m07 = src('web/src/modules/07-station-modals-accounts.js');
-const m10 = src('web/src/modules/10-chat-core-sandbox.js');
-const m12 = src('web/src/modules/12-chat-tools-executor.js');
+const m10 = src('web/src/modules/10-shared-core-tools.js');
+const m12 = m10;
 const m17 = src('web/src/modules/17-local-gateway.js');
-const gw = src('rust-core/src/gateway.rs');
+const gw = readRustGatewaySource();
 
 // A 模型不显示
 ok(/out\.count\s*=/.test(m03) && /filteredDeleted/.test(m03), 'A1 apply 回 post-filter count/filteredDeleted');

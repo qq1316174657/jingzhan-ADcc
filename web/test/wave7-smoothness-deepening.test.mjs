@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const c09 = read('web/src/styles/09-unified-refresh.css');
+const m01 = read('web/src/modules/01-core-bridge-state.js');
+const m02 = read('web/src/modules/02-views-render.js');
+const m09 = read('web/src/modules/09-native-ops-backup.js');
+const m17 = read('web/src/modules/17-local-gateway.js');
+assert.ok(!c09.includes('body.scrolling .ov-twin-card') && c09.includes('content-visibility: auto;'));
+assert.ok(m01.includes('var CRED_CACHE_TTL_MS = 60000;') && m01.includes('requestIdleCallback(_runIdlePersist') && m09.includes('ensureCredCacheWarm()'));
+assert.ok(m17.includes("box.insertAdjacentHTML('afterbegin', deltaHtml);") && m02.includes('_batchTrailFlush: true'));
+console.log('wave7-smoothness-deepening 3/3');

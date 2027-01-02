@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const m05 = read('web/src/modules/05-connectivity-probe.js');
+const m17 = read('web/src/modules/17-local-gateway.js');
+const body = read('web/src/body.html');
+const c09 = read('web/src/styles/09-unified-refresh.css');
+const gw = readRustGatewaySource();
+assert.ok(m05.includes('res.r._probeSlot = {') && m17.includes('modelProbes: (function ()') && gw.includes('fn probe_slot_for(&self, model: &str)'));
+assert.ok(gw.includes('fn translate_openai_req_to_gemini(') && gw.includes('fn detect_param_compat_fix('));
+assert.ok(body.includes('id="gwPaneObserve"') && c09.includes('#gatewaySheet .gw-subtabs'));
+console.log('gateway-probe-parity-and-silver-ui 3/3');

@@ -199,14 +199,9 @@ function station(over) {
   const m09 = src('web/src/modules/09-native-ops-backup.js');
   ok(m09.includes("'token', 'webToken'") && m09.includes("'password', 'passwd'") && m09.includes('isSensitiveHeaderKey'),
     'redactDiagText covers token/password/sensitive headers');
-  const m10 = src('web/src/modules/10-chat-core-sandbox.js');
-  ok(!/chatCfg\.(webSearch|thinkingLevel|nativePersistent)\s*=[^=]/.test(m10)
-    && !m10.includes('chatCfg.nativePersistent !==') && !/^\s+(webSearch|thinkingLevel|nativePersistent):/m.test(m10),
-    'chatCfg dead fields removed');
-  ok(m10.includes('delete chatCfg.webSearch;'), 'stored dead fields deleted');
-  const m14 = src('web/src/modules/14-chat-canvas-pk-voice.js');
-  ok(m14.includes("attempts = ['chat-stream', 'chat', 'responses', 'images'];"), 'chat-wrapped order');
-  ok(m14.includes("attempts = ['chat-stream', 'chat', 'gemini', 'responses', 'images'];"), 'gemini order images last');
+  const m10 = src('web/src/modules/10-shared-core-tools.js');
+  ok(m10.includes('function isDrawingCapableModel(') && m10.includes('function modelKindOf('),
+    '10-shared-core-tools retains model classification helpers after chat retirement');
 }
 
 // GW403 联动：检测/拉取后同步网关 + 站型包下拉 App 内风格

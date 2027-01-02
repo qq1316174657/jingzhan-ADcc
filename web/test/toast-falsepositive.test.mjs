@@ -56,7 +56,7 @@ function ok(cond, label) {
 function eq(a, b, label) {
   ok(JSON.stringify(a) === JSON.stringify(b), label + ' got=' + JSON.stringify(a) + ' want=' + JSON.stringify(b));
 }
-const M01 = '01-core-bridge-state.js', M09 = '09-native-ops-backup.js', M10 = '10-chat-core-sandbox.js';
+const M01 = '01-core-bridge-state.js', M09 = '09-native-ops-backup.js', M10 = '10-shared-core-tools.js';
 const R_OK = '{"ok":true,"state":"confirmed"}';
 const R_LOCK = '{"ok":false,"state":"failed","error":"app_locked"}';
 const R_TIMEOUT = '{"ok":false,"state":"unconfirmed","error":"archive_write_timeout"}';
@@ -113,130 +113,7 @@ const bridge01 = () => ['parseBridgeReceipt', 'bridgeReceiptState', 'bridgeCallR
   eq(env.bridgeCallReceiptEx('missing', []).state, 'fail', 'FP1 桥缺失=fail');
 }
 
-// ---- 归档环境工厂：全新上下文 = 冷启动划掉重开形状
-function archiveEnv(bridgeImpl) {
-  const timers = fakeTimers();
-  const tips = [];
-  let exportedSeq = 1000;
-  const state = { saveCalls: [], loadCalls: 0, lastPayload: null };
-  const bridge = Object.assign({}, bridgeImpl(state));
-  const code = bridge01() + '\n' + slice(M10, '/* TOAST-FP-ARCHIVE-BEGIN */', '/* TOAST-FP-ARCHIVE-END */');
-  const env = loadCode(code, {
-    MuseBridge: bridge,
-    window: { MuseBridge: bridge },
-    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
-    _wsArchiveTimers: {},
-    getCurrentWsId: () => 'ws_workstation',
-    buildWorkspaceArchivePayload: (wid) => ({
-      schema: 'jingzhan-workspace-archive-v1', exportedAt: ++exportedSeq,
-      workspace: { id: wid, name: '工作站', kind: 'local' },
-      memory: { enabled: true, items: [], peerClearedAt: 0 }, sessions: [],
-    }),
-    tipMsg: (msg) => tips.push(String(msg)),
-  }, ['scheduleSaveWorkspaceArchive', 'wsArchiveLandedExportedAt', 'wsArchiveFailTipText']);
-  return { env, timers, tips, state };
-}
-
-// ---- 2) 超时后写入实际成功：回读 exportedAt 命中，不弹、不重试
-{
-  const { env, timers, tips, state } = archiveEnv((st) => ({
-    wsSaveArchive: (wid, json) => { st.saveCalls.push(json); st.lastPayload = JSON.parse(json); return R_TIMEOUT; },
-    wsLoadArchive: () => { st.loadCalls++; return JSON.stringify(st.lastPayload); },
-  }));
-  env.scheduleSaveWorkspaceArchive('ws_workstation');
-  timers.flush();
-  eq(state.saveCalls.length, 1, 'FP2 超时落盘只写一次不重试');
-  ok(state.loadCalls >= 1, 'FP2 超时后有回读核对');
-  eq(tips, [], 'FP2 超时后写入成功不弹');
-}
-
-// ---- 3) 冷启动首次保存放宽等待：第一次回读未落、第二次回读落盘，仍不重试不弹
-{
-  const { env, timers, tips, state } = archiveEnv((st) => ({
-    wsSaveArchive: (wid, json) => { st.saveCalls.push(json); st.lastPayload = JSON.parse(json); return R_TIMEOUT; },
-    wsLoadArchive: () => {
-      st.loadCalls++;
-      if (st.loadCalls === 1) return JSON.stringify({ exportedAt: 1, workspace: { id: 'ws_workstation' }, sessions: [] });
-      return JSON.stringify(st.lastPayload);
-    },
-  }));
-  env.scheduleSaveWorkspaceArchive('ws_workstation');
-  timers.flush();
-  eq(state.saveCalls.length, 1, 'FP3 冷启动放宽等待期内不抢重试');
-  ok(state.loadCalls >= 2, 'FP3 冷启动多次回读');
-  eq(tips, [], 'FP3 冷启动划掉重开形状不弹');
-}
-
-// ---- 4) 真失败：回读未落 -> 自动重试一次 -> 仍失败才弹（一句话）
-{
-  const { env, timers, tips, state } = archiveEnv((st) => ({
-    wsSaveArchive: (wid, json) => { st.saveCalls.push(json); st.lastPayload = JSON.parse(json); return R_WRITE_FAIL; },
-    wsLoadArchive: () => { st.loadCalls++; return JSON.stringify({ exportedAt: 1, workspace: { id: 'ws_workstation' }, sessions: [] }); },
-  }));
-  env.scheduleSaveWorkspaceArchive('ws_workstation');
-  timers.flush();
-  eq(state.saveCalls.length, 2, 'FP4 真失败自动重试一次');
-  eq(tips.length, 1, 'FP4 确认失败才弹且只弹一次');
-  ok(/保存失败/.test(tips[0]) && !/未确认/.test(tips[0]), 'FP4 文案说确认失败不说未确认: ' + tips[0]);
-}
-
-// ---- 5) 应用锁（第二轮 P1 语义）：app_locked=等待解锁，不烧重试、
-// 不弹失败；久锁也不误报，解锁后以原预算落盘。旧语义「持续锁定
-// 弹应用锁文案」正是中途锁定误报根源，已废弃。
-{
-  let lockedA = true;
-  const a = archiveEnv((st) => ({
-    wsSaveArchive: (wid, json) => { st.saveCalls.push(json); return lockedA ? R_LOCK : R_OK; },
-    wsLoadArchive: () => lockedA ? '{"ok":false,"error":"app_locked","locked":true}' : '',
-  }));
-  a.env.scheduleSaveWorkspaceArchive('ws_workstation');
-  a.timers.flush(3);
-  eq(a.tips, [], 'FP5 锁定等待期不弹');
-  lockedA = false;
-  a.timers.flush();
-  eq(a.state.saveCalls.length, 2, 'FP5 解锁后重新保存一次');
-  eq(a.tips, [], 'FP5 解锁后重试成功不弹');
-
-  let lockedB = true;
-  const b = archiveEnv((st) => ({
-    wsSaveArchive: (wid, json) => { st.saveCalls.push(json); return lockedB ? R_LOCK : R_OK; },
-    wsLoadArchive: () => lockedB ? '{"ok":false,"error":"app_locked","locked":true}' : '',
-  }));
-  b.env.scheduleSaveWorkspaceArchive('ws_workstation');
-  b.timers.flush(20);
-  eq(b.tips, [], 'FP5 持续锁定等待解锁不误报');
-  eq(b.state.saveCalls.length, 1, 'FP5 久锁不烧重试 saveCalls=' + b.state.saveCalls.length);
-  ok(b.env.wsArchiveFailTipText('app_locked') !== b.env.wsArchiveFailTipText('write_failed'), 'FP5 两类文案不同');
-  lockedB = false;
-  b.timers.flush();
-  eq(b.tips, [], 'FP5 久锁解锁后落盘不弹');
-  eq(b.state.saveCalls.length, 2, 'FP5 解锁后保存成功');
-}
-
-// ---- 6) 新保存覆盖旧未确认：旧流程不弹
-{
-  let n = 0;
-  const { env, timers, tips, state } = archiveEnv((st) => ({
-    wsSaveArchive: (wid, json) => { st.saveCalls.push(json); st.lastPayload = JSON.parse(json); n++; return n === 1 ? R_TIMEOUT : R_OK; },
-    wsLoadArchive: () => JSON.stringify({ exportedAt: 1, workspace: { id: 'ws_workstation' }, sessions: [] }),
-  }));
-  env.scheduleSaveWorkspaceArchive('ws_workstation');
-  timers.flush(1); // 500ms 防抖到期，首次保存超时未确认
-  eq(env.scheduleSaveWorkspaceArchive('ws_workstation', true), true, 'FP6 新保存确认成功');
-  timers.flush();
-  eq(tips, [], 'FP6 被新保存覆盖的旧未确认不弹');
-}
-
-// ---- 7) wsArchiveLandedExportedAt 判定：>= 命中、旧代次/锁回执不命中
-{
-  const { env } = archiveEnv(() => ({}));
-  ok(env.wsArchiveLandedExportedAt('{"exportedAt":1005,"workspace":{"id":"w"}}', 'w', 1005) === true, 'FP7 exportedAt 相等=落盘');
-  ok(env.wsArchiveLandedExportedAt('{"exportedAt":1006,"workspace":{"id":"w"}}', 'w', 1005) === true, 'FP7 更新代次=落盘(覆盖)');
-  ok(env.wsArchiveLandedExportedAt('{"exportedAt":1004,"workspace":{"id":"w"}}', 'w', 1005) === false, 'FP7 旧代次≠落盘');
-  ok(env.wsArchiveLandedExportedAt('{"ok":false,"error":"app_locked"}', 'w', 1005) === false, 'FP7 锁回执≠落盘');
-  ok(env.wsArchiveLandedExportedAt('', 'w', 1005) === false, 'FP7 空回读≠落盘');
-}
-
+// ---- 2-7) 工作区归档已随方案 B 退役，直接进入设置桥/签到失败/冷启动补检验证
 // ---- 设置桥（后台元数据/代理）环境
 function settingsEnv(seedPending) {
   const timers = fakeTimers();
@@ -341,11 +218,9 @@ function settingsEnv(seedPending) {
   ok(/versionBefore/.test(kit) && /"timeout"/.test(kit), 'FP11 原生超时回 unconfirmed+versionBefore');
   ok(/public String getNativeMetaSyncState\(/.test(main), 'FP11 新增版本回读桥');
   ok(reg.includes('put("MainActivity.getNativeMetaSyncState", SENSITIVE)'), 'FP11 回读桥登记 SENSITIVE');
-  ok(/archive_write_timeout/.test(main) && /state\\":\\"unconfirmed/.test(main), 'FP11 归档超时仍 unconfirmed(非失败)');
-  const src09 = src(M09), src10 = src(M10);
-  ok(!src10.includes('工作区归档未确认落盘，建议导出备份'), 'FP11 旧归档误报文案已移除');
+  ok(!/public String wsSaveArchive\(/.test(main) && /archiveWriterLoop/.test(pkgSrc('native-patch/src/com/adcc/relaypreview/WorkspaceKit.java')), 'FP11 ADR-005 wsSaveArchive 桥已退役，WorkspaceKit 单写线程归档守卫仍在');
+  const src09 = src(M09);
   ok(src09.includes('getNativeMetaSyncState') && src09.includes('settingsWriteWithConfirm'), 'FP11 设置桥走回读确认');
-  ok(src10.includes('wsLoadArchive') && src10.includes('exportedAt'), 'FP11 归档走 exportedAt 回读');
 }
 
 
@@ -358,9 +233,9 @@ function settingsEnv(seedPending) {
   ok(/public String getProxyMapDisk\(/.test(main), 'P0 代理磁盘回读桥');
   ok(reg.includes('put("MainActivity.getProxyMapDisk", SENSITIVE)'), 'P0 代理磁盘桥登记');
   ok(/relay_native_v4\.xml|shared_prefs/.test(kit), 'P0 元数据版本读磁盘 prefs 文件');
-  const src09 = src(M09), src10 = src(M10);
+  const src09 = src(M09);
   ok(src09.includes('getProxyMapDisk'), 'P0 JS 代理回读走磁盘桥');
-  ok(src10.includes('toastFpPending') && src09.includes('toastFpPending'), 'P0 划掉补检标记(归档+设置)');
+  ok(src09.includes('toastFpPending'), 'P0 划掉补检标记(设置)');
   // 原写入超时后继续执行证据：超时不 cancel + 单线程池串行
   ok(!/fut\.cancel/.test(main) && !/fut\.cancel/.test(kit), 'P0 超时不 cancel 原写入继续');
   const wskit = pkgSrc('native-patch/src/com/adcc/relaypreview/WorkspaceKit.java');

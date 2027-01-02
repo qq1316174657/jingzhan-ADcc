@@ -136,7 +136,7 @@ ok(src01.includes('st._ckLockState.lost') && src01.includes('!(opts && opts.manu
 // ---- 6 文档 ----
 {
   const gw = fs.readFileSync(path.join(pkg, 'agents/skills/gateway-and-protocol/SKILL.md'), 'utf8');
-  ok(gw.includes('定义在 `rust-core/src/gateway.rs`') && !gw.includes('在 `rust-core/src/http.rs` 中始终使用 `read_line_bounded'), 'gateway 技能定位修正');
+  ok((gw.includes('定义在 `rust-core/src/gateway/http_framing.rs`') || gw.includes('定义在 `rust-core/src/gateway.rs`')) && !gw.includes('在 `rust-core/src/http.rs` 中始终使用 `read_line_bounded'), 'gateway 技能定位修正');
   const agents = fs.readFileSync(path.join(pkg, 'AGENTS.md'), 'utf8');
   ok(agents.includes('native-patch/src/com/adcc/relaypreview/') && !agents.includes('- `app/`'), 'AGENTS native-patch 路径');
   const drive = fs.readFileSync(path.join(pkg, 'agents/skills/drive-release-sync/SKILL.md'), 'utf8');

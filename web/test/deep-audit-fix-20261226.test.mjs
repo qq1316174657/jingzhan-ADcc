@@ -26,9 +26,7 @@ const js06 = read('web/src/modules/06-relogin-daily.js');
 const js07 = read('web/src/modules/07-station-modals-accounts.js');
 const js08 = read('web/src/modules/08-theme-gestures-motion.js');
 const js09 = read('web/src/modules/09-native-ops-backup.js');
-const js10 = read('web/src/modules/10-chat-core-sandbox.js');
-const js11 = read('web/src/modules/11-chat-connectors-files.js');
-const js14 = read('web/src/modules/14-chat-canvas-pk-voice.js');
+const js10 = read('web/src/modules/10-shared-core-tools.js');
 const js16 = read('web/src/modules/16-youth-motion-engine.js');
 const js17 = read('web/src/modules/17-local-gateway.js');
 const js18 = read('web/src/modules/18-demo-motion.js');
@@ -158,7 +156,7 @@ test('Connectivity probe always clears connDrainingByAcct and handles Gemini/Ope
 test('Local Gateway uses async native calls, cancels self-test on close, and filters writeback/models', () => {
   assert.ok(js17.includes('function stopGatewayAsync'));
   assert.ok(js17.includes('isNonChatUtilityModel'));
-  assert.ok(/function closeGatewaySheet\(\)[\s\S]{0,400}gateway_self_test_cancel/.test(js17));
+  assert.ok(/function closeGatewaySheet\(\)[\s\S]{0,200}pauseGatewayTabIfNeeded/.test(js17) && /function pauseGatewayTabIfNeeded\(\)[\s\S]{0,300}gateway_self_test_cancel/.test(js17));
   assert.ok(js17.includes('_gwVerifyTtlMs'));
   assert.ok(js10.includes('onGwToggleEnabled(false)'), 'notification stop really stops gateway');
   assert.ok(javaRust.includes('invalid://proxy-config'));
@@ -176,8 +174,7 @@ test('HTML fixes: no duplicate #chatFilesBtn, no --surface-2, no appDateTimeClea
   assert.ok(!bodyHtml.includes('--surface-2'));
   assert.ok(!bodyHtml.includes('id="appDateTimeClear"'));
   assert.ok(bodyHtml.includes('id="appDateTimeClearBtn"'));
-  assert.ok(bodyHtml.includes('<div id="connGitPane" style="display:none">'));
-  assert.ok(bodyHtml.includes('<div id="connLocalPane">'));
+  assert.ok(bodyHtml.includes('id="gatewayView"') && !bodyHtml.includes('id="chatWsOverlay"'));
   assert.ok(bodyHtml.includes('id="appConfirmInput"') && /id="appConfirmInput"[^>]*aria-label=/.test(bodyHtml));
 });
 
@@ -193,8 +190,7 @@ test('CSS fixes: dark --on-accent white, gateway closed pill neutral, z-index > 
   assert.ok(!css07.includes('var(--warn'));
   assert.ok(!css07.includes('var(--line'));
   assert.ok(!css07.includes('var(--chip-bg'));
-  assert.ok(!js11.includes('var(--warn'));
-  assert.ok(js14.includes('if (ev.defaultPrevented) return;'));
+  assert.ok(!js10.includes('var(--warn'));
   assert.ok(js02.includes('ev.stopPropagation()'));
   assert.ok(!js08.includes('极光青粉'));
 });

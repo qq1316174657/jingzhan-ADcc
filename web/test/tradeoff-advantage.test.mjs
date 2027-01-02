@@ -1,5 +1,6 @@
 // 取舍优势落地专项：A 有优势保留成明确特性 / B 便利换安全加固 / C 豁免维持
 import fs from 'node:fs';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -13,10 +14,9 @@ const body = src('web/src/body.html');
 const m01 = src('web/src/modules/01-core-bridge-state.js');
 const m04 = src('web/src/modules/04-checkin-engine.js');
 const m06 = src('web/src/modules/06-relogin-daily.js');
-const m12 = src('web/src/modules/12-chat-tools-executor.js');
 const m17 = src('web/src/modules/17-local-gateway.js');
 const bg = src('rust-core/src/bg_engine.rs');
-const gw = src('rust-core/src/gateway.rs');
+const gw = readRustGatewaySource();
 const kit = src('native-patch/src/com/adcc/relaypreview/MirrorNativeKit.java');
 const css08 = src('web/src/styles/08-consistency.css');
 
@@ -37,15 +37,12 @@ ok(body.includes('首撞 30 分钟'), 'A2 设置可见文案');
 // A3 复制统一兜底
 ok(m01.includes('function copyTextUnified'), 'A3 copyTextUnified 存在');
 ok(!/clipboard\.writeText|execCommand\('copy'\)|copyToClipboard/.test(
-  ['02-views-render.js','05-connectivity-probe.js','07-station-modals-accounts.js','10-chat-core-sandbox.js','17-local-gateway.js','19-community.js']
+  ['02-views-render.js','05-connectivity-probe.js','07-station-modals-accounts.js','10-shared-core-tools.js','17-local-gateway.js','19-community.js']
     .map((f) => src('web/src/modules/' + f)).join('\n')), 'A3 调用方无旁路复制');
 ok(body.includes('复制统一兜底'), 'A3 设置可见文案');
 
-// A4 shell 黑名单强制确认不硬禁
-ok(m12.includes('isCatastrophicShellCmd'), 'A4 黑名单判定存在');
-ok(m12.includes('必须人工确认后方可执行'), 'A4 命中强制确认文案');
-ok(/isCatastrophicShellCmd\(extra\.cmd/.test(m12) && m12.includes('noSessAuto'), 'A4 命中不可免确认但不硬禁');
-ok(body.includes('危险命令强制确认'), 'A4 设置可见文案');
+// A4 重型聊天助手及内置 run_shell 工具已退役（方案 B）
+ok(!body.includes('id="chatView"') && body.includes('id="gatewayView"'), 'A4 重型助手已退役并升级为网关主屏');
 
 // A5 动画数值不动
 ok(css08.includes('--dur-detail-in: 800ms'), 'A5 scrim/detail 800ms 不动');

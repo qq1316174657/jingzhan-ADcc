@@ -1,5 +1,6 @@
 // Q 首审 P0 A-F 回归：拉取翻案/分类顺序/裸403环境类/死钥自愈/自检结构化/长按时序
 import fs from 'node:fs';
+import { readRustGatewaySource } from './_rust-gateway-src.mjs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +23,7 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.log('FAIL', l); } }
 
 // B/C: Rust 分类——明示钥死压过 permission_error 与混合文案；裸403=EnvRejected
 {
-  const rs = src('rust-core/src/gateway.rs');
+  const rs = readRustGatewaySource();
   ok(/EnvRejected/.test(rs), 'QC 存在 EnvRejected 环境拒绝类');
   ok(/403 => if explicit_auth_reject\(body\) \{ UpstreamErrClass::AuthDead \} else \{ UpstreamErrClass::EnvRejected \}/.test(rs),
     'QC 裸403落 EnvRejected（仍转移、不当钥死）');
@@ -60,7 +61,7 @@ const ok = (c, l) => { if (c) pass++; else { fail++; console.log('FAIL', l); } }
 
 // E: 自检首增量结构化解析，错误信封 text 不算通
 {
-  const rs = src('rust-core/src/gateway.rs');
+  const rs = readRustGatewaySource();
   ok(!/for key in \["\\"content\\":\\""/.test(rs), 'QE 不再裸子串扫 content/text');
   ok(/fn self_test_sse_visible[\s\S]{0,400}serde_json::from_str/.test(rs),
     'QE self_test_sse_visible 结构化 JSON 解析');
